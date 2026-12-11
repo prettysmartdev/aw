@@ -19,6 +19,7 @@ struct Permissions {
     http: Vec<String>,
     env: Vec<String>,
     fs: Vec<FsRequest>,
+    process: Vec<String>,
 }
 
 struct FsRequest {
@@ -73,7 +74,12 @@ impl Parse for Permissions {
                     let requests = Punctuated::<FsRequest, Token![,]>::parse_terminated(&content)?;
                     permissions.fs.extend(requests);
                 }
-                _ => return Err(Error::new(key.span(), "expected `http`, `env` or `fs`")),
+                "process" => {
+                    for program in strings(&content)? {
+                        permissions.process.push(program_name(&program)?);
+                    }
+                }
+                _ => return Err(Error::new(key.span(), "expected `http`, `env`, `fs` or `process`")),
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
@@ -159,6 +165,25 @@ fn env(name: &LitStr) -> syn::Result<String> {
     }
 }
 
+/// Checks a program request: a name looked up on `PATH`, or an absolute
+/// path, as the manifest's `process` grant takes it.
+fn program_name(program: &LitStr) -> syn::Result<String> {
+    let value = program.value();
+    let parts_ok = if let Some(path) = value.strip_prefix('/') {
+        path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+    } else {
+        !value.is_empty() && !value.contains('/') && value != "." && value != ".."
+    };
+    if parts_ok && !value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        Ok(value)
+    } else {
+        Err(Error::new(
+            program.span(),
+            "a process request is a program name, as in \"git\", or an absolute path",
+        ))
+    }
+}
+
 impl Args {
     /// The custom section holding the requested permissions, if any were
     /// given. It is only emitted for WebAssembly, where custom sections are
@@ -208,10 +233,11 @@ impl Permissions {
             })
             .collect();
         format!(
-            "{{\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}]}}}}",
+            "{{\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}}}}}",
             list(&self.http),
             list(&self.env),
-            fs.join(",")
+            fs.join(","),
+            list(&self.process)
         )
     }
 }
@@ -246,12 +272,13 @@ mod tests {
                 http = ["API.example.com:443"],
                 env = ["LANG"],
                 fs = [{ guest = "/work", mode = "rw" }, { guest = "/docs" }],
+                process = ["git", "/usr/bin/env"],
             )
         })
         .unwrap();
         assert_eq!(
             args.permissions.unwrap().json(),
-            r#"{"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}]}}"#
+            r#"{"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"]}}"#
         );
         assert!(parse(TokenStream2::new()).unwrap().metadata().is_empty());
     }
@@ -268,9 +295,11 @@ mod tests {
                 "\"ro\" or \"rw\"",
             ),
             (quote! { permissions(fs = [{ mode = "rw" }]) }, "needs `guest"),
+            (quote! { permissions(process = ["sh -c"]) }, "program name"),
+            (quote! { permissions(process = ["./bin/x"]) }, "program name"),
             (
-                quote! { permissions(process = ["git"]) },
-                "expected `http`, `env` or `fs`",
+                quote! { permissions(net = ["x"]) },
+                "expected `http`, `env`, `fs` or `process`",
             ),
         ] {
             let error = parse(tokens).err().unwrap_or_default();

@@ -33,6 +33,8 @@ pub enum PermissionRequest {
         /// The access it needs.
         mode: FsMode,
     },
+    /// A program it starts through `aw:host/process`.
+    Process(String),
 }
 
 /// An `aw:metadata` section is not the JSON aw expects.
@@ -54,6 +56,8 @@ struct RawPermissions {
     env: Vec<String>,
     #[serde(default)]
     fs: Vec<RawFs>,
+    #[serde(default)]
+    process: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -94,7 +98,12 @@ impl ComponentMetadata {
             };
             Ok(PermissionRequest::Fs { guest: fs.guest, mode })
         });
-        for request in http.chain(env).chain(fs) {
+        let process = raw.process.into_iter().map(|program| {
+            crate::manifest::validate_program(&program)
+                .map(|()| PermissionRequest::Process(program))
+                .map_err(MetadataError)
+        });
+        for request in http.chain(env).chain(fs).chain(process) {
             let request = request?;
             if !self.permissions.contains(&request) {
                 self.permissions.push(request);
@@ -114,6 +123,7 @@ impl PermissionRequest {
             PermissionRequest::Fs { guest, mode } => grants.fs.iter().any(|preopen| {
                 preopen.guest == *guest && (preopen.mode == FsMode::ReadWrite || *mode == FsMode::ReadOnly)
             }),
+            PermissionRequest::Process(program) => grants.process.contains(program),
         }
     }
 }
@@ -130,6 +140,7 @@ impl fmt::Display for PermissionRequest {
                 };
                 write!(f, "fs {guest} ({mode})")
             }
+            PermissionRequest::Process(program) => write!(f, "process {program}"),
         }
     }
 }
@@ -146,7 +157,7 @@ mod tests {
     #[test]
     fn sections_merge_without_duplicates() {
         let first = br#"{"permissions":{"http":["API.example.com:443"],"env":["LANG"],"fs":[]}}"#;
-        let second = br#"{"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}]},"settings":{}}"#;
+        let second = br#"{"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"]},"settings":{}}"#;
         let metadata = ComponentMetadata::parse([&first[..], &second[..]]).unwrap();
         assert_eq!(
             metadata.permissions,
@@ -157,10 +168,19 @@ mod tests {
                     guest: "/work".into(),
                     mode: FsMode::ReadWrite
                 },
+                PermissionRequest::Process("git".into()),
             ]
         );
         let shown: Vec<String> = metadata.permissions.iter().map(ToString::to_string).collect();
-        assert_eq!(shown, ["http api.example.com:443", "env LANG", "fs /work (read-write)"]);
+        assert_eq!(
+            shown,
+            [
+                "http api.example.com:443",
+                "env LANG",
+                "fs /work (read-write)",
+                "process git"
+            ]
+        );
     }
 
     #[test]
@@ -170,6 +190,7 @@ mod tests {
         assert!(error(r#"{"permissions":{"http":["example.com"]}}"#).contains("needs a port"));
         assert!(error(r#"{"permissions":{"fs":[{"guest":"work"}]}}"#).contains("not absolute"));
         assert!(error(r#"{"permissions":{"fs":[{"guest":"/w","mode":"x"}]}}"#).contains("unknown fs mode"));
+        assert!(error(r#"{"permissions":{"process":["sh -c"]}}"#).contains("program name"));
         assert_eq!(ComponentMetadata::parse([]), Ok(ComponentMetadata::default()));
     }
 
@@ -183,6 +204,7 @@ mod tests {
             }],
             http: vec!["api.example.com:443".parse().unwrap()],
             env: vec![],
+            process: vec!["git".into()],
         };
         let fs = |mode| PermissionRequest::Fs {
             guest: "/work".into(),
@@ -192,5 +214,7 @@ mod tests {
         assert!(!fs(FsMode::ReadWrite).is_granted(&grants));
         assert!(http("api.example.com:443").is_granted(&grants));
         assert!(!PermissionRequest::Env("HOME".into()).is_granted(&grants));
+        assert!(PermissionRequest::Process("git".into()).is_granted(&grants));
+        assert!(!PermissionRequest::Process("/usr/bin/git".into()).is_granted(&grants));
     }
 }

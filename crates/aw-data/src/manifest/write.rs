@@ -49,6 +49,7 @@ impl NewHook {
         let mut fs = Vec::new();
         let mut http = Vec::new();
         let mut env = Vec::new();
+        let mut process = Vec::new();
         for grant in &self.grants {
             match grant {
                 PermissionRequest::Http(grant) => http.push(toml::Value::from(grant.to_string())),
@@ -64,9 +65,10 @@ impl NewHook {
                     table.insert("mode".into(), mode.into());
                     fs.push(toml::Value::Table(table));
                 }
+                PermissionRequest::Process(program) => process.push(toml::Value::from(program.as_str())),
             }
         }
-        [("fs", fs), ("http", http), ("env", env)]
+        [("fs", fs), ("http", http), ("env", env), ("process", process)]
             .into_iter()
             .filter(|(_, values)| !values.is_empty())
             .map(|(key, values)| (key.to_string(), toml::Value::Array(values)))
@@ -96,12 +98,13 @@ mod tests {
                 },
                 PermissionRequest::Http("api.example.com:443".parse().unwrap()),
                 PermissionRequest::Env("LANG".into()),
+                PermissionRequest::Process("git".into()),
             ],
         };
         let text = format!("{NEW_MANIFEST_HEADER}{}", hook.to_toml());
         assert!(text.contains("\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\n"), "{text}");
         assert!(
-            text.contains(r#"permissions = { env = ["LANG"], fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"] }"#),
+            text.contains(r#"permissions = { env = ["LANG"], fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], process = ["git"] }"#),
             "{text}"
         );
         let manifest = Manifest::parse(SourceFile::new("/m/aw.toml", text)).unwrap();
@@ -115,6 +118,7 @@ mod tests {
         assert_eq!(entry.permissions.fs[0].mode, FsMode::ReadWrite);
         assert_eq!(entry.permissions.http[0].to_string(), "api.example.com:443");
         assert_eq!(entry.permissions.env, ["LANG"]);
+        assert_eq!(entry.permissions.process, ["git"]);
     }
 
     #[test]

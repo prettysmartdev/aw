@@ -9,7 +9,7 @@ use toml::Spanned;
 
 use super::{
     FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides, LogSettings, Manifest, ManifestError,
-    ManifestPaths, Permissions, SourceRef, StackName, validate_name,
+    ManifestPaths, Permissions, SourceRef, StackName, validate_name, validate_program,
 };
 use crate::source::SourceFile;
 
@@ -73,6 +73,8 @@ struct RawPermissions {
     http: Vec<Spanned<String>>,
     #[serde(default)]
     env: Vec<Spanned<String>>,
+    #[serde(default)]
+    process: Vec<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -365,7 +367,16 @@ impl Parser<'_> {
                 }
             })
             .collect::<Result<_, _>>()?;
-        Ok(Permissions { fs, http, env })
+        let process = raw
+            .process
+            .into_iter()
+            .map(|program| {
+                validate_program(program.get_ref())
+                    .map(|()| program.get_ref().clone())
+                    .map_err(|message| invalid(message, program.span()))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Permissions { fs, http, env, process })
     }
 
     fn limits(&self, hook: &str, raw: RawLimits) -> Result<LimitOverrides, ManifestError> {
@@ -423,7 +434,7 @@ path = "hooks/model.wasm"
 sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 stack = "cheap"
 config = { reply = "hi", api_key = { env = "KEY" } }
-permissions = { http = ["LocalHost:11434"], env = ["LANG"] }
+permissions = { http = ["LocalHost:11434"], env = ["LANG"], process = ["git", "/usr/bin/env"] }
 limits = { memory_mb = 64, call_timeout_ms = 500 }
 
 [[hook]]
@@ -458,6 +469,7 @@ permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
             }]
         );
         assert_eq!(local.permissions.env, vec!["LANG".to_string()]);
+        assert_eq!(local.permissions.process, ["git", "/usr/bin/env"]);
         assert_eq!(local.limits.memory_mb, Some(64));
         assert_eq!(local.limits.call_timeout_ms, Some(500));
         assert_eq!(local.location.line, 10);
@@ -564,6 +576,10 @@ permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
             "permissions.fs = [{ host = \".\", guest = \"work\" }]",
             "permissions.fs = [{ host = \".\", guest = \"/work\", mode = \"rwx\" }]",
             "permissions.fs = [{ host = \"\", guest = \"/work\" }]",
+            "permissions = { process = [\"\"] }",
+            "permissions = { process = [\"./bin/server\"] }",
+            "permissions = { process = [\"/usr/../bin/sh\"] }",
+            "permissions = { process = [\"sh -c\"] }",
         ] {
             let error = hook(&format!("kind = \"tools\"\npath = \"a\"\n{grant}"));
             assert!(

@@ -186,8 +186,33 @@ pub struct Permissions {
     pub fs: Vec<FsGrant>,
     /// Hosts the hook may send HTTP requests to.
     pub http: Vec<HttpGrant>,
-    /// Environment variables passed to the hook.
+    /// Environment variables passed to the hook and to the processes it
+    /// starts.
     pub env: Vec<String>,
+    /// Programs the hook may start; see [`validate_program`].
+    pub process: Vec<String>,
+}
+
+/// Checks a `process` grant: a program name the host looks up on its
+/// `PATH`, such as `git`, or an absolute path without `.` or `..` parts.
+/// Hooks must name the program exactly as granted.
+pub fn validate_program(program: &str) -> Result<(), String> {
+    let path = Path::new(program);
+    let valid = if program.starts_with('/') {
+        path.components()
+            .skip(1)
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+            && !program.ends_with('/')
+    } else {
+        !program.is_empty() && !program.contains('/') && program != "." && program != ".."
+    };
+    if valid && !program.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "process `{program}` must be a program name found on PATH, such as `git`, or an absolute path"
+        ))
+    }
 }
 
 /// A directory preopened for a hook.

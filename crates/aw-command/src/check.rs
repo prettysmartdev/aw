@@ -137,7 +137,8 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
         .iter()
         .map(|grant| format!("http {}:{}", grant.host, grant.port));
     let vars = hook.grants.env.iter().map(|name| format!("env {name}"));
-    fs.chain(http).chain(vars).collect()
+    let programs = hook.grants.process.iter().map(|program| format!("process {program}"));
+    fs.chain(http).chain(vars).chain(programs).collect()
 }
 
 impl CheckCommandBuilder {

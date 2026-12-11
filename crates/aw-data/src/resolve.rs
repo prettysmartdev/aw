@@ -84,8 +84,11 @@ pub struct Grants {
     pub fs: Vec<Preopen>,
     /// HTTP destinations.
     pub http: Vec<HttpGrant>,
-    /// Environment variables passed through.
+    /// Environment variables passed through, to the hook and to the
+    /// processes it starts.
     pub env: Vec<String>,
+    /// Programs the hook may start, as written in the manifest.
+    pub process: Vec<String>,
 }
 
 /// A directory preopened for a hook.
@@ -314,6 +317,7 @@ impl ResolvedManifestBuilder<'_> {
             fs,
             http: entry.permissions.http.clone(),
             env: entry.permissions.env.clone(),
+            process: entry.permissions.process.clone(),
         })
     }
 }
