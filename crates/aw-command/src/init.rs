@@ -17,25 +17,166 @@ pub const DEFAULT_MANIFEST: &str = "default";
 pub struct Provider {
     /// Its name, as listed.
     pub name: &'static str,
-    /// The variable its API key is read from.
-    pub key_var: &'static str,
-    /// The models offered, the recommended one first.
+    /// The variable its API key is read from; `None` for a local server.
+    pub key_var: Option<&'static str>,
+    /// The models offered, the recommended one first. A local server
+    /// offers the models it has instead, when it has any.
     pub models: &'static [&'static str],
     /// The model hook's component file.
     component: &'static str,
-    /// The host and port it calls.
-    http: &'static str,
+    /// Where it is: `host:port`, granted to the model hook.
+    address: Where,
 }
 
-/// The providers setup offers, in the order listed when none has its key
-/// set.
-pub const PROVIDERS: &[Provider] = &[Provider {
-    name: "Anthropic",
-    key_var: "ANTHROPIC_API_KEY",
-    models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-    component: "aw_model_anthropic.wasm",
-    http: "api.anthropic.com:443",
-}];
+/// Where a provider is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Where {
+    /// A hosted API at this `host:port`, reached with HTTPS.
+    Hosted(&'static str),
+    /// An Ollama server on this machine, offered only when it answers.
+    Ollama,
+}
+
+/// The providers setup offers, in the order listed when none is ready.
+pub const PROVIDERS: &[Provider] = &[
+    Provider {
+        name: "Anthropic",
+        key_var: Some("ANTHROPIC_API_KEY"),
+        models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+        component: "aw_model_anthropic.wasm",
+        address: Where::Hosted("api.anthropic.com:443"),
+    },
+    Provider {
+        name: "OpenAI",
+        key_var: Some("OPENAI_API_KEY"),
+        models: &["gpt-5.1", "gpt-5-mini", "gpt-5-nano"],
+        component: "aw_model_openai.wasm",
+        address: Where::Hosted("api.openai.com:443"),
+    },
+    Provider {
+        name: "Ollama",
+        key_var: None,
+        models: &["qwen3:8b", "llama3.1:8b"],
+        component: "aw_model_openai.wasm",
+        address: Where::Ollama,
+    },
+];
+
+/// Where Ollama listens unless `OLLAMA_HOST` says otherwise.
+const OLLAMA_ADDRESS: &str = "localhost:11434";
+
+/// Finds the models of a model server running on this machine.
+pub trait LocalModels: std::fmt::Debug {
+    /// The models the Ollama server at `address` (`host:port`) has, or
+    /// `None` when nothing answers there.
+    fn ollama(&self, address: &str) -> Option<Vec<String>>;
+}
+
+/// Asks the server itself, waiting a moment at most.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Probe;
+
+impl LocalModels for Probe {
+    fn ollama(&self, address: &str) -> Option<Vec<String>> {
+        use std::io::{Read, Write};
+        use std::net::{TcpStream, ToSocketAddrs};
+        use std::time::Duration;
+
+        let wait = Duration::from_millis(300);
+        let target = address.to_socket_addrs().ok()?.next()?;
+        let mut stream = TcpStream::connect_timeout(&target, wait).ok()?;
+        stream.set_read_timeout(Some(wait * 3)).ok()?;
+        write!(stream, "GET /api/tags HTTP/1.0\r\nHost: {address}\r\n\r\n").ok()?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).ok()?;
+        let (head, body) = response.split_once("\r\n\r\n")?;
+        if !head.starts_with("HTTP/1.") || !head.split_whitespace().nth(1).is_some_and(|status| status == "200") {
+            return None;
+        }
+        let tags: serde_json::Value = serde_json::from_str(body).ok()?;
+        Some(
+            tags["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|model| model["name"].as_str().map(str::to_string))
+                .collect(),
+        )
+    }
+}
+
+/// A provider as setup offers it: whether it is ready, and the models.
+#[derive(Debug, Clone)]
+struct Offer {
+    provider: &'static Provider,
+    /// Why it is ready to use, shown beside it; `None` when it is not.
+    ready: Option<String>,
+    models: Vec<String>,
+    /// The `host:port` it is reached at.
+    address: String,
+}
+
+impl Offer {
+    /// `provider`, or `None` for a local server that is not running.
+    fn of(provider: &'static Provider, env: &ProcessEnv, local: &dyn LocalModels) -> Option<Self> {
+        let listed = || provider.models.iter().map(|model| model.to_string()).collect();
+        match provider.address {
+            Where::Hosted(address) => Some(Self {
+                provider,
+                ready: provider
+                    .key_var
+                    .filter(|var| env.var(var).is_some())
+                    .map(|var| format!("{var} found")),
+                models: listed(),
+                address: address.to_string(),
+            }),
+            Where::Ollama => {
+                let address = ollama_address(env);
+                let installed = local.ollama(&address)?;
+                Some(Self {
+                    provider,
+                    ready: Some(format!("running on {address}")),
+                    models: if installed.is_empty() { listed() } else { installed },
+                    address,
+                })
+            }
+        }
+    }
+}
+
+impl Offer {
+    /// The first hosted provider, not ready: what setup offers when there
+    /// is nothing else, which the provider table rules out.
+    fn fallback() -> Self {
+        let provider = &PROVIDERS[0];
+        Self {
+            provider,
+            ready: None,
+            models: provider.models.iter().map(|model| model.to_string()).collect(),
+            address: match provider.address {
+                Where::Hosted(address) => address.to_string(),
+                Where::Ollama => OLLAMA_ADDRESS.to_string(),
+            },
+        }
+    }
+}
+
+/// Where Ollama listens: `OLLAMA_HOST`, as Ollama reads it, else its
+/// default.
+fn ollama_address(env: &ProcessEnv) -> String {
+    let Some(host) = env.var("OLLAMA_HOST") else {
+        return OLLAMA_ADDRESS.to_string();
+    };
+    let host = host
+        .split_once("://")
+        .map_or(host, |(_, rest)| rest)
+        .trim_end_matches('/');
+    if host.contains(':') {
+        host.to_string()
+    } else {
+        format!("{host}:11434")
+    }
+}
 
 /// The file tools' component file.
 const FS_COMPONENT: &str = "aw_tools_fs.wasm";
@@ -50,6 +191,7 @@ pub struct InitCommand {
     path: PathBuf,
     first_run: bool,
     components: PathBuf,
+    local: Box<dyn LocalModels>,
 }
 
 /// Builds an [`InitCommand`].
@@ -59,6 +201,7 @@ pub struct InitCommandBuilder {
     name: Option<String>,
     first_run: bool,
     components: PathBuf,
+    local: Box<dyn LocalModels>,
 }
 
 /// The agent setup saved.
@@ -70,8 +213,8 @@ pub struct Initialised {
 
 /// What was chosen.
 struct Choices {
-    provider: &'static Provider,
-    model: &'static str,
+    offer: Offer,
+    model: String,
     files: bool,
 }
 
@@ -83,6 +226,7 @@ impl InitCommand {
             name: None,
             first_run: false,
             components: Defaults::builtin_dir(),
+            local: Box::new(Probe),
         }
     }
 
@@ -105,12 +249,14 @@ impl InitCommand {
                 detail: None,
             });
         }
+        let offers = offers(&self.env, self.local.as_ref());
         let choices = if interactive {
-            ask(frontend, &self.env)?
+            ask(frontend, offers)?
         } else {
+            let offer = offers.into_iter().next().unwrap_or_else(Offer::fallback);
             Choices {
-                provider: listed(&self.env)[0],
-                model: listed(&self.env)[0].models[0],
+                model: offer.models.first().cloned().unwrap_or_default(),
+                offer,
                 files: true,
             }
         };
@@ -125,10 +271,11 @@ impl InitCommand {
             text: format!("Saved {}", display_path(&self.path, &self.env)),
             detail: None,
         });
-        if self.env.var(choices.provider.key_var).is_none() {
+        let provider = choices.offer.provider;
+        if let Some(var) = provider.key_var.filter(|var| self.env.var(var).is_none()) {
             return Err(AwError::MissingKey {
-                provider: choices.provider.name,
-                var: choices.provider.key_var,
+                provider: provider.name,
+                var,
             });
         }
         Ok(Initialised { path: self.path })
@@ -138,17 +285,23 @@ impl InitCommand {
     fn manifest(&self, choices: &Choices) -> String {
         let dir = std::fs::canonicalize(&self.components).unwrap_or_else(|_| self.components.clone());
         let path = |file: &str| dir.join(file).to_string_lossy().into_owned();
+        let provider = choices.offer.provider;
         let mut config = toml::Table::new();
-        config.insert("model".into(), choices.model.into());
-        let mut key = toml::Table::new();
-        key.insert("env".into(), choices.provider.key_var.into());
-        config.insert("api_key".into(), toml::Value::Table(key));
+        config.insert("model".into(), choices.model.clone().into());
+        if let Some(var) = provider.key_var {
+            let mut key = toml::Table::new();
+            key.insert("env".into(), var.into());
+            config.insert("api_key".into(), toml::Value::Table(key));
+        }
+        if provider.address == Where::Ollama {
+            config.insert("base_url".into(), format!("http://{}/v1", choices.offer.address).into());
+        }
         let mut hooks = vec![NewHook {
             name: "model".into(),
             kind: HookKind::Model,
-            path: path(choices.provider.component),
+            path: path(provider.component),
             config,
-            grants: http(choices.provider.http).into_iter().collect(),
+            grants: http(&choices.offer.address).into_iter().collect(),
         }];
         if choices.files {
             hooks.push(NewHook {
@@ -174,57 +327,68 @@ fn http(authority: &str) -> Option<PermissionRequest> {
     authority.parse().ok().map(PermissionRequest::Http)
 }
 
-/// The providers, those with their key set first.
-fn listed(env: &ProcessEnv) -> Vec<&'static Provider> {
-    let mut providers: Vec<&Provider> = PROVIDERS.iter().collect();
-    providers.sort_by_key(|provider| env.var(provider.key_var).is_none());
-    providers
+/// The providers on offer, those ready to use first.
+fn offers(env: &ProcessEnv, local: &dyn LocalModels) -> Vec<Offer> {
+    let mut offers: Vec<Offer> = PROVIDERS
+        .iter()
+        .filter_map(|provider| Offer::of(provider, env, local))
+        .collect();
+    offers.sort_by_key(|offer| offer.ready.is_none());
+    offers
 }
 
 /// Asks the questions; a question with one possible answer is not asked.
-fn ask(frontend: &mut dyn Ask, env: &ProcessEnv) -> Result<Choices, AwError> {
-    let providers = listed(env);
-    let provider = match providers.as_slice() {
-        [only] => *only,
-        _ => {
-            let options = providers
-                .iter()
-                .map(|provider| Answer {
-                    label: provider.name.into(),
-                    note: env.var(provider.key_var).map(|_| format!("{} found", provider.key_var)),
-                })
-                .collect();
-            let picked = frontend.ask(&Question {
-                text: "Model provider".into(),
-                options,
-                default: 0,
-            })?;
-            providers.get(picked).copied().unwrap_or(providers[0])
-        }
-    };
-    let options = provider
-        .models
-        .iter()
-        .enumerate()
-        .map(|(index, model)| Answer {
-            label: (*model).into(),
-            note: (index == 0).then(|| "recommended".into()),
-        })
-        .collect();
-    let model = frontend.ask(&Question {
-        text: "Model".into(),
-        options,
-        default: 0,
-    })?;
+fn ask(frontend: &mut dyn Ask, offers: Vec<Offer>) -> Result<Choices, AwError> {
+    let offer = pick(
+        frontend,
+        "Model provider",
+        offers,
+        |offer| offer.provider.name.to_string(),
+        |_, offer| offer.ready.clone(),
+    )?
+    .unwrap_or_else(Offer::fallback);
+    let model = pick(
+        frontend,
+        "Model",
+        offer.models.clone(),
+        |model| model.clone(),
+        |index, _| (index == 0).then(|| "recommended".into()),
+    )?
+    .unwrap_or_default();
     let files = frontend.ask(&Question::yes_no(
         "Let the agent read and edit files in the current directory",
         true,
     ))? == 0;
-    Ok(Choices {
-        provider,
-        model: provider.models.get(model).copied().unwrap_or(provider.models[0]),
-        files,
-    })
+    Ok(Choices { offer, model, files })
+}
+
+/// The option of `options` the user picks, without asking when there is
+/// only one; `None` when there are none.
+fn pick<T>(
+    frontend: &mut dyn Ask,
+    text: &str,
+    mut options: Vec<T>,
+    label: impl Fn(&T) -> String,
+    note: impl Fn(usize, &T) -> Option<String>,
+) -> Result<Option<T>, AwError> {
+    if options.len() < 2 {
+        return Ok(options.pop());
+    }
+    let answers = options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| Answer {
+            label: label(option),
+            note: note(index, option),
+        })
+        .collect();
+    let picked = frontend.ask(&Question {
+        text: text.into(),
+        options: answers,
+        default: 0,
+    })?;
+    let picked = picked.min(options.len() - 1);
+    Ok(Some(options.swap_remove(picked)))
 }
 
 impl InitCommandBuilder {
@@ -239,6 +403,12 @@ impl InitCommandBuilder {
     /// needs a terminal.
     pub fn first_run(mut self, first_run: bool) -> Self {
         self.first_run = first_run;
+        self
+    }
+
+    /// Finds local model servers with `local` instead of asking them.
+    pub fn local_models(mut self, local: Box<dyn LocalModels>) -> Self {
+        self.local = local;
         self
     }
 
@@ -261,6 +431,7 @@ impl InitCommandBuilder {
             env: self.env,
             first_run: self.first_run,
             components: self.components,
+            local: self.local,
         })
     }
 }
@@ -270,28 +441,136 @@ mod tests {
     use aw_data::{Manifest, SourceFile};
 
     use super::*;
+    use crate::frontend::{Frontend, Notice, Status};
+
+    /// A machine where Ollama answers with `models`, or does not run.
+    #[derive(Debug)]
+    struct Local(Option<Vec<&'static str>>);
+
+    impl LocalModels for Local {
+        fn ollama(&self, address: &str) -> Option<Vec<String>> {
+            assert_eq!(address, "localhost:11434");
+            self.0
+                .as_ref()
+                .map(|models| models.iter().map(|model| model.to_string()).collect())
+        }
+    }
+
+    /// Answers each question with its default, and records it.
+    #[derive(Default)]
+    struct Accepts(Vec<Question>);
+
+    impl Frontend for Accepts {
+        fn status(&mut self, _: Status) {}
+        fn notice(&mut self, _: Notice) {}
+        fn print(&mut self, _: &str) {}
+    }
+
+    impl Ask for Accepts {
+        fn interactive(&self) -> bool {
+            true
+        }
+
+        fn ask(&mut self, question: &Question) -> Result<usize, AwError> {
+            self.0.push(question.clone());
+            Ok(question.default)
+        }
+    }
+
+    fn names(offers: &[Offer]) -> Vec<&str> {
+        offers.iter().map(|offer| offer.provider.name).collect()
+    }
 
     #[test]
-    fn providers_with_a_key_come_first_and_every_entry_is_valid() {
+    fn ready_providers_come_first_and_ollama_only_when_it_runs() {
         let env = ProcessEnv::new("/");
-        assert_eq!(listed(&env)[0].name, "Anthropic");
+        assert_eq!(names(&offers(&env, &Local(None))), ["Anthropic", "OpenAI"]);
+        let keyed = env.clone().with_var("OPENAI_API_KEY", "sk");
+        let offered = offers(&keyed, &Local(Some(vec!["qwen3:8b"])));
+        assert_eq!(names(&offered), ["OpenAI", "Ollama", "Anthropic"]);
+        assert_eq!(offered[0].ready.as_deref(), Some("OPENAI_API_KEY found"));
+        assert_eq!(offered[1].ready.as_deref(), Some("running on localhost:11434"));
+        assert_eq!(offered[1].models, ["qwen3:8b"]);
+        let empty = offers(&env, &Local(Some(vec![])));
+        assert_eq!(
+            empty[0].models,
+            ["qwen3:8b", "llama3.1:8b"],
+            "suggested when none is installed"
+        );
+    }
+
+    #[test]
+    fn a_question_with_one_answer_is_not_asked() {
+        let offer = offers(&ProcessEnv::new("/"), &Local(Some(vec!["qwen3:8b"])))
+            .into_iter()
+            .find(|offer| offer.provider.name == "Ollama")
+            .unwrap();
+        let mut frontend = Accepts::default();
+        let choices = ask(&mut frontend, vec![offer]).unwrap();
+        assert_eq!(choices.model, "qwen3:8b");
+        let asked: Vec<_> = frontend.0.iter().map(|question| question.text.as_str()).collect();
+        assert_eq!(asked, ["Let the agent read and edit files in the current directory"]);
+    }
+
+    #[test]
+    fn the_probe_reads_installed_models_and_hears_silence() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request);
+            let body = r#"{"models":[{"name":"qwen3:8b"},{"name":"llama3.1:8b"}]}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        assert_eq!(Probe.ollama(&address).unwrap(), ["qwen3:8b", "llama3.1:8b"]);
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
+        assert_eq!(Probe.ollama(&closed), None);
+    }
+
+    #[test]
+    fn ollama_host_moves_the_server() {
+        let env = |host: &str| ProcessEnv::new("/").with_var("OLLAMA_HOST", host);
+        assert_eq!(ollama_address(&ProcessEnv::new("/")), "localhost:11434");
+        assert_eq!(ollama_address(&env("0.0.0.0")), "0.0.0.0:11434");
+        assert_eq!(ollama_address(&env("http://gpu:9000/")), "gpu:9000");
+    }
+
+    #[test]
+    fn every_hosted_provider_is_valid() {
         for provider in PROVIDERS {
-            assert!(http(provider.http).is_some(), "{}", provider.name);
-            assert!(!provider.models.is_empty());
+            assert!(!provider.models.is_empty(), "{}", provider.name);
+            if let Where::Hosted(address) = provider.address {
+                assert!(http(address).is_some(), "{}", provider.name);
+            }
+        }
+    }
+
+    fn command() -> InitCommand {
+        InitCommand {
+            env: ProcessEnv::new("/"),
+            path: PathBuf::from("/home/.aw/manifests/default.toml"),
+            first_run: false,
+            components: PathBuf::from("/c"),
+            local: Box::new(Local(None)),
         }
     }
 
     #[test]
     fn the_manifest_parses_and_grants_what_was_chosen() {
-        let command = InitCommand {
-            env: ProcessEnv::new("/"),
-            path: PathBuf::from("/home/.aw/manifests/default.toml"),
-            first_run: false,
-            components: PathBuf::from("/c"),
-        };
-        let text = command.manifest(&Choices {
-            provider: &PROVIDERS[0],
-            model: "claude-haiku-5-5",
+        let anthropic = offers(&ProcessEnv::new("/"), &Local(None)).remove(0);
+        let text = command().manifest(&Choices {
+            offer: anthropic.clone(),
+            model: "claude-haiku-5-5".into(),
             files: true,
         });
         let manifest = Manifest::parse(SourceFile::new("/m/default.toml", text.clone())).unwrap();
@@ -299,11 +578,31 @@ mod tests {
         assert!(text.contains(r#"config = { api_key = { env = "ANTHROPIC_API_KEY" }, model = "claude-haiku-5-5" }"#));
         assert!(text.contains(r#"permissions = { http = ["api.anthropic.com:443"] }"#));
         assert!(text.contains(r#"permissions = { fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }] }"#));
-        let without = command.manifest(&Choices {
-            provider: &PROVIDERS[0],
-            model: "claude-opus-5-5",
+        let without = command().manifest(&Choices {
+            offer: anthropic,
+            model: "claude-opus-5-5".into(),
             files: false,
         });
         assert!(!without.contains("fs"));
+    }
+
+    #[test]
+    fn an_ollama_manifest_needs_no_key() {
+        let ollama = offers(&ProcessEnv::new("/"), &Local(Some(vec!["qwen3:8b"]))).remove(0);
+        let text = command().manifest(&Choices {
+            offer: ollama,
+            model: "qwen3:8b".into(),
+            files: false,
+        });
+        Manifest::parse(SourceFile::new("/m/default.toml", text.clone())).unwrap();
+        assert!(text.contains("aw_model_openai.wasm"), "{text}");
+        assert!(
+            text.contains(r#"config = { base_url = "http://localhost:11434/v1", model = "qwen3:8b" }"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#"permissions = { http = ["localhost:11434"] }"#),
+            "{text}"
+        );
     }
 }

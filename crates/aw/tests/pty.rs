@@ -24,6 +24,8 @@ fn chat(home: &TestHome) -> Session {
         .env("TERM", "xterm")
         .env("NO_COLOR", "1")
         .env("ANTHROPIC_API_KEY", "sk-test")
+        // Nothing listens there, so setup offers no local Ollama.
+        .env("OLLAMA_HOST", "127.0.0.1:9")
         .current_dir(home.work_dir());
     let mut session = Session::spawn(command).unwrap();
     // The first run compiles every component.
@@ -127,6 +129,9 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     let mut aw = chat(&home);
 
     expect(&mut aw, "Welcome to aw. Let's set up your first agent.");
+    expect(&mut aw, "ANTHROPIC_API_KEY found");
+    aw.send("\r").unwrap();
+    expect_re(&mut aw, r"\? Model provider [›>] Anthropic\r\n");
     expect(&mut aw, "(recommended)");
     aw.send("\r").unwrap();
     expect_re(&mut aw, r"\? Model [›>] claude-opus-5-5\r\n");

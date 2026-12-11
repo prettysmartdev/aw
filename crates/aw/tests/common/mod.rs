@@ -16,6 +16,8 @@ pub fn aw(home: &TestHome) -> Command {
         .env("AW_HOME", home.aw_home())
         .env("HOME", home.user_home())
         .env("LANG", "C.UTF-8")
+        // Nothing listens there, so setup offers no local Ollama.
+        .env("OLLAMA_HOST", "127.0.0.1:9")
         .current_dir(home.work_dir());
     command
 }
