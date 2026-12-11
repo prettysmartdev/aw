@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+repository = "https://github.com/prettysmartdev/aw"
+
+[workspace.dependencies]
+aw-data = { path = "crates/aw-data" }
+aw-engine = { path = "crates/aw-engine" }
+aw-command = { path = "crates/aw-command" }
+aw-cli = { path = "crates/aw-cli" }
+aw-test = { path = "crates/aw-test" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

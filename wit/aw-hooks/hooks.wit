@@ -1,0 +1,75 @@
+/// The agent loop. Exactly one driver runs per session.
+interface driver {
+    use types.{hook-error};
+
+    /// Runs the session to completion.
+    run: async func() -> result<_, hook-error>;
+}
+
+/// Produces user turns.
+interface input {
+    use types.{message, hook-error};
+
+    /// Returns the next user message, or none when the session should end.
+    next: async func() -> result<option<message>, hook-error>;
+}
+
+/// Builds the model request: system prompt, memory, skills, tools.
+interface context {
+    use types.{request, hook-error};
+
+    prepare: async func(req: request) -> result<request, hook-error>;
+}
+
+/// A model backend.
+interface model {
+    use types.{request, model-event, hook-error};
+
+    /// Starts a completion and streams its events.
+    complete: async func(req: request) -> result<stream<model-event>, hook-error>;
+}
+
+/// Lists and runs tools. Middleware merges its own tools with the next
+/// hook's and passes down calls it does not handle.
+interface tools {
+    use types.{tool-spec, tool-call, call-outcome, hook-error};
+
+    %list: async func() -> result<list<tool-spec>, hook-error>;
+    call: async func(call: tool-call) -> result<call-outcome, hook-error>;
+}
+
+/// Decides whether a tool call may run.
+interface gate {
+    use types.{tool-call, decision, hook-error};
+
+    check: async func(call: tool-call) -> result<decision, hook-error>;
+}
+
+/// Asks the user a question, for gates and other hooks.
+interface prompt {
+    use types.{question, hook-error};
+
+    /// Returns the key of the chosen answer.
+    ask: async func(question: question) -> result<string, hook-error>;
+}
+
+/// Renders a completion as it streams.
+interface output {
+    use types.{model-event, rendered, hook-error};
+
+    render: async func(events: stream<model-event>) -> result<rendered, hook-error>;
+}
+
+/// Observes the session.
+interface lifecycle {
+    use types.{lifecycle-event, hook-error};
+
+    notify: async func(event: lifecycle-event) -> result<_, hook-error>;
+}
+
+/// Reserved: slash commands a hook implements in code (#17).
+interface commands {}
+
+/// Reserved: typed settings a hook declares, exposed as flags and slash
+/// commands (#17).
+interface settings {}

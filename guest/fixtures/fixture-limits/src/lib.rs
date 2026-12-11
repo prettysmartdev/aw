@@ -1,0 +1,49 @@
+//! Test fixture: a tools hook that breaks its limits on request.
+//!
+//! `spin` computes forever, so it trips the call deadline; `grow {mb}`
+//! allocates that many megabytes, so a small memory cap traps it; `ping`
+//! answers `pong`, showing the hook works again after a failed call.
+
+wit_bindgen::generate!({
+    world: "aw:hooks/tools-hook",
+    path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+    generate_all,
+});
+
+use aw::hooks::types::{CallOutcome, HookError, ToolCall, ToolResult, ToolSpec};
+
+struct Limits;
+
+impl exports::aw::hooks::tools::Guest for Limits {
+    async fn list() -> Result<Vec<ToolSpec>, HookError> {
+        Ok(Vec::new())
+    }
+
+    async fn call(call: ToolCall) -> Result<CallOutcome, HookError> {
+        let content = match call.name.as_str() {
+            "spin" => spin(),
+            "grow" => {
+                let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+                let megabytes = args["mb"].as_u64().unwrap_or(1) as usize;
+                let buffer = vec![1u8; megabytes * 1024 * 1024];
+                format!("grew {}", std::hint::black_box(buffer).len())
+            }
+            "ping" => "pong".to_string(),
+            _ => return Ok(CallOutcome::NotMine),
+        };
+        Ok(CallOutcome::Handled(ToolResult {
+            call_id: call.id,
+            content,
+            is_error: false,
+        }))
+    }
+}
+
+fn spin() -> String {
+    let mut counter = 0u64;
+    loop {
+        counter = std::hint::black_box(counter.wrapping_add(1));
+    }
+}
+
+export!(Limits);

@@ -1,0 +1,142 @@
+//! Test fixture: a loop driver that records what happens in a trace.
+//!
+//! It runs the classic loop (input, context, model, output, gate, tools) until
+//! input ends, then makes each tool call listed in its `tool_calls` config
+//! directly. Every step is appended to the `trace` state key, one line each,
+//! so host tests can check ordering, stacking and failures.
+
+wit_bindgen::generate!({
+    world: "aw:hooks/driver-hook",
+    path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+    generate_all,
+});
+
+use aw::hooks::types::{
+    CallOutcome, Decision, HookError, LifecycleEvent, Message, Part, Request, Role, ToolCall, ToolResult,
+};
+use aw::hooks::{context, gate, input, lifecycle, model, output, tools};
+use aw::host::state;
+
+struct Driver;
+
+impl exports::aw::hooks::driver::Guest for Driver {
+    async fn run() -> Result<(), HookError> {
+        let mut trace = Trace::default();
+        lifecycle::notify(LifecycleEvent::SessionStart).await?;
+        let mut messages = Vec::new();
+        while let Some(message) = input::next().await? {
+            trace.push(format!("input: {}", text(&message)));
+            messages.push(message);
+            run_turn(&mut messages, &mut trace).await?;
+            lifecycle::notify(LifecycleEvent::TurnEnd).await?;
+        }
+        for call in scripted_calls() {
+            let line = match tools::call(call.clone()).await {
+                Ok(CallOutcome::Handled(result)) => describe(&call, &result),
+                Ok(CallOutcome::NotMine) => format!("call {}: not-mine", call.name),
+                Err(error) => format!("call {}: hook-error: {}", call.name, describe_error(&error)),
+            };
+            trace.push(line);
+        }
+        lifecycle::notify(LifecycleEvent::SessionEnd).await?;
+        Ok(())
+    }
+}
+
+async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), HookError> {
+    loop {
+        let request = Request {
+            system: Vec::new(),
+            messages: messages.clone(),
+            tools: tools::list().await?,
+            params: Vec::new(),
+        };
+        let request = context::prepare(request).await?;
+        trace.push(format!("system: {}", request.system.join(" | ")));
+        let events = model::complete(request).await?;
+        let rendered = output::render(events).await?;
+        trace.push(format!("assistant: {}", text(&rendered.message)));
+        messages.push(rendered.message);
+        if rendered.calls.is_empty() {
+            return Ok(());
+        }
+        for call in rendered.calls {
+            let result = match gate::check(call.clone()).await? {
+                Decision::Allow(call) => match tools::call(call.clone()).await? {
+                    CallOutcome::Handled(result) => result,
+                    CallOutcome::NotMine => error_result(&call, "no tool handled the call"),
+                },
+                Decision::Deny(reason) => error_result(&call, &format!("denied: {reason}")),
+                Decision::Pass => error_result(&call, "denied: no gate decided"),
+            };
+            trace.push(describe(&call, &result));
+            messages.push(Message {
+                role: Role::Tool,
+                parts: vec![Part::ToolResult(result)],
+            });
+        }
+    }
+}
+
+fn scripted_calls() -> Vec<ToolCall> {
+    let Ok(Some(json)) = wasi::config::store::get("tool_calls") else {
+        return Vec::new();
+    };
+    let calls: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap_or_default();
+    calls
+        .iter()
+        .enumerate()
+        .map(|(index, call)| ToolCall {
+            id: format!("scripted-{index}"),
+            name: call["name"].as_str().unwrap_or_default().to_string(),
+            arguments: call["arguments"].to_string(),
+        })
+        .collect()
+}
+
+fn text(message: &Message) -> String {
+    message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn error_result(call: &ToolCall, content: &str) -> ToolResult {
+    ToolResult {
+        call_id: call.id.clone(),
+        content: content.to_string(),
+        is_error: true,
+    }
+}
+
+fn describe(call: &ToolCall, result: &ToolResult) -> String {
+    let status = if result.is_error { "error" } else { "ok" };
+    format!("call {}: {status}: {}", call.name, result.content)
+}
+
+fn describe_error(error: &HookError) -> String {
+    match error {
+        HookError::Unsupported => "unsupported".to_string(),
+        HookError::InvalidInput(message) => format!("invalid-input: {message}"),
+        HookError::Backend(message) => format!("backend: {message}"),
+        HookError::Denied(message) => format!("denied: {message}"),
+        HookError::Failed(message) => format!("failed: {message}"),
+    }
+}
+
+/// The trace, saved to state after every line so it survives a failed run.
+#[derive(Default)]
+struct Trace(Vec<String>);
+
+impl Trace {
+    fn push(&mut self, line: String) {
+        self.0.push(line);
+        let _ = state::set("trace", self.0.join("\n").as_bytes());
+    }
+}
+
+export!(Driver);

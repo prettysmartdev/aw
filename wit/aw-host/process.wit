@@ -1,0 +1,44 @@
+/// Narrow process spawning, granted per hook with a command allowlist.
+///
+/// Spawning processes needs the host OS, and the allowlist must be enforced
+/// outside the guest.
+interface process {
+    /// A command to run: one executable and separate arguments, never
+    /// interpreted by a shell.
+    record command {
+        program: string,
+        args: list<string>,
+        /// Working directory, as a path the hook was granted.
+        cwd: option<string>,
+        /// Variables added to the environment the grant passes through.
+        env: list<tuple<string, string>>,
+    }
+
+    /// Why a process could not be run.
+    variant error {
+        /// The program is not on this hook's allowlist.
+        not-allowed(string),
+        /// The program could not be started.
+        spawn-failed(string),
+    }
+
+    /// How a process ended. `code` is none when it was killed by a signal.
+    record exit-status {
+        code: option<s32>,
+    }
+
+    /// A running child process.
+    resource child {
+        /// Takes the child's standard output. Returns none after the first call.
+        take-stdout: func() -> option<stream<u8>>;
+        /// Takes the child's standard error. Returns none after the first call.
+        take-stderr: func() -> option<stream<u8>>;
+        /// Waits for the child to exit.
+        wait: async func() -> exit-status;
+        /// Kills the child.
+        kill: func();
+    }
+
+    /// Starts `command` with `stdin` as its standard input.
+    spawn: func(command: command, stdin: stream<u8>) -> result<child, error>;
+}

@@ -1,0 +1,18 @@
+/// Structured logging into the session log.
+///
+/// Records from every hook reach one log the host controls, with consistent
+/// fields: the hook name, the session and a timestamp are added by the host.
+interface log {
+    /// Severity of a record.
+    enum level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// Writes one record. `fields` is a JSON object of structured context;
+    /// anything that is not a JSON object is recorded as a string.
+    log: func(level: level, message: string, fields: string);
+}

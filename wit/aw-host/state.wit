@@ -1,0 +1,31 @@
+package aw:host@0.1.0;
+
+/// The session's key-value store.
+///
+/// Conversation state lives here rather than in component memory, so any hook
+/// can be replaced mid-session without losing the conversation. Every hook in a
+/// session shares one store.
+interface state {
+    /// Why a state operation failed.
+    variant error {
+        /// Keys are 1 to 128 characters from `A-Z a-z 0-9 . _ -` and do not
+        /// start with `.`.
+        invalid-key(string),
+        /// The value is larger than the host accepts for one key.
+        too-large,
+        /// The host could not read or persist the value.
+        storage(string),
+    }
+
+    /// Returns the value stored under `key`, if any.
+    get: func(key: string) -> result<option<list<u8>>, error>;
+
+    /// Stores `value` under `key`, replacing any previous value.
+    set: func(key: string, value: list<u8>) -> result<_, error>;
+
+    /// Removes `key`. Removing a missing key succeeds.
+    delete: func(key: string) -> result<_, error>;
+
+    /// Lists the keys that start with `prefix`, in lexicographic order.
+    keys: func(prefix: string) -> result<list<string>, error>;
+}

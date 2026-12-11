@@ -1,0 +1,40 @@
+/// The user's terminal, for input and output hooks.
+///
+/// Raw-mode line editing, terminal size and colour capability belong to the
+/// host's terminal, so they cannot live in a component.
+interface terminal {
+    /// Terminal dimensions in character cells.
+    record size {
+        columns: u16,
+        rows: u16,
+    }
+
+    /// What the attached terminal supports.
+    record capabilities {
+        size: size,
+        color: bool,
+        unicode: bool,
+    }
+
+    /// Why a terminal operation failed.
+    variant error {
+        /// The operation was interrupted by the user (Ctrl-C).
+        interrupted,
+        /// The terminal could not be read or written.
+        io(string),
+    }
+
+    /// Returns the terminal's capabilities, or none when aw is not attached to
+    /// a terminal and output must stay plain.
+    get-capabilities: func() -> option<capabilities>;
+
+    /// Reads one line with the host's line editor, showing `prompt`. Returns
+    /// none at the end of input (Ctrl-D, or end of piped stdin).
+    read-line: async func(prompt: string) -> result<option<string>, error>;
+
+    /// Writes text to standard output.
+    write: async func(text: string) -> result<_, error>;
+
+    /// Writes text to standard error, for progress and status.
+    write-status: async func(text: string) -> result<_, error>;
+}
