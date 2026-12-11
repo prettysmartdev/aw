@@ -1,0 +1,20 @@
+[package]
+name = "aw-command"
+description = "aw layer 2: commands, the command catalogue and the error taxonomy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+aw-data.workspace = true
+aw-engine.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+wasmtime = { version = "51.0.1", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

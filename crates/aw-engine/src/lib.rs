@@ -32,7 +32,7 @@ mod sandbox;
 mod session;
 mod wit;
 
-pub use component_store::{ComponentStore, LockPolicy, PrepareObserver, Prepared};
+pub use component_store::{ComponentStore, FetchObserver, LockPolicy, Prepared};
 pub use error::{Denial, DeniedCapability, EngineError, FailureReason, HookFailure, HookRef, PinnedBy};
 pub use host::LogRecord;
 pub use runtime::Runtime;

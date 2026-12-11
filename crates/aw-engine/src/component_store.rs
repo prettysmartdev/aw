@@ -25,7 +25,7 @@ pub enum LockPolicy {
 }
 
 /// Told about slow work while components are prepared.
-pub trait PrepareObserver {
+pub trait FetchObserver {
     /// Compilation of the component of hook `hook` started.
     fn compiling(&mut self, hook: &str);
     /// Compilation of the component of hook `hook` finished.
@@ -33,7 +33,7 @@ pub trait PrepareObserver {
 }
 
 /// Ignores every notification.
-impl PrepareObserver for () {
+impl FetchObserver for () {
     fn compiling(&mut self, _hook: &str) {}
     fn compiled(&mut self, _hook: &str, _elapsed: Duration) {}
 }
@@ -85,7 +85,7 @@ impl ComponentStore {
         manifest: &ResolvedManifest,
         lock: &mut Lockfile,
         policy: LockPolicy,
-        observer: &mut dyn PrepareObserver,
+        observer: &mut dyn FetchObserver,
     ) -> Result<Prepared, EngineError> {
         let before = lock.clone();
         let mut by_digest: BTreeMap<Digest, Component> = BTreeMap::new();
@@ -130,7 +130,7 @@ impl ComponentStore {
         hook: &ResolvedHook,
         bytes: &[u8],
         digest: &Digest,
-        observer: &mut dyn PrepareObserver,
+        observer: &mut dyn FetchObserver,
     ) -> Result<(Component, bool), EngineError> {
         let engine = self.runtime.engine();
         let cached = self

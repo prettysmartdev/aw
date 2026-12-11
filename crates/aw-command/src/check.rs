@@ -1,0 +1,142 @@
+//! `aw check`: validate a manifest and its components without running them.
+
+use aw_data::manifest::FsMode;
+use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedHook, ResolvedManifest};
+use aw_engine::{LockPolicy, Runtime};
+
+use crate::error::{AwError, display_path};
+use crate::frontend::{Frontend, Status, StatusKind, count};
+use crate::prepare::prepare;
+use crate::target::ManifestTarget;
+
+/// What `aw check` shows.
+pub trait CheckFrontend: Frontend {
+    /// Shows the checked manifest (stdout).
+    fn report(&mut self, report: &CheckReport);
+}
+
+/// `aw check`, ready to run.
+#[derive(Debug)]
+pub struct CheckCommand {
+    env: ProcessEnv,
+    manifest: ResolvedManifest,
+}
+
+/// Builds a [`CheckCommand`].
+#[derive(Debug)]
+pub struct CheckCommandBuilder {
+    env: ProcessEnv,
+    target: ManifestTarget,
+    defaults: Defaults,
+}
+
+/// A manifest that passed every check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckReport {
+    /// The manifest, as the user knows its path.
+    pub manifest: String,
+    /// Its hooks, in stack order.
+    pub hooks: Vec<CheckedHook>,
+}
+
+/// One hook of a [`CheckReport`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedHook {
+    /// The hook's name.
+    pub name: String,
+    /// Its kind and, when not `main`, its stack: `model` or `model/cheap`.
+    pub kind: String,
+    /// The short digest of its component.
+    pub digest: String,
+    /// What it is granted, one capability each; empty when nothing.
+    pub grants: Vec<String>,
+}
+
+impl CheckCommand {
+    /// Starts building `aw check` in `env`.
+    pub fn builder(env: ProcessEnv) -> CheckCommandBuilder {
+        CheckCommandBuilder {
+            env,
+            target: ManifestTarget::default(),
+            defaults: Defaults::builtin(),
+        }
+    }
+
+    /// Loads, verifies and links every component, then reports the hooks
+    /// and their grants. The lock file is checked, never written.
+    pub async fn run_with_frontend(self, frontend: &mut dyn CheckFrontend) -> Result<CheckReport, AwError> {
+        let runtime = Runtime::new()?;
+        let mut lock = Lockfile::load(&self.manifest.lock_path())?;
+        prepare(&runtime, &self.manifest, &mut lock, LockPolicy::Verify, frontend)?;
+        let hooks = self
+            .manifest
+            .hooks()
+            .iter()
+            .map(|hook| CheckedHook {
+                name: hook.name.clone(),
+                kind: match hook.stack.as_str() {
+                    "main" => hook.kind.to_string(),
+                    stack => format!("{}/{stack}", hook.kind),
+                },
+                digest: lock
+                    .pins()
+                    .get(&hook.name)
+                    .map(|pin| pin.digest.short())
+                    .unwrap_or_default(),
+                grants: grants(hook, &self.env),
+            })
+            .collect();
+        let report = CheckReport {
+            manifest: display_path(self.manifest.manifest_path(), &self.env),
+            hooks,
+        };
+        frontend.report(&report);
+        frontend.status(Status {
+            kind: StatusKind::Done,
+            subject: Some(report.manifest.clone()),
+            text: format!("is valid: {}", count(report.hooks.len(), "hook")),
+            detail: None,
+        });
+        Ok(report)
+    }
+}
+
+fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
+    let fs = hook.grants.fs.iter().map(|preopen| {
+        let mode = match preopen.mode {
+            FsMode::ReadOnly => "read-only",
+            FsMode::ReadWrite => "read-write",
+        };
+        format!("fs {} = {} ({mode})", preopen.guest, display_path(&preopen.host, env))
+    });
+    let http = hook
+        .grants
+        .http
+        .iter()
+        .map(|grant| format!("http {}:{}", grant.host, grant.port));
+    let vars = hook.grants.env.iter().map(|name| format!("env {name}"));
+    fs.chain(http).chain(vars).collect()
+}
+
+impl CheckCommandBuilder {
+    /// Checks the manifest `target` selects.
+    pub fn target(mut self, target: ManifestTarget) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Uses `defaults` instead of the release's default hooks.
+    pub fn defaults(mut self, defaults: Defaults) -> Self {
+        self.defaults = defaults;
+        self
+    }
+
+    /// Finds and resolves the manifest.
+    pub fn build(self) -> Result<CheckCommand, AwError> {
+        let manifest = self.target.resolve_with(&self.env, self.defaults)?;
+        Ok(CheckCommand {
+            env: self.env,
+            manifest,
+        })
+    }
+}
