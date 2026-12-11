@@ -82,7 +82,7 @@ impl RunCommand {
             }
         }
         let console = frontend.console(&self.manifest.history_file());
-        let terminal = ChatTerminal::new(console, self.interrupts, self.prompt)?;
+        let terminal = ChatTerminal::new(console, self.interrupts, self.prompt);
         let session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
             .terminal(Arc::new(terminal))
             .build()?;
@@ -122,8 +122,11 @@ impl RunCommandBuilder {
         self
     }
 
-    /// Finds and resolves the manifest.
+    /// Checks the prompt, then finds and resolves the manifest.
     pub fn build(self) -> Result<RunCommand, AwError> {
+        if self.prompt.as_ref().is_some_and(|prompt| prompt.trim().is_empty()) {
+            return Err(AwError::usage("the prompt given with -p/--prompt is empty"));
+        }
         let manifest = self.target.resolve_with(&self.env, self.defaults)?;
         Ok(RunCommand {
             env: self.env,

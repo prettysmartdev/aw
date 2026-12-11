@@ -12,7 +12,6 @@ use aw_engine::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, Terminal
 use futures::future::BoxFuture;
 use tokio::sync::watch;
 
-use crate::error::AwError;
 use crate::frontend::{Status, StatusKind};
 
 /// How soon a second Ctrl-C must follow the first to exit.
@@ -138,23 +137,20 @@ pub struct ChatTerminal {
 impl ChatTerminal {
     /// A terminal reading `prompt` if given, else all of stdin when it is
     /// piped, else the person at the terminal.
-    pub fn new(console: Arc<dyn Console>, interrupts: Interrupts, prompt: Option<String>) -> Result<Self, AwError> {
+    pub fn new(console: Arc<dyn Console>, interrupts: Interrupts, prompt: Option<String>) -> Self {
         let input = match prompt {
-            Some(prompt) if prompt.trim().is_empty() => {
-                return Err(AwError::usage("the prompt given with -p/--prompt is empty"));
-            }
             Some(prompt) => Input::OneShot(Some(prompt)),
             None if console.info().input_terminal => Input::Chat { last_interrupt: None },
             None => Input::Piped,
         };
         let chat = matches!(input, Input::Chat { .. });
         interrupts.chatting(chat);
-        Ok(Self {
+        Self {
             console,
             interrupts,
             input: Arc::new(Mutex::new(input)),
             chat,
-        })
+        }
     }
 }
 
@@ -359,7 +355,7 @@ mod tests {
             lines: Mutex::new(lines.into()),
             ..Script::default()
         });
-        let terminal = ChatTerminal::new(script.clone(), Interrupts::default(), None).unwrap();
+        let terminal = ChatTerminal::new(script.clone(), Interrupts::default(), None);
         (script, terminal)
     }
 
@@ -403,7 +399,7 @@ mod tests {
     #[test]
     fn one_shot_prompts_are_read_once() {
         let script = Arc::new(Script::default());
-        let terminal = ChatTerminal::new(script, Interrupts::default(), Some("hi".into())).unwrap();
+        let terminal = ChatTerminal::new(script, Interrupts::default(), Some("hi".into()));
         assert_eq!(block_on(terminal.read_line(String::new())), Ok(Some("hi".into())));
         assert_eq!(block_on(terminal.read_line(String::new())), Ok(None));
         assert!(!terminal.info().chat);
@@ -415,7 +411,7 @@ mod tests {
             stdin: Some("from a pipe\n".into()),
             ..Script::default()
         });
-        let terminal = ChatTerminal::new(script.clone(), Interrupts::default(), None).unwrap();
+        let terminal = ChatTerminal::new(script.clone(), Interrupts::default(), None);
         assert_eq!(
             block_on(terminal.read_line(String::new())),
             Ok(Some("from a pipe\n".into()))
@@ -429,13 +425,12 @@ mod tests {
             stdin: Some(" \n".into()),
             ..Script::default()
         });
-        let terminal = ChatTerminal::new(empty, Interrupts::default(), None).unwrap();
+        let terminal = ChatTerminal::new(empty, Interrupts::default(), None);
         assert_eq!(
             block_on(terminal.read_line(String::new())),
             Ok(None),
             "empty input ends the session"
         );
-        assert!(ChatTerminal::new(script, Interrupts::default(), Some(" ".into())).is_err());
     }
 
     #[test]
@@ -445,7 +440,7 @@ mod tests {
         block_on(interrupts.forced());
 
         let interrupts = Interrupts::default();
-        let terminal = ChatTerminal::new(Arc::new(Script::default()), interrupts.clone(), None).unwrap();
+        let terminal = ChatTerminal::new(Arc::new(Script::default()), interrupts.clone(), None);
         interrupts.press();
         block_on(terminal.interrupted());
         let forced = interrupts.0.subscribe();
@@ -454,7 +449,7 @@ mod tests {
         block_on(interrupts.forced());
 
         let interrupts = Interrupts::default();
-        let terminal = ChatTerminal::new(Arc::new(Script::default()), interrupts.clone(), None).unwrap();
+        let terminal = ChatTerminal::new(Arc::new(Script::default()), interrupts.clone(), None);
         assert_eq!(block_on(terminal.read_key()), Err(TerminalError::Interrupted));
         block_on(terminal.interrupted());
         drop(block_on(terminal.read_line(String::new())));

@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use aw_command::{
     Console, ConsoleInfo, Key, OutputStyle, SLASH_COMMANDS, Status, StreamInfo, TerminalError, TerminalStream,
@@ -26,7 +25,6 @@ use crate::render::Painter;
 
 /// The process's terminal.
 pub(crate) struct ChatConsole {
-    editor: Arc<Mutex<Option<Editor<ChatHelper, FileHistory>>>>,
     history: PathBuf,
     out_style: OutputStyle,
     err_style: OutputStyle,
@@ -38,7 +36,6 @@ impl ChatConsole {
     /// history in `history`.
     pub(crate) fn new(out_style: OutputStyle, err_style: OutputStyle, history: &Path) -> Self {
         Self {
-            editor: Arc::new(Mutex::new(None)),
             history: history.to_path_buf(),
             out_style,
             err_style,
@@ -47,7 +44,9 @@ impl ChatConsole {
     }
 }
 
-/// A new line editor, with the history in `history`.
+/// A new line editor, with the history in `history`. Each line gets its own
+/// editor: while one exists it holds the SIGINT handler, which aw needs back
+/// to stop a turn.
 fn editor(history: &Path) -> Result<Editor<ChatHelper, FileHistory>, ReadlineError> {
     let config = Config::builder()
         .auto_add_history(true)
@@ -84,15 +83,8 @@ fn visible(prompt: &str) -> String {
     plain
 }
 
-fn readline(
-    editor: &mut Option<Editor<ChatHelper, FileHistory>>,
-    history: &Path,
-    prompt: &str,
-) -> Result<Option<String>, TerminalError> {
-    let editor = match editor {
-        Some(editor) => editor,
-        None => editor.insert(self::editor(history).map_err(|error| TerminalError::Io(error.to_string()))?),
-    };
+fn readline(history: &Path, prompt: &str) -> Result<Option<String>, TerminalError> {
+    let mut editor = editor(history).map_err(|error| TerminalError::Io(error.to_string()))?;
     if let Some(helper) = editor.helper_mut() {
         helper.prompt = prompt.to_string();
     }
@@ -160,15 +152,11 @@ impl Console for ChatConsole {
     }
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
-        let editor = Arc::clone(&self.editor);
         let history = self.history.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let mut editor = editor.lock().unwrap_or_else(PoisonError::into_inner);
-                readline(&mut editor, &history, &prompt)
-            })
-            .await
-            .map_err(|error| TerminalError::Io(error.to_string()))?
+            tokio::task::spawn_blocking(move || readline(&history, &prompt))
+                .await
+                .map_err(|error| TerminalError::Io(error.to_string()))?
         })
     }
 
