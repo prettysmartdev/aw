@@ -1,0 +1,17 @@
+[package]
+name = "aw-context-compact"
+description = "A context hook that summarises older turns once the conversation grows too long."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aw-sdk = { path = "../../aw-sdk" }
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+---
+source: crates/aw-test/tests/compact.rs
+expression: requests(&main)
+---
+--- request 1
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "hi"
+--- request 2
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "Summary of the earlier conversation:\n\nDone."
+user: text "thanks"
+--- request 3
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "Summary of the earlier conversation:\n\nThe notes say **buy milk**."
+user: text "bye"

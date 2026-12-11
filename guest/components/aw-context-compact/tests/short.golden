@@ -1,0 +1,4 @@
+call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
+  < unchanged
+ok {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}

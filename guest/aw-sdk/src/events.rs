@@ -101,6 +101,34 @@ impl Events {
         event
     }
 
+    /// The completion's text, once it has ended, for a hook that asks a
+    /// model something and needs only the answer. Fails with the
+    /// completion's error.
+    ///
+    /// ```
+    /// use aw::{Events, ModelEvent, StopReason};
+    ///
+    /// # futures::executor::block_on(async {
+    /// let events = Events::new([
+    ///     ModelEvent::TextDelta("Hello, ".into()),
+    ///     ModelEvent::TextDelta("world.".into()),
+    ///     ModelEvent::Stop(StopReason::EndTurn),
+    /// ]);
+    /// assert_eq!(events.text().await.unwrap(), "Hello, world.");
+    /// # });
+    /// ```
+    pub async fn text(mut self) -> Result<String, Error> {
+        let mut text = String::new();
+        while let Some(event) = self.next().await {
+            match event {
+                ModelEvent::TextDelta(delta) => text.push_str(&delta),
+                ModelEvent::Error(error) => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(text)
+    }
+
     /// The next event, without taking it.
     pub async fn peek(&mut self) -> Option<&ModelEvent> {
         if self.buffered.is_empty() {

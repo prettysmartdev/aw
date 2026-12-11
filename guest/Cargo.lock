@@ -17,6 +17,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aw-context-compact"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
 name = "aw-driver-default"
 version = "0.1.0"
 dependencies = [
