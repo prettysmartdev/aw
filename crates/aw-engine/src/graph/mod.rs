@@ -129,7 +129,10 @@ fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
 fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, target: Target) -> wasmtime::Result<()> {
     let name = wit::interface(kind);
     let mut instance = linker.instance(&name)?;
-    let route = Route { interface: name, target };
+    let route = Route {
+        interface: name,
+        target,
+    };
     match kind {
         HookKind::Driver => Ok(()),
         HookKind::Input => route.forward(&mut instance, "next", |ends, ()| ends.next()),

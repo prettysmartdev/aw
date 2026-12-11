@@ -107,7 +107,10 @@ mod tests {
         let manifest = Manifest::parse(SourceFile::new("/m/aw.toml", text)).unwrap();
         let entry = &manifest.hooks[0];
         assert_eq!(entry.source.to_string(), "C:\\components\\it's.wasm");
-        assert_eq!(entry.config.table.get("model").and_then(|v| v.as_str()), Some("claude-opus-5-5"));
+        assert_eq!(
+            entry.config.table.get("model").and_then(|v| v.as_str()),
+            Some("claude-opus-5-5")
+        );
         assert_eq!(entry.permissions.fs[0].host, "{cwd}");
         assert_eq!(entry.permissions.fs[0].mode, FsMode::ReadWrite);
         assert_eq!(entry.permissions.http[0].to_string(), "api.example.com:443");
@@ -123,6 +126,9 @@ mod tests {
             config: toml::Table::new(),
             grants: Vec::new(),
         };
-        assert_eq!(hook.to_toml(), "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\npath = \"gate.wasm\"\n");
+        assert_eq!(
+            hook.to_toml(),
+            "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\npath = \"gate.wasm\"\n"
+        );
     }
 }

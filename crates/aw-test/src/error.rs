@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use aw_data::{HookKind, HomeError, Location, ManifestError};
+use aw_data::{HomeError, HookKind, Location, ManifestError};
 use aw_engine::{EngineError, InspectError};
 
 /// A hook could not be set up or a test case could not be run. A case

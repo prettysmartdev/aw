@@ -78,12 +78,10 @@ impl ComponentMetadata {
     }
 
     fn merge(&mut self, raw: RawPermissions) -> Result<(), MetadataError> {
-        let http = raw.http.iter().map(|grant| {
-            grant
-                .parse()
-                .map(PermissionRequest::Http)
-                .map_err(MetadataError)
-        });
+        let http = raw
+            .http
+            .iter()
+            .map(|grant| grant.parse().map(PermissionRequest::Http).map_err(MetadataError));
         let env = raw.env.into_iter().map(|name| Ok(PermissionRequest::Env(name)));
         let fs = raw.fs.into_iter().map(|fs| {
             if !fs.guest.starts_with('/') {
@@ -113,10 +111,9 @@ impl PermissionRequest {
         match self {
             PermissionRequest::Http(http) => grants.http.contains(http),
             PermissionRequest::Env(name) => grants.env.contains(name),
-            PermissionRequest::Fs { guest, mode } => grants
-                .fs
-                .iter()
-                .any(|preopen| preopen.guest == *guest && (preopen.mode == FsMode::ReadWrite || *mode == FsMode::ReadOnly)),
+            PermissionRequest::Fs { guest, mode } => grants.fs.iter().any(|preopen| {
+                preopen.guest == *guest && (preopen.mode == FsMode::ReadWrite || *mode == FsMode::ReadOnly)
+            }),
         }
     }
 }

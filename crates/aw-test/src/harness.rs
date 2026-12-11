@@ -4,7 +4,9 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aw_data::{AwHome, SourceFile, Defaults, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest, StackName};
+use aw_data::{
+    AwHome, Defaults, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest, SourceFile, StackName,
+};
 use aw_engine::hooks::{
     CallOutcome, Decision, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity, ToolCall,
     ToolSpec,
@@ -218,7 +220,12 @@ impl Harness {
             },
             Arc::clone(&record),
         ));
-        let live = start(&resolved, &env, self.terminal.clone(), Some(Arc::clone(&neighbours) as _))?;
+        let live = start(
+            &resolved,
+            &env,
+            self.terminal.clone(),
+            Some(Arc::clone(&neighbours) as _),
+        )?;
         let hook = live.hook(HOOK).ok_or_else(|| HarnessError::NoHook {
             path: self.info.path.clone(),
         })?;
@@ -379,13 +386,15 @@ impl Running {
     /// `context.prepare`.
     pub async fn prepare(&mut self, request: Request) -> HookCall<Request> {
         let hook = self.hook.clone();
-        self.traced("prepare", Some(json(&request)), hook.prepare(request)).await
+        self.traced("prepare", Some(json(&request)), hook.prepare(request))
+            .await
     }
 
     /// `model.complete`.
     pub async fn complete(&mut self, request: Request) -> HookCall<Vec<ModelEvent>> {
         let hook = self.hook.clone();
-        self.traced("complete", Some(json(&request)), hook.complete(request)).await
+        self.traced("complete", Some(json(&request)), hook.complete(request))
+            .await
     }
 
     /// `tools.list`.
@@ -421,8 +430,12 @@ impl Running {
     /// `output.show-tool`.
     pub async fn show_tool(&mut self, activity: ToolActivity) -> HookCall<()> {
         let hook = self.hook.clone();
-        self.traced("show-tool", Some(json(&steady(activity.clone()))), hook.show_tool(activity))
-            .await
+        self.traced(
+            "show-tool",
+            Some(json(&steady(activity.clone()))),
+            hook.show_tool(activity),
+        )
+        .await
     }
 
     /// `lifecycle.notify`.

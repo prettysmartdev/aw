@@ -8,7 +8,8 @@
 
 use aw_test::hooks::{HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec};
 use aw_test::{
-    FakeAnthropic, Harness, Key, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal, TestHome, Transcript, component,
+    FakeAnthropic, Harness, Key, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal, TestHome, Transcript,
+    component,
 };
 
 macro_rules! snapshot {
@@ -278,9 +279,17 @@ fn retry_alone_tries_again_after_a_retryable_error() {
     block(async {
         let transcript = Transcript::from(vec![
             vec![ModelEvent::Error(HookError::Unavailable("overloaded".into()))],
-            vec![ModelEvent::TextDelta("hi".into()), ModelEvent::Stop(StopReason::EndTurn)],
+            vec![
+                ModelEvent::TextDelta("hi".into()),
+                ModelEvent::Stop(StopReason::EndTurn),
+            ],
         ]);
-        let mut hook = start(harness("aw-model-retry").with_config(table("delay_ms = 1")).with_model(transcript)).await;
+        let mut hook = start(
+            harness("aw-model-retry")
+                .with_config(table("delay_ms = 1"))
+                .with_model(transcript),
+        )
+        .await;
         let events = hook.complete(ask("hello")).await.unwrap().unwrap();
         assert_eq!(events.len(), 2);
         snapshot!("harness_retry", hook.record());
@@ -327,13 +336,21 @@ fn input_alone_reads_lines_from_the_terminal() {
 fn output_alone_renders_markdown() {
     block(async {
         let terminal = ScriptedTerminal::chat(Vec::<String>::new()).color(false);
-        let mut hook = start(harness("aw-output-cli").kind(aw_data::HookKind::Output).with_terminal(terminal)).await;
+        let mut hook = start(
+            harness("aw-output-cli")
+                .kind(aw_data::HookKind::Output)
+                .with_terminal(terminal),
+        )
+        .await;
         let events = vec![
             ModelEvent::TextDelta("# Notes\nBuy **milk**.".into()),
             ModelEvent::Stop(StopReason::EndTurn),
         ];
         hook.render(events).await.unwrap().unwrap();
-        snapshot!("harness_output", format!("{}--- screen\n{}", hook.record(), hook.screen().unwrap()));
+        snapshot!(
+            "harness_output",
+            format!("{}--- screen\n{}", hook.record(), hook.screen().unwrap())
+        );
     });
 }
 
@@ -373,7 +390,10 @@ fn driver_alone_runs_a_turn_through_its_neighbours() {
                 }),
                 ModelEvent::Stop(StopReason::ToolUse),
             ],
-            vec![ModelEvent::TextDelta("Buy milk.".into()), ModelEvent::Stop(StopReason::EndTurn)],
+            vec![
+                ModelEvent::TextDelta("Buy milk.".into()),
+                ModelEvent::Stop(StopReason::EndTurn),
+            ],
         ]);
         let mut hook = start(
             harness("aw-driver-default")

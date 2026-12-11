@@ -119,11 +119,12 @@ impl ComponentInfo {
                 import: import.clone(),
             });
         }
-        let metadata = ComponentMetadata::parse(contents.metadata.iter().map(Vec::as_slice))
-            .map_err(|source| InspectError::Metadata {
+        let metadata = ComponentMetadata::parse(contents.metadata.iter().map(Vec::as_slice)).map_err(|source| {
+            InspectError::Metadata {
                 path: path.clone(),
                 source,
-            })?;
+            }
+        })?;
         let hooks = HookKind::ALL
             .into_iter()
             .filter(|kind| contents.exports.contains(&wit::interface(*kind)))

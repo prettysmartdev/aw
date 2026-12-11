@@ -90,7 +90,14 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
         }
         std::fs::write(&path, contents).map_err(HarnessError::io("write", &path))?;
     }
-    let keys = raw.keys.iter().map(|key| parse_key(key).ok_or_else(|| invalid(format!("unknown key `{key}`: use one character, `enter` or `escape`")))).collect::<Result<Vec<_>, _>>()?;
+    let keys = raw
+        .keys
+        .iter()
+        .map(|key| {
+            parse_key(key)
+                .ok_or_else(|| invalid(format!("unknown key `{key}`: use one character, `enter` or `escape`")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let terminal = ScriptedTerminal::chat(raw.input.iter().cloned()).keys(keys);
     let mut harness = Harness::load(component)?
         .with_config(raw.config.clone())
@@ -99,7 +106,9 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
         .with_terminal(terminal)
         .work_dir(work_dir.path());
     if let Some(kind) = &raw.kind {
-        let kind = kind.parse().map_err(|_| invalid(format!("unknown hook kind `{kind}`")))?;
+        let kind = kind
+            .parse()
+            .map_err(|_| invalid(format!("unknown hook kind `{kind}`")))?;
         harness = harness.kind(kind);
     }
     if let Some(dir) = &options.cache_dir {
@@ -399,7 +408,11 @@ impl RawCall {
                 role: Role::User,
                 parts: vec![Part::Text(raw.prompt.clone())],
             }],
-            tools: if raw.tools { tools.iter().map(RawTool::spec).collect() } else { Vec::new() },
+            tools: if raw.tools {
+                tools.iter().map(RawTool::spec).collect()
+            } else {
+                Vec::new()
+            },
             params: Vec::new(),
         };
         let tool_call = |raw: &RawToolCall| ToolCall {
@@ -436,11 +449,12 @@ impl RawCall {
             };
             let _ = hook.ask(question).await;
         } else if let Some(raw) = &self.render {
-            let _ = hook.render(vec![
-                ModelEvent::TextDelta(raw.text.clone()),
-                ModelEvent::Stop(StopReason::EndTurn),
-            ])
-            .await;
+            let _ = hook
+                .render(vec![
+                    ModelEvent::TextDelta(raw.text.clone()),
+                    ModelEvent::Stop(StopReason::EndTurn),
+                ])
+                .await;
         } else if let Some(raw) = &self.show_tool {
             let call = ToolCall {
                 id: "call-1".to_string(),
@@ -453,18 +467,23 @@ impl RawCall {
                 content: raw.result.clone(),
                 is_error: raw.error,
             };
-            let _ = hook.show_tool(ToolActivity::Finished(ToolRun {
-                call,
-                result,
-                duration_ms: 0,
-            }))
-            .await;
+            let _ = hook
+                .show_tool(ToolActivity::Finished(ToolRun {
+                    call,
+                    result,
+                    duration_ms: 0,
+                }))
+                .await;
         } else if let Some(event) = &self.notify {
             let event = match event.as_str() {
                 "session-start" => LifecycleEvent::SessionStart,
                 "turn-end" => LifecycleEvent::TurnEnd,
                 "session-end" => LifecycleEvent::SessionEnd,
-                other => return Err(format!("unknown lifecycle event `{other}`: use session-start, turn-end or session-end")),
+                other => {
+                    return Err(format!(
+                        "unknown lifecycle event `{other}`: use session-start, turn-end or session-end"
+                    ));
+                }
             };
             let _ = hook.notify(event).await;
         }

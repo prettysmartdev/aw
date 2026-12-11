@@ -74,7 +74,9 @@ const KINDS: [&str; 9] = [
 pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as Args);
     let item = parse_macro_input!(item as ItemImpl);
-    expand_hook(item, &args).unwrap_or_else(Error::into_compile_error).into()
+    expand_hook(item, &args)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
 }
 
 fn expand_hook(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
@@ -172,7 +174,9 @@ fn takes_next(method: &ImplItemFn) -> bool {
 pub fn tools(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as Args);
     let item = parse_macro_input!(item as ItemImpl);
-    expand_tools(item, &args).unwrap_or_else(Error::into_compile_error).into()
+    expand_tools(item, &args)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
 }
 
 struct Tool {

@@ -140,7 +140,12 @@ impl LiveHook {
 
     /// `output.render`, with `events` as the stream.
     pub async fn render(&self, events: Vec<ModelEvent>) -> HookCall<Rendered> {
-        graph::render(&self.handle, wit::interface(HookKind::Output), Bridged::from_items(events)).await
+        graph::render(
+            &self.handle,
+            wit::interface(HookKind::Output),
+            Bridged::from_items(events),
+        )
+        .await
     }
 
     /// `output.show-tool`.

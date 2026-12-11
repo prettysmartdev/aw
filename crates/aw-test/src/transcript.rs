@@ -33,7 +33,12 @@ impl Transcript {
         Self {
             completions: replies
                 .into_iter()
-                .map(|reply| vec![ModelEvent::TextDelta(reply.into()), ModelEvent::Stop(StopReason::EndTurn)])
+                .map(|reply| {
+                    vec![
+                        ModelEvent::TextDelta(reply.into()),
+                        ModelEvent::Stop(StopReason::EndTurn),
+                    ]
+                })
                 .collect(),
         }
     }

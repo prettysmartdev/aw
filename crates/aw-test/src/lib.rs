@@ -25,7 +25,7 @@ mod transcript;
 
 pub use anthropic::{FakeAnthropic, Reply, Request};
 pub use aw_engine::{EngineError, Key, hooks};
-pub use case::{CaseOutcome, CaseOptions, find_cases, run_case};
+pub use case::{CaseOptions, CaseOutcome, find_cases, run_case};
 pub use error::HarnessError;
 pub use harness::{Harness, LiveModel, Running};
 pub use home::{MANIFEST_HEADER, Run, TestHome, component, fixture, hook};

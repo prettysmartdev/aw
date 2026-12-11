@@ -10,10 +10,10 @@ use tokio::task::JoinSet;
 use crate::bindings::types::HookError;
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
-use crate::live::{LiveHook, LiveHooks};
 use crate::error::{Denial, EngineError, HookFailure, HookRef};
 use crate::graph::Graph;
 use crate::host::{LogRecord, LogSink, NoTerminal, StateStore, Terminal};
+use crate::live::{LiveHook, LiveHooks};
 use crate::runtime::Runtime;
 use crate::sandbox::Services;
 
@@ -120,7 +120,10 @@ impl Session {
         let driver = driver.ok_or(EngineError::NoDriver)?;
         let mut tasks = JoinSet::new();
         let mut handles = graph.spawn(&mut tasks);
-        let handle = handles.remove(&driver.name).map(LiveHook::new).ok_or(EngineError::NoDriver)?;
+        let handle = handles
+            .remove(&driver.name)
+            .map(LiveHook::new)
+            .ok_or(EngineError::NoDriver)?;
         let run = handle.run();
         tokio::pin!(run);
         let result = loop {

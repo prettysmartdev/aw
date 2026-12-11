@@ -200,7 +200,8 @@ impl StackEnds for Neighbours {
 
     fn show_tool(self: Arc<Self>, activity: ToolActivity) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async move {
-            self.record.neighbour("output.show-tool", Some(json(&steady(activity))), &Ok(()));
+            self.record
+                .neighbour("output.show-tool", Some(json(&steady(activity))), &Ok(()));
             Ok(())
         })
     }

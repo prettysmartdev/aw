@@ -48,7 +48,11 @@ impl ScriptedTerminal {
 
     /// Answers questions with `keys`, in order.
     pub fn keys(self, keys: impl IntoIterator<Item = Key>) -> Self {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).keys.extend(keys);
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys
+            .extend(keys);
         self
     }
 
@@ -104,7 +108,12 @@ impl Terminal for ScriptedTerminal {
     }
 
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
-        let key = self.state.lock().unwrap_or_else(PoisonError::into_inner).keys.pop_front();
+        let key = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys
+            .pop_front();
         Box::pin(async move { key.ok_or(TerminalError::Unavailable) })
     }
 
