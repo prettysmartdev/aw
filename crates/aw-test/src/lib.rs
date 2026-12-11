@@ -12,16 +12,18 @@
 //! ones. [`fixture`] finds the fixture components `make guest` builds, and
 //! [`TestHome::run`] runs a manifest's session in-process, recording what
 //! the frontend would see. [`ScriptedTerminal`] stands in for the person at
-//! the terminal and [`FakeAnthropic`] for the Anthropic API, so aw's
-//! default components run offline.
+//! the terminal, and [`FakeAnthropic`] and [`FakeOpenAi`] for the model
+//! APIs, so aw's default components run offline.
 
-mod anthropic;
 mod home;
+mod loopback;
+mod models;
 
-pub use anthropic::{FakeAnthropic, Reply, Request};
 pub use aw_engine::harness::{
     CaseOptions, CaseOutcome, Harness, HarnessError, LiveModel, Running, ScriptedTerminal, Transcript, find_cases,
     run_case,
 };
 pub use aw_engine::{EngineError, Key, hooks};
 pub use home::{MANIFEST_HEADER, Run, TestHome, component, fixture, hook};
+pub use loopback::{Reply, Request};
+pub use models::{FakeAnthropic, FakeOpenAi};

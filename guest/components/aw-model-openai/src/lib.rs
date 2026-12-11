@@ -1,0 +1,60 @@
+//! A model hook for the OpenAI Chat Completions API and the servers that
+//! speak it, such as Ollama, vLLM and LM Studio, streaming text, reasoning,
+//! tool calls and usage.
+//!
+//! ```toml
+//! [[hook]]
+//! name = "openai"
+//! kind = "model"
+//! path = "components/aw_model_openai.wasm"
+//! config = { model = "gpt-5.1", api_key = { env = "OPENAI_API_KEY" } }
+//! permissions = { http = ["api.openai.com:443"] }
+//! ```
+//!
+//! A local Ollama needs no key:
+//!
+//! ```toml
+//! config = { model = "qwen3:8b", base_url = "http://localhost:11434/v1" }
+//! permissions = { http = ["localhost:11434"] }
+//! ```
+
+use aw::Secret;
+use aw::openai::{self, Options};
+use aw::prelude::*;
+use serde::Deserialize;
+
+/// The hook's config.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenAi {
+    /// The model to use.
+    model: String,
+    /// The API key, from a secret; local servers need none.
+    api_key: Option<Secret<String>>,
+    /// Where the API is, ending in `/v1`.
+    #[serde(default = "default_base_url")]
+    base_url: String,
+    /// The most tokens to generate, unless the request says otherwise; by
+    /// default the server's own limit.
+    max_tokens: Option<u32>,
+    /// How much the model reasons: `minimal`, `low`, `medium` or `high`; by
+    /// default the model's own.
+    reasoning_effort: Option<String>,
+}
+
+fn default_base_url() -> String {
+    openai::BASE_URL.to_string()
+}
+
+#[aw::hook(permissions(http = ["api.openai.com:443"]))]
+impl Model for OpenAi {
+    async fn complete(&self, req: Request) -> aw::Result<Events> {
+        let options = Options {
+            model: self.model.clone(),
+            max_tokens: self.max_tokens,
+            reasoning_effort: self.reasoning_effort.clone(),
+        };
+        let api_key = self.api_key.as_ref().map(|key| key.expose().as_str());
+        openai::complete(&self.base_url, api_key, &req, &options).await
+    }
+}

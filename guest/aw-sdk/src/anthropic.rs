@@ -31,7 +31,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::http::{self, HttpError};
+use crate::http;
+use crate::provider::{self, Mapper, base64};
 use crate::sse::Event;
 use crate::{Error, Events, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
 
@@ -61,38 +62,7 @@ pub async fn complete(base_url: &str, api_key: &str, req: &Request, options: &Op
         let text = response.into_body().text().await.unwrap_or_default();
         return Err(error_for_status(status, &text));
     }
-    let (mut sender, events) = Events::channel();
-    let mut stream = response.into_body().events();
-    crate::spawn(async move {
-        let mut mapper = StreamMapper::default();
-        while !mapper.is_finished() {
-            let mapped = match stream.next().await {
-                Ok(Some(event)) => mapper.map(&event),
-                Ok(None) => vec![ModelEvent::Error(Error::Unavailable(
-                    "the response from Anthropic ended early".to_string(),
-                ))],
-                Err(error) => vec![ModelEvent::Error(cut_off(error))],
-            };
-            let ended = mapped.iter().any(|event| matches!(event, ModelEvent::Error(_)));
-            for event in mapped {
-                if sender.send(event).await.is_err() {
-                    return;
-                }
-            }
-            if ended {
-                return;
-            }
-        }
-    });
-    Ok(events)
-}
-
-/// The error for a response body that failed while streaming.
-fn cut_off(error: HttpError) -> Error {
-    match Error::from(error) {
-        Error::Backend(message) => Error::Unavailable(message),
-        other => other,
-    }
+    Ok(provider::stream(response.into_body().events(), StreamMapper::default()))
 }
 
 /// What a request needs beyond the [`Request`] itself.
@@ -232,25 +202,6 @@ fn block(part: &Part) -> Option<Value> {
             .as_ref()
             .map(|signature| json!({"type": "thinking", "thinking": thinking.text, "signature": signature})),
     }
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 /// The error for a response with a status other than 200, with the API's own
@@ -451,6 +402,22 @@ impl StreamMapper {
     }
 }
 
+impl Mapper for StreamMapper {
+    fn map(&mut self, event: &Event) -> Vec<ModelEvent> {
+        StreamMapper::map(self, event)
+    }
+
+    fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    fn cut_off(&mut self) -> Vec<ModelEvent> {
+        vec![ModelEvent::Error(Error::Unavailable(
+            "the response from Anthropic ended early".to_string(),
+        ))]
+    }
+}
+
 fn stop_reason(reason: &str) -> StopReason {
     match reason {
         "end_turn" => StopReason::EndTurn,
@@ -547,8 +514,6 @@ mod tests {
         );
         assert_eq!(body["output_config"]["effort"], "high");
         assert_eq!(body["messages"][0]["content"][0]["source"]["data"], "aGVsbG8=");
-        assert_eq!(base64(b"ab"), "YWI=");
-        assert_eq!(base64(b"abc"), "YWJj");
     }
 
     fn event(event: &str, data: &str) -> Event {

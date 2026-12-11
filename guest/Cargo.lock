@@ -49,6 +49,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aw-model-openai"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
 name = "aw-model-retry"
 version = "0.1.0"
 dependencies = [
