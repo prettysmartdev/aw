@@ -91,6 +91,7 @@ dependencies = [
  "aw-test",
  "expectrl",
  "insta",
+ "serde_json",
  "wat",
 ]
 

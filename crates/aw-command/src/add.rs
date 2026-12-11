@@ -115,7 +115,7 @@ impl AddCommand {
             kind: StatusKind::Done,
             subject: Some(hook.name.clone()),
             text: format!("added as a {kind} hook to {}", display_path(&self.manifest, &self.env)),
-            detail: Some(format!("{}, granted {granted}", info.digest.short())),
+            detail: Some(format!("sha256:{}, granted {granted}", info.digest.short())),
         });
         Ok(Added {
             hook,

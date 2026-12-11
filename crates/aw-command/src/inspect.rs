@@ -60,7 +60,7 @@ pub struct InspectedHook {
 pub struct InspectedTool {
     /// Its name.
     pub name: String,
-    /// The first line of its description.
+    /// The first sentence of its description.
     pub description: String,
 }
 
@@ -127,10 +127,33 @@ async fn tools(component: &std::path::Path, cache: Option<PathBuf>) -> Vec<Inspe
         Ok(Ok(tools)) => tools
             .into_iter()
             .map(|tool| InspectedTool {
-                description: tool.description.lines().next().unwrap_or_default().to_string(),
+                description: first_sentence(&tool.description),
                 name: tool.name,
             })
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// The first sentence of `text`, its lines joined.
+fn first_sentence(text: &str) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match joined.find(". ") {
+        Some(end) => joined[..=end].to_string(),
+        None => joined,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptions_are_cut_to_their_first_sentence() {
+        assert_eq!(
+            first_sentence("Reads a file. Long files\ncan be read in parts."),
+            "Reads a file."
+        );
+        assert_eq!(first_sentence("Lists a\ndirectory"), "Lists a directory");
     }
 }

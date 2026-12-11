@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home,\naw(&home).args([\"add\", fs, \"--kind\", \"gate\", \"--name\", \"x\"]))"
+---
+exit: 3
+--- stdout
+--- stderr
+error[AW0305]: [REPO]/crates/aw-test/../../target/wasm32-wasip3/release/aw_tools_fs.wasm does not export the gate interface
+help: see the kinds it exports:
+      aw inspect [REPO]/crates/aw-test/../../target/wasm32-wasip3/release/aw_tools_fs.wasm

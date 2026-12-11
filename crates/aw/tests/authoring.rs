@@ -1,0 +1,145 @@
+//! End-to-end tests of the authoring commands without a terminal: init, ls,
+//! add, check's requested permissions, inspect, cache and explain.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+#[macro_use]
+mod common;
+
+use aw_test::{MANIFEST_HEADER, TestHome, component, hook};
+use common::{aw, transcript};
+
+/// A manifest that checks: a driver and nothing else.
+fn agent() -> String {
+    format!("{MANIFEST_HEADER}{}", hook("driver", "driver", "driver", ""))
+}
+
+#[test]
+fn init_without_a_terminal_takes_the_defaults_and_names_a_missing_key() {
+    let home = TestHome::new();
+    snapshot!("init_missing_key", transcript(&home, aw(&home).arg("init")));
+    let manifest = std::fs::read_to_string(home.aw_home().join("manifests/default.toml")).unwrap();
+    assert!(manifest.contains(r#"model = "claude-opus-5-5""#), "{manifest}");
+    assert!(manifest.contains(r#"permissions = { http = ["api.anthropic.com:443"] }"#));
+    snapshot!("init_exists", transcript(&home, aw(&home).arg("init")));
+    aw(&home)
+        .args(["init", "--global", "work"])
+        .env("ANTHROPIC_API_KEY", "sk-test")
+        .assert()
+        .success();
+    snapshot!(
+        "init_bad_name",
+        transcript(&home, aw(&home).args(["init", "--global", "Work"]))
+    );
+    snapshot!("ls", transcript(&home, aw(&home).arg("ls")));
+    snapshot!("ls_json", transcript(&home, aw(&home).args(["ls", "--json"])));
+}
+
+#[test]
+fn add_pins_the_component_and_grants_only_what_is_accepted() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    let fs = component("aw-tools-fs");
+    let fs = fs.to_str().unwrap();
+    snapshot!("add_without_terminal", transcript(&home, aw(&home).args(["add", fs])));
+    snapshot!("add_again", transcript(&home, aw(&home).args(["add", fs])));
+    snapshot!(
+        "add_granted",
+        transcript(&home, aw(&home).args(["add", fs, "--name", "files", "-y"]))
+    );
+    let manifest = std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap();
+    assert!(
+        manifest.contains("name = \"aw-tools-fs\"\nkind = \"tools\""),
+        "{manifest}"
+    );
+    assert!(
+        manifest.contains(r#"permissions = { fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }] }"#),
+        "{manifest}"
+    );
+    let lock = std::fs::read_to_string(home.work_dir().join("aw.lock")).unwrap();
+    assert!(
+        lock.contains("hook = \"aw-tools-fs\"") && lock.contains("hook = \"files\""),
+        "{lock}"
+    );
+    snapshot!("check_requested", transcript(&home, aw(&home).arg("check")));
+    snapshot!("check_json", transcript(&home, aw(&home).args(["check", "--json"])));
+    snapshot!(
+        "add_wrong_kind",
+        transcript(&home, aw(&home).args(["add", fs, "--kind", "gate", "--name", "x"]))
+    );
+}
+
+#[test]
+fn inspect_shows_kinds_requests_and_tools() {
+    let home = TestHome::new();
+    let fs = component("aw-tools-fs");
+    snapshot!(
+        "inspect",
+        transcript(&home, aw(&home).args(["inspect", fs.to_str().unwrap()]))
+    );
+    let output = aw(&home)
+        .args(["inspect", "--json", component("aw-model-anthropic").to_str().unwrap()])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["hooks"][0]["kind"], "model");
+    assert_eq!(json["requested"][0], "http api.anthropic.com:443");
+    snapshot!(
+        "inspect_missing",
+        transcript(&home, aw(&home).args(["inspect", "nope.wasm"]))
+    );
+}
+
+#[test]
+fn cache_prune_keeps_code_this_aw_can_use_and_clean_removes_all() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    aw(&home).arg("check").assert().success();
+    let compiled = home.aw_home().join("cache/compiled");
+    std::fs::write(compiled.join("old-0000.cwasm"), b"stale").unwrap();
+    let count = || std::fs::read_dir(&compiled).unwrap().count();
+    assert_eq!(count(), 2);
+    aw(&home).args(["cache", "prune"]).assert().success();
+    assert_eq!(count(), 1);
+    aw(&home).args(["cache", "clean"]).assert().success();
+    assert_eq!(count(), 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&compiled).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "the compiled cache is owner-only");
+    }
+}
+
+#[test]
+fn explain_and_help_come_from_the_catalogue() {
+    let home = TestHome::new();
+    snapshot!("explain", transcript(&home, aw(&home).args(["explain", "aw0213"])));
+    snapshot!(
+        "explain_unknown",
+        transcript(&home, aw(&home).args(["explain", "AW9999"]))
+    );
+    snapshot!("help", transcript(&home, aw(&home).arg("--help")));
+    snapshot!("help_add", transcript(&home, aw(&home).args(["add", "--help"])));
+    snapshot!("missing_argument", transcript(&home, aw(&home).arg("inspect")));
+}
+
+#[test]
+fn new_refuses_bad_names_kinds_and_existing_directories() {
+    let home = TestHome::new();
+    snapshot!("new_no_kind", transcript(&home, aw(&home).args(["new", "x"])));
+    snapshot!(
+        "new_driver_middleware",
+        transcript(&home, aw(&home).args(["new", "--kind", "driver", "--middleware", "x"]))
+    );
+    snapshot!(
+        "new_bad_name",
+        transcript(&home, aw(&home).args(["new", "--kind", "gate", "No-Rm"]))
+    );
+    home.write("taken/keep", "");
+    snapshot!(
+        "new_exists",
+        transcript(&home, aw(&home).args(["new", "--kind", "gate", "taken"]))
+    );
+    snapshot!("test_not_a_crate", transcript(&home, aw(&home).arg("test")));
+}

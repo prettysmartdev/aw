@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"new\", \"--kind\", \"gate\", \"No-Rm\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0505]: `No-Rm` is not a valid hook crate name
+help: name it with lowercase letters, digits, `-` and `_`, starting with a letter:
+      aw new --kind gate no-rm

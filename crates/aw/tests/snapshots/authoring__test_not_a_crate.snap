@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).arg(\"test\"))"
+---
+exit: 4
+--- stdout
+--- stderr
+error[AW0405]: [TMP]/work is not a hook crate: it has no Cargo.toml
+help: run it in a hook crate, or pass the crate's directory:
+      aw test <path>

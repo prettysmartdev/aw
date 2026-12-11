@@ -1,0 +1,36 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).arg(\"--help\"))"
+---
+exit: 0
+--- stdout
+Run agents built from WebAssembly components.
+
+Usage: aw [COMMAND] [OPTIONS]
+
+Commands:
+  run      Run an agent: load its manifest, link its hooks and start its driver.
+  init     Set up an agent by answering up to three questions, and save it as a named manifest.
+  add      Add a component to a manifest as a hook, pinning its digest and granting the permissions you accept.
+  check    Validate a manifest and its components, and show what each hook asks for and is granted.
+  ls       List the named manifests in the aw home.
+
+  new      Create a hook crate with a test case, and print the manifest entry that runs its hook.
+  test     Build a hook crate and run its test cases against scripted neighbours, comparing golden files.
+  inspect  Show a component's hook kinds, imports, requested permissions and tools.
+  update   Pin every component of a manifest to its current digest in the lock file.
+  cache    Free space in the compile cache: `prune` removes code no longer usable, `clean` removes all of it.
+  explain  Explain an error code at length.
+
+Options:
+  -m, --manifest <PATH>  Use the manifest at this path [env: AW_MANIFEST]
+      --state-dir <DIR>  Keep sessions and logs in this directory [env: AW_STATE_DIR]
+      --data-dir <DIR>   Keep plugin data in this directory [env: AW_DATA_DIR]
+      --cache-dir <DIR>  Keep compiled components in this directory [env: AW_CACHE_DIR]
+      --log-file <PATH>  Write the session log to this file [env: AW_LOG_FILE]
+      --color <WHEN>     When to use colour: auto, always, never [default: auto]
+  -v, --verbose          Show the causes beneath errors
+  -h, --help             Show help
+
+Bare `aw` runs `aw run`. See `aw <COMMAND> --help` for a command's flags and examples.
+--- stderr

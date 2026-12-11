@@ -37,6 +37,12 @@ fn expect(session: &mut Session, text: &str) {
     }
 }
 
+fn expect_re(session: &mut Session, pattern: &str) {
+    if let Err(error) = session.expect(expectrl::Regex(pattern)) {
+        panic!("waiting for /{pattern}/: {error}");
+    }
+}
+
 fn exit_code(session: &Session) -> i32 {
     match session.get_process().wait().unwrap() {
         WaitStatus::Exited(_, code) => code,
@@ -113,4 +119,30 @@ fn ctrl_c_stops_the_turn_and_keeps_the_chat() {
         resumed.ends_with("assistant: text \"The notes say \"\nuser: text \"go on\""),
         "{resumed}"
     );
+}
+
+#[test]
+fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
+    let home = TestHome::new();
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "Welcome to aw. Let's set up your first agent.");
+    expect(&mut aw, "(recommended)");
+    aw.send("\r").unwrap();
+    expect_re(&mut aw, r"\? Model [›>] claude-opus-5-5\r\n");
+    expect(&mut aw, "Let the agent read and edit files in the current directory");
+    aw.send("\r").unwrap();
+    expect_re(&mut aw, r"current directory [›>] Yes\r\n");
+    expect(&mut aw, "manifests/default.toml");
+    expect(&mut aw, "› ");
+    let manifest = std::fs::read_to_string(home.aw_home().join("manifests/default.toml")).unwrap();
+    assert!(manifest.contains(r#"model = "claude-opus-5-5""#), "{manifest}");
+    assert!(manifest.contains(r#"host = "{cwd}""#), "{manifest}");
+
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "Press Ctrl-C again to exit");
+    expect(&mut aw, "› ");
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
 }
