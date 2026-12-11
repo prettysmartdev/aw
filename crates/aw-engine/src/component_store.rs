@@ -155,7 +155,7 @@ impl ComponentStore {
         observer: &mut dyn FetchObserver,
     ) -> Result<Prepared, EngineError> {
         let before = lock.clone();
-        let (fetched, downloads) = self.fetch_all(manifest, lock, policy, observer).await?;
+        let (mut fetched, downloads) = self.fetch_all(manifest, lock, policy, observer).await?;
         let mut by_digest: BTreeMap<Digest, Component> = BTreeMap::new();
         let mut prepared = Prepared {
             components: BTreeMap::new(),
@@ -168,10 +168,15 @@ impl ComponentStore {
         for hook in manifest.hooks() {
             let (bytes, path) = match &hook.source {
                 SourceRef::Path { resolved, .. } => (read(hook, resolved)?, resolved.clone()),
-                SourceRef::Oci { .. } => match fetched.get(&hook.name) {
-                    Some(component) => (component.bytes.clone(), component.path.clone()),
-                    None => continue,
-                },
+                SourceRef::Oci { .. } => {
+                    let component = fetched
+                        .remove(&hook.name)
+                        .ok_or_else(|| EngineError::ComponentNotFound {
+                            hook: HookRef::of(hook),
+                            path: self.blobs.dir().to_path_buf(),
+                        })?;
+                    (component.bytes, component.path)
+                }
             };
             let digest = Digest::of(&bytes);
             check_pins(hook, &digest, lock, policy)?;
