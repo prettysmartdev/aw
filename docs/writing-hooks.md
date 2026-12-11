@@ -6,34 +6,41 @@ The crate's API documentation (`cargo doc -p aw-sdk --open` in `guest/`) has an 
 
 ## A new hook crate
 
-Hooks build for `wasm32-wasip3` with the nightly toolchain pinned in `guest/rust-toolchain.toml` (`make setup` installs it). Until `aw-sdk` is published, depend on it by path:
-
-```toml
-[package]
-name = "my-hook"
-version = "0.1.0"
-edition = "2024"
-
-[lib]
-crate-type = ["cdylib"]
-
-[dependencies]
-aw-sdk = { path = "../aw/guest/aw-sdk" }
-serde = { version = "1", features = ["derive"] }
-```
+`aw new` creates a crate with a working hook, a test case and the manifest entry that runs it:
 
 ```sh
-cargo build --release --target wasm32-wasip3
+aw new --kind gate no-rm               # a gate that ends its stack
+aw new --kind model --middleware short # a model middleware that wraps the next model hook
 ```
 
-The component is `target/wasm32-wasip3/release/my_hook.wasm`. Add it to a manifest with the kind it implements:
+The kinds are `model`, `tools`, `gate`, `output`, `context` and `driver`; every kind but `driver` has a middleware form. The crate pins the nightly toolchain aw's own components use and builds for `wasm32-wasip3` (`rustup target add wasm32-wasip3` once). Until `aw-sdk` is published it depends on the copy in your aw checkout by path.
 
-```toml
-[[hook]]
-name = "signature"
-kind = "context"
-path = "target/wasm32-wasip3/release/my_hook.wasm"
+```sh
+cd no-rm
+aw test                                # build, then run tests/*.toml
 ```
+
+The component is `target/wasm32-wasip3/release/no_rm.wasm`. Paste the entry `aw new` printed into a manifest, or add the built component with its requested permissions:
+
+```sh
+aw add target/wasm32-wasip3/release/no_rm.wasm
+```
+
+`aw inspect` shows what a component exports, imports and asks for.
+
+## Asking for permissions
+
+A hook declares the permissions it needs in its attribute. They are embedded in the component; they grant nothing by themselves. `aw add` offers them, `aw inspect` lists them and `aw check` names any that the manifest does not grant.
+
+```rust
+#[aw::hook(permissions(http = ["api.example.com:443"], env = ["TZ"]))]
+impl Model for Example { /* … */ }
+
+#[aw::tools(permissions(fs = [{ guest = "/work", mode = "rw" }]))]
+impl Files { /* … */ }
+```
+
+An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`).
 
 ## The hook's value and its config
 
@@ -176,4 +183,36 @@ Every trait method returns `aw::Result<T>`. Pick the `aw::Error` variant that sa
 
 ## Testing
 
-Trait methods are ordinary async functions, so a hook's logic can be unit-tested natively: `cargo test --target x86_64-unknown-linux-gnu` (or your host's triple) in the crate. The SDK's own crates are tested this way by `make test`. To run a hook in a real session, offline, use the `aw-test` harness in `crates/aw-test`, which runs a manifest in-process against a scripted terminal and a fake model API.
+Trait methods are ordinary async functions, so a hook's logic can be unit-tested natively: `cargo test --target x86_64-unknown-linux-gnu` (or your host's triple) in the crate.
+
+`aw test` builds the crate and runs each case in `tests/*.toml` against the hook, with scripted neighbours: the hooks it calls with `next`, the model, the tools and the terminal. It writes every call and answer to `tests/<case>.golden` the first time and compares them on every later run; a difference fails the test and shows the changed lines. Delete the golden file to accept a new behaviour.
+
+```toml
+# tests/rm.toml: a gate refusing `rm`.
+[[call]]
+check = { name = "run", arguments = '{"command":"rm -rf /"}' }
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | The kind to test, when the component exports several. |
+| `config`, `permissions` | The hook's `config` and grants, as in a manifest. |
+| `replies` | Text replies of the scripted model, one per completion. |
+| `input` | Lines of user input, for `input.next` and the terminal. |
+| `keys` | Keys the terminal reads: one character, `enter` or `escape`. |
+| `files` | Files in the granted directory, by relative path. |
+| `[[tools]]` | Tools the next tools hook offers: `name`, `description`, `schema`, and the `result` it returns. |
+| `[[call]]` | The calls to make, in order; each sets one of `run`, `next`, `prepare`, `complete`, `list`, `call`, `check`, `ask`, `render`, `show-tool`, `notify`. Without any, the kind's main function runs with a short prompt. |
+
+`aw test --record` sends model requests to the model hooks of the selected manifest instead (`-m <path>` or a name), and saves the replies to `tests/<case>.transcript.json` and the calls to the golden file. Later runs replay the transcript offline.
+
+Hooks written in Rust can also drive the harness from `cargo test` in a host crate, with `aw_test::Harness`:
+
+```rust
+let mut hook = Harness::load(wasm)?
+    .with_model(Transcript::from_replies(["Hi!"]))
+    .start()
+    .await?;
+hook.complete(request).await;
+insta::assert_snapshot!(hook.record());
+```

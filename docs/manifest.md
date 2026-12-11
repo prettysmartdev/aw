@@ -28,6 +28,8 @@ limits = { memory_mb = 128, call_timeout_ms = 60000 }
 
 Relative paths are relative to the manifest's directory.
 
+`aw init` writes a manifest like this one into the aw home by asking which model to use and whether the agent may edit files in the current directory; `aw init --global <name>` writes `manifests/<name>.toml`, which `aw run <name>` runs and `aw ls` lists. `aw add <component.wasm>` appends a hook, pins its digest and offers the permissions the component asks for.
+
 ## `[aw]`
 
 | Field | Meaning |
@@ -120,6 +122,8 @@ Each key becomes one `wasi:config` value. Strings are passed as they are; other 
 | `fs` | `[{ host = "<dir>", guest = "/path", mode = "ro" }]` | the host directory, mounted at the absolute guest path; `mode` is `ro` (default) or `rw`. `{cwd}` in `host` is the directory aw was started in. |
 | `http` | `["host:port"]` | outgoing HTTP requests to exactly that host and port. Each request, including a redirect, is checked. |
 | `env` | `["NAME"]` | the named environment variables. |
+
+Components built with `aw-sdk` can say which permissions they need. That grants nothing: `aw check` shows each request the manifest leaves ungranted, `aw inspect` lists them and `aw add` asks before granting each one (`--yes` grants them all).
 
 A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Without an `fs` grant a component sees no files, and without an `env` grant no variables.
 

@@ -95,7 +95,7 @@ Presentation and input only.
 `main()` installs logging and signal handling, builds the CLI frontend and runs it.
 
 ### Other host crates
-- `crates/aw-test`: the hook test harness, a consumer of Layers 0–1, used by `aw test` and by `cargo test` in component crates.
+- `crates/aw-test`: the hook test harness, a consumer of Layers 0–1. `aw-command` uses it for `aw test` and for listing tools in `aw inspect`; host crates use it from `cargo test`.
 - `crates/awpkg`: the packaging binary, a consumer of Layers 0–2 with its own frontend.
 - `crates/xtask`: guest builds, WIT checks, release automation.
 
