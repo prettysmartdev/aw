@@ -10,4 +10,4 @@ call list
   log warn: MCP server `old` skipped: the legacy `sse` transport is not supported; use `streamable-http`
   denied: hook `hook` was denied starting the program `sh`
   log warn: MCP server `shell` skipped: `sh` is not on this hook's process allowlist
-ok [{"name":"web__echo","description":"Echoes text.","input_schema":"{\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}"},{"name":"web__fail","description":"Always fails.","input_schema":"{\"type\":\"object\"}"}]
+ok [{"name":"web__echo","description":"Echoes text.","input_schema":"{\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}","ext":[["mcp.annotations","{\"readOnlyHint\":true}"]]},{"name":"web__fail","description":"Always fails.","input_schema":"{\"type\":\"object\"}","ext":[]}]

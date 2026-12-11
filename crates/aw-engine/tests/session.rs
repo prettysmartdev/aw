@@ -104,7 +104,7 @@ fn terminal_defaults_answer_for_missing_hooks() {
             "call lookup: error: denied: no gate allowed the call",
             "system: ",
             "assistant: ok",
-            "call anything: not-mine",
+            "call anything: hook-error: invalid-input: no tools hook has a tool named `anything`",
         ]
     );
 }

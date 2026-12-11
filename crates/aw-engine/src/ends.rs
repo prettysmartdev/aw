@@ -5,8 +5,8 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 
 use crate::bindings::types::{
-    CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
-    ToolCall, ToolSpec,
+    CheckRequest, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
+    ToolCall, ToolResult, ToolSpec,
 };
 
 /// Answers calls that reach the end of a stack: a middleware hook calls the
@@ -27,9 +27,10 @@ pub trait StackEnds: Send + Sync + 'static {
         Box::pin(async { Ok(request) })
     }
 
-    /// `model.complete`: unsupported. The events are streamed to the caller.
-    fn complete(self: Arc<Self>, _request: Request) -> BoxFuture<'static, Result<Vec<ModelEvent>, HookError>> {
-        Box::pin(async { Err(HookError::Unsupported) })
+    /// `model.complete`: unsupported, as the stream's error event. The
+    /// events are streamed to the caller.
+    fn complete(self: Arc<Self>, _request: Request) -> BoxFuture<'static, Vec<ModelEvent>> {
+        Box::pin(async { vec![ModelEvent::Error(HookError::Unsupported)] })
     }
 
     /// `tools.list`: no tools.
@@ -37,13 +38,13 @@ pub trait StackEnds: Send + Sync + 'static {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    /// `tools.call`: not this stack's tool.
-    fn call(self: Arc<Self>, _call: ToolCall) -> BoxFuture<'static, Result<CallOutcome, HookError>> {
-        Box::pin(async { Ok(CallOutcome::NotMine) })
+    /// `tools.call`: refused, since no hook has the tool.
+    fn call(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, Result<ToolResult, HookError>> {
+        Box::pin(async move { Err(unknown_tool(&call)) })
     }
 
     /// `gate.check`: denied.
-    fn check(self: Arc<Self>, _call: ToolCall) -> BoxFuture<'static, Result<Decision, HookError>> {
+    fn check(self: Arc<Self>, _request: CheckRequest) -> BoxFuture<'static, Result<Decision, HookError>> {
         Box::pin(async { Ok(Decision::Deny("no gate allowed the call".to_string())) })
     }
 
@@ -67,6 +68,11 @@ pub trait StackEnds: Send + Sync + 'static {
     fn notify(self: Arc<Self>, _event: LifecycleEvent) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async { Ok(()) })
     }
+}
+
+/// The error a call to a tool no hook has ends with.
+pub(crate) fn unknown_tool(call: &ToolCall) -> HookError {
+    HookError::InvalidInput(format!("no tools hook has a tool named `{}`", call.name))
 }
 
 /// The terminal default of every kind.

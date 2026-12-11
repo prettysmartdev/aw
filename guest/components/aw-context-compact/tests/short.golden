@@ -1,4 +1,4 @@
-call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
-  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
+call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
   < unchanged
-ok {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
+ok {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}

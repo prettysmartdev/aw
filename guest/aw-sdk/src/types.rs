@@ -4,8 +4,9 @@
 use serde::de::DeserializeOwned;
 
 pub use crate::bindings::aw::hooks::types::{
-    Blob, CallOutcome, Choice, Decision, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered, Request, Role,
-    StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun, ToolSpec, Usage,
+    Blob, CheckRequest, Choice, Custom, Decision, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered,
+    Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun,
+    ToolSpec, Usage,
 };
 use crate::{Error, Result};
 
@@ -55,19 +56,22 @@ impl Message {
         self.parts.iter().all(|part| match part {
             Part::Text(text) => text.is_empty(),
             Part::Thinking(thinking) => thinking.text.is_empty() && thinking.signature.is_none(),
+            Part::RedactedThinking(data) => data.is_empty(),
             _ => false,
         })
     }
 }
 
 impl Request {
-    /// A request for `messages` with no system prompt, tools or parameters.
+    /// A request for `messages` with no system prompt, tools, parameters or
+    /// metadata.
     pub fn new(messages: Vec<Message>) -> Self {
         Self {
             system: Vec::new(),
             messages,
             tools: Vec::new(),
             params: Vec::new(),
+            meta: Vec::new(),
         }
     }
 
@@ -95,7 +99,33 @@ impl Default for Usage {
             cache_write_tokens: None,
             model: None,
             cost_usd: None,
+            reasoning_tokens: None,
+            ext: Vec::new(),
         }
+    }
+}
+
+impl CheckRequest {
+    /// A check of `call`, with nothing else known about it.
+    pub fn new(call: ToolCall) -> Self {
+        Self {
+            call,
+            spec: None,
+            origin: None,
+            ext: Vec::new(),
+        }
+    }
+
+    /// The request with the spec of the tool called.
+    pub fn with_spec(mut self, spec: ToolSpec) -> Self {
+        self.spec = Some(spec);
+        self
+    }
+
+    /// The request with who made the call, when not the model directly.
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = Some(origin.into());
+        self
     }
 }
 
@@ -135,25 +165,46 @@ impl ToolCall {
 }
 
 impl ToolResult {
-    /// A successful result of the call `call_id`.
-    pub fn ok(call_id: impl Into<String>, content: impl Into<String>) -> Self {
+    /// A successful result of the call `call_id`, with `parts` as its
+    /// content: text, images and other content.
+    pub fn new(call_id: impl Into<String>, parts: Vec<ResultPart>) -> Self {
         Self {
             call_id: call_id.into(),
-            content: content.into(),
+            content: parts,
             is_error: false,
             status: None,
+            ext: Vec::new(),
         }
     }
 
-    /// A failed result of the call `call_id`, which the model sees and can
-    /// recover from.
-    pub fn error(call_id: impl Into<String>, content: impl Into<String>) -> Self {
+    /// A successful result of the call `call_id`, with one text part.
+    pub fn ok(call_id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self::new(call_id, vec![ResultPart::Text(text.into())])
+    }
+
+    /// A failed result of the call `call_id`, with one text part, which the
+    /// model sees and can recover from.
+    pub fn error(call_id: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
-            call_id: call_id.into(),
-            content: content.into(),
             is_error: true,
-            status: None,
+            ..Self::ok(call_id, text)
         }
+    }
+
+    /// The text parts of the result, one per line.
+    ///
+    /// ```
+    /// assert_eq!(aw::ToolResult::ok("1", "done").text(), "done");
+    /// ```
+    pub fn text(&self) -> String {
+        self.content
+            .iter()
+            .filter_map(|part| match part {
+                ResultPart::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The result with `status`: how the call ended, in a few words the
@@ -190,6 +241,7 @@ impl ToolSpec {
             name: name.into(),
             description: description.into(),
             input_schema: schema.as_value().to_string(),
+            ext: Vec::new(),
         }
     }
 
@@ -199,6 +251,7 @@ impl ToolSpec {
             name: name.into(),
             description: description.into(),
             input_schema: r#"{"type":"object","properties":{}}"#.to_string(),
+            ext: Vec::new(),
         }
     }
 }
@@ -218,7 +271,16 @@ impl Question {
             text: text.into(),
             choices: Vec::new(),
             default_key: None,
+            source: None,
+            ext: Vec::new(),
         }
+    }
+
+    /// The question with who asks it, such as a hook or a thread, for the
+    /// prompt to show.
+    pub fn source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
+        self
     }
 
     /// Adds a choice the user picks by pressing `key`.

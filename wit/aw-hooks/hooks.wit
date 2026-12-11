@@ -25,24 +25,26 @@ interface context {
 interface model {
     use types.{request, model-event, hook-error};
 
-    /// Starts a completion and streams its events.
-    complete: async func(req: request) -> result<stream<model-event>, hook-error>;
+    /// Starts a completion and streams its events. A failure, also one
+    /// before the completion starts, is the stream's `error` event.
+    complete: async func(req: request) -> stream<model-event>;
 }
 
 /// Lists and runs tools. Middleware merges its own tools with the next
-/// hook's and passes down calls it does not handle.
+/// hook's and passes down calls it does not handle; the end of the stack
+/// refuses a call to a tool no hook has.
 interface tools {
-    use types.{tool-spec, tool-call, call-outcome, hook-error};
+    use types.{tool-spec, tool-call, tool-result, hook-error};
 
     %list: async func() -> result<list<tool-spec>, hook-error>;
-    call: async func(call: tool-call) -> result<call-outcome, hook-error>;
+    call: async func(call: tool-call) -> result<tool-result, hook-error>;
 }
 
 /// Decides whether a tool call may run.
 interface gate {
-    use types.{tool-call, decision, hook-error};
+    use types.{check-request, decision, hook-error};
 
-    check: async func(call: tool-call) -> result<decision, hook-error>;
+    check: async func(request: check-request) -> result<decision, hook-error>;
 }
 
 /// Asks the user a question, for gates and other hooks.

@@ -132,7 +132,12 @@ impl View {
                 self.end_thinking().await?;
                 self.stop_spinner().await?;
             }
-            ModelEvent::ThinkingSignature(_) | ModelEvent::Usage(_) | ModelEvent::Stop(_) | ModelEvent::Error(_) => {}
+            ModelEvent::ThinkingSignature(_)
+            | ModelEvent::RedactedThinking(_)
+            | ModelEvent::Custom(_)
+            | ModelEvent::Usage(_)
+            | ModelEvent::Stop(_)
+            | ModelEvent::Error(_) => {}
         }
         Ok(())
     }

@@ -70,7 +70,7 @@ pub fn ended(style: Style, width: Option<usize>, activity: &ToolActivity) -> Str
             &run.call,
             style.red(style.cross()),
             outcome(run, " · "),
-            Some(run.result.content.as_str()),
+            Some(run.result.text()),
         ),
         ToolActivity::Finished(run) => (&run.call, style.green(style.tick()), outcome(run, " · "), None),
         ToolActivity::Refused(refusal) => (
@@ -85,7 +85,7 @@ pub fn ended(style: Style, width: Option<usize>, activity: &ToolActivity) -> Str
         started(style, width, call),
         style.dim(&detail)
     );
-    for line in failure.into_iter().flat_map(first_lines) {
+    for line in failure.iter().flat_map(|failure| first_lines(failure)) {
         let room = width.map_or(usize::MAX, |width| width.saturating_sub(4).max(10));
         out.push_str(&format!("  {}\n", style.dim(&shorten(line, room))));
     }
@@ -105,7 +105,7 @@ pub fn plain(activity: &ToolActivity) -> Option<String> {
             let ended = if run.result.is_error { "failed" } else { "ok" };
             let mut line = format!("{}: {ended} ({})\n", describe(&run.call), outcome(run, ", "));
             if run.result.is_error {
-                for failure in first_lines(&run.result.content) {
+                for failure in first_lines(&run.result.text()) {
                     line.push_str(&format!("  {failure}\n"));
                 }
             }
@@ -171,10 +171,8 @@ mod tests {
         ToolActivity::Finished(ToolRun {
             call: call(),
             result: ToolResult {
-                call_id: "1".into(),
-                content: content.into(),
                 is_error,
-                status: None,
+                ..ToolResult::ok("1", content)
             },
             duration_ms: 120,
         })

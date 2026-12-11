@@ -56,15 +56,14 @@ impl Tools for Shell {
         Ok(tools)
     }
 
-    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<CallOutcome> {
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<ToolResult> {
         if call.name != "shell" {
             return next.call(call).await;
         }
-        let result = match call.args::<Run>() {
+        Ok(match call.args::<Run>() {
             Ok(args) => self.run(&call.id, &args.command).await,
             Err(error) => ToolResult::error(&call.id, format!("invalid arguments for shell: {error}")),
-        };
-        Ok(CallOutcome::Handled(result))
+        })
     }
 }
 

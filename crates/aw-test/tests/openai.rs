@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use aw_test::hooks::{Message, Part, Request, Role};
+use aw_test::hooks::{Message, ModelEvent, Part, Request, Role};
 use aw_test::{FakeOpenAi, Harness, Key, MANIFEST_HEADER, Reply, Running, ScriptedTerminal, TestHome, component};
 
 macro_rules! snapshot {
@@ -116,6 +116,15 @@ fn hi() -> Request {
         }],
         tools: vec![],
         params: vec![],
+        meta: vec![],
+    }
+}
+
+/// The error a completion's events end with.
+fn failure(events: Vec<ModelEvent>) -> String {
+    match events.last() {
+        Some(ModelEvent::Error(error)) => format!("{error:?}"),
+        other => panic!("the completion did not fail: {other:?}"),
     }
 }
 
@@ -124,8 +133,7 @@ fn error_for(reply: Reply, model: &str) -> String {
     let fake = FakeOpenAi::start([reply]);
     block(async {
         let mut hook = openai(&fake.url(), fake.address(), model).await;
-        let error = hook.complete(hi()).await.unwrap().unwrap_err();
-        format!("{error:?}")
+        failure(hook.complete(hi()).await.unwrap())
     })
 }
 
@@ -180,7 +188,7 @@ fn a_server_that_is_not_running_is_named() {
             "m",
         )
         .await;
-        format!("{:?}", hook.complete(hi()).await.unwrap().unwrap_err())
+        failure(hook.complete(hi()).await.unwrap())
     });
     assert!(
         error.contains(&format!("could not connect to 127.0.0.1:{port}")) && error.contains("running"),

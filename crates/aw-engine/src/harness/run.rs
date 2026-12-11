@@ -5,10 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::hooks::{
-    CallOutcome, Decision, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity, ToolCall,
-    ToolSpec,
+    CheckRequest, Decision, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity, ToolCall,
+    ToolResult, ToolSpec,
 };
-use crate::{ComponentInfo, ComponentStore, HookCall, LiveHook, LiveHooks, LockPolicy, Runtime, Session, SessionEvent};
+use crate::{
+    ComponentInfo, ComponentStore, HookCall, HookFailure, LiveHook, LiveHooks, LockPolicy, Runtime, Session,
+    SessionEvent,
+};
 use aw_data::{
     AwHome, Defaults, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest, SourceFile, StackName,
 };
@@ -34,7 +37,7 @@ const HOOK: &str = "hook";
 ///     .with_model(Transcript::from_replies(["Hello!"]))
 ///     .start()
 ///     .await?;
-/// hook.complete(Request { system: vec![], messages: vec![], tools: vec![], params: vec![] }).await;
+/// hook.complete(Request { system: vec![], messages: vec![], tools: vec![], params: vec![], meta: vec![] }).await;
 /// println!("{}", hook.record());
 /// # Ok(())
 /// # }
@@ -425,11 +428,13 @@ impl Running {
             .await
     }
 
-    /// `model.complete`.
-    pub async fn complete(&mut self, request: Request) -> HookCall<Vec<ModelEvent>> {
+    /// `model.complete`: every event of the stream, a failure as the last.
+    pub async fn complete(&mut self, request: Request) -> Result<Vec<ModelEvent>, HookFailure> {
         let hook = self.hook.clone();
-        self.traced("complete", Some(json(&request)), hook.complete(request))
-            .await
+        let params = json(&request);
+        let events = async move { hook.complete(request).await.map(Ok) };
+        let traced = self.traced("complete", Some(params), events).await;
+        traced.map(Result::unwrap_or_default)
     }
 
     /// `tools.list`.
@@ -439,15 +444,15 @@ impl Running {
     }
 
     /// `tools.call`.
-    pub async fn call_tool(&mut self, call: ToolCall) -> HookCall<CallOutcome> {
+    pub async fn call_tool(&mut self, call: ToolCall) -> HookCall<ToolResult> {
         let hook = self.hook.clone();
         self.traced("call", Some(json(&call)), hook.call_tool(call)).await
     }
 
     /// `gate.check`.
-    pub async fn check(&mut self, call: ToolCall) -> HookCall<Decision> {
+    pub async fn check(&mut self, request: CheckRequest) -> HookCall<Decision> {
         let hook = self.hook.clone();
-        self.traced("check", Some(json(&call)), hook.check(call)).await
+        self.traced("check", Some(json(&request)), hook.check(request)).await
     }
 
     /// `prompt.ask`.

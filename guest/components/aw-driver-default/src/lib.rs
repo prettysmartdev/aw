@@ -101,6 +101,7 @@ async fn request() -> aw::Result<Request> {
         messages: Conversation::load().into_messages(),
         tools,
         params: Vec::new(),
+        meta: Vec::new(),
     })
     .await
 }
@@ -115,21 +116,14 @@ async fn show(error: aw::Error) -> aw::Error {
 }
 
 /// The model's events for `req`, starting at once so the output hook shows
-/// progress while the model hook connects. A completion that fails to start
-/// arrives as its error event.
+/// progress while the model hook connects.
 fn complete(req: Request) -> Events {
     let (mut sender, events) = Events::channel();
     aw::spawn(async move {
-        match model::complete(req).await {
-            Ok(mut stream) => {
-                while let Some(event) = stream.next().await {
-                    if sender.send(event).await.is_err() {
-                        return;
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = sender.send(ModelEvent::Error(error)).await;
+        let mut stream = model::complete(req).await;
+        while let Some(event) = stream.next().await {
+            if sender.send(event).await.is_err() {
+                return;
             }
         }
     });
@@ -139,20 +133,18 @@ fn complete(req: Request) -> Events {
 /// Runs `call` if it was offered and a gate allows it, and returns what the
 /// model is told.
 async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<ToolResult> {
-    if !req.offers(&call.name) {
+    let Some(spec) = req.tools.iter().find(|tool| tool.name == call.name).cloned() else {
         let reason = format!("there is no tool named `{}`", call.name);
         return refuse(call, reason).await;
-    }
-    let call = match gate::check(call.clone()).await? {
+    };
+    let call = match gate::check(CheckRequest::new(call.clone()).with_spec(spec)).await? {
         Decision::Allow(allowed) => allowed,
         Decision::Deny(reason) => return refuse(call, reason).await,
-        Decision::Pass => return refuse(call, "no gate allowed the call".to_string()).await,
     };
     output::show_tool(ToolActivity::Started(call.clone())).await?;
     let started = Instant::now();
     let result = match tools::call(call.clone()).await {
-        Ok(CallOutcome::Handled(result)) => result,
-        Ok(CallOutcome::NotMine) => ToolResult::error(&call.id, format!("no tools hook runs `{}`", call.name)),
+        Ok(result) => result,
         Err(error) => ToolResult::error(&call.id, error.to_string()),
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

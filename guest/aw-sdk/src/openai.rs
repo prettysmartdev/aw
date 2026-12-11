@@ -36,7 +36,7 @@ use serde_json::{Map, Value, json};
 use crate::http::{self, HttpError};
 use crate::provider::{self, Mapper, base64};
 use crate::sse::Event;
-use crate::{Error, Events, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
+use crate::{Error, Events, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, Usage};
 
 /// Where the OpenAI API is.
 pub const BASE_URL: &str = "https://api.openai.com/v1";
@@ -142,17 +142,11 @@ pub fn request_body(base_url: &str, req: &Request, options: &Options) -> Value {
         body.insert("reasoning_effort".into(), json!(effort));
     }
     let mut messages = Vec::new();
-    let system: Vec<String> = req
+    let system: Vec<&str> = req
         .system
         .iter()
+        .map(String::as_str)
         .filter(|text| !text.trim().is_empty())
-        .cloned()
-        .chain(
-            req.messages
-                .iter()
-                .filter(|message| message.role == Role::System)
-                .map(Message::text),
-        )
         .collect();
     if !system.is_empty() {
         messages.push(json!({"role": "system", "content": system.join("\n\n")}));
@@ -178,7 +172,6 @@ pub fn request_body(base_url: &str, req: &Request, options: &Options) -> Value {
 /// Adds the API's messages for `message`.
 fn push_message(messages: &mut Vec<Value>, message: &Message) {
     match message.role {
-        Role::System => {}
         Role::User => {
             if let Some(content) = user_content(&message.parts) {
                 messages.push(json!({"role": "user", "content": content}));
@@ -221,17 +214,22 @@ fn push_message(messages: &mut Vec<Value>, message: &Message) {
             messages.push(Value::Object(assistant));
         }
         Role::Tool => {
+            // Tool messages carry text only: a result's images follow in a
+            // user message.
+            let mut rest = Vec::new();
             for part in &message.parts {
-                if let Part::ToolResult(result) = part {
-                    messages.push(json!({"role": "tool", "tool_call_id": result.call_id, "content": result.content}));
+                match part {
+                    Part::ToolResult(result) => {
+                        messages
+                            .push(json!({"role": "tool", "tool_call_id": result.call_id, "content": result.text()}));
+                        rest.extend(result.content.iter().filter_map(|part| match part {
+                            ResultPart::Blob(blob) => Some(Part::Blob(blob.clone())),
+                            _ => None,
+                        }));
+                    }
+                    other => rest.push(other.clone()),
                 }
             }
-            let rest: Vec<Part> = message
-                .parts
-                .iter()
-                .filter(|part| !matches!(part, Part::ToolResult(_)))
-                .cloned()
-                .collect();
             if let Some(content) = user_content(&rest) {
                 messages.push(json!({"role": "user", "content": content}));
             }
@@ -452,6 +450,7 @@ impl StreamMapper {
             self.usage.input_tokens = count(&usage["prompt_tokens"]);
             self.usage.output_tokens = count(&usage["completion_tokens"]);
             self.usage.cache_read_tokens = usage["prompt_tokens_details"]["cached_tokens"].as_u64();
+            self.usage.reasoning_tokens = usage["completion_tokens_details"]["reasoning_tokens"].as_u64();
         }
         let mut events = Vec::new();
         for choice in chunk.get("choices").and_then(Value::as_array).into_iter().flatten() {
@@ -536,7 +535,8 @@ impl StreamMapper {
             Some("stop") | None => StopReason::EndTurn,
             Some("length") => StopReason::MaxTokens,
             Some("tool_calls" | "function_call") => StopReason::ToolUse,
-            Some(_) => StopReason::Other,
+            Some("content_filter") => StopReason::Refusal,
+            Some(other) => StopReason::Other(other.to_string()),
         };
         events.push(ModelEvent::Usage(self.usage.clone()));
         events.push(ModelEvent::Stop(stop));
@@ -656,7 +656,7 @@ mod tests {
             r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":"}}]}}]}"#,
             r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.txt\"}"}}]}}]}"#,
             r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
-            r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":3}}}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":8}}}"#,
             "[DONE]",
         ];
         let mapped: Vec<ModelEvent> = chunks.iter().flat_map(|data| mapper.map(&chunk(data))).collect();
@@ -673,6 +673,8 @@ mod tests {
                     cache_write_tokens: None,
                     model: Some("gpt-test-1".into()),
                     cost_usd: None,
+                    reasoning_tokens: Some(8),
+                    ext: vec![],
                 }),
                 ModelEvent::Stop(StopReason::ToolUse),
             ]

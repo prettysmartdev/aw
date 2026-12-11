@@ -246,7 +246,7 @@ struct __TYPE__ {}
 impl aw::Model for __TYPE__ {
     async fn complete(&self, mut req: Request, next: &Next<Self>) -> aw::Result<Events> {
         req.system.push("Answer in one sentence.".into());
-        next.complete(req).await
+        Ok(next.complete(req).await)
     }
 }
 "#
@@ -297,9 +297,9 @@ impl aw::Tools for __TYPE__ {
         Ok(tools)
     }
 
-    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<CallOutcome> {
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<ToolResult> {
         if self.hidden.contains(&call.name) {
-            return Ok(CallOutcome::NotMine);
+            return Ok(ToolResult::error(&call.id, format!("there is no tool named `{}`", call.name)));
         }
         next.call(call).await
     }
@@ -318,9 +318,9 @@ struct __TYPE__ {}
 
 #[aw::hook]
 impl aw::Gate for __TYPE__ {
-    async fn check(&self, call: ToolCall) -> aw::Result<Decision> {
-        if call.name.starts_with("read") {
-            Ok(Decision::Allow(call))
+    async fn check(&self, request: CheckRequest) -> aw::Result<Decision> {
+        if request.call.name.starts_with("read") {
+            Ok(Decision::Allow(request.call))
         } else {
             Ok(Decision::Deny(format!("{} may only read", "__NAME__")))
         }
@@ -340,11 +340,11 @@ struct __TYPE__ {}
 
 #[aw::hook]
 impl aw::Gate for __TYPE__ {
-    async fn check(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<Decision> {
-        if call.name.starts_with("delete") {
+    async fn check(&self, request: CheckRequest, next: &Next<Self>) -> aw::Result<Decision> {
+        if request.call.name.starts_with("delete") {
             return Ok(Decision::Deny("deleting is not allowed".into()));
         }
-        next.check(call).await
+        next.check(request).await
     }
 }
 "#
@@ -450,7 +450,7 @@ impl aw::Driver for __TYPE__ {
             aw::Conversation::append(&message)?;
             let messages = aw::Conversation::load().into_messages();
             let req = aw::context::prepare(Request::new(messages)).await?;
-            let events = aw::model::complete(req).await?;
+            let events = aw::model::complete(req).await;
             let rendered = aw::output::render(events).await?;
             aw::Conversation::append(&rendered.message)?;
         }

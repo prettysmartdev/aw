@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use aw_data::session::{self, CONVERSATION_FILE};
 
 use crate::bindings::conversation::{self, Error};
-use crate::bindings::types::{Message, Part, Role};
+use crate::bindings::types::{Blob, Custom, Message, Part, ResultPart, Role};
 use crate::error::{Denial, DeniedCapability, EngineError};
 use crate::sandbox::HookCtx;
 use crate::session::SessionEvent;
@@ -116,7 +116,6 @@ impl conversation::Host for HookCtx {
 fn to_data(message: &Message) -> session::Message {
     session::Message {
         role: match message.role {
-            Role::System => session::Role::System,
             Role::User => session::Role::User,
             Role::Assistant => session::Role::Assistant,
             Role::Tool => session::Role::Tool,
@@ -135,18 +134,40 @@ fn part_to_data(part: &Part) -> session::Part {
         }),
         Part::ToolResult(result) => session::Part::ToolResult(session::ToolResult {
             call_id: result.call_id.clone(),
-            content: result.content.clone(),
+            content: result.content.iter().map(result_part_to_data).collect(),
             is_error: result.is_error,
             status: result.status.clone(),
+            ext: result.ext.clone(),
         }),
-        Part::Blob(blob) => session::Part::Blob(session::Blob {
-            mime: blob.mime.clone(),
-            data: blob.data.clone(),
-        }),
+        Part::Blob(blob) => session::Part::Blob(blob_to_data(blob)),
         Part::Thinking(thinking) => session::Part::Thinking(session::Thinking {
             text: thinking.text.clone(),
             signature: thinking.signature.clone(),
         }),
+        Part::RedactedThinking(data) => session::Part::RedactedThinking { data: data.clone() },
+        Part::Custom(custom) => session::Part::Custom(custom_to_data(custom)),
+    }
+}
+
+fn result_part_to_data(part: &ResultPart) -> session::ResultPart {
+    match part {
+        ResultPart::Text(text) => session::ResultPart::Text { text: text.clone() },
+        ResultPart::Blob(blob) => session::ResultPart::Blob(blob_to_data(blob)),
+        ResultPart::Custom(custom) => session::ResultPart::Custom(custom_to_data(custom)),
+    }
+}
+
+fn blob_to_data(blob: &Blob) -> session::Blob {
+    session::Blob {
+        mime: blob.mime.clone(),
+        data: blob.data.clone(),
+    }
+}
+
+fn custom_to_data(custom: &Custom) -> session::Custom {
+    session::Custom {
+        kind: custom.type_.clone(),
+        data: custom.data.clone(),
     }
 }
 

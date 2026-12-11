@@ -5,6 +5,10 @@ use crate::{Events, Next, Request, Result};
 
 /// A model backend, or middleware around one (retry, cache, routing).
 ///
+/// An error returned from [`Model::complete`] reaches the caller as the
+/// stream's [`ModelEvent::Error`](crate::ModelEvent::Error), the one way a
+/// completion fails.
+///
 /// ```
 /// use aw::prelude::*;
 ///
@@ -25,14 +29,15 @@ pub trait Model {
     async fn complete(&self, req: Request, next: &Next<Self>) -> Result<Events>;
 }
 
-/// Starts a completion on the model stack.
-pub async fn complete(req: Request) -> Result<Events> {
-    host::complete(req).await.map(Events::from_reader)
+/// Starts a completion on the model stack. A failure, also one before the
+/// completion starts, is its error event; [`Events::text`] returns it.
+pub async fn complete(req: Request) -> Events {
+    Events::from_reader(host::complete(req).await)
 }
 
 impl<H: Model + ?Sized> Next<H> {
     /// Passes the completion to the next model hook.
-    pub async fn complete(&self, req: Request) -> Result<Events> {
+    pub async fn complete(&self, req: Request) -> Events {
         complete(req).await
     }
 }
@@ -43,10 +48,15 @@ pub mod export {
 
     use super::Model;
     use crate::bindings::exports::model::wit_stream;
-    use crate::{Init, ModelEvent, Next, Request, Result};
+    use crate::{Events, Init, ModelEvent, Next, Request};
 
-    pub async fn complete<H: Model + Init + 'static>(req: Request) -> Result<StreamReader<ModelEvent>> {
-        let events = crate::init::instance::<H>()?.complete(req, &Next::new()).await?;
-        Ok(events.into_reader(wit_stream::new::<ModelEvent>))
+    pub async fn complete<H: Model + Init + 'static>(req: Request) -> StreamReader<ModelEvent> {
+        let events = match crate::init::instance::<H>() {
+            Ok(hook) => hook.complete(req, &Next::new()).await,
+            Err(error) => Err(error),
+        };
+        events
+            .unwrap_or_else(Events::failed)
+            .into_reader(wit_stream::new::<ModelEvent>)
     }
 }

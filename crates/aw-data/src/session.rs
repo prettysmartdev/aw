@@ -103,12 +103,13 @@ impl Conversation {
     }
 }
 
+/// Extensions: namespaced keys with JSON values, as `[key, value]` pairs.
+pub type Ext = Vec<(String, String)>;
+
 /// Who a message is from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Role {
-    /// The system.
-    System,
     /// The user.
     User,
     /// The model.
@@ -143,6 +144,39 @@ pub enum Part {
     Blob(Blob),
     /// The model's reasoning.
     Thinking(Thinking),
+    /// Reasoning the provider encrypted.
+    RedactedThinking {
+        /// The provider's data, as it sent it.
+        data: String,
+    },
+    /// Data of a kind with no case of its own.
+    Custom(Custom),
+}
+
+/// One piece of a tool result, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ResultPart {
+    /// Text.
+    Text {
+        /// The text.
+        text: String,
+    },
+    /// Binary content.
+    Blob(Blob),
+    /// Data of a kind with no case of its own.
+    Custom(Custom),
+}
+
+/// Data named by a namespaced type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Custom {
+    /// What the data is, such as `openai.audio`. Named `custom-type` in the
+    /// file, since `type` tags the part.
+    #[serde(rename = "custom-type")]
+    pub kind: String,
+    /// The data, as JSON text.
+    pub data: String,
 }
 
 /// A tool call.
@@ -163,11 +197,28 @@ pub struct ToolResult {
     /// The id of the call.
     pub call_id: String,
     /// What the model is told.
-    pub content: String,
+    pub content: Vec<ResultPart>,
     /// Whether the call failed.
     pub is_error: bool,
     /// How it ended, for the user.
     pub status: Option<String>,
+    /// Extensions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ext: Ext,
+}
+
+impl ToolResult {
+    /// The text parts of the content, one per line.
+    pub fn text(&self) -> String {
+        self.content
+            .iter()
+            .filter_map(|part| match part {
+                ResultPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 /// Binary content; `data` is base64 in the file.
@@ -235,15 +286,21 @@ mod tests {
                         mime: "image/png".into(),
                         data: vec![1, 2, 3],
                     }),
+                    Part::RedactedThinking { data: "x".into() },
+                    Part::Custom(Custom {
+                        kind: "a.b".into(),
+                        data: "1".into(),
+                    }),
                 ],
             },
             Message {
                 role: Role::Tool,
                 parts: vec![Part::ToolResult(ToolResult {
                     call_id: "c1".into(),
-                    content: "ok".into(),
+                    content: vec![ResultPart::Text { text: "ok".into() }],
                     is_error: false,
                     status: None,
+                    ext: vec![("mcp.meta".into(), "{}".into())],
                 })],
             },
         ]);
@@ -255,10 +312,13 @@ mod tests {
                 "messages": [
                     {"role": "user", "parts": [
                         {"type": "text", "text": "hi"},
-                        {"type": "blob", "mime": "image/png", "data": "AQID"}
+                        {"type": "blob", "mime": "image/png", "data": "AQID"},
+                        {"type": "redacted-thinking", "data": "x"},
+                        {"type": "custom", "custom-type": "a.b", "data": "1"}
                     ]},
                     {"role": "tool", "parts": [
-                        {"type": "tool-result", "call-id": "c1", "content": "ok", "is-error": false, "status": null}
+                        {"type": "tool-result", "call-id": "c1", "content": [{"type": "text", "text": "ok"}],
+                         "is-error": false, "status": null, "ext": [["mcp.meta", "{}"]]}
                     ]}
                 ]
             })

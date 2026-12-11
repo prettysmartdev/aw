@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::hooks::{
-    CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered, Request, Role,
-    ToolActivity, ToolCall, ToolResult, ToolSpec,
+    CheckRequest, Decision, HookError, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered, Request,
+    ResultPart, Role, ToolActivity, ToolCall, ToolResult, ToolSpec,
 };
 use crate::{LiveHook, StackEnds};
 use futures::future::BoxFuture;
@@ -90,21 +90,23 @@ impl Neighbours {
     }
 
     /// The model's answer to the next completion.
-    async fn completion(&self, request: Request) -> Result<Vec<ModelEvent>, HookError> {
+    async fn completion(&self, request: Request) -> Vec<ModelEvent> {
         let live = match &mut lock(&self.script).model {
             ModelSource::Transcript(completions) => {
-                return completions
-                    .pop_front()
-                    .ok_or_else(|| HookError::Unavailable("the transcript has no more completions".to_string()));
+                return completions.pop_front().unwrap_or_else(|| {
+                    vec![ModelEvent::Error(HookError::Unavailable(
+                        "the transcript has no more completions".to_string(),
+                    ))]
+                });
             }
             ModelSource::Live(hook) => hook.clone(),
         };
         let events = live
             .complete(request)
             .await
-            .unwrap_or_else(|failure| Err(HookError::Failed(failure.to_string())))?;
+            .unwrap_or_else(|failure| vec![ModelEvent::Error(HookError::Failed(failure.to_string()))]);
         lock(&self.recorded).completions.push(events.clone());
-        Ok(events)
+        events
     }
 }
 
@@ -129,12 +131,13 @@ impl StackEnds for Neighbours {
         })
     }
 
-    fn complete(self: Arc<Self>, request: Request) -> BoxFuture<'static, Result<Vec<ModelEvent>, HookError>> {
+    fn complete(self: Arc<Self>, request: Request) -> BoxFuture<'static, Vec<ModelEvent>> {
         Box::pin(async move {
             let params = json(&request);
-            let answer = self.completion(request).await;
-            self.record.neighbour("model.complete", Some(params), &answer);
-            answer
+            let events = self.completion(request).await;
+            self.record.push(format!("  > model.complete {params}"));
+            self.record.push(format!("  < {}", json(&events)));
+            events
         })
     }
 
@@ -148,31 +151,32 @@ impl StackEnds for Neighbours {
         })
     }
 
-    fn call(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, Result<CallOutcome, HookError>> {
+    fn call(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, Result<ToolResult, HookError>> {
         Box::pin(async move {
             let result = lock(&self.script)
                 .tools
                 .iter()
                 .find(|tool| tool.spec.name == call.name)
                 .map(|tool| tool.result.clone());
-            let answer = Ok(match result {
-                Some(content) => CallOutcome::Handled(ToolResult {
+            let answer = match result {
+                Some(content) => Ok(ToolResult {
                     call_id: call.id.clone(),
-                    content,
+                    content: vec![ResultPart::Text(content)],
                     is_error: false,
                     status: None,
+                    ext: Vec::new(),
                 }),
-                None => CallOutcome::NotMine,
-            });
+                None => Err(crate::ends::unknown_tool(&call)),
+            };
             self.record.neighbour("tools.call", Some(json(&call)), &answer);
             answer
         })
     }
 
-    fn check(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, Result<Decision, HookError>> {
+    fn check(self: Arc<Self>, request: CheckRequest) -> BoxFuture<'static, Result<Decision, HookError>> {
         Box::pin(async move {
-            let params = json(&call);
-            let answer = Ok(Decision::Allow(call));
+            let params = json(&request);
+            let answer = Ok(Decision::Allow(request.call));
             self.record.neighbour("gate.check", Some(params), &answer);
             answer
         })

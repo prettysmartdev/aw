@@ -31,7 +31,8 @@ struct Ask {
 
 #[aw::hook]
 impl Gate for Ask {
-    async fn check(&self, call: ToolCall) -> aw::Result<Decision> {
+    async fn check(&self, request: CheckRequest) -> aw::Result<Decision> {
+        let call = request.call;
         if self.allow.contains(&call.name) || ALWAYS.get()?.is_some_and(|tools| tools.contains(&call.name)) {
             return Ok(Decision::Allow(call));
         }
@@ -39,14 +40,15 @@ impl Gate for Ask {
             Some(summary) => format!("Allow {} {summary}?", call.name),
             None => format!("Allow {}?", call.name),
         };
-        let answer = prompt::ask(
-            Question::new(question)
-                .choice("y", "yes")
-                .choice("n", "no")
-                .choice("a", "always this session")
-                .default_choice("n"),
-        )
-        .await?;
+        let mut question = Question::new(question)
+            .choice("y", "yes")
+            .choice("n", "no")
+            .choice("a", "always this session")
+            .default_choice("n");
+        if let Some(origin) = request.origin {
+            question = question.source(origin);
+        }
+        let answer = prompt::ask(question).await?;
         match answer.as_str() {
             "y" => Ok(Decision::Allow(call)),
             "a" => {

@@ -25,7 +25,7 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::types::{
-    CallOutcome, Decision, HookError, LifecycleEvent, Message, Part, Request, Role, ToolCall, ToolResult,
+    CheckRequest, Decision, HookError, LifecycleEvent, Message, Part, Request, ResultPart, Role, ToolCall, ToolResult,
 };
 use aw::hooks::{context, gate, input, lifecycle, model, output, tools};
 use aw::host::state;
@@ -45,8 +45,7 @@ impl exports::aw::hooks::driver::Guest for Driver {
         }
         for call in scripted_calls() {
             let line = match tools::call(call.clone()).await {
-                Ok(CallOutcome::Handled(result)) => describe(&call, &result),
-                Ok(CallOutcome::NotMine) => format!("call {}: not-mine", call.name),
+                Ok(result) => describe(&call, &result),
                 Err(error) => format!("call {}: hook-error: {}", call.name, describe_error(&error)),
             };
             trace.push(line);
@@ -63,10 +62,12 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
             messages: messages.clone(),
             tools: tools::list().await?,
             params: Vec::new(),
+            meta: Vec::new(),
         };
         let request = context::prepare(request).await?;
         trace.push(format!("system: {}", request.system.join(" | ")));
-        let events = model::complete(request).await?;
+        let tools = request.tools.clone();
+        let events = model::complete(request).await;
         let rendered = output::render(events).await?;
         trace.push(format!("assistant: {}", text(&rendered.message)));
         messages.push(rendered.message);
@@ -74,13 +75,18 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
             return Ok(());
         }
         for call in rendered.calls {
-            let result = match gate::check(call.clone()).await? {
-                Decision::Allow(call) => match tools::call(call.clone()).await? {
-                    CallOutcome::Handled(result) => result,
-                    CallOutcome::NotMine => error_result(&call, "no tool handled the call"),
+            let check = CheckRequest {
+                spec: tools.iter().find(|tool| tool.name == call.name).cloned(),
+                call: call.clone(),
+                origin: None,
+                ext: Vec::new(),
+            };
+            let result = match gate::check(check).await? {
+                Decision::Allow(call) => match tools::call(call.clone()).await {
+                    Ok(result) => result,
+                    Err(error) => error_result(&call, &describe_error(&error)),
                 },
                 Decision::Deny(reason) => error_result(&call, &format!("denied: {reason}")),
-                Decision::Pass => error_result(&call, "denied: no gate decided"),
             };
             trace.push(describe(&call, &result));
             messages.push(Message {
@@ -121,15 +127,24 @@ fn text(message: &Message) -> String {
 fn error_result(call: &ToolCall, content: &str) -> ToolResult {
     ToolResult {
         call_id: call.id.clone(),
-        content: content.to_string(),
+        content: vec![ResultPart::Text(content.to_string())],
         is_error: true,
         status: None,
+        ext: Vec::new(),
     }
 }
 
 fn describe(call: &ToolCall, result: &ToolResult) -> String {
     let status = if result.is_error { "error" } else { "ok" };
-    format!("call {}: {status}: {}", call.name, result.content)
+    let content: String = result
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            ResultPart::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    format!("call {}: {status}: {content}", call.name)
 }
 
 fn describe_error(error: &HookError) -> String {

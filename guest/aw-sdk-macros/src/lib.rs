@@ -266,7 +266,7 @@ fn expand_tools(item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
                 ::core::result::Result::Ok(tools)
             }
 
-            async fn call(&self, call: ::aw::ToolCall, next: &::aw::Next<Self>) -> ::aw::Result<::aw::CallOutcome> {
+            async fn call(&self, call: ::aw::ToolCall, next: &::aw::Next<Self>) -> ::aw::Result<::aw::ToolResult> {
                 match call.name.as_str() {
                     #(#arms)*
                     _ => next.call(call).await,
@@ -379,7 +379,7 @@ mod tests {
             expand_hook,
             quote! {
                 impl aw::Gate for Mine {
-                    async fn check(&self, call: ToolCall) -> aw::Result<Decision> { todo!() }
+                    async fn check(&self, request: CheckRequest) -> aw::Result<Decision> { todo!() }
                 }
             },
         );

@@ -21,17 +21,17 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::gate;
-use aw::hooks::types::{Decision, HookError, ToolCall};
+use aw::hooks::types::{CheckRequest, Decision, HookError};
 
 struct Gate;
 
 impl exports::aw::hooks::gate::Guest for Gate {
-    async fn check(call: ToolCall) -> Result<Decision, HookError> {
+    async fn check(request: CheckRequest) -> Result<Decision, HookError> {
         let decision = wasi::config::store::get("decision").ok().flatten();
         match decision.as_deref() {
-            Some("allow") => Ok(Decision::Allow(call)),
+            Some("allow") => Ok(Decision::Allow(request.call)),
             Some("deny") => Ok(Decision::Deny("the fixture gate denies every call".to_string())),
-            _ => gate::check(call).await,
+            _ => gate::check(request).await,
         }
     }
 }

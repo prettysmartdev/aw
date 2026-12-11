@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::Key;
 use crate::hooks::{
-    LifecycleEvent, Message, ModelEvent, Part, Question, Request, Role, StopReason, ToolActivity, ToolCall, ToolResult,
-    ToolRun, ToolSpec,
+    CheckRequest, LifecycleEvent, Message, ModelEvent, Part, Question, Request, ResultPart, Role, StopReason,
+    ToolActivity, ToolCall, ToolResult, ToolRun, ToolSpec,
 };
 use aw_data::{HookKind, SourceFile};
 use serde::Deserialize;
@@ -288,6 +288,7 @@ impl RawTool {
             name: self.name.clone(),
             description: self.description.clone(),
             input_schema: self.schema.clone(),
+            ext: Vec::new(),
         }
     }
 }
@@ -454,6 +455,7 @@ impl RawCall {
                 Vec::new()
             },
             params: Vec::new(),
+            meta: Vec::new(),
         };
         let tool_call = |raw: &RawToolCall| ToolCall {
             id: "call-1".to_string(),
@@ -473,7 +475,13 @@ impl RawCall {
         } else if let Some(raw) = &self.call {
             let _ = hook.call_tool(tool_call(raw)).await;
         } else if let Some(raw) = &self.check {
-            let _ = hook.check(tool_call(raw)).await;
+            let request = CheckRequest {
+                call: tool_call(raw),
+                spec: tools.iter().find(|tool| tool.name == raw.name).map(RawTool::spec),
+                origin: None,
+                ext: Vec::new(),
+            };
+            let _ = hook.check(request).await;
         } else if let Some(raw) = &self.ask {
             let question = Question {
                 text: raw.text.clone(),
@@ -486,6 +494,8 @@ impl RawCall {
                     })
                     .collect(),
                 default_key: raw.default.clone(),
+                source: None,
+                ext: Vec::new(),
             };
             let _ = hook.ask(question).await;
         } else if let Some(raw) = &self.render {
@@ -504,9 +514,10 @@ impl RawCall {
             let _ = hook.show_tool(ToolActivity::Started(call.clone())).await;
             let result = ToolResult {
                 call_id: call.id.clone(),
-                content: raw.result.clone(),
+                content: vec![ResultPart::Text(raw.result.clone())],
                 is_error: raw.error,
                 status: raw.status.clone(),
+                ext: Vec::new(),
             };
             let _ = hook
                 .show_tool(ToolActivity::Finished(ToolRun {

@@ -9,8 +9,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::bindings::types::{
-    CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
-    ToolCall, ToolSpec,
+    CheckRequest, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
+    ToolCall, ToolResult, ToolSpec,
 };
 use crate::error::{EngineError, HookFailure};
 use crate::graph::{self, Bridged, HookHandle};
@@ -120,12 +120,11 @@ impl LiveHook {
         self.call(HookKind::Context, "prepare", (request,)).await
     }
 
-    /// `model.complete`, with every event of the stream.
-    pub async fn complete(&self, request: Request) -> HookCall<Vec<ModelEvent>> {
-        match graph::complete(&self.handle, wit::interface(HookKind::Model), request).await? {
-            Ok(events) => Ok(Ok(events.collect().await)),
-            Err(error) => Ok(Err(error)),
-        }
+    /// `model.complete`, with every event of the stream; a failed
+    /// completion ends with its error event.
+    pub async fn complete(&self, request: Request) -> Result<Vec<ModelEvent>, HookFailure> {
+        let events = graph::complete(&self.handle, wit::interface(HookKind::Model), request).await?;
+        Ok(events.collect().await)
     }
 
     /// `tools.list`.
@@ -134,13 +133,13 @@ impl LiveHook {
     }
 
     /// `tools.call`.
-    pub async fn call_tool(&self, call: ToolCall) -> HookCall<CallOutcome> {
+    pub async fn call_tool(&self, call: ToolCall) -> HookCall<ToolResult> {
         self.call(HookKind::Tools, "call", (call,)).await
     }
 
     /// `gate.check`.
-    pub async fn check(&self, call: ToolCall) -> HookCall<Decision> {
-        self.call(HookKind::Gate, "check", (call,)).await
+    pub async fn check(&self, request: CheckRequest) -> HookCall<Decision> {
+        self.call(HookKind::Gate, "check", (request,)).await
     }
 
     /// `prompt.ask`.

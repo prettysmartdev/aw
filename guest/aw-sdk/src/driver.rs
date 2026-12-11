@@ -18,7 +18,7 @@ use crate::Result;
 /// impl Driver for Once {
 ///     async fn run(&self) -> aw::Result<()> {
 ///         if let Some(message) = aw::input::next().await? {
-///             let events = aw::model::complete(Request::new(vec![message])).await?;
+///             let events = aw::model::complete(Request::new(vec![message])).await;
 ///             aw::output::render(events).await?;
 ///         }
 ///         Ok(())

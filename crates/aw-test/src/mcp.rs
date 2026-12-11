@@ -26,7 +26,7 @@ pub fn answer(message: &Value) -> Option<Value> {
             "serverInfo": {"name": "fake", "version": "1.0.0"},
         }),
         "tools/list" if message["params"]["cursor"].is_null() => json!({
-            "tools": [{"name": "echo", "description": "Echoes text.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}],
+            "tools": [{"name": "echo", "description": "Echoes text.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}, "annotations": {"readOnlyHint": true}}],
             "nextCursor": "2",
         }),
         "tools/list" => json!({
@@ -34,7 +34,9 @@ pub fn answer(message: &Value) -> Option<Value> {
         }),
         "tools/call" => match message["params"]["name"].as_str() {
             Some("echo") => json!({"content": [{"type": "text", "text": message["params"]["arguments"]["text"]}]}),
-            _ => json!({"content": [{"type": "text", "text": "it failed"}], "isError": true}),
+            _ => {
+                json!({"content": [{"type": "text", "text": "it failed"}, {"type": "image", "mimeType": "image/png", "data": "AQI="}], "isError": true})
+            }
         },
         method => {
             return Some(

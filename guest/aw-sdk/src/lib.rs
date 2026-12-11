@@ -28,11 +28,11 @@
 //!
 //! #[aw::hook]
 //! impl Gate for NoDelete {
-//!     async fn check(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<Decision> {
-//!         if call.name.contains("delete") {
+//!     async fn check(&self, request: CheckRequest, next: &Next<Self>) -> aw::Result<Decision> {
+//!         if request.call.name.contains("delete") {
 //!             return Ok(Decision::Deny("deleting is not allowed here".into()));
 //!         }
-//!         next.check(call).await
+//!         next.check(request).await
 //!     }
 //! }
 //! ```
@@ -122,8 +122,9 @@ pub use state::State;
 pub use time::sleep;
 pub use tools::Tools;
 pub use types::{
-    Blob, CallOutcome, Choice, Decision, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered, Request, Role,
-    StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun, ToolSpec, Usage,
+    Blob, CheckRequest, Choice, Custom, Decision, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered,
+    Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun,
+    ToolSpec, Usage,
 };
 
 /// Runs `future` as a separate task of the component, for work that outlives
@@ -136,9 +137,9 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
 /// types they exchange.
 pub mod prelude {
     pub use crate::{
-        CallOutcome, Context, Decision, Driver, Events, Gate, Input, Lifecycle, LifecycleEvent, Message, Model,
-        ModelEvent, Next, Output, Part, Prompt, Question, Rendered, Request, Role, StopReason, ToolActivity, ToolCall,
-        ToolResult, ToolSpec, Tools,
+        CheckRequest, Context, Decision, Driver, Events, Gate, Input, Lifecycle, LifecycleEvent, Message, Model,
+        ModelEvent, Next, Output, Part, Prompt, Question, Rendered, Request, ResultPart, Role, StopReason,
+        ToolActivity, ToolCall, ToolResult, ToolSpec, Tools,
     };
 }
 
@@ -198,9 +199,7 @@ macro_rules! __export {
         const _: () = {
             struct Export;
             impl $crate::__private::exports::model::exports::aw::hooks::model::Guest for Export {
-                async fn complete(
-                    req: $crate::Request,
-                ) -> $crate::Result<$crate::__private::StreamReader<$crate::ModelEvent>> {
+                async fn complete(req: $crate::Request) -> $crate::__private::StreamReader<$crate::ModelEvent> {
                     $crate::model::export::complete::<$hook>(req).await
                 }
             }
@@ -214,7 +213,7 @@ macro_rules! __export {
                 async fn list() -> $crate::Result<::std::vec::Vec<$crate::ToolSpec>> {
                     $crate::tools::export::list::<$hook>().await
                 }
-                async fn call(call: $crate::ToolCall) -> $crate::Result<$crate::CallOutcome> {
+                async fn call(call: $crate::ToolCall) -> $crate::Result<$crate::ToolResult> {
                     $crate::tools::export::call::<$hook>(call).await
                 }
             }
@@ -225,8 +224,8 @@ macro_rules! __export {
         const _: () = {
             struct Export;
             impl $crate::__private::exports::gate::exports::aw::hooks::gate::Guest for Export {
-                async fn check(call: $crate::ToolCall) -> $crate::Result<$crate::Decision> {
-                    $crate::gate::export::check::<$hook>(call).await
+                async fn check(request: $crate::CheckRequest) -> $crate::Result<$crate::Decision> {
+                    $crate::gate::export::check::<$hook>(request).await
                 }
             }
             $crate::__private::exports::gate::export_gate!(Export with_types_in $crate::__private::exports::gate);

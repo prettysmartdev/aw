@@ -45,7 +45,7 @@ mod bindings {
 
 use bindings::*;
 
-use aw::hooks::types::{CallOutcome, HookError, Message, Part, Role, ToolCall, ToolResult, ToolSpec};
+use aw::hooks::types::{HookError, Message, Part, ResultPart, Role, ToolCall, ToolResult, ToolSpec};
 use serde_json::Value;
 use wasi::http::types::{ErrorCode, Fields, Request, Scheme};
 
@@ -70,11 +70,12 @@ impl exports::aw::hooks::tools::Guest for Sandbox {
             name: name.to_string(),
             description: format!("Fixture tool {name}."),
             input_schema: r#"{"type":"object"}"#.to_string(),
+            ext: Vec::new(),
         })
         .collect())
     }
 
-    async fn call(call: ToolCall) -> Result<CallOutcome, HookError> {
+    async fn call(call: ToolCall) -> Result<ToolResult, HookError> {
         let args: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
         let arg = |name: &str| args[name].as_str().unwrap_or_default().to_string();
         let outcome = match call.name.as_str() {
@@ -104,18 +105,19 @@ impl exports::aw::hooks::tools::Guest for Sandbox {
                     .map_err(|e| format!("{e:?}"))
             }
             "conversation_length" => Ok(aw::host::conversation::length().to_string()),
-            _ => return Ok(CallOutcome::NotMine),
+            _ => return Err(HookError::InvalidInput(format!("no tool named `{}`", call.name))),
         };
         let (content, is_error) = match outcome {
             Ok(content) => (content, false),
             Err(error) => (error, true),
         };
-        Ok(CallOutcome::Handled(ToolResult {
+        Ok(ToolResult {
             call_id: call.id,
-            content,
+            content: vec![ResultPart::Text(content)],
             is_error,
             status: None,
-        }))
+            ext: Vec::new(),
+        })
     }
 }
 

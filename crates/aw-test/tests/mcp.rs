@@ -59,7 +59,7 @@ fn tools_of_http_and_stdio_servers_are_offered_and_called() {
             .unwrap()
             .unwrap();
         hook.call_tool(call("local__fail", "{}")).await.unwrap().unwrap();
-        hook.call_tool(call("read_file", "{}")).await.unwrap().unwrap();
+        hook.call_tool(call("read_file", "{}")).await.unwrap().unwrap_err();
         hook.record()
     });
     insta::assert_snapshot!(

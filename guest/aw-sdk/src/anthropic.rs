@@ -34,7 +34,7 @@ use serde_json::{Map, Value, json};
 use crate::http;
 use crate::provider::{self, Mapper, base64};
 use crate::sse::Event;
-use crate::{Error, Events, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
+use crate::{Blob, Error, Events, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, Usage};
 
 /// The API version this module speaks, sent as `anthropic-version`.
 pub const API_VERSION: &str = "2023-06-01";
@@ -106,18 +106,7 @@ pub fn request_body(req: &Request, options: &Options) -> Value {
     if let Some(temperature) = req.param("temperature").and_then(|value| value.parse::<f64>().ok()) {
         body.insert("temperature".into(), json!(temperature));
     }
-    let mut system: Vec<String> = req
-        .system
-        .iter()
-        .filter(|text| !text.trim().is_empty())
-        .cloned()
-        .collect();
-    system.extend(
-        req.messages
-            .iter()
-            .filter(|message| message.role == Role::System)
-            .map(Message::text),
-    );
+    let system: Vec<&String> = req.system.iter().filter(|text| !text.trim().is_empty()).collect();
     if !system.is_empty() {
         let mut blocks: Vec<Value> = system
             .iter()
@@ -161,7 +150,6 @@ fn messages(messages: &[Message]) -> Vec<Value> {
         let role = match message.role {
             Role::User | Role::Tool => "user",
             Role::Assistant => "assistant",
-            Role::System => continue,
         };
         let blocks: Vec<Value> = message.parts.iter().filter_map(block).collect();
         if blocks.is_empty() {
@@ -189,19 +177,36 @@ fn block(part: &Part) -> Option<Value> {
         Part::ToolResult(result) => Some(json!({
             "type": "tool_result",
             "tool_use_id": result.call_id,
-            "content": result.content,
+            "content": result.content.iter().filter_map(result_block).collect::<Vec<_>>(),
             "is_error": result.is_error,
         })),
-        Part::Blob(blob) if blob.mime.starts_with("image/") => Some(json!({
-            "type": "image",
-            "source": {"type": "base64", "media_type": blob.mime, "data": base64(&blob.data)},
-        })),
-        Part::Blob(_) => None,
+        Part::Blob(blob) => image(blob),
         Part::Thinking(thinking) => thinking
             .signature
             .as_ref()
             .map(|signature| json!({"type": "thinking", "thinking": thinking.text, "signature": signature})),
+        Part::RedactedThinking(data) => Some(json!({"type": "redacted_thinking", "data": data})),
+        Part::Custom(_) => None,
     }
+}
+
+/// A block of a `tool_result`'s content: text and images only.
+fn result_block(part: &ResultPart) -> Option<Value> {
+    match part {
+        ResultPart::Text(text) if text.is_empty() => None,
+        ResultPart::Text(text) => Some(json!({"type": "text", "text": text})),
+        ResultPart::Blob(blob) => image(blob),
+        ResultPart::Custom(_) => None,
+    }
+}
+
+fn image(blob: &Blob) -> Option<Value> {
+    blob.mime.starts_with("image/").then(|| {
+        json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": blob.mime, "data": base64(&blob.data)},
+        })
+    })
 }
 
 /// The error for a response with a status other than 200, with the API's own
@@ -313,6 +318,9 @@ impl StreamMapper {
                         };
                         (Block::Text, events)
                     }
+                    Some("redacted_thinking") => {
+                        (Block::Other, vec![ModelEvent::RedactedThinking(text(block, "data"))])
+                    }
                     Some("thinking") => (
                         Block::Thinking {
                             signature: text(block, "signature"),
@@ -355,7 +363,7 @@ impl StreamMapper {
                 self.finished = true;
                 vec![
                     ModelEvent::Usage(self.usage.clone()),
-                    ModelEvent::Stop(self.stop.unwrap_or(StopReason::EndTurn)),
+                    ModelEvent::Stop(self.stop.take().unwrap_or(StopReason::EndTurn)),
                 ]
             }
             "error" => {
@@ -423,7 +431,8 @@ fn stop_reason(reason: &str) -> StopReason {
         "end_turn" => StopReason::EndTurn,
         "tool_use" => StopReason::ToolUse,
         "max_tokens" => StopReason::MaxTokens,
-        _ => StopReason::Other,
+        "refusal" => StopReason::Refusal,
+        other => StopReason::Other(other.to_string()),
     }
 }
 
@@ -441,7 +450,7 @@ fn stream_error(kind: &str, message: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Blob, Thinking, ToolResult, ToolSpec};
+    use crate::{Thinking, ToolResult, ToolSpec};
 
     fn options() -> Options {
         Options {
@@ -588,11 +597,53 @@ mod tests {
                     cache_write_tokens: Some(4),
                     model: Some("claude-test-1".into()),
                     cost_usd: None,
+                    reasoning_tokens: None,
+                    ext: vec![],
                 }),
                 ModelEvent::Stop(StopReason::ToolUse),
             ]
         );
         assert!(mapper.is_finished());
+    }
+
+    #[test]
+    fn redacted_thinking_and_refusals_are_kept() {
+        let mut mapper = StreamMapper::default();
+        let mut mapped = mapper.map(&event(
+            "content_block_start",
+            r#"{"index":0,"content_block":{"type":"redacted_thinking","data":"opaque"}}"#,
+        ));
+        mapped.extend(mapper.map(&event("content_block_stop", r#"{"index":0}"#)));
+        mapped.extend(mapper.map(&event("message_delta", r#"{"delta":{"stop_reason":"refusal"}}"#)));
+        mapped.extend(mapper.map(&event("message_stop", "{}")));
+        assert_eq!(mapped[0], ModelEvent::RedactedThinking("opaque".into()));
+        assert_eq!(mapped.last(), Some(&ModelEvent::Stop(StopReason::Refusal)));
+        let message = Message {
+            role: Role::Assistant,
+            parts: vec![Part::RedactedThinking("opaque".into())],
+        };
+        assert_eq!(
+            messages(&[message])[0]["content"][0],
+            json!({"type": "redacted_thinking", "data": "opaque"})
+        );
+        assert_eq!(stop_reason("pause_turn"), StopReason::Other("pause_turn".into()));
+    }
+
+    #[test]
+    fn tool_results_keep_their_images() {
+        let result = ToolResult::new(
+            "toolu_1",
+            vec![
+                ResultPart::Text("a chart".into()),
+                ResultPart::Blob(Blob {
+                    mime: "image/png".into(),
+                    data: vec![1, 2],
+                }),
+            ],
+        );
+        let content = &messages(&[Message::tool_results([result])])[0]["content"][0]["content"];
+        assert_eq!(content[0]["text"], "a chart");
+        assert_eq!(content[1]["type"], "image");
     }
 
     #[test]

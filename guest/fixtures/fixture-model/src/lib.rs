@@ -25,16 +25,16 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::model;
-use aw::hooks::types::{HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
+use aw::hooks::types::{Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
 use wit_bindgen::StreamReader;
 
 struct Model;
 
 impl exports::aw::hooks::model::Guest for Model {
-    async fn complete(req: Request) -> Result<StreamReader<ModelEvent>, HookError> {
+    async fn complete(req: Request) -> StreamReader<ModelEvent> {
         let (mut writer, reader) = wit_stream::new();
         if let Some(prefix) = config("prefix") {
-            let mut next = model::complete(req).await?;
+            let mut next = model::complete(req).await;
             wit_bindgen::spawn_local(async move {
                 if writer.write_one(ModelEvent::TextDelta(prefix)).await.is_some() {
                     return;
@@ -45,13 +45,13 @@ impl exports::aw::hooks::model::Guest for Model {
                     }
                 }
             });
-            return Ok(reader);
+            return reader;
         }
         let events = terminal_events(&req);
         wit_bindgen::spawn_local(async move {
             writer.write_all(events).await;
         });
-        Ok(reader)
+        reader
     }
 }
 
@@ -63,6 +63,8 @@ fn terminal_events(req: &Request) -> Vec<ModelEvent> {
         cache_write_tokens: None,
         model: Some("fixture".to_string()),
         cost_usd: None,
+        reasoning_tokens: None,
+        ext: Vec::new(),
     });
     let awaiting_tool = req.messages.last().is_some_and(|m| m.role == Role::User);
     if let (Some(tool), true) = (config("tool_call"), awaiting_tool) {

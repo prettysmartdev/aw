@@ -88,6 +88,16 @@ impl Assembler {
                 self.parts.push(Part::ToolCall(call.clone()));
                 self.calls.push(call);
             }
+            ModelEvent::RedactedThinking(data) => {
+                self.flush_thinking(None);
+                self.flush_text();
+                self.parts.push(Part::RedactedThinking(data));
+            }
+            ModelEvent::Custom(custom) => {
+                self.flush_thinking(None);
+                self.flush_text();
+                self.parts.push(Part::Custom(custom));
+            }
             ModelEvent::Error(error) => return Err(error),
             ModelEvent::Usage(_) | ModelEvent::Stop(_) => {}
         }

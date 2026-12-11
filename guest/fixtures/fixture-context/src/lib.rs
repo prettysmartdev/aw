@@ -52,7 +52,7 @@ impl exports::aw::hooks::context::Guest for Context {
 }
 
 async fn summarize(req: Request) -> Result<String, HookError> {
-    let mut events = model::complete(req).await?;
+    let mut events = model::complete(req).await;
     let mut text = String::new();
     while let Some(event) = events.next().await {
         if let ModelEvent::TextDelta(delta) = event {

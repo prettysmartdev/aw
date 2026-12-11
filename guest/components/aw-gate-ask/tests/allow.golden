@@ -1,2 +1,2 @@
-call check {"id":"call-1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}
+call check {"call":{"id":"call-1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"},"spec":null,"origin":null,"ext":[]}
 ok {"Allow":{"id":"call-1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}

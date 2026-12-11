@@ -144,7 +144,7 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, target: Target) -> wa
             route.forward(&mut instance, "list", |ends, ()| ends.list())?;
             route.forward(&mut instance, "call", |ends, (call,)| ends.call(call))
         }
-        HookKind::Gate => route.forward(&mut instance, "check", |ends, (call,)| ends.check(call)),
+        HookKind::Gate => route.forward(&mut instance, "check", |ends, (request,)| ends.check(request)),
         HookKind::Prompt => route.forward(&mut instance, "ask", |ends, (question,)| ends.ask(question)),
         HookKind::Output => {
             route.render(&mut instance)?;
@@ -212,17 +212,13 @@ impl Route {
         instance.func_wrap_concurrent("complete", move |accessor, (request,): (Request,)| {
             let route = route.clone();
             Box::pin(async move {
-                let completed = match route.target {
-                    Target::End(ends) => ends.complete(request).await.map(Bridged::from_items),
+                let events = match route.target {
+                    Target::End(ends) => Bridged::from_items(ends.complete(request).await),
                     Target::Hook(target) => complete(&target, route.interface, request)
                         .await
-                        .unwrap_or_else(|failure| Err(failed(&failure))),
+                        .unwrap_or_else(|failure| Bridged::from_items(vec![ModelEvent::Error(failed(&failure))])),
                 };
-                let result = match completed {
-                    Ok(events) => Ok(into_stream(accessor, events)?),
-                    Err(error) => Err(error),
-                };
-                Ok((result,))
+                Ok((into_stream(accessor, events)?,))
             })
         })
     }
@@ -253,17 +249,14 @@ pub(crate) async fn complete(
     target: &HookHandle,
     interface: String,
     request: Request,
-) -> Result<Result<Bridged<ModelEvent>, HookError>, HookFailure> {
-    type Complete = TypedFunc<(Request,), (Result<StreamReader<ModelEvent>, HookError>,)>;
+) -> Result<Bridged<ModelEvent>, HookFailure> {
+    type Complete = TypedFunc<(Request,), (StreamReader<ModelEvent>,)>;
     target
         .run(move |accessor, instance| {
             Box::pin(async move {
                 let complete: Complete = export(accessor, instance, &interface, "complete")?;
-                let (result,) = complete.call_concurrent(accessor, (request,)).await?;
-                Ok(match result {
-                    Ok(events) => Ok(bridge(accessor, events)?),
-                    Err(error) => Err(error),
-                })
+                let (events,) = complete.call_concurrent(accessor, (request,)).await?;
+                bridge(accessor, events)
             })
         })
         .await

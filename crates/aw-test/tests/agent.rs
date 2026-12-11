@@ -8,7 +8,9 @@
 
 use aw_data::session;
 use aw_engine::{DeniedCapability, SessionEvent};
-use aw_test::hooks::{HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec};
+use aw_test::hooks::{
+    CheckRequest, HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec,
+};
 use aw_test::{
     FakeAnthropic, Harness, Key, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal, TestHome, Transcript,
     component, hook,
@@ -269,6 +271,7 @@ fn ask(prompt: &str) -> Request {
         }],
         tools: vec![],
         params: vec![],
+        meta: vec![],
     }
 }
 
@@ -292,7 +295,7 @@ fn retry_alone_tries_again_after_a_retryable_error() {
                 .with_model(transcript),
         )
         .await;
-        let events = hook.complete(ask("hello")).await.unwrap().unwrap();
+        let events = hook.complete(ask("hello")).await.unwrap();
         assert_eq!(events.len(), 2);
         snapshot!("harness_retry", hook.record());
     });
@@ -317,8 +320,14 @@ fn gate_alone_allows_configured_tools_and_asks_about_the_rest() {
             arguments: r#"{"path":"a.txt"}"#.into(),
         };
         let mut hook = start(harness("aw-gate-ask").with_config(table(r#"allow = ["read_file"]"#))).await;
-        hook.check(call("read_file")).await.unwrap().unwrap();
-        hook.check(call("write_file")).await.unwrap().unwrap();
+        let check = |name: &str| CheckRequest {
+            call: call(name),
+            spec: None,
+            origin: None,
+            ext: vec![],
+        };
+        hook.check(check("read_file")).await.unwrap().unwrap();
+        hook.check(check("write_file")).await.unwrap().unwrap();
         snapshot!("harness_gate", hook.record());
     });
 }
@@ -382,6 +391,7 @@ fn driver_alone_runs_a_turn_through_its_neighbours() {
             name: "read_file".into(),
             description: "Reads a file".into(),
             input_schema: r#"{"type":"object"}"#.into(),
+            ext: vec![],
         };
         let transcript = Transcript::from(vec![
             vec![
@@ -452,7 +462,7 @@ base_url = "{}""#,
                 .with_var("ANTHROPIC_API_KEY", "sk-test"),
         )
         .await;
-        hook.complete(ask("hi")).await.unwrap().unwrap();
+        hook.complete(ask("hi")).await.unwrap();
         assert_eq!(fake.requests().len(), 1);
         snapshot!("harness_anthropic", hook.record());
     });
@@ -473,7 +483,7 @@ fn a_tools_hook_cannot_reach_the_gates_state_or_write_the_conversation() {
         .iter()
         .flat_map(|message| &message.parts)
         .filter_map(|part| match part {
-            session::Part::ToolResult(result) => Some((result.content.clone(), result.is_error)),
+            session::Part::ToolResult(result) => Some((result.text(), result.is_error)),
             _ => None,
         })
         .collect();

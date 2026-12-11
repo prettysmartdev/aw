@@ -136,7 +136,7 @@ async fn summarise(previous: Option<&str>, messages: &[Message]) -> aw::Result<S
     }
     let mut req = Request::new(vec![Message::user(text)]);
     req.system = vec![INSTRUCTIONS.to_string()];
-    let summary = aw::model::complete(req).await?.text().await?;
+    let summary = aw::model::complete(req).await.text().await?;
     if summary.trim().is_empty() {
         return Err(aw::Error::Backend(
             "the model answered the summary request with no text".to_string(),
@@ -148,7 +148,6 @@ async fn summarise(previous: Option<&str>, messages: &[Message]) -> aw::Result<S
 /// `message` as plain text for the summariser.
 fn transcript(message: &Message) -> String {
     let role = match message.role {
-        Role::System => "System",
         Role::User => "User",
         Role::Assistant => "Assistant",
         Role::Tool => "Tool",
@@ -160,13 +159,14 @@ fn transcript(message: &Message) -> String {
             Part::Text(text) => Some(format!("{role}: {text}")),
             Part::ToolCall(call) => Some(format!("{role} called {}({})", call.name, call.arguments)),
             Part::ToolResult(result) => {
-                let mut content: String = result.content.chars().take(MAX_RESULT).collect();
-                if content.len() < result.content.len() {
+                let text = result.text();
+                let mut content: String = text.chars().take(MAX_RESULT).collect();
+                if content.len() < text.len() {
                     content.push_str(" […]");
                 }
                 Some(format!("Result of the call: {content}"))
             }
-            Part::Thinking(_) | Part::Blob(_) => None,
+            Part::Thinking(_) | Part::RedactedThinking(_) | Part::Blob(_) | Part::Custom(_) => None,
         })
         .collect::<Vec<_>>()
         .join("\n")

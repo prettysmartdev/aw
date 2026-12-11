@@ -5,10 +5,10 @@ call run
   < {"Ok":{"role":"User","parts":[{"Text":"hello"}]}}
   > tools.list
   < []
-  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
   < unchanged
-  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}
-  < {"Ok":[{"TextDelta":"Hi there!"},{"Stop":"EndTurn"}]}
+  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+  < [{"TextDelta":"Hi there!"},{"Stop":"EndTurn"}]
   > output.render [{"TextDelta":"Hi there!"},{"Stop":"EndTurn"}]
   < {"Ok":{"message":{"role":"Assistant","parts":[{"Text":"Hi there!"}]},"calls":[]}}
   > lifecycle.notify "TurnEnd"

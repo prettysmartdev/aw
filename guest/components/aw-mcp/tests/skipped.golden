@@ -4,4 +4,4 @@ call list
   denied: hook `hook` was denied starting the program `git-mcp`
   log warn: MCP server `git` skipped: `git-mcp` is not on this hook's process allowlist
   log warn: MCP server `odd` skipped: unknown field `shell`, expected one of `command`, `args`, `env`, `cwd`
-ok [{"name":"read_file","description":"","input_schema":"{\"type\":\"object\"}"}]
+ok [{"name":"read_file","description":"","input_schema":"{\"type\":\"object\"}","ext":[]}]

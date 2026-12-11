@@ -5,10 +5,10 @@ call run
   < {"Ok":{"role":"User","parts":[{"Text":"hello"}]}}
   > tools.list
   < []
-  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
   < unchanged
-  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}
-  < {"Err":{"Unavailable":"the transcript has no more completions"}}
+  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+  < [{"Error":{"Unavailable":"the transcript has no more completions"}}]
   > output.render [{"Error":{"Unavailable":"the transcript has no more completions"}}]
   < {"Err":{"Unavailable":"the transcript has no more completions"}}
   > lifecycle.notify {"Error":"the transcript has no more completions"}

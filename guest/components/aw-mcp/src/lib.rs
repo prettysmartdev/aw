@@ -74,7 +74,7 @@ impl Tools for Mcp {
         Ok(specs)
     }
 
-    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<CallOutcome> {
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<ToolResult> {
         let found = {
             let connected = self.connected().await;
             connected
@@ -87,14 +87,15 @@ impl Tools for Mcp {
         };
         let arguments = match call.args::<Value>() {
             Ok(arguments) => arguments,
-            Err(error) => return Ok(CallOutcome::Handled(ToolResult::error(&call.id, error.to_string()))),
+            Err(error) => return Ok(ToolResult::error(&call.id, error.to_string())),
         };
-        let result = match client.lock().await.call(&name, arguments).await {
-            Ok(answer) if answer.is_error => ToolResult::error(&call.id, answer.text),
-            Ok(answer) => ToolResult::ok(&call.id, answer.text),
+        Ok(match client.lock().await.call(&name, arguments).await {
+            Ok(answer) => ToolResult {
+                is_error: answer.is_error,
+                ..ToolResult::new(&call.id, answer.content)
+            },
             Err(error) => ToolResult::error(&call.id, error),
-        };
-        Ok(CallOutcome::Handled(result))
+        })
     }
 }
 
@@ -149,6 +150,10 @@ impl Mcp {
                     name: offered.clone(),
                     description: tool.description,
                     input_schema: tool.input_schema.to_string(),
+                    ext: tool
+                        .annotations
+                        .map(|annotations| vec![("mcp.annotations".to_string(), annotations.to_string())])
+                        .unwrap_or_default(),
                 });
                 connected.tools.insert(offered, (index, tool.name));
             }

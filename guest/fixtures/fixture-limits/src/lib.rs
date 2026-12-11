@@ -23,7 +23,7 @@ mod bindings {
 
 use bindings::*;
 
-use aw::hooks::types::{CallOutcome, HookError, ToolCall, ToolResult, ToolSpec};
+use aw::hooks::types::{HookError, ResultPart, ToolCall, ToolResult, ToolSpec};
 
 struct Limits;
 
@@ -32,7 +32,7 @@ impl exports::aw::hooks::tools::Guest for Limits {
         Ok(Vec::new())
     }
 
-    async fn call(call: ToolCall) -> Result<CallOutcome, HookError> {
+    async fn call(call: ToolCall) -> Result<ToolResult, HookError> {
         let content = match call.name.as_str() {
             "spin" => spin(),
             "grow" => {
@@ -42,14 +42,15 @@ impl exports::aw::hooks::tools::Guest for Limits {
                 format!("grew {}", std::hint::black_box(buffer).len())
             }
             "ping" => "pong".to_string(),
-            _ => return Ok(CallOutcome::NotMine),
+            _ => return Err(HookError::InvalidInput(format!("no tool named `{}`", call.name))),
         };
-        Ok(CallOutcome::Handled(ToolResult {
+        Ok(ToolResult {
             call_id: call.id,
-            content,
+            content: vec![ResultPart::Text(content)],
             is_error: false,
             status: None,
-        }))
+            ext: Vec::new(),
+        })
     }
 }
 
