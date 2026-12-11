@@ -94,6 +94,16 @@ impl AwHome {
     pub fn manifests_dir(&self) -> PathBuf {
         self.config.join("manifests")
     }
+
+    /// The path of the named manifest `name`.
+    pub fn manifest_path(&self, name: &str) -> PathBuf {
+        self.manifests_dir().join(format!("{name}.toml"))
+    }
+
+    /// The names of the named manifests, sorted.
+    pub fn manifest_names(&self) -> Vec<String> {
+        crate::locate::manifest_names(&self.manifests_dir())
+    }
 }
 
 #[cfg(test)]

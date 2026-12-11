@@ -13,6 +13,7 @@ mod home;
 mod locate;
 mod lock;
 pub mod manifest;
+mod metadata;
 mod paths;
 mod resolve;
 mod source;
@@ -25,6 +26,7 @@ pub use fs::write_atomic;
 pub use home::{AwHome, HomeError};
 pub use locate::{LocateError, LocatedManifest, ManifestLocator};
 pub use lock::{LockError, Lockfile, Pin};
+pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
 pub use manifest::{HookKind, LogLevel, Manifest, ManifestError, StackName};
 pub use paths::{PathOverrides, RolePaths};
 pub use resolve::{

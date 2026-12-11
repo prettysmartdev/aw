@@ -3,6 +3,7 @@
 mod error;
 mod kind;
 mod parse;
+mod write;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -11,6 +12,7 @@ use std::str::FromStr;
 
 pub use error::ManifestError;
 pub use kind::{HookKind, UnknownKind};
+pub use write::{NEW_MANIFEST_HEADER, NewHook, REQUESTED_FS_HOST};
 
 use crate::digest::Digest;
 use crate::source::{Location, SourceFile};

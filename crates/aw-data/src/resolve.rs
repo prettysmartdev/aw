@@ -27,7 +27,7 @@ pub struct ResolvedManifest {
     manifest_path: PathBuf,
     label: String,
     hooks: Vec<ResolvedHook>,
-    driver: usize,
+    driver: Option<usize>,
     log: LogSettings,
     paths: RolePaths,
 }
@@ -126,6 +126,7 @@ pub struct ResolvedManifestBuilder<'a> {
     defaults: Defaults,
     overrides: PathOverrides,
     name: Option<String>,
+    driver_required: bool,
 }
 
 impl ResolvedManifest {
@@ -138,6 +139,7 @@ impl ResolvedManifest {
             defaults: Defaults::builtin(),
             overrides: PathOverrides::default(),
             name: None,
+            driver_required: true,
         }
     }
 
@@ -178,9 +180,10 @@ impl ResolvedManifest {
         self.hooks.iter().find(|hook| hook.name == name)
     }
 
-    /// The session's one driver.
-    pub fn driver(&self) -> &ResolvedHook {
-        &self.hooks[self.driver]
+    /// The session's one driver; none only when built
+    /// [`without_driver`](ResolvedManifestBuilder::without_driver).
+    pub fn driver(&self) -> Option<&ResolvedHook> {
+        self.driver.and_then(|index| self.hooks.get(index))
     }
 
     /// The hooks of one stack, outermost first.
@@ -221,6 +224,13 @@ impl ResolvedManifestBuilder<'_> {
         self
     }
 
+    /// Accepts a manifest without a driver, for running single hooks, as
+    /// the hook test harness does. More than one driver is still an error.
+    pub fn without_driver(mut self) -> Self {
+        self.driver_required = false;
+        self
+    }
+
     /// Merges, resolves and validates.
     pub fn build(self) -> Result<ResolvedManifest, ManifestError> {
         let manifest = &self.manifest;
@@ -236,7 +246,10 @@ impl ResolvedManifestBuilder<'_> {
                 None => hooks.push(from_default(default)),
             }
         }
-        let driver = check_one_driver(&hooks, manifest.path())?;
+        let driver = match check_one_driver(&hooks, manifest.path()) {
+            Err(ManifestError::NoDriver { .. }) if !self.driver_required => None,
+            driver => Some(driver?),
+        };
         check_uses(&hooks, manifest)?;
 
         let label = self.name.clone().unwrap_or_else(|| {
@@ -428,7 +441,7 @@ mod tests {
             .map(|h| h.name.as_str())
             .collect();
         assert_eq!(contexts, ["outer", "context"]);
-        assert_eq!(resolved.driver().origin, HookOrigin::Default);
+        assert_eq!(resolved.driver().unwrap().origin, HookOrigin::Default);
     }
 
     #[test]
@@ -476,6 +489,24 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn harness_manifests_may_leave_out_the_driver() {
+        let f = Fixture::new();
+        let resolve = |hooks: &str| {
+            let text = format!("[aw]\nmanifest = 1\n{hooks}");
+            let manifest = Manifest::parse(SourceFile::new(f.dir.path().join("aw.toml"), text)).unwrap();
+            ResolvedManifest::builder(manifest, &f.env, &f.home)
+                .defaults(Defaults::default())
+                .without_driver()
+                .build()
+        };
+        assert!(resolve(&hook("model", "model")).unwrap().driver().is_none());
+        assert!(matches!(
+            resolve(&format!("{}{}", hook("one", "driver"), hook("two", "driver"))),
+            Err(ManifestError::MultipleDrivers { .. })
+        ));
     }
 
     #[test]

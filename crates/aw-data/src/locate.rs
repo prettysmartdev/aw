@@ -132,7 +132,7 @@ fn named(name: &str, home: &AwHome) -> Result<LocatedManifest, LocateError> {
 }
 
 /// The names of the manifests in `dir`, sorted.
-fn manifest_names(dir: &Path) -> Vec<String> {
+pub(crate) fn manifest_names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()

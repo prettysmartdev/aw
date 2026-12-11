@@ -41,7 +41,13 @@ impl Defaults {
     /// `target/wasm32-wasip3/release/`. Released binaries will pin them by
     /// digest instead (#6).
     pub fn builtin() -> Self {
-        Self::from_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip3/release"))
+        Self::from_dir(&Self::builtin_dir())
+    }
+
+    /// Where the components built into this build of aw are: the default
+    /// hooks and the other components in `guest/components/`.
+    pub fn builtin_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip3/release")
     }
 
     /// The built-in default hooks, with their components in `dir`.
