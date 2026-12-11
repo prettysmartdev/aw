@@ -38,8 +38,9 @@ pub(crate) struct ProcessPolicy {
     env: Vec<(String, String)>,
     /// The granted directories, where working directories may be.
     dirs: Vec<Preopen>,
-    /// Where a process without a working directory runs: where aw started.
-    default_cwd: PathBuf,
+    /// Where a process without a working directory runs: the host
+    /// directory of the hook's first `fs` grant; none without one.
+    default_cwd: Option<PathBuf>,
     /// How long `wait` waits before it kills the child.
     deadline: Duration,
 }
@@ -82,7 +83,7 @@ impl ProcessPolicy {
                 .filter_map(|name| Some((name.clone(), host.var(name)?.to_string())))
                 .collect(),
             dirs: hook.grants.fs.clone(),
-            default_cwd: host.cwd().to_path_buf(),
+            default_cwd: hook.grants.fs.first().map(|preopen| preopen.host.clone()),
             deadline: Duration::from_millis(hook.limits.call_timeout_ms),
         }
     }
@@ -90,7 +91,7 @@ impl ProcessPolicy {
     /// The process `command` asks for, if the grants allow it.
     fn command(&self, command: &Command) -> Result<tokio::process::Command, Refusal> {
         let program = self.program(&command.program)?;
-        let cwd = self.cwd(command.cwd.as_deref())?;
+        let cwd = self.cwd(&command.program, command.cwd.as_deref())?;
         let env = self.env(&command.env)?;
         let mut process = tokio::process::Command::new(program);
         process
@@ -129,10 +130,19 @@ impl ProcessPolicy {
     }
 
     /// The host directory for the guest path `cwd`, which must stay inside
-    /// a granted directory, symbolic links included.
-    fn cwd(&self, cwd: Option<&str>) -> Result<PathBuf, Refusal> {
+    /// a granted directory, symbolic links included. Without one, `program`
+    /// runs in the hook's first granted directory; a hook granted none
+    /// must not start it anywhere, least of all where aw started.
+    fn cwd(&self, program: &str, cwd: Option<&str>) -> Result<PathBuf, Refusal> {
         let Some(cwd) = cwd else {
-            return Ok(self.default_cwd.clone());
+            return self.default_cwd.clone().ok_or_else(|| Refusal {
+                error: Error::NotAllowed(format!(
+                    "`{program}` has no working directory: name one inside a directory this hook is granted, and grant the hook one"
+                )),
+                denied: Some(DeniedCapability::ProcessDirectory {
+                    program: program.to_string(),
+                }),
+            });
         };
         let outside = || {
             Refusal::not_allowed(format!(
@@ -157,8 +167,9 @@ impl ProcessPolicy {
     }
 
     /// The granted variables with `overlay` on top. Variables that make the
-    /// dynamic loader load code would run something other than the program
-    /// granted, so they are refused.
+    /// program, or the programs it starts, load or run other code would run
+    /// something other than the program granted, so a hook may not set
+    /// them; see [`runs_other_code`].
     fn env(&self, overlay: &[(String, String)]) -> Result<Vec<(String, String)>, Refusal> {
         let mut env = self.env.clone();
         for (name, value) in overlay {
@@ -167,9 +178,9 @@ impl ProcessPolicy {
                     "`{name}` is not a valid environment variable"
                 )));
             }
-            if name.starts_with("LD_") || name.starts_with("DYLD_") {
+            if runs_other_code(name) {
                 return Err(Refusal::not_allowed(format!(
-                    "`{name}` makes the dynamic loader load code, so a hook may not set it"
+                    "`{name}` can make the program load or run other code, so a hook may not set it"
                 )));
             }
             env.retain(|(granted, _)| granted != name);
@@ -177,6 +188,65 @@ impl ProcessPolicy {
         }
         Ok(env)
     }
+}
+
+/// Variables a hook may not set for a process, matched without regard to
+/// case: each makes a program load or run code other than the program
+/// granted. Dynamic loaders, shells, interpreters and git read them; `PATH`
+/// would decide which programs a granted program finds.
+const RUNS_OTHER_CODE: &[&str] = &[
+    "PATH",
+    // Shells.
+    "BASH_ENV",
+    "ENV",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "PROMPT_COMMAND",
+    "PS4",
+    // Interpreters.
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONUSERBASE",
+    "PERL5OPT",
+    "PERL5LIB",
+    "PERLLIB",
+    "PERL5DB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    // Programs that git and other tools start.
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_PROXY_COMMAND",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
+    "GIT_TEMPLATE_DIR",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+];
+
+/// Prefixes of variables a hook may not set: the dynamic loaders' (`LD_`,
+/// `DYLD_`), git's configuration (`GIT_CONFIG`, `GIT_CONFIG_COUNT`,
+/// `GIT_CONFIG_KEY_0`, …, which can name commands) and npm's.
+const RUNS_OTHER_CODE_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_CONFIG", "NPM_CONFIG_"];
+
+/// Whether setting `name` can make a program load or run other code.
+fn runs_other_code(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    RUNS_OTHER_CODE.contains(&name.as_str()) || RUNS_OTHER_CODE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// `path` with `.` removed and `..` applied, if it is absolute.
@@ -442,7 +512,7 @@ mod tests {
                 guest: "/work".into(),
                 mode: FsMode::ReadOnly,
             }],
-            default_cwd: "/started-here".into(),
+            default_cwd: Some(dir.join("work")),
             deadline: Duration::from_secs(1),
         }
     }
@@ -497,23 +567,76 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let policy = policy(dir.path());
         let work = dir.path().join("work").canonicalize().unwrap();
-        assert_eq!(policy.cwd(None).unwrap(), PathBuf::from("/started-here"));
-        assert_eq!(policy.cwd(Some("/work")).unwrap(), work);
-        assert_eq!(policy.cwd(Some("/work/./src/")).unwrap(), work.join("src"));
+        assert_eq!(policy.cwd("tool", Some("/work")).unwrap(), work);
+        assert_eq!(policy.cwd("tool", Some("/work/./src/")).unwrap(), work.join("src"));
         for outside in ["/work/../etc", "/etc", "work", "/workshop"] {
-            assert!(
-                matches!(policy.cwd(Some(outside)).unwrap_err().error, Error::NotAllowed(_)),
-                "{outside}"
-            );
+            let refusal = policy.cwd("tool", Some(outside)).unwrap_err();
+            assert!(matches!(refusal.error, Error::NotAllowed(_)), "{outside}");
+            assert_eq!(refusal.denied, None, "{outside}");
         }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("/", dir.path().join("work/escape")).unwrap();
             assert!(matches!(
-                policy.cwd(Some("/work/escape")).unwrap_err().error,
+                policy.cwd("tool", Some("/work/escape")).unwrap_err().error,
                 Error::NotAllowed(_)
             ));
         }
+    }
+
+    #[test]
+    fn without_a_working_directory_a_process_runs_in_the_first_granted_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut policy = policy(dir.path());
+        assert_eq!(policy.cwd("tool", None).unwrap(), dir.path().join("work"));
+        policy.dirs.clear();
+        policy.default_cwd = None;
+        let refusal = policy.cwd("tool", None).unwrap_err();
+        let Error::NotAllowed(message) = &refusal.error else {
+            panic!("{:?}", refusal.error);
+        };
+        assert!(message.contains("no working directory"), "{message}");
+        assert_eq!(
+            refusal.denied,
+            Some(DeniedCapability::ProcessDirectory { program: "tool".into() })
+        );
+    }
+
+    #[test]
+    fn a_new_process_runs_in_the_hooks_first_granted_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        std::fs::create_dir_all(&first).unwrap();
+        let mut hook = aw_data::ResolvedHook {
+            name: "tools".into(),
+            declared_kinds: Vec::new(),
+            kinds: Vec::new(),
+            stack: aw_data::StackName::main(),
+            source: aw_data::manifest::SourceRef::path("tools.wasm", Path::new("/")),
+            sha256: None,
+            uses: Default::default(),
+            config: Default::default(),
+            grants: Default::default(),
+            limits: Default::default(),
+            origin: aw_data::HookOrigin::Default,
+            written: Default::default(),
+        };
+        hook.grants.fs = vec![
+            Preopen {
+                host: first.clone(),
+                guest: "/first".into(),
+                mode: FsMode::ReadOnly,
+            },
+            Preopen {
+                host: dir.path().to_path_buf(),
+                guest: "/second".into(),
+                mode: FsMode::ReadWrite,
+            },
+        ];
+        let host = ProcessEnv::new("/where/aw/started");
+        assert_eq!(ProcessPolicy::new(&hook, &host).cwd("git", None).unwrap(), first);
+        hook.grants.fs.clear();
+        assert!(ProcessPolicy::new(&hook, &host).cwd("git", None).is_err());
     }
 
     #[test]
@@ -525,12 +648,36 @@ mod tests {
             policy.env(&overlay).unwrap(),
             [("HOME".to_string(), "/tmp".to_string()), ("TOKEN".into(), "x".into())]
         );
-        for name in ["LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "A=B", ""] {
+        for name in [
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "BASH_ENV",
+            "ENV",
+            "NODE_OPTIONS",
+            "node_options",
+            "PYTHONSTARTUP",
+            "PYTHONPATH",
+            "PERL5OPT",
+            "RUBYOPT",
+            "GIT_SSH_COMMAND",
+            "GIT_EXEC_PATH",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "PROMPT_COMMAND",
+            "PATH",
+            "A=B",
+            "",
+        ] {
             let overlay = [(name.to_string(), "x".to_string())];
             assert!(
                 matches!(policy.env(&overlay).unwrap_err().error, Error::NotAllowed(_)),
                 "{name}"
             );
         }
+        let Error::NotAllowed(message) = policy.env(&[("BASH_ENV".into(), "/x".into())]).unwrap_err().error else {
+            panic!("not refused");
+        };
+        assert!(message.contains("load or run other code"), "{message}");
+        assert!(policy.env(&[("GITHUB_TOKEN".into(), "x".into())]).is_ok());
     }
 }

@@ -9,11 +9,13 @@
 //! path = "components/aw_mcp.wasm"
 //! config.mcpServers.github = { type = "streamable-http", url = "https://api.githubcopilot.com/mcp/", headers = { Authorization = { env = "GITHUB_MCP_AUTH" } } }
 //! config.mcpServers.memory = { type = "stdio", command = "npx", args = ["-y", "@modelcontextprotocol/server-memory"] }
-//! permissions = { http = ["api.githubcopilot.com:443"], process = ["npx"], env = ["PATH", "HOME"] }
+//! permissions = { http = ["api.githubcopilot.com:443"], process = ["npx"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", guest = "/work" }] }
 //! ```
 //!
 //! A stdio server's `command` must be granted in `permissions.process`, and
-//! a URL's host in `permissions.http`. A server that is invalid or does not
+//! a URL's host in `permissions.http`. A stdio server runs in its `cwd`,
+//! which must be in a granted directory, or else in the hook's first
+//! granted directory; without an `fs` grant it does not start. A server that is invalid or does not
 //! start is skipped with a warning; the others still work. A stdio server
 //! runs natively with your rights for as long as the hook.
 
@@ -66,7 +68,7 @@ struct Connected {
     specs: Vec<ToolSpec>,
 }
 
-#[aw::hook(permissions(env = ["PATH", "HOME"]))]
+#[aw::hook(permissions(env = ["PATH", "HOME"], fs = [{ guest = "/work" }]))]
 impl Tools for Mcp {
     async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
         let mut specs = self.connected().await.specs.clone();

@@ -11,10 +11,14 @@ interface process {
         program: string,
         args: list<string>,
         /// The working directory, as a path inside a directory the hook was
-        /// granted. None runs the process in the directory aw was started in.
+        /// granted. None runs the process in the hook's first granted
+        /// directory; a hook granted no directory must name one, so none is
+        /// refused.
         cwd: option<string>,
         /// Variables added to the environment the hook's `env` grant passes
-        /// through. Dynamic loader variables (`LD_*`, `DYLD_*`) are refused.
+        /// through. Variables that make a program load or run other code are
+        /// refused: `PATH`, dynamic loader variables (`LD_*`, `DYLD_*`), and
+        /// shell, interpreter, git and editor start-up variables.
         env: list<tuple<string, string>>,
     }
 
