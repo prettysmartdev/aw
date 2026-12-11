@@ -95,6 +95,7 @@ pub mod lifecycle;
 pub mod log;
 pub mod model;
 pub mod output;
+pub mod process;
 pub mod prompt;
 pub mod sse;
 pub mod terminal;
