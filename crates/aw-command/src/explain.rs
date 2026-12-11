@@ -246,7 +246,7 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
     ErrorDoc {
         code: "AW0218",
         summary: "a registry refused access to a component",
-        explanation: r#"The registry answered 401 or 403. Registries such as ghcr.io answer this way both for private components and for names that do not exist, so check the source first. For a private component, give aw a token in `AW_REGISTRY_AUTH`, for example `export AW_REGISTRY_AUTH=ghcr.io=<token>`; a GitHub token needs the `read:packages` scope."#,
+        explanation: r#"The registry answered 401 or 403. Registries such as ghcr.io answer this way both for private components and for names that do not exist, so check the source first. aw's own components (`aw:<name>@<version>`) are public, so for them this means the name or version is not published; a build of aw from source can use components built with `make guest` through `AW_DEV_COMPONENTS`. For a private component, give aw a token in `AW_REGISTRY_AUTH`, for example `export AW_REGISTRY_AUTH=ghcr.io=<token>`; a GitHub token needs the `read:packages` scope."#,
     },
     ErrorDoc {
         code: "AW0219",

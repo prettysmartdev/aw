@@ -221,7 +221,7 @@ impl FetchError {
         };
         match failure {
             FetchFailure::Unreachable { .. } => format!("could not reach {registry} to fetch {source}"),
-            FetchFailure::Denied { .. } => format!("{registry} refused access to {source}"),
+            FetchFailure::Denied { .. } => format!("{registry} refused access to {source}: it is private or not there"),
             FetchFailure::NotFound { pinned: false } => format!("{source} was not found in {registry}"),
             FetchFailure::NotFound { pinned: true } => {
                 format!("{registry} no longer has the component {source} is pinned to")

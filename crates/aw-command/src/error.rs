@@ -742,11 +742,13 @@ fn fetch_help(error: &FetchError) -> String {
         FetchFailure::Unreachable { .. } => {
             format!("check your network connection and that {registry} is up, then run aw again")
         }
-        FetchFailure::Denied { authenticated: false } => {
-            format!(
-                "check the source's name; if the component is private, give aw a token:\nexport AW_REGISTRY_AUTH={registry}=<token>"
-            )
+        FetchFailure::Denied { authenticated: false } if error.source_ref.starts_with("aw:") => {
+            "aw's components are public, so this one or this version is not published: check the name and version, or use components built from source:\nmake guest && export AW_DEV_COMPONENTS=$PWD/target/wasm32-wasip3/release"
+                .to_string()
         }
+        FetchFailure::Denied { authenticated: false } => format!(
+            "registries refuse names they do not have as well as private ones, so check the source first; if the component is private, give aw a token:\nexport AW_REGISTRY_AUTH={registry}=<token>"
+        ),
         FetchFailure::Denied { authenticated: true } => {
             format!("check that the token for {registry} in AW_REGISTRY_AUTH is valid and can read the component")
         }
@@ -1369,6 +1371,15 @@ mod tests {
                 fetch(FetchFailure::Denied { authenticated: false }),
                 "AW0218",
                 Runtime,
+                "not published",
+            ),
+            (
+                fetch_from(
+                    "oci://ghcr.io/someone/hook:1",
+                    FetchFailure::Denied { authenticated: false },
+                ),
+                "AW0218",
+                Runtime,
                 "AW_REGISTRY_AUTH=ghcr.io=<token>",
             ),
             (
@@ -1429,9 +1440,13 @@ mod tests {
     }
 
     fn fetch(failure: FetchFailure) -> AwError {
+        fetch_from("aw:tools-fs@0.1", failure)
+    }
+
+    fn fetch_from(source: &str, failure: FetchFailure) -> AwError {
         AwError::Engine(EngineError::Fetch(Box::new(FetchError {
             hook: Some(hook()),
-            source_ref: "aw:tools-fs@0.1".into(),
+            source_ref: source.into(),
             registry: "ghcr.io".into(),
             failure,
         })))
