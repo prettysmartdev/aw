@@ -96,11 +96,11 @@ struct NoDelete;
 
 #[aw::hook]
 impl Gate for NoDelete {
-    async fn check(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<Decision> {
-        if call.name.contains("delete") {
+    async fn check(&self, request: CheckRequest, next: &Next<Self>) -> aw::Result<Decision> {
+        if request.call.name.contains("delete") {
             return Ok(Decision::Deny("deleting is not allowed here".into()));
         }
-        next.check(call).await
+        next.check(request).await
     }
 }
 ```
@@ -140,7 +140,7 @@ impl Maths {
 
 Add `schemars = "1"` to the crate's dependencies. A tools hook sees files only through its `fs` grants; `aw::fs::granted_dirs()` lists them, and `std::fs` works inside them.
 
-A hook that needs more than text back, such as a status for the tool line, implements `aw::Tools` itself: `list` returns `ToolSpec::new::<Args>(name, description)` with the specs of `next.list()`, and `call` answers its own calls with `ToolResult::ok` or `ToolResult::error` and passes the rest to `next.call`. `ToolResult::with_status("exit 101")` sets the few words output hooks show beside the call; models never see them. `guest/components/aw-tools-shell` is one.
+A hook that needs more than text back, such as a status for the tool line, implements `aw::Tools` itself: `list` returns `ToolSpec::new::<Args>(name, description)` with the specs of `next.list()`, and `call` answers its own calls with `ToolResult::ok` or `ToolResult::error` and passes the rest to `next.call`. `ToolResult::with_status("exit 101")` sets the few words output hooks show beside the call; models never see them. `guest/components/aw-tools-shell` is one. A result's content is a list of parts: `ToolResult::new(id, parts)` takes text, blobs (images the model can see, as `aw-mcp` passes on) and `custom` data. A call that reaches the end of the stack fails with `invalid-input`.
 
 ## Starting programs
 
@@ -165,7 +165,7 @@ if !output.status.success() {
 
 ## Calling other hooks
 
-A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::gate::check(call)`, `aw::prompt::ask(question)`, `aw::output::render(events)` and so on. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
+A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::gate::check(request)`, `aw::prompt::ask(question)`, `aw::output::render(events)` and so on. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
 
 ## Model providers
 
@@ -198,11 +198,11 @@ The hook needs an `http` grant for each host it calls, such as `permissions = { 
 
 `aw::openai` does the same for the Chat Completions API of OpenAI and compatible servers: `openai::complete(base_url, api_key, &req, &Options::new(model))`, with `openai::BASE_URL` or `openai::OLLAMA_URL`; `api_key` is an `Option`, since local servers need none. It absorbs the differences between servers, such as tool calls that arrive whole, and names the fix in its errors: the key's variable, `ollama pull <model>`, `ollama serve`.
 
-A hook that asks a model something and needs only the answer reads it with `aw::model::complete(req).await?.text().await?`, as `aw-context-compact` does.
+`aw::model::complete(req)` always returns the events: a completion that fails, also before it starts, ends with a `ModelEvent::Error`. A hook that asks a model something and needs only the answer reads it with `aw::model::complete(req).await.text().await?`, which returns that error, as `aw-context-compact` does.
 
 ## Errors
 
-Every trait method returns `aw::Result<T>`. Pick the `aw::Error` variant that says what went wrong, with a message that reads as a sentence: `InvalidInput` for a request the hook cannot handle, `Unavailable` for something worth retrying (`aw-model-retry` retries these), `Backend` for a failure on the other side, `Denied` when a grant is missing. aw shows the message to the user as it is.
+Every trait method returns `aw::Result<T>`; an error from a model hook reaches its caller as the stream's `ModelEvent::Error`. Pick the `aw::Error` variant that says what went wrong, with a message that reads as a sentence: `InvalidInput` for a request the hook cannot handle, `Unavailable` for something worth retrying (`aw-model-retry` retries these), `Backend` for a failure on the other side, `Denied` when a grant is missing. aw shows the message to the user as it is.
 
 ## Testing
 

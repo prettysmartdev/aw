@@ -70,8 +70,9 @@ Hooks of one kind stack in manifest order. A middleware component imports and ex
 |---|---|
 | `input` | no more input: the session ends |
 | `context` | the request unchanged |
-| `model`, `prompt`, `output` | `unsupported` |
-| `tools` | no tools; every call is not handled |
+| `model` | a stream holding one `unsupported` error |
+| `prompt`, `output` | `unsupported` |
+| `tools` | no tools; a call fails with `invalid-input`: no tools hook has the tool |
 | `gate` | deny: no gate allowed the call |
 | `lifecycle` | nothing |
 

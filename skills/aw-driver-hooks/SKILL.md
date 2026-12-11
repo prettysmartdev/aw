@@ -25,7 +25,7 @@ impl aw::Driver for Chat {
             aw::Conversation::append(&message)?;
             let messages = aw::Conversation::load().into_messages();
             let req = aw::context::prepare(Request::new(messages)).await?;
-            let events = aw::model::complete(req).await?;
+            let events = aw::model::complete(req).await;
             let rendered = aw::output::render(events).await?;
             aw::Conversation::append(&rendered.message)?;
         }

@@ -22,13 +22,15 @@ A component may carry custom sections named `aw:metadata`, in any of its core mo
 ## Rules
 
 1. **WASI 0.3 only.** Interfaces use native `async func`, `stream<T>` and `future<T>`.
-2. **Semver.** Adding a function, a variant case at the end, or a new interface is a minor version. Anything else is a major version. The host supports every `aw:hooks` major version it has shipped, with separate bindings per version.
+2. **Versions and extension points.** While aw is 0.x, every change to a WIT package is a new package version, shipped with a host adapter so that components built against every earlier version aw has released keep loading. Additive data that changes no meaning goes in the extension points instead and needs no version: `ext` (a list of namespaced keys with JSON values, on `request`, `tool-spec`, `tool-result`, `usage`, `check-request` and `question`) and `custom` (a namespaced type with JSON data, a case of `part`, `result-part` and `model-event`). Open sets of names (`stop-reason`) end in an `other(string)` case for the same reason.
 3. **Middleware symmetry.** A stackable kind's middleware world imports and exports the same interface, so any entry can be removed or reordered without changing its neighbours.
 4. **No host-specific leaks.** Interfaces describe agent concepts (requests, events, tool calls, decisions), never host internals such as paths, Wasmtime types or CLI details.
 5. **Data in, data out.** Structured data crosses as WIT records and variants. JSON strings are used only where the payload is itself JSON by nature (tool arguments, JSON Schema, nested config).
 6. **Host interfaces are a last resort.** A new `aw:host` interface needs a short entry below explaining why a component cannot provide it.
 7. **Data at rest is language-neutral.** Whatever the host persists for components (state values as the bytes a hook wrote, the conversation as versioned JSON with WIT names) is documented in `docs/wit.md`; it is never the serde output of one language's bindings.
 8. **The SDK hides bindings.** Every WIT change ships with the matching `aw-sdk` change, so component authors never write against raw bindings.
+9. **One way to fail.** A function has one failure channel. `model.complete` returns only its stream, and every failure, also one before anything streamed, is the stream's `error` event; the other functions return `result<_, hook-error>`. There is no "no opinion" answer: a middleware without one passes the call to the next hook, and the end of each stack answers (the gate denies, the tools end refuses an unknown tool with `invalid-input`, the model end streams `unsupported`).
+10. **Turns.** A turn starts at the driver's call to the head of the `input` stack, which the host routes. That call is the turn boundary: reloads, run-time setting changes and manifest edits apply there and nowhere else.
 
 ## Why each host interface exists
 

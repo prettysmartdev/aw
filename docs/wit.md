@@ -11,26 +11,30 @@ Hooks and the host meet only at the WIT packages in [`wit/`](../wit). Components
 
 ## Hook interfaces
 
-Every function is `async` and returns `result<_, hook-error>`.
+Every function is `async`. Each returns `result<_, hook-error>` except `model.complete`, whose failures arrive in its stream.
 
 | Interface | Functions |
 |---|---|
 | `driver` | `run()`: runs the session to completion |
 | `input` | `next() -> option<message>`: the next user message, or none to end the session |
 | `context` | `prepare(request) -> request` |
-| `model` | `complete(request) -> stream<model-event>` |
-| `tools` | `list() -> list<tool-spec>`, `call(tool-call) -> call-outcome` (`handled(tool-result)` or `not-mine`) |
-| `gate` | `check(tool-call) -> decision` (`pass`, `allow(tool-call)` or `deny(reason)`) |
+| `model` | `complete(request) -> stream<model-event>`: every failure, also one before anything streamed, is the stream's `error` event |
+| `tools` | `list() -> list<tool-spec>`, `call(tool-call) -> tool-result`; a call no hook of the stack has fails at its end with `invalid-input` |
+| `gate` | `check(check-request) -> decision` (`allow(tool-call)` or `deny(reason)`); a middleware with no opinion returns what the gates below decide, and the end of the stack denies |
 | `prompt` | `ask(question) -> string`: the key of the chosen answer |
 | `output` | `render(stream<model-event>) -> rendered`, `show-tool(tool-activity)` |
 | `lifecycle` | `notify(lifecycle-event)`: `session-start`, `turn-end`, `session-end`, `error` |
 
-`hook-error` is `unsupported`, `invalid-input`, `backend`, `denied` or `failed`, each but the first with a message. The main types, in [`types.wit`](../wit/aw-hooks/types.wit):
+`hook-error` is `unsupported`, `invalid-input`, `backend`, `denied`, `failed` or `unavailable`, each but the first with a message. The main types, in [`types.wit`](../wit/aw-hooks/types.wit):
 
-- `request`: `system` prompts, `messages`, offered `tools` and provider `params`.
-- `message`: a `role` (`system`, `user`, `assistant`, `tool`) and `parts`: text, tool calls, tool results, blobs and thinking.
-- `model-event`: text and thinking deltas, tool calls, usage, the stop reason, or an error.
-- `tool-spec`: a name, a description and a JSON Schema; `tool-call` carries JSON arguments.
+- `request`: `system` prompts, `messages`, offered `tools`, provider `params` and `meta`.
+- `message`: a `role` (`user`, `assistant`, `tool`) and `parts`: text, tool calls, tool results, blobs, thinking, redacted thinking and `custom`. System prompts are only in `request.system`.
+- `tool-result`: the `call-id`, `content` as a list of `result-part`s (text, blobs, `custom`), `is-error`, a `status` for the user, and `ext`.
+- `model-event`: text and thinking deltas, a thinking signature, redacted thinking, tool calls, `custom` data, usage (with `reasoning-tokens` and `ext`), the stop reason (`end-turn`, `tool-use`, `max-tokens`, `refusal` or `other(name)`), or an error.
+- `tool-spec`: a name, a description, a JSON Schema and `ext`; `tool-call` carries JSON arguments.
+- `check-request`: the `call`, the `spec` of the tool called, the call's `origin` when not the model, and `ext`.
+- `question`: the `text`, `choices`, `default-key`, the `source` that asks, and `ext`.
+- `ext`: a list of `(key, value)` pairs, the key namespaced (`mcp.annotations`, `anthropic.cache`) and the value JSON. `custom` is a namespaced `type` with JSON `data`. Both carry data the other types have no field for, so it needs no new version.
 
 ## Worlds
 
@@ -72,12 +76,12 @@ Each session keeps its data under `sessions/<id>/` in the state directory, in fo
     {"type": "thinking", "text": "…", "signature": null},
     {"type": "tool-call", "id": "toolu_1", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}
   ]},
-  {"role": "tool", "parts": [{"type": "tool-result", "call-id": "toolu_1", "content": "buy milk", "is-error": false, "status": null}]}
+  {"role": "tool", "parts": [{"type": "tool-result", "call-id": "toolu_1", "content": [{"type": "text", "text": "buy milk"}], "is-error": false, "status": null}]}
 ]}
 ```
 
-`role` is `system`, `user`, `assistant` or `tool`. Each part has a `type` and the fields of that case of `aw:hooks/types.part`, named as in WIT: `text` (`text`), `tool-call` (`id`, `name`, `arguments` as JSON text), `tool-result` (`call-id`, `content`, `is-error`, `status`), `blob` (`mime`, `data` in base64) and `thinking` (`text`, `signature`). A reader refuses a `version` it does not know.
+`role` is `user`, `assistant` or `tool`. Each part has a `type` and the fields of that case of `aw:hooks/types.part`, named as in WIT: `text` (`text`), `tool-call` (`id`, `name`, `arguments` as JSON text), `tool-result` (`call-id`, `content`, `is-error`, `status`, and `ext` when not empty), `blob` (`mime`, `data` in base64), `thinking` (`text`, `signature`), `redacted-thinking` (`data`) and `custom` (`custom-type`, `data` as JSON text). A tool result's `content` is a list of parts of type `text`, `blob` or `custom`; `ext` is a list of `[key, value]` pairs. A reader refuses a `version` it does not know.
 
 ## Versions
 
-Adding a function, a variant case at the end or an interface is a minor version of a package; anything else is a major version, and aw keeps supporting every major version of `aw:hooks` it has shipped.
+While aw is 0.x, every change to a WIT package is a new version of it, and the host keeps an adapter for each version it has shipped, so components built against an older one keep loading. Data that adds to what crosses the boundary without changing its meaning goes in an `ext` list or a `custom` value instead, and needs no new version.

@@ -5,7 +5,7 @@ description: "Writes aw model hooks and model middleware in Rust with aw-sdk: pr
 
 # aw model hooks
 
-A model hook turns a `Request` (system lines, messages, offered tools, params) into a stream of `ModelEvent`s: `TextDelta`, `ThinkingDelta`, tool calls, `Usage` and a final `Stop`. The driver calls the head of the model stack once per turn. When the stack runs out the call fails as `unsupported`, so the bottom model hook must answer.
+A model hook turns a `Request` (system lines, messages, offered tools, params) into a stream of `ModelEvent`s: `TextDelta`, `ThinkingDelta`, `RedactedThinking`, tool calls, `Custom`, `Usage` and a final `Stop`. The driver calls the head of the model stack once per request. A completion always returns a stream: every failure, also one before anything streamed, is its `ModelEvent::Error`; an `Err` a hook returns becomes that event. When the stack runs out the stream is an `unsupported` error, so the bottom model hook must answer.
 
 ## A model hook
 
@@ -37,7 +37,7 @@ Take `next: &Next<Self>` and call it to pass the call to the next hook of the st
 impl aw::Model for Short {
     async fn complete(&self, mut req: Request, next: &Next<Self>) -> aw::Result<Events> {
         req.system.push("Answer in one sentence.".into());
-        next.complete(req).await
+        Ok(next.complete(req).await)
     }
 }
 ```
@@ -46,7 +46,8 @@ impl aw::Model for Short {
 
 - Providers: `aw::http` sends requests over `wasi:http`; `response.into_body().events()` reads Server-Sent Events. `aw::anthropic::complete` maps a request to the Anthropic Messages API and `aw::openai::complete` to any OpenAI-compatible Chat Completions API (OpenAI, Ollama, vLLM); see [references/provider.md](references/provider.md).
 - Stream as you receive: build `Events` from an `aw::EventSender` instead of collecting the whole reply.
-- Always end with exactly one `ModelEvent::Stop`.
+- Always end with exactly one `ModelEvent::Stop`. Map the provider's stop reasons to `EndTurn`, `ToolUse`, `MaxTokens` and `Refusal`, and any other to `StopReason::Other(name)`.
+- Fill `Usage::reasoning_tokens` when the provider counts them. Data the types have no field for goes in `ext` (namespaced keys, JSON values) or a `Custom` event, never in text.
 - Report a retryable failure (rate limit, overload) as `aw::Error::Unavailable` so `aw-model-retry` can retry it.
 
 ## Build, test and add

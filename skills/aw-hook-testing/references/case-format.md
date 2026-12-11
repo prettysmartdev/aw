@@ -35,9 +35,8 @@ A case is a TOML file in the hook crate's `tests/` directory. Unknown fields are
 ## The record
 
 ```
-call check {"id":"call-1","name":"run","arguments":"{\"command\":\"rm -rf /\"}"}
-  > gate.check {...}
-  < {"Ok":"Pass"}
+call check {"call":{"id":"call-1","name":"run","arguments":"{\"command\":\"rm -rf /\"}"},"spec":null,"origin":null,"ext":[]}
+log info: blocked `rm`
 ok {"Deny":"`rm` is blocked"}
 ```
 
