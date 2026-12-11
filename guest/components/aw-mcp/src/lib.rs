@@ -21,6 +21,7 @@ mod client;
 mod servers;
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -167,13 +168,15 @@ impl Mcp {
         match from_file {
             Ok(servers) => {
                 for (name, entry) in servers {
-                    if entries.contains_key(&name) {
-                        aw::log!(
+                    match entries.entry(name) {
+                        Entry::Occupied(taken) => aw::log!(
                             warn,
-                            "MCP server `{name}` in {path} skipped: the config already has one by that name"
-                        );
-                    } else {
-                        entries.insert(name, entry);
+                            "MCP server `{}` in {path} skipped: the config already has one by that name",
+                            taken.key()
+                        ),
+                        Entry::Vacant(free) => {
+                            free.insert(entry);
+                        }
                     }
                 }
             }
