@@ -65,21 +65,33 @@ macro_rules! snapshot {
 /// `examples/aw.toml`, written to the working directory as `aw.toml`, with
 /// its components found in this checkout and its model talking to `fake`.
 pub fn example(home: &TestHome, fake: &aw_test::FakeAnthropic, extra: &str) {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut text = std::fs::read_to_string(repo.join("examples/aw.toml")).unwrap();
-    for (from, to) in [
-        ("\"../target/".to_string(), format!("\"{}/target/", repo.display())),
-        ("api.anthropic.com:443".to_string(), fake.address().to_string()),
-        (
-            "api_key = { env = \"ANTHROPIC_API_KEY\" } }".to_string(),
-            format!(
-                "api_key = {{ env = \"ANTHROPIC_API_KEY\" }}, base_url = \"{}\" }}",
-                fake.url()
+    example_file(
+        home,
+        "aw.toml",
+        &[
+            ("api.anthropic.com:443", fake.address().to_string()),
+            (
+                "api_key = { env = \"ANTHROPIC_API_KEY\" } }",
+                format!(
+                    "api_key = {{ env = \"ANTHROPIC_API_KEY\" }}, base_url = \"{}\" }}",
+                    fake.url()
+                ),
             ),
-        ),
-    ] {
-        assert!(text.contains(&from), "examples/aw.toml no longer has {from}");
-        text = text.replace(&from, &to);
+        ],
+        extra,
+    );
+}
+
+/// `examples/<file>`, written to the working directory as `aw.toml` with
+/// its components found in this checkout, each `(from, to)` of `changes`
+/// made, and `extra` added.
+pub fn example_file(home: &TestHome, file: &str, changes: &[(&str, String)], extra: &str) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut text = std::fs::read_to_string(repo.join("examples").join(file)).unwrap();
+    let components = ("\"../target/", format!("\"{}/target/", repo.display()));
+    for (from, to) in std::iter::once(&components).chain(changes) {
+        assert!(text.contains(from), "examples/{file} no longer has {from}");
+        text = text.replace(from, to);
     }
     home.write("aw.toml", &format!("{text}{extra}"));
 }

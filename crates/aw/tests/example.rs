@@ -1,6 +1,6 @@
-//! End-to-end tests of `examples/aw.toml`: the `aw` binary with aw's
-//! default hooks, the Anthropic model talking to a fake API on loopback and
-//! the file tools, run one-shot and with piped input.
+//! End-to-end tests of the manifests in `examples/`: the `aw` binary with
+//! aw's default hooks, the Anthropic or OpenAI model talking to a fake API on
+//! loopback and the file tools, run one-shot and with piped input.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -8,8 +8,8 @@
 mod common;
 
 use assert_cmd::Command;
-use aw_test::{FakeAnthropic, Reply, TestHome, component};
-use common::{aw, example, transcript};
+use aw_test::{FakeAnthropic, FakeOpenAi, Reply, TestHome, component};
+use common::{aw, example, example_file, transcript};
 
 /// A gate that allows `read_file` without asking, replacing the default one.
 fn allow_reads() -> String {
@@ -92,4 +92,81 @@ fn an_empty_prompt_is_a_usage_error() {
     example(&home, &fake, "");
     snapshot!("prompt_empty", transcript(&home, run(&home).args(["-p", ""])));
     assert!(fake.requests().is_empty());
+}
+
+/// `examples/openai.toml` talking to `fake`.
+fn openai_example(home: &TestHome, fake: &FakeOpenAi) {
+    example_file(
+        home,
+        "openai.toml",
+        &[
+            ("api.openai.com:443", fake.address().to_string()),
+            (
+                "api_key = { env = \"OPENAI_API_KEY\" } }",
+                format!(
+                    "api_key = {{ env = \"OPENAI_API_KEY\" }}, base_url = \"{}\" }}",
+                    fake.url()
+                ),
+            ),
+        ],
+        &allow_reads(),
+    );
+}
+
+#[test]
+fn the_openai_example_answers_a_prompt_with_a_tool() {
+    let home = TestHome::new();
+    let fake = FakeOpenAi::start([Reply::openai_fixture("read_notes"), Reply::openai_fixture("summary")]);
+    openai_example(&home, &fake);
+    home.write("notes.txt", "buy milk\n");
+    let output = aw(&home)
+        .args(["run", "-p", "what do my notes say?"])
+        .env("OPENAI_API_KEY", "sk-test")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "The notes say **buy milk**.\n"
+    );
+    let second = fake.requests()[1].transcript();
+    assert!(second.ends_with(r#"tool: tool_result "buy milk\n""#), "{second}");
+}
+
+#[test]
+fn the_openai_example_offers_the_shell() {
+    let home = TestHome::new();
+    let fake = FakeOpenAi::start([Reply::openai_fixture("summary")]);
+    openai_example(&home, &fake);
+    let output = aw(&home)
+        .args(["run", "-p", "hi"])
+        .env("OPENAI_API_KEY", "sk-test")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let tools: Vec<String> = fake.requests()[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(tools.contains(&"shell".to_string()), "{tools:?}");
+}
+
+#[test]
+fn the_ollama_and_mcp_examples_are_valid() {
+    let home = TestHome::new();
+    for file in ["ollama.toml", "mcp.toml"] {
+        example_file(&home, file, &[], "");
+        let output = aw(&home)
+            .arg("check")
+            .env("ANTHROPIC_API_KEY", "sk-test")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{file}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
