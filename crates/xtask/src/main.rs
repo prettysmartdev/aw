@@ -197,47 +197,189 @@ fn wit_check(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Checks that every host crate depends only on the crates its layer allows,
-/// and never on a guest crate.
+/// Checks both workspaces against `grand-architecture.md`: every host crate
+/// depends only on the crates its layer allows, every guest crate only on
+/// the guest crates its place allows, and neither side on the other, by
+/// path or by name. Dev-dependencies follow the same tables; the one
+/// exception is `aw-test`, which any host crate may use from its tests.
 fn layers(root: &Path) -> Result<()> {
-    let output = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["metadata", "--format-version", "1", "--no-deps"])
-        .current_dir(root)
-        .output()
-        .context("failed to run cargo metadata")?;
-    if !output.status.success() {
-        bail!("cargo metadata failed: {}", String::from_utf8_lossy(&output.stderr));
-    }
-    let metadata: Value = serde_json::from_slice(&output.stdout)?;
-    let packages = metadata["packages"].as_array().context("no packages")?;
-    let workspace: Vec<&str> = packages.iter().filter_map(|p| p["name"].as_str()).collect();
-
-    let mut violations = Vec::new();
-    for package in packages {
-        let name = package["name"].as_str().unwrap_or_default();
-        let Some((_, allowed)) = ALLOWED_DEPENDENCIES.iter().find(|(crate_name, _)| *crate_name == name) else {
-            violations.push(format!("{name} is not assigned a layer in xtask"));
-            continue;
-        };
-        for dependency in package["dependencies"].as_array().into_iter().flatten() {
-            let dep = dependency["name"].as_str().unwrap_or_default();
-            let is_dev = dependency["kind"].as_str() == Some("dev");
-            let path = dependency["path"].as_str().unwrap_or_default();
-            if path.contains("/guest/") {
-                violations.push(format!("{name} depends on guest crate {dep}"));
-            } else if dep == TEST_ONLY && !is_dev {
-                violations.push(format!("{name} may depend on {dep} only as a dev-dependency"));
-            } else if workspace.contains(&dep) && !is_dev && !allowed.contains(&dep) {
-                violations.push(format!("{name} must not depend on {dep}"));
-            }
-        }
-    }
+    let host = cargo_metadata(root, &std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))?;
+    // The rustup proxy, so the guest's own toolchain file applies.
+    let guest = cargo_metadata(&root.join("guest"), "cargo")?;
+    let host = packages(&host, root)?;
+    let guest = packages(&guest, root)?;
+    let mut violations = host_violations(&host, &guest);
+    violations.extend(guest_violations(&guest, &host));
     if violations.is_empty() {
-        println!("layers ok: {} crates", packages.len());
+        println!("layers ok: {} host and {} guest crates", host.len(), guest.len());
         Ok(())
     } else {
         bail!("layer violations:\n  {}", violations.join("\n  "))
     }
+}
+
+/// `cargo metadata` of the workspace in `dir`, without dependencies'
+/// own packages.
+fn cargo_metadata(dir: &Path, cargo: &str) -> Result<Value> {
+    let output = Command::new(cargo)
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(dir)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .output()
+        .with_context(|| format!("failed to run cargo metadata in {}", dir.display()))?;
+    if !output.status.success() {
+        bail!(
+            "cargo metadata failed in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// A workspace crate and what it depends on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Package {
+    name: String,
+    /// The crate's directory, relative to the repository root.
+    dir: String,
+    dependencies: Vec<Dependency>,
+}
+
+/// One dependency of a [`Package`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Dependency {
+    name: String,
+    dev: bool,
+    /// Its directory relative to the repository root, for a path
+    /// dependency; `../` when it is outside the repository.
+    path: Option<String>,
+}
+
+/// The packages of `metadata`, with paths relative to `root`.
+fn packages(metadata: &Value, root: &Path) -> Result<Vec<Package>> {
+    let relative = |path: &str| {
+        Path::new(path)
+            .strip_prefix(root)
+            .map_or_else(|_| "../".to_string(), |rest| rest.to_string_lossy().replace('\\', "/"))
+    };
+    let packages = metadata["packages"].as_array().context("no packages")?;
+    Ok(packages
+        .iter()
+        .map(|package| Package {
+            name: package["name"].as_str().unwrap_or_default().to_string(),
+            dir: Path::new(package["manifest_path"].as_str().unwrap_or_default())
+                .parent()
+                .map(|dir| relative(&dir.to_string_lossy()))
+                .unwrap_or_default(),
+            dependencies: package["dependencies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|dependency| Dependency {
+                    name: dependency["name"].as_str().unwrap_or_default().to_string(),
+                    dev: dependency["kind"].as_str() == Some("dev"),
+                    path: dependency["path"].as_str().map(relative),
+                })
+                .collect(),
+        })
+        .collect())
+}
+
+/// What the host crates may depend on.
+fn host_violations(host: &[Package], guest: &[Package]) -> Vec<String> {
+    let workspace: Vec<&str> = host.iter().map(|package| package.name.as_str()).collect();
+    let mut violations = Vec::new();
+    for package in host {
+        let name = &package.name;
+        let Some((_, allowed)) = ALLOWED_DEPENDENCIES.iter().find(|(crate_name, _)| crate_name == name) else {
+            violations.push(format!("{name} is not assigned a layer in xtask"));
+            continue;
+        };
+        for dependency in &package.dependencies {
+            let dep = dependency.name.as_str();
+            let guest_crate = guest.iter().any(|guest| guest.name == dep)
+                || dependency
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| path.starts_with("guest/"));
+            if guest_crate {
+                violations.push(format!("{name} depends on guest crate {dep}"));
+            } else if dep == TEST_ONLY {
+                if !dependency.dev {
+                    violations.push(format!("{name} may depend on {dep} only as a dev-dependency"));
+                }
+            } else if workspace.contains(&dep) && !allowed.contains(&dep) {
+                let kind = if dependency.dev { "dev-dependency" } else { "dependency" };
+                violations.push(format!("{name} must not have {dep} as a {kind}"));
+            }
+        }
+    }
+    violations
+}
+
+/// Which workspace crates a guest crate may depend on.
+type Allowed = fn(&str) -> bool;
+
+/// The guest workspace's crates by place: the workspace crates each may
+/// depend on, and whether it may use `wit-bindgen` itself. Components and
+/// providers reach WIT only through the SDK; fixtures leave the SDK out on
+/// purpose, to test the contract alone.
+fn guest_allowed(package: &Package) -> Option<(Allowed, bool)> {
+    fn sdk_or_provider(dep: &str) -> bool {
+        dep == "aw-sdk" || dep.starts_with("aw-provider-")
+    }
+    fn sdk(dep: &str) -> bool {
+        dep == "aw-sdk"
+    }
+    fn macros(dep: &str) -> bool {
+        dep == "aw-sdk-macros"
+    }
+    fn nothing(_: &str) -> bool {
+        false
+    }
+    match (package.name.as_str(), package.dir.as_str()) {
+        ("aw-sdk-macros", _) => Some((nothing, false)),
+        ("aw-sdk", _) => Some((macros, true)),
+        (name, _) if name.starts_with("aw-provider-") => Some((sdk, false)),
+        (_, dir) if dir.starts_with("guest/components/") => Some((sdk_or_provider, false)),
+        (_, dir) if dir.starts_with("guest/fixtures/") => Some((nothing, true)),
+        _ => None,
+    }
+}
+
+/// What the guest crates may depend on.
+fn guest_violations(guest: &[Package], host: &[Package]) -> Vec<String> {
+    let workspace: Vec<&str> = guest.iter().map(|package| package.name.as_str()).collect();
+    let mut violations = Vec::new();
+    for package in guest {
+        let name = &package.name;
+        let Some((allowed, bindgen)) = guest_allowed(package) else {
+            violations.push(format!(
+                "{name} is not assigned a place in the guest workspace in xtask"
+            ));
+            continue;
+        };
+        for dependency in &package.dependencies {
+            let dep = dependency.name.as_str();
+            let kind = if dependency.dev { "dev-dependency" } else { "dependency" };
+            let host_crate = host.iter().any(|host| host.name == dep)
+                || dependency
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| path.starts_with("crates/"));
+            if host_crate {
+                violations.push(format!("{name} depends on host crate {dep}"));
+            } else if dep == "wit-bindgen" && !bindgen {
+                violations.push(format!(
+                    "{name} must not use wit-bindgen directly: only aw-sdk and the fixtures do"
+                ));
+            } else if workspace.contains(&dep) && !allowed(dep) {
+                violations.push(format!("{name} must not have {dep} as a {kind}"));
+            }
+        }
+    }
+    violations
 }
 
 /// Checks the Agent Skills in `skills/` and the plugin manifest: names match
@@ -405,6 +547,162 @@ fn links(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn package(name: &str, dir: &str, dependencies: &[(&str, bool, Option<&str>)]) -> Package {
+        Package {
+            name: name.into(),
+            dir: dir.into(),
+            dependencies: dependencies
+                .iter()
+                .map(|(name, dev, path)| Dependency {
+                    name: (*name).into(),
+                    dev: *dev,
+                    path: path.map(str::to_string),
+                })
+                .collect(),
+        }
+    }
+
+    fn host() -> Vec<Package> {
+        vec![
+            package("aw-data", "crates/aw-data", &[]),
+            package(
+                "aw-engine",
+                "crates/aw-engine",
+                &[("aw-data", false, Some("crates/aw-data"))],
+            ),
+            package(
+                "aw-command",
+                "crates/aw-command",
+                &[
+                    ("aw-engine", false, Some("crates/aw-engine")),
+                    ("aw-test", true, Some("crates/aw-test")),
+                ],
+            ),
+            package(
+                "aw-test",
+                "crates/aw-test",
+                &[("aw-engine", false, Some("crates/aw-engine"))],
+            ),
+        ]
+    }
+
+    fn guest() -> Vec<Package> {
+        vec![
+            package("aw-sdk-macros", "guest/aw-sdk-macros", &[("syn", false, None)]),
+            package(
+                "aw-sdk",
+                "guest/aw-sdk",
+                &[
+                    ("aw-sdk-macros", false, Some("guest/aw-sdk-macros")),
+                    ("wit-bindgen", false, None),
+                ],
+            ),
+            package(
+                "aw-provider-openai",
+                "guest/aw-provider-openai",
+                &[("aw-sdk", false, Some("guest/aw-sdk"))],
+            ),
+            package(
+                "aw-model-openai",
+                "guest/components/aw-model-openai",
+                &[
+                    ("aw-sdk", false, Some("guest/aw-sdk")),
+                    ("aw-provider-openai", false, Some("guest/aw-provider-openai")),
+                ],
+            ),
+            package(
+                "fixture-model",
+                "guest/fixtures/fixture-model",
+                &[("wit-bindgen", false, None)],
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_layers_as_they_are_pass() {
+        assert!(host_violations(&host(), &guest()).is_empty());
+        assert!(guest_violations(&guest(), &host()).is_empty());
+    }
+
+    #[test]
+    fn host_crates_depend_downward_also_in_tests() {
+        let mut host = host();
+        host[0].dependencies.push(Dependency {
+            name: "aw-command".into(),
+            dev: true,
+            path: Some("crates/aw-command".into()),
+        });
+        host[1].dependencies.push(Dependency {
+            name: "aw-test".into(),
+            dev: false,
+            path: Some("crates/aw-test".into()),
+        });
+        host[2].dependencies.push(Dependency {
+            name: "aw-sdk".into(),
+            dev: false,
+            path: Some("../elsewhere/aw-sdk".into()),
+        });
+        host[3].dependencies.push(Dependency {
+            name: "renamed".into(),
+            dev: true,
+            path: Some("guest/aw-sdk".into()),
+        });
+        host.push(package("aw-new", "crates/aw-new", &[]));
+        assert_eq!(
+            host_violations(&host, &guest()),
+            [
+                "aw-data must not have aw-command as a dev-dependency",
+                "aw-engine may depend on aw-test only as a dev-dependency",
+                "aw-command depends on guest crate aw-sdk",
+                "aw-test depends on guest crate renamed",
+                "aw-new is not assigned a layer in xtask",
+            ]
+        );
+    }
+
+    #[test]
+    fn guest_crates_keep_to_their_place() {
+        let mut guest = guest();
+        guest[0].dependencies.push(Dependency {
+            name: "aw-sdk".into(),
+            dev: true,
+            path: Some("guest/aw-sdk".into()),
+        });
+        guest[2].dependencies.push(Dependency {
+            name: "aw-provider-anthropic".into(),
+            dev: false,
+            path: Some("guest/aw-provider-anthropic".into()),
+        });
+        guest[3].dependencies.push(Dependency {
+            name: "wit-bindgen".into(),
+            dev: false,
+            path: None,
+        });
+        guest[4].dependencies.push(Dependency {
+            name: "aw-data".into(),
+            dev: true,
+            path: None,
+        });
+        guest[4].dependencies.push(Dependency {
+            name: "data".into(),
+            dev: false,
+            path: Some("crates/aw-data".into()),
+        });
+        guest.push(package("aw-provider-anthropic", "guest/aw-provider-anthropic", &[]));
+        guest.push(package("stray", "guest/stray", &[]));
+        assert_eq!(
+            guest_violations(&guest, &host()),
+            [
+                "aw-sdk-macros must not have aw-sdk as a dev-dependency",
+                "aw-provider-openai must not have aw-provider-anthropic as a dependency",
+                "aw-model-openai must not use wit-bindgen directly: only aw-sdk and the fixtures do",
+                "fixture-model depends on host crate aw-data",
+                "fixture-model depends on host crate data",
+                "stray is not assigned a place in the guest workspace in xtask",
+            ]
+        );
+    }
 
     #[test]
     fn plugin_json_is_checked_against_the_schema() {

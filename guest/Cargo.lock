@@ -130,11 +130,8 @@ dependencies = [
 name = "aw-sdk-macros"
 version = "0.1.0"
 dependencies = [
- "aw-sdk",
  "proc-macro2",
  "quote",
- "schemars",
- "serde",
  "syn 2.0.119",
 ]
 
