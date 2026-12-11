@@ -6,7 +6,7 @@
 //! name = "anthropic"
 //! kind = "model"
 //! path = "components/aw_model_anthropic.wasm"
-//! config = { model = "claude-sonnet-4-5", api_key = "${ANTHROPIC_API_KEY}" }
+//! config = { model = "claude-opus-5-5", api_key = "${ANTHROPIC_API_KEY}" }
 //! permissions = { http = ["api.anthropic.com:443"] }
 //! ```
 
@@ -29,13 +29,13 @@ struct Anthropic {
     /// Where the API is; tests point it at a local server.
     #[serde(default = "default_base_url")]
     base_url: String,
-    /// Tokens the model may think for before answering; none turns extended
-    /// thinking off.
-    thinking_budget: Option<u32>,
+    /// How much effort the model spends: `low`, `medium`, `high`, `xhigh` or
+    /// `max`; by default the model's own.
+    effort: Option<String>,
 }
 
 fn default_max_tokens() -> u32 {
-    8192
+    64000
 }
 
 fn default_base_url() -> String {
@@ -48,7 +48,7 @@ impl Model for Anthropic {
         let options = Options {
             model: self.model.clone(),
             max_tokens: self.max_tokens,
-            thinking_budget: self.thinking_budget,
+            effort: self.effort.clone(),
         };
         anthropic::complete(&self.base_url, self.api_key.expose(), &req, &options).await
     }

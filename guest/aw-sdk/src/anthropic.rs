@@ -17,7 +17,7 @@
 //! #[aw::hook]
 //! impl Model for Claude {
 //!     async fn complete(&self, req: Request) -> aw::Result<Events> {
-//!         let options = Options { model: self.model.clone(), max_tokens: 8192, thinking_budget: None };
+//!         let options = Options { model: self.model.clone(), max_tokens: 64000, effort: None };
 //!         anthropic::complete(anthropic::BASE_URL, self.api_key.expose(), &req, &options).await
 //!     }
 //! }
@@ -98,14 +98,14 @@ fn cut_off(error: HttpError) -> Error {
 /// What a request needs beyond the [`Request`] itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    /// The model, e.g. `claude-sonnet-4-5`.
+    /// The model, e.g. `claude-opus-5-5`.
     pub model: String,
     /// The most tokens to generate, unless the request's `max-tokens`
     /// parameter says otherwise.
     pub max_tokens: u32,
-    /// Tokens the model may spend thinking before it answers; `None` turns
-    /// extended thinking off.
-    pub thinking_budget: Option<u32>,
+    /// How much effort the model spends, thinking included: `low`, `medium`,
+    /// `high`, `xhigh` or `max`; `None` leaves the model's default.
+    pub effort: Option<String>,
 }
 
 /// The JSON body of a streaming Messages API request for `req`.
@@ -118,7 +118,7 @@ pub struct Options {
 /// ```
 /// use aw::anthropic::{Options, request_body};
 ///
-/// let options = Options { model: "claude-x".into(), max_tokens: 1024, thinking_budget: None };
+/// let options = Options { model: "claude-x".into(), max_tokens: 1024, effort: None };
 /// let body = request_body(&aw::Request::new(vec![aw::Message::user("hi")]), &options);
 /// assert_eq!(body["model"], "claude-x");
 /// assert_eq!(body["messages"][0]["content"][0]["text"], "hi");
@@ -172,8 +172,8 @@ pub fn request_body(req: &Request, options: &Options) -> Value {
             .collect();
         body.insert("tools".into(), Value::Array(tools));
     }
-    if let Some(budget) = options.thinking_budget {
-        body.insert("thinking".into(), json!({"type": "enabled", "budget_tokens": budget}));
+    if let Some(effort) = &options.effort {
+        body.insert("output_config".into(), json!({"effort": effort}));
     }
     Value::Object(body)
 }
@@ -480,7 +480,7 @@ mod tests {
         Options {
             model: "claude-test".into(),
             max_tokens: 1024,
-            thinking_budget: None,
+            effort: None,
         }
     }
 
@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(messages[2]["content"][1]["text"], "thanks");
         assert_eq!(messages[2]["content"][1]["cache_control"]["type"], "ephemeral");
         assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
-        assert!(body.get("thinking").is_none());
+        assert!(body.get("output_config").is_none());
     }
 
     #[test]
@@ -541,11 +541,11 @@ mod tests {
         let body = request_body(
             &req,
             &Options {
-                thinking_budget: Some(2048),
+                effort: Some("high".into()),
                 ..options()
             },
         );
-        assert_eq!(body["thinking"]["budget_tokens"], 2048);
+        assert_eq!(body["output_config"]["effort"], "high");
         assert_eq!(body["messages"][0]["content"][0]["source"]["data"], "aGVsbG8=");
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");

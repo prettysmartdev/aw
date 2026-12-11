@@ -73,7 +73,9 @@ impl Prompt for Cli {
             color: info.status.color,
             unicode: info.unicode,
         };
-        terminal::write_status(&question_line(style, &question)).await?;
+        if info.interactive {
+            terminal::write_status(&question_line(style, &question)).await?;
+        }
         loop {
             let chosen = match terminal::read_key().await {
                 Ok(Key::Char(c)) => {

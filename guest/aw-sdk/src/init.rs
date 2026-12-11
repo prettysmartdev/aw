@@ -34,14 +34,42 @@ impl<T: DeserializeOwned> Init for T {
     }
 }
 
+/// The hook values of this component instance.
+///
+/// Not a `thread_local!` on WebAssembly: on `wasm32-wasip3` each call of an
+/// export runs as its own component-model task with its own thread-local
+/// storage, and the value must outlive the call.
+#[cfg(target_family = "wasm")]
+struct Hooks(RefCell<Vec<Rc<dyn Any>>>);
+
+// SAFETY: a component instance runs on one thread, and `with_hooks` never
+// holds the borrow across an await, so the cell is never reached from two
+// threads or borrowed twice.
+#[cfg(target_family = "wasm")]
+unsafe impl Sync for Hooks {}
+
+#[cfg(target_family = "wasm")]
+static HOOKS: Hooks = Hooks(RefCell::new(Vec::new()));
+
+#[cfg(target_family = "wasm")]
+fn with_hooks<T>(f: impl FnOnce(&RefCell<Vec<Rc<dyn Any>>>) -> T) -> T {
+    f(&HOOKS.0)
+}
+
+#[cfg(not(target_family = "wasm"))]
 thread_local! {
     static HOOKS: RefCell<Vec<Rc<dyn Any>>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn with_hooks<T>(f: impl FnOnce(&RefCell<Vec<Rc<dyn Any>>>) -> T) -> T {
+    HOOKS.with(f)
 }
 
 /// The component's one value of hook type `H`, created on first use. A
 /// failed creation is tried again on the next call.
 pub(crate) fn instance<H: Init + 'static>() -> Result<Rc<H>> {
-    let existing = HOOKS.with(|hooks| {
+    let existing = with_hooks(|hooks| {
         hooks
             .borrow()
             .iter()
@@ -51,6 +79,6 @@ pub(crate) fn instance<H: Init + 'static>() -> Result<Rc<H>> {
         return Ok(hook);
     }
     let hook = Rc::new(H::init()?);
-    HOOKS.with(|hooks| hooks.borrow_mut().push(Rc::clone(&hook) as Rc<dyn Any>));
+    with_hooks(|hooks| hooks.borrow_mut().push(Rc::clone(&hook) as Rc<dyn Any>));
     Ok(hook)
 }

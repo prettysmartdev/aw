@@ -1,6 +1,14 @@
 //! The default gate: asks the user before each tool call, with one keypress:
 //! yes, no, or always for that tool for the rest of the session. Enter takes
-//! no.
+//! no. Tools named in the `allow` config run without asking:
+//!
+//! ```toml
+//! [[hook]]
+//! name = "gate"
+//! kind = "gate"
+//! path = "components/aw_gate_ask.wasm"
+//! config = { allow = ["read_file", "list_dir"] }
+//! ```
 
 use std::collections::BTreeSet;
 
@@ -11,14 +19,19 @@ use serde::Deserialize;
 /// The tools the user allowed for the rest of the session.
 const ALWAYS: State<BTreeSet<String>> = State::new("gate-ask.always");
 
-/// The gate. It takes no config.
+/// The gate's config.
 #[derive(Deserialize)]
-struct Ask;
+#[serde(deny_unknown_fields)]
+struct Ask {
+    /// Tools that run without asking.
+    #[serde(default)]
+    allow: BTreeSet<String>,
+}
 
 #[aw::hook]
 impl Gate for Ask {
     async fn check(&self, call: ToolCall) -> aw::Result<Decision> {
-        if ALWAYS.get()?.is_some_and(|tools| tools.contains(&call.name)) {
+        if self.allow.contains(&call.name) || ALWAYS.get()?.is_some_and(|tools| tools.contains(&call.name)) {
             return Ok(Decision::Allow(call));
         }
         let question = match call.summary() {

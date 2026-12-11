@@ -108,11 +108,14 @@ impl Request {
     /// Sends the request and waits for the response's status and headers.
     pub async fn send(self) -> Result<Response, HttpError> {
         let target = Target::parse(&self.url)?;
-        let entries = self
+        let mut entries = self
             .headers
             .into_iter()
             .map(|(name, value)| (name, value.into_bytes()))
             .collect::<Vec<_>>();
+        if !self.body.is_empty() {
+            entries.push(("content-length".to_string(), self.body.len().to_string().into_bytes()));
+        }
         let headers =
             Fields::from_list(&entries).map_err(|error| HttpError::Failed(format!("invalid header: {error:?}")))?;
         let (mut body_writer, body) = wit_stream::new::<u8>();
@@ -276,6 +279,7 @@ fn describe(code: &ErrorCode) -> String {
         ErrorCode::ConnectionTerminated => "the connection was closed".to_string(),
         ErrorCode::TlsCertificateError => "the TLS certificate was not valid".to_string(),
         ErrorCode::HttpResponseIncomplete => "the response ended early".to_string(),
+        ErrorCode::HttpProtocolError => "the server did not answer with valid HTTP".to_string(),
         ErrorCode::InternalError(Some(message)) => message.clone(),
         other => format!("{other:?}"),
     }
