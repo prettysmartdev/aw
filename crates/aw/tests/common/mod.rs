@@ -50,7 +50,7 @@ macro_rules! snapshot {
                 (r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}", "[SESSION]"),
                 (r"sha256:[0-9a-f]{12}", "sha256:[DIGEST]"),
                 (r"\b[0-9a-f]{64}\b", "[DIGEST]"),
-                (r"\d+\.\ds", "[TIME]"),
+                (r"\d+m \d+s|\d+\.\ds", "[TIME]"),
             ],
         }, {
             insta::assert_snapshot!($name, $text);

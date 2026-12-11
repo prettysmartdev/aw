@@ -9,7 +9,7 @@ use aw_test::{FakeAnthropic, Key, MANIFEST_HEADER, Reply, Run, ScriptedTerminal,
 macro_rules! snapshot {
     ($name:expr, $text:expr) => {
         insta::with_settings!({
-            filters => vec![(r"\d+\.\ds", "[TIME]")],
+            filters => vec![(r"\d+m \d+s|\d+\.\ds", "[TIME]")],
         }, {
             insta::assert_snapshot!($name, $text);
         });
