@@ -13,7 +13,7 @@ use aw_engine::{
 };
 use tempfile::TempDir;
 
-use crate::terminal::ScriptedTerminal;
+use aw_engine::harness::ScriptedTerminal;
 
 /// The fixture component `name`, e.g. `driver` for `guest/fixtures/fixture-driver`.
 ///

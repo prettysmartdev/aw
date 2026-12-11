@@ -4,15 +4,15 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use aw_engine::hooks::{
+use crate::hooks::{
     CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered, Request, Role,
     ToolActivity, ToolCall, ToolResult, ToolSpec,
 };
-use aw_engine::{LiveHook, StackEnds};
+use crate::{LiveHook, StackEnds};
 use futures::future::BoxFuture;
 use serde::Serialize;
 
-use crate::transcript::Transcript;
+use super::transcript::Transcript;
 
 /// A tool the scripted tools stack offers, and what calling it returns.
 #[derive(Debug, Clone)]

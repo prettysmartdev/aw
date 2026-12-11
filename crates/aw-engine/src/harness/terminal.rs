@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aw_engine::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+use crate::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
 use futures::future::BoxFuture;
 
 /// A terminal for in-process sessions. `read_line` returns the scripted lines

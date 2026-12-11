@@ -5,8 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use aw_data::{HomeError, HookKind, LocateError, Location, LockError, ManifestError, ProcessEnv};
+use aw_engine::harness::HarnessError;
 use aw_engine::{Denial, DeniedCapability, EngineError, FailureReason, HookFailure, InspectError, PinnedBy};
-use aw_test::HarnessError;
 
 /// How a failure maps to the process exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

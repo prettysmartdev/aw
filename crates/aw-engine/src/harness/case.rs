@@ -4,18 +4,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use aw_data::{HookKind, SourceFile};
-use aw_engine::Key;
-use aw_engine::hooks::{
+use crate::Key;
+use crate::hooks::{
     LifecycleEvent, Message, ModelEvent, Part, Question, Request, Role, StopReason, ToolActivity, ToolCall, ToolResult,
     ToolRun, ToolSpec,
 };
+use aw_data::{HookKind, SourceFile};
 use serde::Deserialize;
 
-use crate::error::HarnessError;
-use crate::harness::{Harness, LiveModel, Running};
-use crate::terminal::ScriptedTerminal;
-use crate::transcript::Transcript;
+use super::error::HarnessError;
+use super::run::{Harness, LiveModel, Running};
+use super::terminal::ScriptedTerminal;
+use super::transcript::Transcript;
 
 /// How to run test cases.
 #[derive(Default)]
@@ -440,7 +440,7 @@ impl RawCall {
                 choices: raw
                     .choices
                     .iter()
-                    .map(|(key, label)| aw_engine::hooks::Choice {
+                    .map(|(key, label)| crate::hooks::Choice {
                         key: key.clone(),
                         label: label.clone(),
                     })

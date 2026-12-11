@@ -2,18 +2,18 @@
 
 use std::path::Path;
 
-use aw_engine::hooks::{ModelEvent, StopReason};
+use crate::hooks::{ModelEvent, StopReason};
 use serde::{Deserialize, Serialize};
 
-use crate::error::HarnessError;
+use super::error::HarnessError;
 
 /// What a scripted model answers: one list of events per completion, in
 /// the order the hook asks. Saved as JSON next to a test case, as
 /// `tests/<case>.transcript.json`.
 ///
 /// ```
-/// use aw_test::Transcript;
-/// use aw_test::hooks::{ModelEvent, StopReason};
+/// use aw_engine::harness::Transcript;
+/// use aw_engine::hooks::{ModelEvent, StopReason};
 ///
 /// let transcript = Transcript::from_replies(["Hello!", "Bye."]);
 /// assert_eq!(

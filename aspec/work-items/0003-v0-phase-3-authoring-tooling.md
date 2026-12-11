@@ -39,8 +39,8 @@ add a third-party hook without reading its source to find what to grant.
 - `aw-sdk-macros`: `#[aw::hook(permissions(..))]` and `#[aw::tools(permissions(..))]` embed requested permissions as JSON in an `aw:metadata` custom section (`wit.md`, "Component metadata"). No WIT change.
 - `aw-data` (L0): `ComponentMetadata` and `PermissionRequest` read the section; `NewHook` writes `[[hook]]` entries; manifests may leave the driver out when a harness asks.
 - `aw-engine` (L1): `ComponentInfo` inspects a component without instantiating it; `StackEnds` lets a host answer a hook's calls at the ends of its stacks; `LiveHooks` calls any hook's exports directly. `Prepared` keeps each component's metadata.
-- `aw-test`: `Harness`, `Running`, `Transcript`, `LiveModel`; test cases (`tests/<case>.toml`) with golden files and recorded transcripts.
-- `aw-command` (L2): `InitCommand` (and first run through `Command::FirstRun`), `AddCommand`, `LsCommand`, `NewCommand`, `TestCommand`, `InspectCommand`, `CacheCommand`, `ExplainCommand`; the `Ask` frontend trait with `Question`; help and `docs/commands.md` and `docs/errors.md` generated from `CommandCatalogue` and the error table. `aw-command` now depends on `aw-test`.
+- `aw-engine` (L1): `aw_engine::harness` with `Harness`, `Running`, `Transcript`, `LiveModel`; test cases (`tests/<case>.toml`) with golden files and recorded transcripts. `aw-test` re-exports it for `cargo test` and stays a dev-dependency only.
+- `aw-command` (L2): `InitCommand` (and first run through `Command::FirstRun`), `AddCommand`, `LsCommand`, `NewCommand`, `TestCommand`, `InspectCommand`, `CacheCommand`, `ExplainCommand`; the `Ask` frontend trait with `Question`; help and `docs/commands.md` and `docs/errors.md` generated from `CommandCatalogue` and the error table.
 - `aw-cli` (L3): pickers for questions, rendering for ls, inspect and ungranted requests; clap's help is replaced by the catalogue's.
 - `skills/` and `plugin.json`: Agent Skills for every hook kind, testing and manifests, checked by `xtask skills`.
 

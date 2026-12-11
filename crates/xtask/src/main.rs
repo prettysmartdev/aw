@@ -19,12 +19,16 @@ const WIT_PACKAGES: &[&str] = &[
     "wit/aw-hooks",
 ];
 
+/// The crate of offline fakes and fixtures: any crate may use it from
+/// `cargo test`, none may ship it, so it is only ever a dev-dependency.
+const TEST_ONLY: &str = "aw-test";
+
 /// The host crates and the workspace crates each may depend on. Layers depend
 /// only downward (`aspec/architecture/grand-architecture.md`).
 const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ("aw-data", &[]),
     ("aw-engine", &["aw-data"]),
-    ("aw-command", &["aw-data", "aw-engine", "aw-test"]),
+    ("aw-command", &["aw-data", "aw-engine"]),
     ("aw-cli", &["aw-command"]),
     ("aw", &["aw-cli"]),
     ("aw-test", &["aw-data", "aw-engine"]),
@@ -107,6 +111,8 @@ fn layers(root: &Path) -> Result<()> {
             let path = dependency["path"].as_str().unwrap_or_default();
             if path.contains("/guest/") {
                 violations.push(format!("{name} depends on guest crate {dep}"));
+            } else if dep == TEST_ONLY && !is_dev {
+                violations.push(format!("{name} may depend on {dep} only as a dev-dependency"));
             } else if workspace.contains(&dep) && !is_dev && !allowed.contains(&dep) {
                 violations.push(format!("{name} must not depend on {dep}"));
             }

@@ -75,6 +75,7 @@ Mechanics, with no knowledge of how anything is presented. It reports progress a
 - `Sandbox`: per-component preopens, HTTP allowlist, process allowlist, host-resolved secrets, memory caps and per-call deadlines.
 - Host interfaces: `aw:host/state`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/commands`, `aw:host/model-stacks`.
 - `Session`: one running agent (graph, state store, log, command registry, settings overlay), run with `session.run_with_frontend(&mut impl SessionFrontend)`. The frontend supplies terminal I/O and interrupts; the engine never touches the terminal.
+- `harness`: the hook test harness (`Harness`, `run_case`, `Transcript`, `LiveModel`, a scripted terminal and the scripted ends that answer a hook's stacks). Runs one hook in-process against scripted neighbours; `aw test` and `aw inspect` are built on it.
 
 ### Layer 2: command (`crates/aw-command`)
 What aw does, independent of how it is shown.
@@ -95,7 +96,7 @@ Presentation and input only.
 `main()` installs logging and signal handling, builds the CLI frontend and runs it.
 
 ### Other host crates
-- `crates/aw-test`: the hook test harness, a consumer of Layers 0–1. `aw-command` uses it for `aw test` and for listing tools in `aw inspect`; host crates use it from `cargo test`.
+- `crates/aw-test`: offline test support for `cargo test`. It re-exports `aw_engine::harness` and adds fakes and fixtures (a fake Anthropic API, temporary aw homes, the fixture components). It is only ever a dev-dependency: no shipped crate links it, and `xtask` rejects any other dependency on it.
 - `crates/awpkg`: the packaging binary, a consumer of Layers 0–2 with its own frontend.
 - `crates/xtask`: guest builds, WIT checks, release automation.
 

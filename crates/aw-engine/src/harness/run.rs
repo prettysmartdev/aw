@@ -4,23 +4,21 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aw_data::{
-    AwHome, Defaults, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest, SourceFile, StackName,
-};
-use aw_engine::hooks::{
+use crate::hooks::{
     CallOutcome, Decision, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity, ToolCall,
     ToolSpec,
 };
-use aw_engine::{
-    ComponentInfo, ComponentStore, HookCall, LiveHook, LiveHooks, LockPolicy, Runtime, Session, SessionEvent,
+use crate::{ComponentInfo, ComponentStore, HookCall, LiveHook, LiveHooks, LockPolicy, Runtime, Session, SessionEvent};
+use aw_data::{
+    AwHome, Defaults, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest, SourceFile, StackName,
 };
 use serde::Serialize;
 use tempfile::TempDir;
 
-use crate::ends::{ModelSource, Neighbours, Record, Script, ScriptedTool, json, steady};
-use crate::error::HarnessError;
-use crate::terminal::ScriptedTerminal;
-use crate::transcript::Transcript;
+use super::ends::{ModelSource, Neighbours, Record, Script, ScriptedTool, json, steady};
+use super::error::HarnessError;
+use super::terminal::ScriptedTerminal;
+use super::transcript::Transcript;
 
 /// The name the hook under test has in its manifest.
 const HOOK: &str = "hook";
@@ -28,9 +26,9 @@ const HOOK: &str = "hook";
 /// A hook to test, and the neighbours it will have.
 ///
 /// ```no_run
-/// # async fn demo() -> Result<(), aw_test::HarnessError> {
-/// use aw_test::hooks::Request;
-/// use aw_test::{Harness, Transcript};
+/// # async fn demo() -> Result<(), aw_engine::harness::HarnessError> {
+/// use aw_engine::hooks::Request;
+/// use aw_engine::harness::{Harness, Transcript};
 ///
 /// let mut hook = Harness::load("target/wasm32-wasip3/release/my_retry.wasm")?
 ///     .with_model(Transcript::from_replies(["Hello!"]))
@@ -264,7 +262,7 @@ fn start(
     manifest: &ResolvedManifest,
     env: &ProcessEnv,
     terminal: Option<ScriptedTerminal>,
-    ends: Option<Arc<dyn aw_engine::StackEnds>>,
+    ends: Option<Arc<dyn crate::StackEnds>>,
 ) -> Result<LiveHooks, HarnessError> {
     let runtime = Runtime::new()?;
     let store = ComponentStore::new(&runtime, manifest.paths().compiled_dir());

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use aw_data::{HookKind, ProcessEnv};
 use aw_engine::ComponentInfo;
-use aw_test::Harness;
+use aw_engine::harness::Harness;
 use serde::Serialize;
 
 use crate::error::{AwError, display_path};

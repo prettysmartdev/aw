@@ -3,8 +3,8 @@
 use std::io;
 use std::path::PathBuf;
 
+use crate::{EngineError, InspectError};
 use aw_data::{HomeError, HookKind, Location, ManifestError};
-use aw_engine::{EngineError, InspectError};
 
 /// A hook could not be set up or a test case could not be run. A case
 /// whose calls differ from its golden file is not an error but a

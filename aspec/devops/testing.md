@@ -7,7 +7,7 @@ Tests are fast, deterministic and offline. They cover user journeys and failure 
 | Tier | Where | Proves |
 |---|---|---|
 | unit | next to the code, in every crate; guest crates run natively on the host target | a module's inputs and outputs: parsing, resolution order, error mapping, merging |
-| component | `aw-test` harness, in `crates/aw-test/tests/` for the default components and in `aw-engine` | a real `.wasm` component against mock neighbours (a scripted terminal, a fake provider API on loopback): stacking, pass-down, grants, limits, golden transcripts |
+| component | the harness (`aw_engine::harness`, used through `aw-test`), in `crates/aw-test/tests/` for the default components and in `aw-engine` | a real `.wasm` component against mock neighbours (a scripted terminal, a fake provider API on loopback): stacking, pass-down, grants, limits, golden transcripts |
 | end-to-end | `crates/aw/tests/` | the `aw` binary against fixture manifests in a temporary `AW_HOME`: commands, exit codes, output in plain and terminal modes (pseudo-terminal), first run, and a crate `aw new` scaffolds for every hook kind, built offline and run with `aw test` |
 | live | opt-in, `make test-live`, scheduled in CI | real providers and registries, with credentials from the environment |
 

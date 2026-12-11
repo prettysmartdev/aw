@@ -28,6 +28,7 @@ mod component_store;
 mod ends;
 mod error;
 mod graph;
+pub mod harness;
 mod host;
 mod inspect;
 mod limits;

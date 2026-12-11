@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use aw_data::{AwHome, Manifest, ManifestLocator, ProcessEnv};
-use aw_test::{CaseOptions, CaseOutcome, LiveModel, find_cases, run_case};
+use aw_engine::harness::{CaseOptions, CaseOutcome, LiveModel, find_cases, run_case};
 use serde::Deserialize;
 
 use crate::error::{AwError, display_path};
