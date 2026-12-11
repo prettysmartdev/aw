@@ -2,7 +2,7 @@
 
 | Command | What it does |
 |---|---|
-| `aw`, `aw run [NAME]` | Load a manifest, link its hooks and run its driver to completion. |
+| `aw`, `aw run [NAME]` | Load a manifest, link its hooks and run its driver to completion: a chat in a terminal, or one prompt with `-p` or piped stdin. See [chat.md](chat.md). |
 | `aw check [NAME]` | Load, verify and link every component without running it; list each hook, its digest and its grants. The lock file is checked, never written. |
 | `aw update [NAME]` | Pin every component to its current digest in the lock file. |
 
@@ -21,6 +21,12 @@ Every command takes these:
 | `--log-file <PATH>` | `AW_LOG_FILE` | Write the session log to this file. |
 | `--color <WHEN>` | | `auto` (default), `always` or `never`. |
 | `-v, --verbose` | | Show the causes beneath errors. |
+
+`aw run` also takes:
+
+| Flag | Meaning |
+|---|---|
+| `-p, --prompt <TEXT>` | Run this one prompt to completion, print the answer and exit. |
 
 ## Output
 
@@ -60,7 +66,7 @@ The first match wins:
 | config | `manifests/` | named manifests and their locks |
 | cache | `cache/` | compiled components, `compiled/<digest>-<engine>.cwasm`, shared by every manifest; safe to delete |
 | data | `data/` | data components keep across sessions |
-| state | `state/` | `sessions/<id>/state/`, each session's `aw:host/state` values, and `logs/<manifest>/<id>.jsonl`, its log |
+| state | `state/` | `sessions/<id>/state/`, each session's `aw:host/state` values; `logs/<manifest>/<id>.jsonl`, its log; `history/<manifest>-<hash>`, the chat's line history |
 
 Each of state, data and cache moves with its flag, then its `AW_*` variable, then `[aw] paths` in the manifest. The log file moves with `--log-file`, then `AW_LOG_FILE`, then `[aw] log.file`. Apart from its lock file, aw writes nothing next to a manifest.
 

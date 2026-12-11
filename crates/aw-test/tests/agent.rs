@@ -217,3 +217,16 @@ fn a_question_without_a_terminal_ends_the_session() {
         other => panic!("unexpected {other:?}"),
     }
 }
+
+#[test]
+fn file_tools_cannot_reach_outside_their_grant() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_outside"), Reply::fixture("done")]);
+    std::fs::write(home.root().join("secret.txt"), "hunter2").unwrap();
+    let terminal = ScriptedTerminal::chat(["read ../secret.txt"]).keys([Key::Char('y')]);
+    agent(&home, &fake, "", &terminal).outcome();
+    let result = fake.requests()[1].transcript();
+    assert!(result.contains("user: tool_result error "), "{result}");
+    assert!(!result.contains("hunter2"), "{result}");
+    snapshot!("outside_grant_requests", requests(&fake));
+}

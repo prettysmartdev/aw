@@ -1,0 +1,13 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: requests(&fake)
+---
+--- request 1
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "read ../secret.txt"
+--- request 2
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "read ../secret.txt"
+assistant: text "Let me look."
+assistant: tool_use read_file {"path":"../secret.txt"}
+user: tool_result error "could not read ../secret.txt: it does not exist"

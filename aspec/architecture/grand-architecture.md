@@ -101,7 +101,7 @@ Presentation and input only.
 
 ## Guest side
 - `guest/aw-sdk` and `guest/aw-sdk-macros` are the only way components touch WIT: one trait per kind, `Next<…>` for middleware, `#[aw::hook]`, `#[aw::tools]`, `#[aw::command]`, `#[derive(Settings)]`, `#[derive(Decide)]`, typed config with `Secret<T>`, `aw::log!`, `State<T>`, and provider helpers.
-- `guest/components/<name>` holds one crate per default component, depending only on `aw-sdk` and ordinary crates, each with golden transcript tests through `aw-test`.
+- `guest/components/<name>` holds one crate per default component, depending only on `aw-sdk` and ordinary crates. Their unit tests run natively in the crate; their golden transcript tests run the built components through `aw-test`, in `crates/aw-test/tests/`, because a guest crate cannot depend on a host crate.
 - `guest/` is its own Cargo workspace with its own toolchain file and the `wasm32-wasip3` target.
 
 ## Where things go

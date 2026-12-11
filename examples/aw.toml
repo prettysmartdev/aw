@@ -1,0 +1,29 @@
+# A coding assistant: chats with Claude, and can read, write and edit files
+# in the directory aw is started in, asking before each change.
+#
+#   make guest                       # build the components
+#   export ANTHROPIC_API_KEY=...
+#   aw -m examples/aw.toml
+#
+# The driver, input, context, gate and chat output are aw's defaults.
+
+[aw]
+manifest = 1
+
+[[hook]]
+name = "retry"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_retry.wasm"
+
+[[hook]]
+name = "anthropic"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_anthropic.wasm"
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { http = ["api.anthropic.com:443"] }
+
+[[hook]]
+name = "fs"
+kind = "tools"
+path = "../target/wasm32-wasip3/release/aw_tools_fs.wasm"
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }

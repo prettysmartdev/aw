@@ -21,7 +21,7 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
 name = "anthropic"
 kind = "model"
 path = "components/model-anthropic.wasm"
-config = { model = "claude-sonnet", api_key = { env = "ANTHROPIC_API_KEY" } }
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
 ```
@@ -81,6 +81,33 @@ path = "model.wasm"
 ```
 
 The release's default hooks sit at the bottom of their stacks, below the manifest's own entries.
+
+## Default hooks
+
+Unless `[aw] defaults = false`, every manifest gets these hooks, so a manifest only needs a model and the tools it wants. [`examples/aw.toml`](../examples/aw.toml) is a complete agent.
+
+| Name | Kind | Component | Does |
+|---|---|---|---|
+| `driver` | driver | `aw-driver-default` | Reads a message, asks the model, runs the tools it calls (each checked by the gate) and repeats until the model answers without tools. |
+| `input` | input | `aw-input-stdin` | Reads messages at the `›` prompt. |
+| `context` | context | `aw-context-basic` | Adds the system prompt. |
+| `gate` | gate | `aw-gate-ask` | Asks before each tool call. |
+| `output` | output | `aw-output-cli` | Renders the chat: streamed Markdown, the thinking spinner and tool lines. |
+| `prompt` | prompt | `aw-output-cli` | Asks questions with a single keypress. |
+
+A hook with the same name replaces a default in place, with its own config. In this release the defaults are the components `make guest` builds in `target/wasm32-wasip3/release`; like any hook they are pinned in the lock file, so run `aw update` after rebuilding them.
+
+### Settings of aw's components
+
+| Component | `config` | Default |
+|---|---|---|
+| `aw-driver-default` | `max_steps`: model calls in one turn before it stops | `100` |
+| `aw-context-basic` | `system`: the system prompt; `max_tokens`: a cap on each answer | a short assistant prompt; none |
+| `aw-gate-ask` | `allow`: tool names allowed without asking, e.g. `["read_file", "list_dir"]` | `[]` |
+| `aw-output-cli` | `show_thinking`: stream the model's thinking dim instead of `thought for 6s` | `false` |
+| `aw-model-anthropic` | `model`, `api_key` (required); `max_tokens`; `effort` (`low` … `max`); `base_url` | `64000`; the model's default; `https://api.anthropic.com` |
+| `aw-model-retry` | `attempts`; `delay_ms`, doubled after each retry. Stack it above a model. | `3`; `1000` |
+| `aw-tools-fs` | `root`: the guest directory paths are relative to. Tools: `read_file`, `write_file`, `list_dir`, `edit_file`. | the first directory granted |
 
 ### `config`
 
