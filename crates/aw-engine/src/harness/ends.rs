@@ -193,7 +193,16 @@ impl StackEnds for Neighbours {
     fn render(self: Arc<Self>, events: Vec<ModelEvent>) -> BoxFuture<'static, Result<Rendered, HookError>> {
         Box::pin(async move {
             let params = json(&events);
-            let answer = Ok(rendered(events));
+            // Like every output hook, a completion that failed fails the
+            // message with its error.
+            let failed = events.iter().find_map(|event| match event {
+                ModelEvent::Error(error) => Some(error.clone()),
+                _ => None,
+            });
+            let answer = match failed {
+                Some(error) => Err(error),
+                None => Ok(rendered(events)),
+            };
             self.record.neighbour("output.render", Some(params), &answer);
             answer
         })

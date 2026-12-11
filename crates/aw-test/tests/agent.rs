@@ -408,6 +408,31 @@ fn driver_alone_runs_a_turn_through_its_neighbours() {
 }
 
 #[test]
+fn driver_alone_ends_a_one_shot_run_on_a_failed_turn_and_says_so() {
+    block(async {
+        let failed = vec![ModelEvent::Error(HookError::Unavailable("overloaded".into()))];
+        let mut hook = start(
+            harness("aw-driver-default")
+                .with_input(["hi", "never read"])
+                .with_model(Transcript::from(vec![failed]))
+                .with_terminal(ScriptedTerminal::chat(Vec::<String>::new()).one_shot()),
+        )
+        .await;
+        let error = hook.run().await.unwrap().unwrap_err();
+        assert_eq!(error, HookError::Unavailable("overloaded".into()));
+        let record = hook.record();
+        let notified: Vec<_> = record
+            .lines()
+            .filter_map(|line| line.strip_prefix("  > lifecycle.notify "))
+            .collect();
+        assert_eq!(
+            notified,
+            [r#""SessionStart""#, r#"{"Error":"overloaded"}"#, r#""SessionEnd""#]
+        );
+    });
+}
+
+#[test]
 fn anthropic_alone_streams_a_reply() {
     block(async {
         let fake = FakeAnthropic::start([Reply::fixture("hello")]);

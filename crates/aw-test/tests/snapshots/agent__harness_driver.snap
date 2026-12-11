@@ -20,14 +20,14 @@ call run
   > output.show-tool {"Started":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}
   < {"Ok":null}
   > tools.call {"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}
-  < {"Ok":{"Handled":{"call_id":"toolu_1","content":"buy milk","is_error":false}}}
-  > output.show-tool {"Finished":{"call":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"},"result":{"call_id":"toolu_1","content":"buy milk","is_error":false},"duration_ms":0}}
+  < {"Ok":{"Handled":{"call_id":"toolu_1","content":"buy milk","is_error":false,"status":null}}}
+  > output.show-tool {"Finished":{"call":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"},"result":{"call_id":"toolu_1","content":"buy milk","is_error":false,"status":null},"duration_ms":0}}
   < {"Ok":null}
   > tools.list
   < ["read_file"]
-  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"what do my notes say?"}]},{"role":"Assistant","parts":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_1","content":"buy milk","is_error":false}}]}],"tools":[{"name":"read_file","description":"Reads a file","input_schema":"{\"type\":\"object\"}"}],"params":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"what do my notes say?"}]},{"role":"Assistant","parts":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_1","content":"buy milk","is_error":false,"status":null}}]}],"tools":[{"name":"read_file","description":"Reads a file","input_schema":"{\"type\":\"object\"}"}],"params":[]}
   < unchanged
-  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"what do my notes say?"}]},{"role":"Assistant","parts":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_1","content":"buy milk","is_error":false}}]}],"tools":[{"name":"read_file","description":"Reads a file","input_schema":"{\"type\":\"object\"}"}],"params":[]}
+  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"what do my notes say?"}]},{"role":"Assistant","parts":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_1","content":"buy milk","is_error":false,"status":null}}]}],"tools":[{"name":"read_file","description":"Reads a file","input_schema":"{\"type\":\"object\"}"}],"params":[]}
   < {"Ok":[{"TextDelta":"Buy milk."},{"Stop":"EndTurn"}]}
   > output.render [{"TextDelta":"Buy milk."},{"Stop":"EndTurn"}]
   < {"Ok":{"message":{"role":"Assistant","parts":[{"Text":"Buy milk."}]},"calls":[]}}

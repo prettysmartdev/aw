@@ -6,6 +6,10 @@
 //! to a tool that was not offered, goes back to the model as a failed result
 //! and the loop goes on. A failed completion ends the turn; in a one-shot run
 //! it ends the run with the error.
+//!
+//! The lifecycle stack hears `session-start`, `turn-end` after each turn,
+//! `error` for each failure, and `session-end`, also when the session ends
+//! with an error.
 
 use std::time::Instant;
 
@@ -31,21 +35,34 @@ fn default_max_steps() -> u32 {
 impl Driver for Loop {
     async fn run(&self) -> aw::Result<()> {
         lifecycle::notify(LifecycleEvent::SessionStart).await?;
-        while let Some(message) = input::next().await? {
-            Conversation::append(&message)?;
-            if let Err(error) = self.turn().await {
-                if !terminal::info().chat {
-                    return Err(error);
-                }
-                lifecycle::notify(LifecycleEvent::Error(error.to_string())).await?;
-            }
-            lifecycle::notify(LifecycleEvent::TurnEnd).await?;
+        let session = self.turns().await;
+        if let Err(error) = &session {
+            // The session's own error is the one to report.
+            let _ = lifecycle::notify(LifecycleEvent::Error(error.to_string())).await;
         }
-        lifecycle::notify(LifecycleEvent::SessionEnd).await
+        let ended = lifecycle::notify(LifecycleEvent::SessionEnd).await;
+        session.and(ended)
     }
 }
 
 impl Loop {
+    /// Runs turns until the input ends. In a chat a failed turn is reported
+    /// and the chat goes on; otherwise it ends the session.
+    async fn turns(&self) -> aw::Result<()> {
+        while let Some(message) = input::next().await? {
+            Conversation::append(&message)?;
+            match self.turn().await {
+                Err(error) if terminal::info().chat => {
+                    lifecycle::notify(LifecycleEvent::Error(error.to_string())).await?;
+                }
+                Err(error) => return Err(error),
+                Ok(()) => {}
+            }
+            lifecycle::notify(LifecycleEvent::TurnEnd).await?;
+        }
+        Ok(())
+    }
+
     /// Completes and runs tools until the model answers without tool calls.
     /// A failure is shown to the user before it is returned.
     async fn turn(&self) -> aw::Result<()> {
