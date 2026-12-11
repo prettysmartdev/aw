@@ -47,7 +47,9 @@ Every change upholds these.
 - **State.** Conversation state lives in `aw:host/state`, never in component memory, so any hook can be swapped without losing the session.
 - **Settings and commands.** A component declares settings (typed config keys) that can be exposed as CLI flags and as run-time slash commands such as `/model`, and may export `commands` for code-backed slash commands such as `/compact`. The host collects them into one command registry. Run-time changes apply at turn boundaries and never touch grants.
 - **Skills and plugins.** Agent Skills are served by a component (`aw-skills`). Agent Plugins are manifest entries that the host expands into skills and MCP configuration; plugins can carry aw hooks under the `dev.prettysmart.aw` namespace.
-- **Defaults.** Each release pins default components by digest. A manifest lists only what it adds or replaces.
+- **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>`. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
+- **Threads.** An agent can run other agent loops, threads, concurrently: to delegate a task and get a summary back, to run background workers, or to hand the conversation to another agent. A thread runs only from an `[[agent]]` definition in the manifest (a named manifest, a path, or the parent's own manifest with an overlay). The host runs each thread as its own `Session` on the shared `Runtime`, with its own graph, state namespace and log stream, and offers them to hooks through `aw:host/threads`. Threads share nothing; messages carry what one passes to another. Delegation, background work and handoff are components built on that interface (a `task` tool in `aw-tools-agents`, the driver for handoff); grants follow `security.md` rule 14.
+- **Code mode.** Running a script that calls many tools in one tool call is a tools middleware (`aw-tools-codemode`): an interpreter inside the component turns each scripted call into a `next` call down the tools stack after checking it with the gate stack it imports. It needs nothing from the host.
 - **Packaging.** `awpkg` turns a manifest and its components into a single branded binary with frozen grants, and forks packaged agents through `extends`.
 
 ## Host layers
@@ -55,13 +57,13 @@ Every change upholds these.
 ### Layer 0: data (`crates/aw-data`)
 Values, file formats and resolution rules. No Wasmtime, no network, no terminal.
 
-- `Manifest` and its parser, keeping TOML spans for errors; `[[hook]]`, `[[plugin]]`, stacks, `uses`, permissions, limits, settings overrides, `extends`, `[aw.paths]`, `[aw.aliases]`, logging.
+- `Manifest` and its parser, keeping TOML spans for errors; `[[hook]]`, `[[plugin]]`, `[[agent]]`, stacks, `uses`, permissions, limits, settings overrides, `extends`, `[aw.paths]`, `[aw.aliases]`, logging.
 - `Lockfile` (`aw.lock`).
 - `AwHome`: the aw home (`$AW_HOME`, else `~/.aw` if present, else the XDG base directories) and each role's override (flag, then `AW_*` variable, then manifest `[aw.paths]`, then default).
 - `ManifestLocator`: `-m` → name → `$AW_MANIFEST` → `./aw.toml` → `manifests/default.toml`.
-- `SourceRef` (`path`, `oci://`, `aw:<name>@<version>`, plugin references) and digests.
+- `SourceRef` (`path`, `oci://`, `aw:<name>@<version>`, plugin references), `OciReference`, registry credentials (`AW_REGISTRY_AUTH`) and digests.
 - `ComponentMetadata`: requested permissions and declared settings read from a component's custom sections.
-- `Defaults`: the release's default components and digests.
+- `Defaults` and `Components`: the release's default components and their digests from the published-components table, or a local build named by `AW_DEV_COMPONENTS`.
 - On-disk formats: session store, JSONL log records, cache layout, plugin data directories, package bundles.
 - `ResolvedManifest`: defaults, `extends` bases, plugins and overrides merged and validated, ready for the engine.
 
@@ -70,11 +72,11 @@ Mechanics, with no knowledge of how anything is presented. It reports progress a
 
 - `Runtime`: the shared Wasmtime engine (WASI 0.3, epoch interruption, pooling where useful), with or without the Cranelift compiler.
 - `ComponentStore`: fetch, verify against the lock, compile, and cache by digest and engine hash; reports through `FetchObserver`.
-- `OciClient`: registry pulls with retries and resumable downloads into the content-addressed cache.
+- `OciClient`: registry pulls, anonymous or with a token, with retries and resumable downloads into the content-addressed cache (`cache/blobs/sha256/`), every byte verified against its digest.
 - `Graph`: stacks, named stacks, `uses`, host-linked trampolines, terminal defaults, and atomic replacement at turn boundaries for reloads.
 - `Sandbox`: per-component preopens, HTTP allowlist, process allowlist, host-resolved secrets, memory caps and per-call deadlines.
-- Host interfaces: `aw:host/state`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/commands`, `aw:host/model-stacks`.
-- `Session`: one running agent (graph, state store, log, command registry, settings overlay), run with `session.run_with_frontend(&mut impl SessionFrontend)`. The frontend supplies terminal I/O and interrupts; the engine never touches the terminal.
+- Host interfaces: `aw:host/state`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/commands`, `aw:host/model-stacks`, `aw:host/threads`.
+- `Session`: one running agent (graph, state store, log, command registry, settings overlay), run with `session.run_with_frontend(&mut impl SessionFrontend)`. The frontend supplies terminal I/O and interrupts; the engine never touches the terminal. A thread is a nested `Session` its parent owns: state under `state/sessions/<id>/threads/<tid>/`, log records tagged with the thread, usage rolled up to the parent, and questions to the user routed through the parent's frontend, labelled with the thread.
 - `harness`: the hook test harness (`Harness`, `run_case`, `Transcript`, `LiveModel`, a scripted terminal and the scripted ends that answer a hook's stacks). Runs one hook in-process against scripted neighbours; `aw test` and `aw inspect` are built on it.
 
 ### Layer 2: command (`crates/aw-command`)
@@ -98,7 +100,7 @@ Presentation and input only.
 ### Other host crates
 - `crates/aw-test`: offline test support for `cargo test`. It re-exports `aw_engine::harness` and adds fakes and fixtures (a fake Anthropic API, temporary aw homes, the fixture components). It is only ever a dev-dependency: no shipped crate links it, and `xtask` rejects any other dependency on it.
 - `crates/awpkg`: the packaging binary, a consumer of Layers 0–2 with its own frontend.
-- `crates/xtask`: guest builds, WIT checks, release automation.
+- `crates/xtask`: WIT, layer and skill checks, the published-components table and release tagging (`cargo xtask`).
 
 ## Guest side
 - `guest/aw-sdk` and `guest/aw-sdk-macros` are the only way components touch WIT: one trait per kind, `Next<…>` for middleware, `#[aw::hook]`, `#[aw::tools]`, `#[aw::command]`, `#[derive(Settings)]`, `#[derive(Decide)]`, typed config with `Secret<T>`, `aw::log!`, `State<T>`, and provider helpers.
@@ -115,6 +117,8 @@ Presentation and input only.
 | User-visible error | an `AwError` variant with code, class and fix |
 | Host interface | `wit/aw-host` and `aw-engine`, with the reason it cannot be a component recorded in `wit.md` |
 | Progress or a question deep in the engine | a trait in the lower layer, implemented in `aw-cli` |
+| Delegation, handoff or other use of threads | a component calling `aw:host/threads`; agent definitions in `aw-data` |
+| Scripted tool calls (code mode) | a tools middleware component; inner calls go through the gate stack |
 
 ## Layout
 
@@ -137,5 +141,7 @@ aw/
 │   └── deps/
 ├── skills/                 # authoring skills, published as an Agent Plugin
 ├── docs/                   # user documentation
+├── packaging/              # Homebrew formula template
+├── .github/workflows/      # ci, nightly, release
 └── Makefile
 ```
