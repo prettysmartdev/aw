@@ -1,0 +1,20 @@
+# Testing
+
+Tests are fast, deterministic and offline. They cover user journeys and failure boundaries at the lowest tier that can prove them.
+
+## Tiers
+
+| Tier | Where | Proves |
+|---|---|---|
+| unit | next to the code, in every crate | a module's inputs and outputs: parsing, resolution order, error mapping, merging |
+| component | `aw-test` harness, in each component crate and in `aw-engine` | a real `.wasm` component against mock neighbours: stacking, pass-down, grants, limits, golden transcripts |
+| end-to-end | `crates/aw/tests/` | the `aw` binary against fixture manifests in a temporary `AW_HOME`: commands, exit codes, output in plain and terminal modes (pseudo-terminal), first run |
+| live | opt-in, `make test-live`, scheduled in CI | real providers and registries, with credentials from the environment |
+
+## Rules
+- Every user-visible error variant has a test that triggers it and checks its code, exit class and fix.
+- Every security rule in `aspec/architecture/security.md` has a test at the boundary it protects (a denied grant, a digest mismatch, a widening attempt, a process outside the allowlist).
+- Terminal output is checked with snapshot tests in both terminal and plain modes, with colour on and off.
+- Model behaviour is replayed from recorded transcripts (`aw test --record` captures them). No test depends on a live model.
+- Tests never touch the developer's home, network or clock without going through the harness.
+- A flaky test is fixed or deleted the same week; it is never retried into green.

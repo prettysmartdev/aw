@@ -1,0 +1,30 @@
+# WIT contracts
+
+The WIT packages in `wit/` are the only interface between the host and components. They are designed, versioned and reviewed like a public API.
+
+## Packages
+
+- **`aw:hooks`**: shared types and one interface per hook kind (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`, `decide`), the `commands` and `settings` interfaces any hook may also export, and the worlds components target: a terminal world (export only) and a middleware world (import and export the same interface) per stackable kind.
+- **`aw:host`**: what only the host can provide: `state`, `log`, `process`, `terminal`, `commands`, `model-stacks`.
+- **WASI 0.3**: `wasi:http`, `wasi:filesystem`, `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:config`, vendored in `wit/deps/`.
+
+## Rules
+
+1. **WASI 0.3 only.** Interfaces use native `async func`, `stream<T>` and `future<T>`.
+2. **Semver.** Adding a function, a variant case at the end, or a new interface is a minor version. Anything else is a major version. The host supports every `aw:hooks` major version it has shipped, with separate bindings per version.
+3. **Middleware symmetry.** A stackable kind's middleware world imports and exports the same interface, so any entry can be removed or reordered without changing its neighbours.
+4. **No host-specific leaks.** Interfaces describe agent concepts (requests, events, tool calls, decisions), never host internals such as paths, Wasmtime types or CLI details.
+5. **Data in, data out.** Structured data crosses as WIT records and variants. JSON strings are used only where the payload is itself JSON by nature (tool arguments, JSON Schema, nested config).
+6. **Host interfaces are a last resort.** A new `aw:host` interface needs a short entry below explaining why a component cannot provide it.
+7. **The SDK hides bindings.** Every WIT change ships with the matching `aw-sdk` change, so component authors never write against raw bindings.
+
+## Why each host interface exists
+
+| Interface | Why it cannot be a component |
+|---|---|
+| `state` | Conversation state must outlive any single component so hooks can be swapped mid-session. |
+| `log` | Logs from every component must reach one place the host controls, with consistent fields. |
+| `process` | Spawning processes needs the host OS; the allowlist must be enforced outside the guest. |
+| `terminal` | Raw-mode line editing, terminal size and colour capability belong to the host's terminal. |
+| `commands` | The slash-command registry spans every component and the host's own built-ins. |
+| `model-stacks` | Calling a named stack chosen at run time needs the host's linker. |

@@ -1,0 +1,29 @@
+# Security
+
+aw runs untrusted code (components, plugins, MCP servers) next to the user's files and credentials. The host is the only trusted party; every component is sandboxed and gets exactly what its manifest entry grants.
+
+## Non-negotiable rules
+
+1. **Deny by default.** A component with no `permissions` has no filesystem, network, environment, process or model-stack access. Grants are per component, never per manifest.
+2. **Grants come only from the manifest.** Settings, slash commands, plugins, `extends` overlays, packaging and reloads can narrow grants or leave them unchanged; they can never add or widen one. A reload or fork that would widen a grant shows the difference and needs explicit approval.
+3. **Pinned bytes.** Every component runs from bytes whose digest matches `aw.lock` (or `sha256` in the manifest). A mismatch is an error, never a warning. Digests change only through `aw update` or `aw add`.
+4. **Secrets stay scoped.** `{ env = "NAME" }` config values are resolved by the host and passed through `wasi:config` to that one component. Components never receive the host environment. `Secret<T>` values never appear in logs, errors or `Debug` output.
+5. **Narrow process spawning.** `aw:host/process` runs only commands on the hook's allowlist, as a single executable token with separate arguments; no shell interpretation. Processes inherit only the environment the grant names and run under the hook's deadline.
+6. **Network allowlist.** Outgoing HTTP goes only to `host:port` pairs the hook is granted. Redirects to other hosts are refused.
+7. **Limits always apply.** Every component runs with a memory cap and a per-call deadline (defaults, or manifest `limits`). A component that exceeds them fails that call; the session continues.
+8. **Host paths stay host-side.** State, logs, cache and data directories are never visible to components unless a preopen grants them. Components reach state through `aw:host/state` and logs through `aw:host/log`.
+9. **Tool calls are gated.** The default driver runs a tool call only after the gate stack allows it, and refuses calls to tools that were not offered in the request. The terminal gate decision is `deny`.
+10. **Packaged agents are frozen.** A packaged binary uses only its embedded manifest and components; it ignores manifests on disk and exposes only the settings its publisher chose.
+
+## Trust boundaries
+
+| Party | Trust | Enforced by |
+|---|---|---|
+| `aw` host | trusted | code review, this document |
+| Manifest author (the user) | trusted to grant | grants are explicit and shown by `aw check` |
+| Components, plugins, skills, MCP servers | untrusted | Wasm sandbox, grants, limits, gates |
+| Model output | untrusted | tool calls go through gates; nothing is executed on the host directly |
+| Registries | untrusted transport | digests in `aw.lock` |
+
+## Reviews
+Any change to `aw-engine`'s `Sandbox`, the host interfaces, manifest permission parsing or digest verification gets a security-focused review and tests at the boundary it touches (see `aspec/devops/testing.md`).

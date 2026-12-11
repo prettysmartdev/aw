@@ -1,0 +1,162 @@
+# CLI UX
+
+Binary: `aw`
+Home: `~/.aw`, or the XDG base directories (see Files and locations)
+
+aw should feel calm, fast and obvious. It says little when things work, shows progress when something takes time, and when something fails it says what happened, where, and exactly what to do next. This document is the standard for every message, prompt and screen. Commands and flags themselves are defined once in `CommandCatalogue` and rendered into `docs/` from it.
+
+## Principles
+
+- **Quiet success.** Nothing is printed for work that was not needed (cached components, unchanged locks). A command that did real work ends with one short summary line.
+- **Progress for anything over ~200 ms.** A spinner for indeterminate work, a progress bar for known sizes. Never a frozen terminal.
+- **Every error is actionable.** It names the problem, points at the cause, and gives the fix as something the user can run or paste.
+- **One way to do things.** Bare `aw` starts a chat. Every other command is `aw <verb>`.
+- **Scriptable by default.** When stdout is not a terminal, output is plain, stable and free of decoration. Commands that report data take `--json`.
+
+## Streams, terminals and colour
+
+- Results go to stdout; progress, prompts, warnings and errors go to stderr.
+- Decoration (colour, spinners, bars, cursor movement) appears only when the stream it is written to is a terminal.
+- Colour follows `--color auto|always|never`, then `NO_COLOR` (disables), then `CLICOLOR_FORCE` (enables), then terminal detection.
+- Palette, used sparingly and never as the only signal:
+
+| Use | Style |
+|---|---|
+| Errors, denials | red, prefixed `error:` |
+| Warnings | yellow, prefixed `warning:` |
+| Success marks | green `✓` |
+| Names (hooks, components, commands, settings) | cyan |
+| Secondary detail (durations, digests, sizes, hints) | dim |
+| User prompt marker | bold `›` |
+
+- Symbols degrade to ASCII (`*`, `+`, `x`, `>`) when the terminal does not support Unicode.
+- Text wraps to the terminal width; nothing relies on a minimum width.
+
+## First run
+
+Bare `aw` with no manifest anywhere (see manifest selection below) starts setup inline, then goes straight into chat:
+
+```
+$ aw
+Welcome to aw. Let's set up your first agent.
+
+? Model provider  › Anthropic   (ANTHROPIC_API_KEY found)
+                    OpenAI
+                    OpenRouter
+                    Ollama      (running on localhost:11434)
+? Model           › <provider's recommended default>
+? Let the agent read and edit files in the current directory? › Yes
+
+✓ Saved ~/.aw/manifests/default.toml
+  Fetching components ━━━━━━━━━━━━━━━━━━━━ 6/6  4.1 MB  1.8s
+
+›
+```
+
+- At most three questions, each with a sensible preselected default. Providers whose API key variable is already set, or that are reachable locally, are listed first and marked.
+- If the chosen provider's key is missing, setup says which variable to set and how, and exits with code 2 instead of asking for the secret.
+- The result is a normal named manifest in the aw home; `aw init` runs the same flow on demand, and `aw init --global <name>` creates further named manifests.
+- Without a terminal, first run does not prompt: it fails with exit code 2 and tells the user to run `aw init`.
+
+## Fetching and preparing components
+
+- Cached components produce no output.
+- Otherwise one live block on stderr: a row per component being fetched, with a bar, size and rate, then a spinner per component being compiled, collapsing to one summary line when done:
+
+```
+  aw:model-anthropic@0.1  ━━━━━━━━━━━━━━━━━━──  2.1/2.4 MB  6.3 MB/s
+  aw:tools-fs@0.1         compiling ⠼
+✓ Ready  3 fetched, 2 compiled  2.4s
+```
+
+- Without a terminal: one line when each component starts and finishes, no bars.
+- Interrupted downloads resume; retries are shown as a dim `retrying (2/3)` on the row, not as errors.
+
+## Errors
+
+Every error has the same shape:
+
+```
+error[AW0213]: hook `anthropic` was denied network access to api.anthropic.com:443
+  --> ~/.aw/manifests/default.toml:14:1
+   |
+14 | [[hook]]
+15 | name = "anthropic"
+   |
+help: grant it in the hook's permissions:
+      permissions = { http = ["api.anthropic.com:443"] }
+```
+
+- `error[CODE]:` then one sentence in plain language, naming the hook, component, file or setting involved.
+- A source pointer whenever a manifest, lock or plugin file is involved.
+- `help:` with the fix: a command to run, a line to paste, or a value to set. If there are several fixes, the most likely one comes first.
+- Codes are stable and documented in `docs/errors.md`. `aw explain <code>` prints the longer explanation.
+- No stack traces, Rust type names or raw Wasmtime messages. With `-v`, the underlying cause chain is printed dim beneath the error.
+- Errors from components inside a chat are shown inline (see below) and do not end the session.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Runtime failure (a component trapped, a fetch failed, a provider error ended a one-shot run) |
+| 2 | Invalid usage or configuration (bad flag, invalid manifest, missing secret, input needed but no terminal) |
+| 3 | Integrity failure (digest mismatch, unsupported or invalid component) |
+| 4 | Not found (manifest, component, plugin, file) |
+| 130 | Interrupted by the user |
+
+Every `AwError` variant maps to exactly one class through an exhaustive match.
+
+## Chat
+
+The chat is a clean, line-oriented terminal conversation, not a full-screen TUI. It scrolls naturally, survives copy and paste, and works in any terminal and over SSH. The input and output hooks (`aw-input-stdin`, `aw-output-cli`) implement it on top of `aw:host/terminal`.
+
+### Input
+- Prompt marker `› ` in bold. Line editing, history (persisted per manifest in the aw home), and bracketed paste come from the host line editor.
+- Enter sends. Alt-Enter or Ctrl-J inserts a newline; pasted multi-line text stays one message.
+- Tab completes slash commands, their arguments and file paths.
+- `/help` lists every slash command and setting with a one-line summary.
+
+### Output
+- While waiting for the first token: a dim spinner with elapsed time, `⠼ thinking 3s`. It disappears when text arrives.
+- Assistant text streams as it arrives, wrapped to the terminal. Light, streaming-safe Markdown: headings and **bold** emphasised, inline code highlighted, fenced code blocks set off with a dim rule and language label. No full-screen redraws.
+- Thinking text is hidden by default and summarised as `thought for 6s`; a setting shows it dim.
+- Tool calls are one line each with a live spinner, then a result mark and duration:
+  ```
+  ● read_file  src/main.rs                 ✓ 0.1s
+  ● write_file src/lib.rs (+12 −3)         ✓ 0.2s
+  ● shell      cargo test                  ✗ exit 101 · 4.2s
+  ```
+  The first lines of a failing result are shown dim beneath it; successful results stay collapsed.
+- Errors inside the session (provider error, component trap, timeout) are shown inline in the standard error shape, and the prompt returns.
+
+### Approvals
+- Asked inline when a gate asks the user:
+  ```
+  ? Allow write_file to /work/src/lib.rs?  [y] yes  [n] no  [a] always this session
+  ```
+- Single keypress; Enter takes the highlighted default (no). "Always" applies to that tool for the rest of the session.
+
+### Interrupts and exit
+- Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt.
+- Ctrl-C on an empty prompt shows `Press Ctrl-C again to exit`; a second within two seconds exits. Ctrl-D exits.
+- On exit, one dim line with the session id, so the session can be found in the aw home.
+
+### Non-interactive runs
+- `aw run -p "…"` runs one prompt to completion and exits.
+- Piped stdin is read as the prompt.
+- Without a terminal, only the final assistant text is written to stdout; tool activity goes to stderr as plain lines. Approvals that need an answer fail with exit code 2 unless the manifest's gates decide on their own.
+
+## Files and locations
+
+- The aw home is `$AW_HOME`, else `~/.aw` if it exists, else the XDG base directories (`config`, `cache`, `data`, `state`).
+- Named manifests live in `manifests/<name>.toml` with `<name>.lock` beside them. A project's `aw.toml` keeps its `aw.lock` beside it.
+- Manifest selection, first match wins: `-m, --manifest <path>` → `aw run <name>` → `$AW_MANIFEST` (path or name) → `./aw.toml` → `manifests/default.toml`.
+- Session state, logs, plugin data and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest.
+- Nothing is written next to a manifest except its lock file.
+
+## Help text
+
+- `aw --help` fits on one screen: the five most-used commands first, then the rest.
+- Every command's help starts with one sentence, then usage, then flags, then one or two examples.
+- Flags use `--kebab-case`; boolean flags have no value; every flag with an environment variable shows it.
