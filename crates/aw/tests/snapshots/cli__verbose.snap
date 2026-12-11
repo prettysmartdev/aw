@@ -1,0 +1,17 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"run\", \"-v\"]))"
+---
+exit: 3
+--- stdout
+--- stderr
+  driver  compiling
+error[AW0307]: component of hook `driver` is not valid
+ --> aw.toml:3:1
+  |
+3 | [[hook]]
+4 | name = "driver"
+  |
+help: rebuild the component: the file may be truncated or corrupt
+  failed to parse WebAssembly module
+  malformed section id (at offset 0x8)

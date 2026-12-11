@@ -1,0 +1,22 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).arg(\"run\"))"
+---
+exit: 0
+--- stdout
+--- stderr
+  driver  compiling
+  driver  compiled  [TIME]
+  sandbox  compiling
+  sandbox  compiled  [TIME]
+Ready  2 compiled  [TIME]
+aw.lock  pinned 2 components
+error[AW0213]: hook `sandbox` was denied network access to api.example.com:443
+  --> aw.toml:10:1
+   |
+10 | [[hook]]
+11 | name = "sandbox"
+   |
+help: grant it in the hook's permissions:
+      permissions = { http = ["api.example.com:443"] }
+session [SESSION]

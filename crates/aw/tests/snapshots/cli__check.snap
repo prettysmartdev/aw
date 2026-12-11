@@ -1,0 +1,27 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).arg(\"check\"))"
+---
+exit: 0
+--- stdout
+driver   driver  sha256:[DIGEST]
+input    input   sha256:[DIGEST]
+model    model   sha256:[DIGEST]
+output   output  sha256:[DIGEST]
+sandbox  tools   sha256:[DIGEST]
+                 fs /work = . (read-only)
+                 http api.example.com:443
+                 env TERM
+--- stderr
+  driver  compiling
+  driver  compiled  [TIME]
+  input  compiling
+  input  compiled  [TIME]
+  model  compiling
+  model  compiled  [TIME]
+  output  compiling
+  output  compiled  [TIME]
+  sandbox  compiling
+  sandbox  compiled  [TIME]
+Ready  5 compiled  [TIME]
+aw.toml  is valid: 5 hooks

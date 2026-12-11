@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args(&args))"
+---
+exit: 4
+--- stdout
+--- stderr
+error[AW0402]: no manifest named `work` in [TMP]/home/manifests
+help: create [TMP]/home/manifests/work.toml

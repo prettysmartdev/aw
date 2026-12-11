@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args(&args))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0120]: no manifest found
+help: create aw.toml in this directory, or pass one with -m <path>

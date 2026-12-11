@@ -1,0 +1,22 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).arg(\"run\"))"
+---
+exit: 0
+--- stdout
+--- stderr
+  driver  compiling
+  driver  compiled  [TIME]
+  limits  compiling
+  limits  compiled  [TIME]
+Ready  2 compiled  [TIME]
+aw.lock  pinned 2 components
+error[AW0202]: hook `limits` exceeded its memory limit of 32 MiB
+  --> aw.toml:10:1
+   |
+10 | [[hook]]
+11 | name = "limits"
+   |
+help: raise the hook's memory cap:
+      limits = { memory_mb = 64 }
+session [SESSION]

@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"--color\", \"always\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+[1;31merror[AW0120][0m[1m:[0m no manifest found
+[1mhelp:[0m create aw.toml in this directory, or pass one with -m <path>

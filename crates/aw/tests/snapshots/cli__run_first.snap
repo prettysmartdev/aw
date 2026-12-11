@@ -1,0 +1,18 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).arg(\"run\"))"
+---
+exit: 0
+--- stdout
+--- stderr
+  driver  compiling
+  driver  compiled  [TIME]
+  input  compiling
+  input  compiled  [TIME]
+  model  compiling
+  model  compiled  [TIME]
+  output  compiling
+  output  compiled  [TIME]
+Ready  4 compiled  [TIME]
+aw.lock  pinned 4 components
+session [SESSION]

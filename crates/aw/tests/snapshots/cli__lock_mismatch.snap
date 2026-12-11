@@ -1,0 +1,15 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).arg(\"run\"))"
+---
+exit: 3
+--- stdout
+--- stderr
+error[AW0301]: component of hook `model` does not match its pinned digest
+  --> aw.toml:16:1
+   |
+16 | [[hook]]
+17 | name = "model"
+   |
+help: if the component changed on purpose, pin the new digest:
+      aw update

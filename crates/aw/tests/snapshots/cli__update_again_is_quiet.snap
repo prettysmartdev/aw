@@ -1,0 +1,7 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).arg(\"update\"))"
+---
+exit: 0
+--- stdout
+--- stderr
