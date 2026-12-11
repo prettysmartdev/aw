@@ -35,7 +35,7 @@ struct Cli {
     ticker: RefCell<Option<Ticker>>,
 }
 
-#[aw::hook]
+#[aw::hook(permissions(terminal))]
 impl Output for Cli {
     async fn render(&self, events: Events) -> aw::Result<()> {
         render::render(events, self.show_thinking).await
@@ -87,7 +87,7 @@ impl Cli {
     }
 }
 
-#[aw::hook]
+#[aw::hook(permissions(terminal))]
 impl Prompt for Cli {
     async fn ask(&self, question: Question) -> aw::Result<String> {
         let info = terminal::info();

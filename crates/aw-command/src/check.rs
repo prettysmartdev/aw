@@ -153,11 +153,13 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
     let conversation =
         (hook.grants.conversation == ConversationAccess::Write).then(|| "conversation write".to_string());
     let status = (hook.grants.status > 0).then(|| PermissionRequest::Status(hook.grants.status).to_string());
+    let terminal = hook.grants.terminal.then(|| PermissionRequest::Terminal.to_string());
     fs.chain(http)
         .chain(vars)
         .chain(programs)
         .chain(conversation)
         .chain(status)
+        .chain(terminal)
         .collect()
 }
 

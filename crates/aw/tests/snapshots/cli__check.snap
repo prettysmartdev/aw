@@ -12,6 +12,7 @@ sandbox  tools   sha256:[DIGEST]
                  fs /work = . (read-only)
                  http api.example.com:443
                  env TERM
+                 terminal
 --- stderr
   driver  compiling
   driver  compiled  [TIME]

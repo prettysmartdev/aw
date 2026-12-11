@@ -108,6 +108,8 @@ struct RawPermissions {
     process: Vec<Spanned<String>>,
     conversation: Option<Spanned<String>>,
     status: Option<Spanned<i64>>,
+    #[serde(default)]
+    terminal: bool,
 }
 
 #[derive(Deserialize)]
@@ -550,6 +552,7 @@ impl Parser<'_> {
             process,
             conversation,
             status,
+            terminal: raw.terminal,
         })
     }
 
@@ -619,6 +622,7 @@ uses = { model = "cheap" }
 permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
 permissions.conversation = "write"
 permissions.status = 2
+permissions.terminal = true
 "#;
 
     #[test]
@@ -660,6 +664,8 @@ permissions.status = 2
         assert_eq!(compact.permissions.conversation, ConversationAccess::Write);
         assert_eq!(compact.permissions.status, 2);
         assert_eq!(local.permissions.status, 0);
+        assert!(compact.permissions.terminal);
+        assert!(!local.permissions.terminal);
         assert!(!local.replace);
     }
 

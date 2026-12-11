@@ -336,7 +336,12 @@ fn gate_alone_allows_configured_tools_and_asks_about_the_rest() {
 fn input_alone_reads_lines_from_the_terminal() {
     block(async {
         let terminal = ScriptedTerminal::chat(["hi"]);
-        let mut hook = start(harness("aw-input-stdin").with_terminal(terminal)).await;
+        let mut hook = start(
+            harness("aw-input-stdin")
+                .with_permissions(table("terminal = true"))
+                .with_terminal(terminal),
+        )
+        .await;
         assert!(hook.next().await.unwrap().unwrap().is_some());
         assert!(hook.next().await.unwrap().unwrap().is_none());
         snapshot!("harness_input", hook.record());
@@ -350,6 +355,7 @@ fn output_alone_renders_markdown() {
         let mut hook = start(
             harness("aw-output-cli")
                 .kind(aw_data::HookKind::Output)
+                .with_permissions(table("terminal = true"))
                 .with_terminal(terminal),
         )
         .await;
@@ -362,6 +368,31 @@ fn output_alone_renders_markdown() {
             "harness_output",
             format!("{}--- screen\n{}", hook.record(), hook.screen().unwrap())
         );
+    });
+}
+
+#[test]
+fn output_without_the_terminal_grant_shows_nothing() {
+    block(async {
+        let terminal = ScriptedTerminal::chat(Vec::<String>::new()).color(false);
+        let mut hook = start(
+            harness("aw-output-cli")
+                .kind(aw_data::HookKind::Output)
+                .with_terminal(terminal),
+        )
+        .await;
+        let events = vec![
+            ModelEvent::TextDelta("Buy **milk**.".into()),
+            ModelEvent::Stop(StopReason::EndTurn),
+        ];
+        let _ = hook.render(events).await.unwrap();
+        let record = hook.record();
+        assert_eq!(
+            record.matches("denied: hook `hook` was denied the terminal").count(),
+            1,
+            "told once: {record}"
+        );
+        assert!(hook.screen().unwrap_or_default().trim().is_empty(), "{record}");
     });
 }
 

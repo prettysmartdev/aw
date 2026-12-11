@@ -47,6 +47,9 @@ pub enum PermissionRequest {
     ConversationWrite,
     /// Up to this many status lines through `aw:host/status`.
     Status(u8),
+    /// Reading from and writing to the user's terminal through
+    /// `aw:host/terminal`.
+    Terminal,
 }
 
 /// An `aw:metadata` section is not one this aw can use.
@@ -81,9 +84,27 @@ struct RawMetadata {
     #[serde(default)]
     aw: Option<u64>,
     #[serde(default)]
-    requires: Option<String>,
+    requires: Option<RawRequires>,
     #[serde(default)]
     permissions: RawPermissions,
+}
+
+/// `"requires": [">=0.2"]`, as `wit.md` defines it, or one requirement as a
+/// string.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawRequires {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl RawRequires {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            RawRequires::One(requires) => vec![requires],
+            RawRequires::Many(requires) => requires,
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -100,6 +121,8 @@ struct RawPermissions {
     conversation: Option<String>,
     #[serde(default)]
     status: Option<u64>,
+    #[serde(default)]
+    terminal: bool,
 }
 
 #[derive(Deserialize)]
@@ -124,7 +147,7 @@ impl ComponentMetadata {
                 {
                     return Err(MetadataError::Version { found });
                 }
-                if let Some(requires) = raw.requires {
+                for requires in raw.requires.map(RawRequires::into_vec).unwrap_or_default() {
                     check_requires(&requires).map_err(MetadataError::Requires)?;
                     if !metadata.requires.contains(&requires) {
                         metadata.requires.push(requires);
@@ -176,12 +199,14 @@ impl ComponentMetadata {
                 "status `{lines}` is not 1 to {MAX_STATUS_LINES} lines"
             ))),
         });
+        let terminal = raw.terminal.then_some(Ok(PermissionRequest::Terminal));
         for request in http
             .chain(env)
             .chain(fs)
             .chain(process)
             .chain(conversation)
             .chain(status)
+            .chain(terminal)
         {
             let request = request?;
             if !self.permissions.contains(&request) {
@@ -205,6 +230,7 @@ impl PermissionRequest {
             PermissionRequest::Process(program) => grants.process.contains(program),
             PermissionRequest::ConversationWrite => grants.conversation == ConversationAccess::Write,
             PermissionRequest::Status(lines) => grants.status >= *lines,
+            PermissionRequest::Terminal => grants.terminal,
         }
     }
 }
@@ -225,6 +251,7 @@ impl fmt::Display for PermissionRequest {
             PermissionRequest::ConversationWrite => f.write_str("conversation write"),
             PermissionRequest::Status(1) => f.write_str("status 1 line"),
             PermissionRequest::Status(lines) => write!(f, "status {lines} lines"),
+            PermissionRequest::Terminal => f.write_str("terminal"),
         }
     }
 }
@@ -241,7 +268,7 @@ mod tests {
     #[test]
     fn sections_merge_without_duplicates() {
         let first = br#"{"permissions":{"http":["API.example.com:443"],"env":["LANG"],"fs":[]}}"#;
-        let second = br#"{"aw":1,"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"],"conversation":"write","status":2},"settings":{}}"#;
+        let second = br#"{"aw":1,"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"],"conversation":"write","status":2,"terminal":true},"settings":{}}"#;
         let metadata = ComponentMetadata::parse([&first[..], &second[..]]).unwrap();
         assert_eq!(
             metadata.permissions,
@@ -255,6 +282,7 @@ mod tests {
                 PermissionRequest::Process("git".into()),
                 PermissionRequest::ConversationWrite,
                 PermissionRequest::Status(2),
+                PermissionRequest::Terminal,
             ]
         );
         let shown: Vec<String> = metadata.permissions.iter().map(ToString::to_string).collect();
@@ -266,7 +294,8 @@ mod tests {
                 "fs /work (read-write)",
                 "process git",
                 "conversation write",
-                "status 2 lines"
+                "status 2 lines",
+                "terminal"
             ]
         );
     }
@@ -298,6 +327,7 @@ mod tests {
             process: vec!["git".into()],
             conversation: ConversationAccess::Read,
             status: 1,
+            terminal: false,
         };
         let fs = |mode| PermissionRequest::Fs {
             guest: "/work".into(),
@@ -317,6 +347,12 @@ mod tests {
         assert!(PermissionRequest::ConversationWrite.is_granted(&writer));
         assert!(PermissionRequest::Status(1).is_granted(&writer));
         assert!(!PermissionRequest::Status(2).is_granted(&writer));
+        assert!(!PermissionRequest::Terminal.is_granted(&writer));
+        let terminal = Grants {
+            terminal: true,
+            ..writer
+        };
+        assert!(PermissionRequest::Terminal.is_granted(&terminal));
     }
 
     #[test]
@@ -330,6 +366,17 @@ mod tests {
         let requires = parse(r#"{"aw":1,"requires":">=99"}"#).unwrap_err();
         assert!(requires.needs_newer_aw());
         assert!(requires.to_string().contains("needs aw >=99"), "{requires}");
+        let list = parse(r#"{"aw":1,"requires":[">=0.1", "<99"]}{"requires":[">=0.1"]}"#).unwrap();
+        assert_eq!(list.requires, [">=0.1", "<99"], "a list, as wit.md defines it");
+        let unmet = parse(r#"{"requires":[">=0.1", ">=99"]}"#).unwrap_err();
+        assert!(unmet.to_string().contains("needs aw >=99"), "{unmet}");
+        assert!(parse(r#"{"requires":[1]}"#).is_err());
+        assert!(
+            !parse(r#"{"permissions":{"terminal":false}}"#)
+                .unwrap()
+                .permissions
+                .contains(&PermissionRequest::Terminal)
+        );
         let invalid = parse(r#"{"requires":"soon"}"#).unwrap_err();
         assert!(!invalid.needs_newer_aw());
         assert!(!MetadataError::Invalid("x".into()).needs_newer_aw());

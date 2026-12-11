@@ -289,6 +289,16 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         explanation: r#"Hooks show status lines, such as a session's usage, through `aw:host/status`, and only with a grant of the most lines they may show: `permissions = { status = 2 }`, from 1 to 8. The hook asked to show lines without the grant, or more lines than it is granted. The call fails inside the hook, its lines stay as they were, and the session continues. `aw inspect` shows how many lines a component asks for."#,
     },
     ErrorDoc {
+        code: "AW0223",
+        summary: "a hook was denied the terminal",
+        explanation: r#"Hooks read lines and keys from the user's terminal and write to it through `aw:host/terminal`, and only with `permissions = { terminal = true }`. aw's own input and chat output hooks have it; any other hook that reads input or shows output needs it in its manifest entry, which `aw add` offers when the component asks for it. Without it, reading and writing fail inside the hook, nothing reaches the terminal, and the session continues; aw says so once for each instance of the hook. Even with the grant, aw removes control characters and escape sequences other than colour and style, so a hook cannot move the cursor, clear the screen or rewrite lines above its own. Asking what the terminal supports and waiting for Ctrl-C need no grant."#,
+    },
+    ErrorDoc {
+        code: "AW0224",
+        summary: "a hook started a program with no directory to run it in",
+        explanation: r#"A program a hook starts through `aw:host/process` runs in the working directory the hook names, which must be inside a directory the hook is granted, or else in the hook's first granted directory. This hook named none and is granted no directory, so the program did not start: aw never runs it in the directory aw itself was started in. Grant the hook the directory the program should work in, with `permissions = { fs = [{ host = "{cwd}", guest = "/work" }] }`; `mode = "ro"` is the default."#,
+    },
+    ErrorDoc {
         code: "AW0301",
         summary: "a component does not match the lock file",
         explanation: r#"A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest."#,
@@ -367,6 +377,11 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         code: "AW0316",
         summary: "a component needs a newer aw",
         explanation: r#"A component's `aw:metadata` section says which aw it is for: `"aw"`, the version of the metadata format, and `"requires"`, a version requirement such as `">=0.2"`. This aw does not know that metadata version, or is not a version the requirement allows. aw refuses the component rather than ignore restrictions it does not understand. Update aw, or use a version of the component built for this one."#,
+    },
+    ErrorDoc {
+        code: "AW0317",
+        summary: "a component is larger than aw fetches",
+        explanation: r#"The registry's manifest gives the component a size larger than 256 MiB, the most aw downloads, so aw fetched none of it. No component aw runs is that large: check that the source names the component you meant, and the registry it comes from."#,
     },
     ErrorDoc {
         code: "AW0401",

@@ -61,7 +61,7 @@ fn check_shows_hooks_and_grants_without_writing_the_lock() {
                 "sandbox",
                 "tools",
                 "sandbox",
-                "permissions = { fs = [{ host = '{cwd}', guest = '/work' }], http = ['api.example.com:443'], env = ['TERM'] }",
+                "permissions = { fs = [{ host = '{cwd}', guest = '/work' }], http = ['api.example.com:443'], env = ['TERM'], terminal = true }",
             )
         ),
     );

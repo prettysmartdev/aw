@@ -137,6 +137,8 @@ pub struct Grants {
     pub conversation: ConversationAccess,
     /// The most status lines the hook may show; 0 for none.
     pub status: u8,
+    /// Whether the hook may read from and write to the user's terminal.
+    pub terminal: bool,
 }
 
 /// A directory preopened for a hook.
@@ -415,6 +417,7 @@ impl ResolvedManifestBuilder<'_> {
             process: entry.permissions.process.clone(),
             conversation: entry.permissions.conversation,
             status: entry.permissions.status,
+            terminal: entry.permissions.terminal,
         })
     }
 }
@@ -429,7 +432,10 @@ fn from_default(default: &DefaultHook) -> ResolvedHook {
         sha256: default.sha256,
         uses: BTreeMap::new(),
         config: ResolvedConfig::default(),
-        grants: Grants::default(),
+        grants: Grants {
+            terminal: default.terminal,
+            ..Grants::default()
+        },
         limits: Limits::default(),
         origin: HookOrigin::Default,
         written: WrittenAt::default(),
@@ -531,6 +537,7 @@ mod tests {
             name: name.into(),
             source: SourceRef::path(format!("/defaults/{name}.wasm"), Path::new("/")),
             sha256: None,
+            terminal: name == "context",
         }
     }
 
@@ -572,6 +579,13 @@ mod tests {
         let context = resolved.hook("context").unwrap();
         assert!(matches!(context.origin, HookOrigin::Manifest(_)));
         assert_eq!(context.source, SourceRef::path("context.wasm", f.dir.path()));
+        assert!(!context.grants.terminal, "a replacement has its own grants only");
+        let kept = f.resolve(&hook("outer", "context"), defaults()).unwrap();
+        assert!(kept.hook("context").unwrap().grants.terminal);
+        assert!(!kept.hook("gate").unwrap().grants.terminal);
+        let granted = format!("{replacing}permissions = {{ terminal = true }}\n");
+        let resolved = f.resolve(&granted, defaults()).unwrap();
+        assert!(resolved.hook("context").unwrap().grants.terminal);
     }
 
     #[test]

@@ -21,6 +21,10 @@ fn init_without_a_terminal_takes_the_defaults_and_names_a_missing_key() {
     let manifest = std::fs::read_to_string(home.aw_home().join("manifests/default.toml")).unwrap();
     assert!(manifest.contains(r#"model = "claude-fable-5-2""#), "{manifest}");
     assert!(manifest.contains(r#"permissions = { http = ["api.anthropic.com:443"] }"#));
+    assert!(
+        !manifest.contains("tools-fs") && !manifest.contains("fs = "),
+        "nobody agreed to file access: {manifest}"
+    );
     snapshot!("init_exists", transcript(&home, aw(&home).arg("init")));
     aw(&home)
         .args(["init", "--global", "work"])
@@ -82,6 +86,14 @@ fn inspect_shows_kinds_requests_and_tools() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["hooks"][0]["kind"], "model");
     assert_eq!(json["requested"][0], "http api.anthropic.com:443");
+    for ui in ["aw-output-cli", "aw-input-stdin"] {
+        let output = aw(&home)
+            .args(["inspect", "--json", component(ui).to_str().unwrap()])
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["requested"], serde_json::json!(["terminal"]), "{ui}");
+    }
     snapshot!(
         "inspect_missing",
         transcript(&home, aw(&home).args(["inspect", "nope.wasm"]))

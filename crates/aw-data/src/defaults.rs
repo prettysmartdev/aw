@@ -22,15 +22,17 @@ pub enum Components {
     Local(PathBuf),
 }
 
-/// The default hooks, in stack order: name and component. Each joins the
-/// stack of every kind its component exports; `ui` is both the output and
-/// the prompt hook, one instance sharing the terminal.
-const DEFAULT_HOOKS: [(&str, &str); 5] = [
-    ("driver", "driver-default"),
-    ("input", "input-stdin"),
-    ("context", "context-basic"),
-    ("gate", "gate-ask"),
-    ("ui", "output-cli"),
+/// The default hooks, in stack order: name, component, and whether it is
+/// granted the terminal. Each joins the stack of every kind its component
+/// exports; `ui` is both the output and the prompt hook, one instance
+/// sharing the terminal. Only `input` and `ui` read from or write to the
+/// terminal, so only they are granted it (`security.md` rule 16).
+const DEFAULT_HOOKS: [(&str, &str, bool); 5] = [
+    ("driver", "driver-default", false),
+    ("input", "input-stdin", true),
+    ("context", "context-basic", false),
+    ("gate", "gate-ask", false),
+    ("ui", "output-cli", true),
 ];
 
 impl Components {
@@ -79,12 +81,13 @@ impl Components {
         Defaults::new(
             DEFAULT_HOOKS
                 .iter()
-                .map(|(hook, component)| {
+                .map(|(hook, component, terminal)| {
                     let (source, sha256) = self.pinned(component);
                     DefaultHook {
                         name: (*hook).to_string(),
                         source,
                         sha256,
+                        terminal: *terminal,
                     }
                 })
                 .collect(),
@@ -142,6 +145,9 @@ pub struct DefaultHook {
     pub source: SourceRef,
     /// The digest the release pins it to; none for local components.
     pub sha256: Option<Digest>,
+    /// Whether it is granted the terminal, as a manifest entry is with
+    /// `permissions = { terminal = true }`.
+    pub terminal: bool,
 }
 
 impl Defaults {
@@ -182,6 +188,13 @@ mod tests {
             "/components/aw_driver_default.wasm"
         );
         assert!(defaults.hooks().iter().all(|hook| hook.sha256.is_none()));
+        let terminal: Vec<_> = defaults
+            .hooks()
+            .iter()
+            .filter(|hook| hook.terminal)
+            .map(|hook| hook.name.as_str())
+            .collect();
+        assert_eq!(terminal, ["input", "ui"], "only the hooks that use the terminal get it");
     }
 
     #[test]
@@ -248,7 +261,7 @@ mod tests {
         for (name, digest) in published::COMPONENTS {
             assert!(digest.is_none_or(|digest| digest.parse::<Digest>().is_ok()), "{name}");
         }
-        for (_, component) in DEFAULT_HOOKS {
+        for (_, component, _) in DEFAULT_HOOKS {
             assert!(listed.contains(&component), "{component}");
         }
         assert_eq!(published::VERSION, env!("CARGO_PKG_VERSION"));

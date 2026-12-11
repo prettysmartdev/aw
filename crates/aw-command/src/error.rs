@@ -273,75 +273,79 @@ impl AwError {
 
     /// The stable error code.
     pub fn code(&self) -> &'static str {
+        self.classify().0
+    }
+
+    /// The code and the exit class of the error, from one exhaustive match
+    /// over every variant, so each maps to exactly one class
+    /// (`aspec/uxui/cli.md`). The classes follow the code's hundreds:
+    /// `01xx` configuration and `05xx` usage exit 2, `02xx` runtime 1,
+    /// `03xx` integrity 3, `04xx` not found 4 and `06xx` interrupts 130.
+    fn classify(&self) -> (&'static str, ExitClass) {
+        use ExitClass::{Integrity, Interrupted, NotFound, Runtime, Usage};
         match self {
             AwError::Manifest(error) => manifest_code(error),
             AwError::Lock(error) => match error {
-                LockError::Io { .. } => "AW0206",
-                LockError::Invalid { .. } => "AW0308",
+                LockError::Io { .. } => ("AW0206", Runtime),
+                LockError::Invalid { .. } => ("AW0308", Integrity),
             },
-            AwError::Home(HomeError::NoHome) => "AW0121",
+            AwError::Home(HomeError::NoHome) => ("AW0121", Usage),
             AwError::Locate(error) => match error {
-                LocateError::NotFound { .. } => "AW0401",
-                LocateError::NamedNotFound { .. } => "AW0402",
-                LocateError::NoManifest { .. } => "AW0120",
+                LocateError::NotFound { .. } => ("AW0401", NotFound),
+                LocateError::NamedNotFound { .. } => ("AW0402", NotFound),
+                LocateError::NoManifest { .. } => ("AW0120", Usage),
             },
             AwError::Engine(error) => engine_code(error),
             AwError::Inspect(error) => inspect_code(error),
             AwError::Harness(error) => match error.as_ref() {
                 HarnessError::Inspect(error) => inspect_code(error),
-                HarnessError::NoHook { .. } => "AW0310",
-                HarnessError::SeveralKinds { .. } => "AW0503",
-                HarnessError::KindNotExported { .. } => "AW0305",
-                HarnessError::NoModel { .. } => "AW0126",
+                HarnessError::NoHook { .. } => ("AW0310", Integrity),
+                HarnessError::SeveralKinds { .. } => ("AW0503", Usage),
+                HarnessError::KindNotExported { .. } => ("AW0305", Integrity),
+                HarnessError::NoModel { .. } => ("AW0126", Usage),
                 HarnessError::Manifest(error) => manifest_code(error),
-                HarnessError::Home(HomeError::NoHome) => "AW0121",
+                HarnessError::Home(HomeError::NoHome) => ("AW0121", Usage),
                 HarnessError::Engine(error) => engine_code(error),
-                HarnessError::InvalidCase { .. } => "AW0125",
-                HarnessError::Io { .. } => "AW0205",
+                HarnessError::InvalidCase { .. } => ("AW0125", Usage),
+                HarnessError::Io { .. } => ("AW0205", Runtime),
             },
             AwError::Denied(denial) => match denial.capability {
-                DeniedCapability::Http { .. } => "AW0213",
-                DeniedCapability::Process { .. } => "AW0216",
-                DeniedCapability::ConversationWrite => "AW0220",
-                DeniedCapability::Status { .. } => "AW0222",
+                DeniedCapability::Http { .. } => ("AW0213", Runtime),
+                DeniedCapability::Process { .. } => ("AW0216", Runtime),
+                DeniedCapability::ConversationWrite => ("AW0220", Runtime),
+                DeniedCapability::Status { .. } => ("AW0222", Runtime),
+                DeniedCapability::Terminal => ("AW0223", Runtime),
+                DeniedCapability::ProcessDirectory { .. } => ("AW0224", Runtime),
             },
-            AwError::Io { .. } => "AW0205",
-            AwError::ManifestExists { .. } => "AW0122",
-            AwError::MissingKey { .. } => "AW0123",
-            AwError::HookExists { .. } => "AW0124",
-            AwError::InvalidHookName { .. } => "AW0109",
-            AwError::InvalidManifestName { .. } => "AW0127",
-            AwError::NoHookExport { .. } => "AW0310",
-            AwError::KindNotExported { .. } => "AW0305",
-            AwError::CrateExists { .. } => "AW0504",
-            AwError::NotACrate { .. } => "AW0405",
-            AwError::BuildFailed { .. } => "AW0212",
-            AwError::TestsFailed { .. } => "AW0214",
-            AwError::Cargo { .. } => "AW0215",
-            AwError::InvalidCrateName { .. } => "AW0505",
-            AwError::CannotScaffold { .. } => "AW0506",
-            AwError::UnknownCode { .. } => "AW0406",
-            AwError::FirstRunNeedsTerminal => "AW0502",
-            AwError::InvalidSource { .. } => "AW0107",
-            AwError::InvalidRegistryAuth { .. } => "AW0128",
-            AwError::Usage { .. } => "AW0500",
-            AwError::CurrentDir(_) => "AW0210",
-            AwError::Startup(_) => "AW0211",
-            AwError::Interrupted => "AW0600",
+            AwError::Io { .. } => ("AW0205", Runtime),
+            AwError::ManifestExists { .. } => ("AW0122", Usage),
+            AwError::MissingKey { .. } => ("AW0123", Usage),
+            AwError::HookExists { .. } => ("AW0124", Usage),
+            AwError::InvalidHookName { .. } => ("AW0109", Usage),
+            AwError::InvalidManifestName { .. } => ("AW0127", Usage),
+            AwError::NoHookExport { .. } => ("AW0310", Integrity),
+            AwError::KindNotExported { .. } => ("AW0305", Integrity),
+            AwError::CrateExists { .. } => ("AW0504", Usage),
+            AwError::NotACrate { .. } => ("AW0405", NotFound),
+            AwError::BuildFailed { .. } => ("AW0212", Runtime),
+            AwError::TestsFailed { .. } => ("AW0214", Runtime),
+            AwError::Cargo { .. } => ("AW0215", Runtime),
+            AwError::InvalidCrateName { .. } => ("AW0505", Usage),
+            AwError::CannotScaffold { .. } => ("AW0506", Usage),
+            AwError::UnknownCode { .. } => ("AW0406", NotFound),
+            AwError::FirstRunNeedsTerminal => ("AW0502", Usage),
+            AwError::InvalidSource { .. } => ("AW0107", Usage),
+            AwError::InvalidRegistryAuth { .. } => ("AW0128", Usage),
+            AwError::Usage { .. } => ("AW0500", Usage),
+            AwError::CurrentDir(_) => ("AW0210", Runtime),
+            AwError::Startup(_) => ("AW0211", Runtime),
+            AwError::Interrupted => ("AW0600", Interrupted),
         }
     }
 
-    /// The exit class, from the code's hundreds: `01xx` configuration and
-    /// `05xx` usage exit 2, `02xx` runtime 1, `03xx` integrity 3, `04xx` not
-    /// found 4 and `06xx` interrupts 130.
+    /// The exit class.
     pub fn exit_class(&self) -> ExitClass {
-        match self.code().get(..4) {
-            Some("AW02") => ExitClass::Runtime,
-            Some("AW03") => ExitClass::Integrity,
-            Some("AW04") => ExitClass::NotFound,
-            Some("AW06") => ExitClass::Interrupted,
-            _ => ExitClass::Usage,
-        }
+        self.classify().1
     }
 
     /// The fix, as something the user can run, paste or set.
@@ -373,6 +377,14 @@ impl AwError {
                     "grant it in the hook's permissions, with the most lines it may show:\npermissions = {{ status = {} }}",
                     (*lines).clamp(1, usize::from(aw_data::manifest::MAX_STATUS_LINES))
                 ),
+                DeniedCapability::Terminal => {
+                    "if the hook reads input or shows output, grant it in the hook's permissions:\npermissions = { terminal = true }"
+                        .to_string()
+                }
+                DeniedCapability::ProcessDirectory { .. } => {
+                    "grant the hook the directory its programs should run in:\npermissions = { fs = [{ host = \"{cwd}\", guest = \"/work\" }] }"
+                        .to_string()
+                }
             },
             AwError::Io { path, .. } => format!("check that {} exists and is writable", dir_of(path)),
             AwError::ManifestExists { .. } => "edit it, or create another:\naw init --global <name>".to_string(),
@@ -496,92 +508,96 @@ fn dir_of(path: &Path) -> String {
     path.parent().unwrap_or(path).display().to_string()
 }
 
-fn manifest_code(error: &ManifestError) -> &'static str {
+fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
+    use ExitClass::{NotFound, Usage};
     match error {
-        ManifestError::Read { .. } => "AW0100",
-        ManifestError::Syntax { .. } => "AW0101",
-        ManifestError::Invalid { .. } => "AW0102",
-        ManifestError::UnsupportedVersion { .. } => "AW0103",
-        ManifestError::NeedsNewerAw { .. } => "AW0117",
-        ManifestError::NameTaken { .. } => "AW0118",
-        ManifestError::NotBelow { .. } => "AW0119",
-        ManifestError::ReservedName { .. } => "AW0129",
-        ManifestError::DuplicateName { .. } => "AW0104",
-        ManifestError::UnknownKind { .. } => "AW0105",
-        ManifestError::MissingSource { .. } => "AW0106",
-        ManifestError::InvalidSource { .. } => "AW0107",
-        ManifestError::UnknownStack { .. } => "AW0108",
-        ManifestError::InvalidName { .. } => "AW0109",
-        ManifestError::InvalidGrant { .. } => "AW0110",
-        ManifestError::InvalidLimit { .. } => "AW0111",
-        ManifestError::NoDriver { .. } => "AW0112",
-        ManifestError::MultipleDrivers { .. } => "AW0113",
-        ManifestError::MissingSecret { .. } => "AW0114",
-        ManifestError::InvalidDigest { .. } => "AW0115",
-        ManifestError::DriverStack { .. } => "AW0116",
-        ManifestError::GrantPathMissing { .. } => "AW0404",
+        ManifestError::Read { .. } => ("AW0100", Usage),
+        ManifestError::Syntax { .. } => ("AW0101", Usage),
+        ManifestError::Invalid { .. } => ("AW0102", Usage),
+        ManifestError::UnsupportedVersion { .. } => ("AW0103", Usage),
+        ManifestError::NeedsNewerAw { .. } => ("AW0117", Usage),
+        ManifestError::NameTaken { .. } => ("AW0118", Usage),
+        ManifestError::NotBelow { .. } => ("AW0119", Usage),
+        ManifestError::ReservedName { .. } => ("AW0129", Usage),
+        ManifestError::DuplicateName { .. } => ("AW0104", Usage),
+        ManifestError::UnknownKind { .. } => ("AW0105", Usage),
+        ManifestError::MissingSource { .. } => ("AW0106", Usage),
+        ManifestError::InvalidSource { .. } => ("AW0107", Usage),
+        ManifestError::UnknownStack { .. } => ("AW0108", Usage),
+        ManifestError::InvalidName { .. } => ("AW0109", Usage),
+        ManifestError::InvalidGrant { .. } => ("AW0110", Usage),
+        ManifestError::InvalidLimit { .. } => ("AW0111", Usage),
+        ManifestError::NoDriver { .. } => ("AW0112", Usage),
+        ManifestError::MultipleDrivers { .. } => ("AW0113", Usage),
+        ManifestError::MissingSecret { .. } => ("AW0114", Usage),
+        ManifestError::InvalidDigest { .. } => ("AW0115", Usage),
+        ManifestError::DriverStack { .. } => ("AW0116", Usage),
+        ManifestError::GrantPathMissing { .. } => ("AW0404", NotFound),
     }
 }
 
-fn engine_code(error: &EngineError) -> &'static str {
+fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
+    use ExitClass::{Integrity, NotFound, Runtime, Usage};
     match error {
-        EngineError::Runtime(_) => "AW0200",
-        EngineError::ComponentNotFound { .. } => "AW0403",
-        EngineError::ComponentRead { .. } => "AW0207",
+        EngineError::Runtime(_) => ("AW0200", Runtime),
+        EngineError::ComponentNotFound { .. } => ("AW0403", NotFound),
+        EngineError::ComponentRead { .. } => ("AW0207", Runtime),
         EngineError::DigestMismatch {
             pinned_by: PinnedBy::Lock,
             ..
-        } => "AW0301",
-        EngineError::DigestMismatch { .. } => "AW0302",
-        EngineError::NotAComponent { .. } => "AW0303",
-        EngineError::Wasi02 { .. } => "AW0304",
-        EngineError::MissingExport { .. } => "AW0305",
-        EngineError::NoHookExport { .. } => "AW0310",
+        } => ("AW0301", Integrity),
+        EngineError::DigestMismatch { .. } => ("AW0302", Integrity),
+        EngineError::NotAComponent { .. } => ("AW0303", Integrity),
+        EngineError::Wasi02 { .. } => ("AW0304", Integrity),
+        EngineError::MissingExport { .. } => ("AW0305", Integrity),
+        EngineError::NoHookExport { .. } => ("AW0310", Integrity),
         EngineError::Manifest(error) => manifest_code(error),
-        EngineError::UnsupportedImport { .. } => "AW0306",
-        EngineError::InvalidComponent { .. } => "AW0307",
-        EngineError::InvalidMetadata { source, .. } if source.needs_newer_aw() => "AW0316",
-        EngineError::InvalidMetadata { .. } => "AW0309",
-        EngineError::Link { .. } => "AW0208",
-        EngineError::Preopen { .. } => "AW0209",
-        EngineError::Write { .. } => "AW0205",
-        EngineError::SessionInUse { .. } => "AW0221",
+        EngineError::UnsupportedImport { .. } => ("AW0306", Integrity),
+        EngineError::InvalidComponent { .. } => ("AW0307", Integrity),
+        EngineError::InvalidMetadata { source, .. } if source.needs_newer_aw() => ("AW0316", Integrity),
+        EngineError::InvalidMetadata { .. } => ("AW0309", Integrity),
+        EngineError::Link { .. } => ("AW0208", Runtime),
+        EngineError::Preopen { .. } => ("AW0209", Runtime),
+        EngineError::Write { .. } => ("AW0205", Runtime),
+        EngineError::SessionInUse { .. } => ("AW0221", Runtime),
         EngineError::Conversation(error) => match error {
-            ConversationError::Io { .. } => "AW0205",
+            ConversationError::Io { .. } => ("AW0205", Runtime),
             ConversationError::MissingHeader { .. }
             | ConversationError::UnknownVersion { .. }
-            | ConversationError::CorruptLine { .. } => "AW0314",
-            ConversationError::MissingBlob { .. } | ConversationError::BlobMismatch { .. } => "AW0315",
+            | ConversationError::CorruptLine { .. } => ("AW0314", Integrity),
+            ConversationError::MissingBlob { .. } | ConversationError::BlobMismatch { .. } => ("AW0315", Integrity),
         },
         EngineError::HookFailed(failure) => match failure.reason {
-            FailureReason::Trap { .. } => "AW0201",
-            FailureReason::MemoryLimit { .. } => "AW0202",
-            FailureReason::Deadline { .. } => "AW0203",
+            FailureReason::Trap { .. } => ("AW0201", Runtime),
+            FailureReason::MemoryLimit { .. } => ("AW0202", Runtime),
+            FailureReason::Deadline { .. } => ("AW0203", Runtime),
         },
-        EngineError::NoDriver => "AW0112",
-        EngineError::DriverFailed { .. } => "AW0204",
-        EngineError::NeedsTerminal { .. } => "AW0501",
+        EngineError::NoDriver => ("AW0112", Usage),
+        EngineError::DriverFailed { .. } => ("AW0204", Runtime),
+        EngineError::NeedsTerminal { .. } => ("AW0501", Usage),
         EngineError::Fetch(error) => match error.failure {
-            FetchFailure::Unreachable { .. } => "AW0217",
-            FetchFailure::Denied { .. } => "AW0218",
-            FetchFailure::Status { .. } => "AW0219",
-            FetchFailure::NotFound { .. } => "AW0407",
-            FetchFailure::Tampered { .. } | FetchFailure::Oversized { .. } => "AW0311",
-            FetchFailure::NotAComponent { .. } => "AW0312",
+            FetchFailure::Unreachable { .. } => ("AW0217", Runtime),
+            FetchFailure::Denied { .. } => ("AW0218", Runtime),
+            FetchFailure::Status { .. } => ("AW0219", Runtime),
+            FetchFailure::NotFound { .. } => ("AW0407", NotFound),
+            FetchFailure::Tampered { .. } | FetchFailure::Oversized { .. } => ("AW0311", Integrity),
+            FetchFailure::NotAComponent { .. } => ("AW0312", Integrity),
+            FetchFailure::TooLarge { .. } => ("AW0317", Integrity),
         },
-        EngineError::UnpinnedDefault { .. } => "AW0313",
+        EngineError::UnpinnedDefault { .. } => ("AW0313", Integrity),
     }
 }
 
-fn inspect_code(error: &InspectError) -> &'static str {
+fn inspect_code(error: &InspectError) -> (&'static str, ExitClass) {
+    use ExitClass::{Integrity, NotFound, Runtime};
     match error {
-        InspectError::NotFound { .. } => "AW0403",
-        InspectError::Read { .. } => "AW0207",
-        InspectError::NotAComponent { .. } => "AW0303",
-        InspectError::Wasi02 { .. } => "AW0304",
-        InspectError::Invalid { .. } => "AW0307",
-        InspectError::Metadata { source, .. } if source.needs_newer_aw() => "AW0316",
-        InspectError::Metadata { .. } => "AW0309",
+        InspectError::NotFound { .. } => ("AW0403", NotFound),
+        InspectError::Read { .. } => ("AW0207", Runtime),
+        InspectError::NotAComponent { .. } => ("AW0303", Integrity),
+        InspectError::Wasi02 { .. } => ("AW0304", Integrity),
+        InspectError::Invalid { .. } => ("AW0307", Integrity),
+        InspectError::Metadata { source, .. } if source.needs_newer_aw() => ("AW0316", Integrity),
+        InspectError::Metadata { .. } => ("AW0309", Integrity),
     }
 }
 
@@ -869,6 +885,10 @@ fn fetch_help(error: &FetchError) -> String {
         }
         FetchFailure::NotAComponent { .. } => {
             "push the component as an OCI artifact with one `application/wasm` layer".to_string()
+        }
+        FetchFailure::TooLarge { .. } => {
+            "check that the source names the component you meant; a component this large is not one aw runs"
+                .to_string()
         }
     }
 }
@@ -1322,6 +1342,24 @@ mod tests {
                 "permissions = { status = 3 }",
             ),
             (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::Terminal,
+                }),
+                "AW0223",
+                Runtime,
+                "permissions = { terminal = true }",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::ProcessDirectory { program: "git".into() },
+                }),
+                "AW0224",
+                Runtime,
+                "permissions = { fs = [{ host = \"{cwd}\", guest = \"/work\" }] }",
+            ),
+            (
                 e(EngineError::DigestMismatch {
                     hook: hook(),
                     expected: digest,
@@ -1698,6 +1736,15 @@ mod tests {
                 "application/wasm",
             ),
             (
+                fetch(FetchFailure::TooLarge {
+                    size: 300 << 20,
+                    max: 256 << 20,
+                }),
+                "AW0317",
+                Integrity,
+                "not one aw runs",
+            ),
+            (
                 e(EngineError::UnpinnedDefault { hook: hook() }),
                 "AW0313",
                 Integrity,
@@ -1729,6 +1776,20 @@ mod tests {
 
     fn wasmtime_error() -> wasmtime::Error {
         wasmtime::Error::msg("wasmtime said no")
+    }
+
+    #[test]
+    fn every_class_follows_its_codes_hundreds() {
+        for (error, _, _, _) in every_error() {
+            let expected = match error.code().get(..4) {
+                Some("AW02") => ExitClass::Runtime,
+                Some("AW03") => ExitClass::Integrity,
+                Some("AW04") => ExitClass::NotFound,
+                Some("AW06") => ExitClass::Interrupted,
+                _ => ExitClass::Usage,
+            };
+            assert_eq!(error.exit_class(), expected, "{}", error.code());
+        }
     }
 
     #[test]

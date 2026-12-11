@@ -1,4 +1,5 @@
 # Each line of input is the next message.
+permissions = { terminal = true }
 input = ["hello", "bye"]
 
 [[call]]

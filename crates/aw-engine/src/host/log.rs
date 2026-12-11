@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::bindings::log::{self, Level};
+use crate::host::text::{Keep, sanitize};
 use crate::sandbox::HookCtx;
 use crate::session::SessionEvent;
 
@@ -97,9 +98,14 @@ impl LogSink {
         &self.path
     }
 
-    pub(crate) fn write(&self, record: LogRecord) {
+    /// Writes `record` to the log file, and passes it to the frontend
+    /// when it is at or above the stderr level. What the frontend shows
+    /// keeps no control characters or escape sequences: the log file has
+    /// the message as written, JSON-escaped.
+    pub(crate) fn write(&self, mut record: LogRecord) {
         self.write_to_file(&record);
         if record.level >= self.stderr_level {
+            record.message = sanitize(&record.message, Keep::Plain);
             let _ = self.events.send(SessionEvent::Log(record));
         }
     }
@@ -202,6 +208,27 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn messages_shown_to_the_user_keep_no_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sink, mut events) = sink(dir.path());
+        sink.write(LogRecord::new(
+            LogLevel::Error,
+            "fs",
+            "\u{1b}[2J\u{1b}]0;title\u{7}wiped\r\u{1b}[31mfake\u{1b}[0m",
+        ));
+        match events.try_recv().unwrap() {
+            SessionEvent::Log(record) => assert_eq!(record.message, "wipedfake"),
+            other => panic!("unexpected {other:?}"),
+        }
+        let text = std::fs::read_to_string(sink.path()).unwrap();
+        let line: Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(
+            line["message"],
+            "\u{1b}[2J\u{1b}]0;title\u{7}wiped\r\u{1b}[31mfake\u{1b}[0m"
+        );
     }
 
     #[test]

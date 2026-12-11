@@ -1,5 +1,6 @@
 # Markdown is rendered, and tool calls show how they ended; MCP tools show
 # their server.
+permissions = { terminal = true }
 kind = "output"
 
 [[call]]

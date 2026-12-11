@@ -1,3 +1,4 @@
 # A question is asked on the terminal and answered with a key.
+permissions = { terminal = true }
 kind = "prompt"
 keys = ["y"]
