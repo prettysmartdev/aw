@@ -32,6 +32,8 @@ pub struct TerminalInfo {
     pub unicode: bool,
     /// Whether a person can answer single-key questions.
     pub interactive: bool,
+    /// Whether the user chats, rather than running one prompt.
+    pub chat: bool,
 }
 
 /// A key the user pressed.
@@ -105,6 +107,7 @@ impl Terminal for NoTerminal {
             status: plain,
             unicode: false,
             interactive: false,
+            chat: false,
         }
     }
 
@@ -161,6 +164,7 @@ impl terminal::Host for HookCtx {
             status: wit_stream_info(info.status),
             unicode: info.unicode,
             interactive: info.interactive,
+            chat: info.chat,
         }
     }
 }

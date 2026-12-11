@@ -1,0 +1,15 @@
+[package]
+name = "aw-model-anthropic"
+description = "A model hook for the Anthropic Messages API."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aw-sdk = { path = "../../aw-sdk" }
+serde = { version = "1", features = ["derive"] }
+

@@ -1,0 +1,15 @@
+[package]
+name = "aw-gate-ask"
+description = "The default gate: asks the user before each tool call."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aw-sdk = { path = "../../aw-sdk" }
+serde = { version = "1", features = ["derive"] }
+

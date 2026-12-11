@@ -9,6 +9,63 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "aw-context-basic"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
+name = "aw-driver-default"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
+name = "aw-gate-ask"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
+name = "aw-input-stdin"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
+name = "aw-model-anthropic"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
+name = "aw-model-retry"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
+name = "aw-output-cli"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "futures",
+ "serde",
+]
+
+[[package]]
 name = "aw-sdk"
 version = "0.1.0"
 dependencies = [
@@ -30,6 +87,15 @@ dependencies = [
  "schemars",
  "serde",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "aw-tools-fs"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "schemars",
+ "serde",
 ]
 
 [[package]]

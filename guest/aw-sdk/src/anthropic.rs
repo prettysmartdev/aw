@@ -2,19 +2,98 @@
 //! [`Request`] and turning the response's server-sent events into
 //! [`ModelEvent`]s.
 //!
-//! A model hook sends [`request_body`] with the [`HEADERS`], checks the status
-//! with [`error_for_status`], and feeds each event of the body to a
-//! [`StreamMapper`].
+//! [`complete`] does it all, so a model hook is little more than its config:
+//!
+//! ```
+//! use aw::prelude::*;
+//! use aw::anthropic::{self, Options};
+//!
+//! #[derive(serde::Deserialize)]
+//! struct Claude {
+//!     model: String,
+//!     api_key: aw::Secret<String>,
+//! }
+//!
+//! #[aw::hook]
+//! impl Model for Claude {
+//!     async fn complete(&self, req: Request) -> aw::Result<Events> {
+//!         let options = Options { model: self.model.clone(), max_tokens: 8192, thinking_budget: None };
+//!         anthropic::complete(anthropic::BASE_URL, self.api_key.expose(), &req, &options).await
+//!     }
+//! }
+//! ```
+//!
+//! The pieces are public for hooks that need to change them: [`request_body`]
+//! builds the request, [`error_for_status`] reads a failed response and
+//! [`StreamMapper`] turns server-sent events into model events.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::http::{self, HttpError};
 use crate::sse::Event;
-use crate::{Error, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
+use crate::{Error, Events, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
 
 /// The API version this module speaks, sent as `anthropic-version`.
 pub const API_VERSION: &str = "2023-06-01";
+
+/// Where the Anthropic API is.
+pub const BASE_URL: &str = "https://api.anthropic.com";
+
+/// Starts a streaming completion of `req` at `base_url` and returns its
+/// events as they arrive.
+///
+/// Fails before streaming when the API refuses the request; a stream that
+/// fails later ends with a [`ModelEvent::Error`].
+pub async fn complete(base_url: &str, api_key: &str, req: &Request, options: &Options) -> crate::Result<Events> {
+    let body = serde_json::to_vec(&request_body(req, options))?;
+    let response = http::Request::post(format!("{}/v1/messages", base_url.trim_end_matches('/')))
+        .header("x-api-key", api_key)
+        .header("anthropic-version", API_VERSION)
+        .header("content-type", "application/json")
+        .header("accept", "text/event-stream")
+        .body(body)
+        .send()
+        .await?;
+    let status = response.status();
+    if status != 200 {
+        let text = response.into_body().text().await.unwrap_or_default();
+        return Err(error_for_status(status, &text));
+    }
+    let (mut sender, events) = Events::channel();
+    let mut stream = response.into_body().events();
+    crate::spawn(async move {
+        let mut mapper = StreamMapper::default();
+        while !mapper.is_finished() {
+            let mapped = match stream.next().await {
+                Ok(Some(event)) => mapper.map(&event),
+                Ok(None) => vec![ModelEvent::Error(Error::Unavailable(
+                    "the response from Anthropic ended early".to_string(),
+                ))],
+                Err(error) => vec![ModelEvent::Error(cut_off(error))],
+            };
+            let ended = mapped.iter().any(|event| matches!(event, ModelEvent::Error(_)));
+            for event in mapped {
+                if sender.send(event).await.is_err() {
+                    return;
+                }
+            }
+            if ended {
+                return;
+            }
+        }
+    });
+    Ok(events)
+}
+
+/// The error for a response body that failed while streaming.
+fn cut_off(error: HttpError) -> Error {
+    match Error::from(error) {
+        Error::Backend(message) => Error::Unavailable(message),
+        other => other,
+    }
+}
 
 /// What a request needs beyond the [`Request`] itself.
 #[derive(Debug, Clone, PartialEq, Eq)]

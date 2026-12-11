@@ -1,0 +1,15 @@
+[package]
+name = "aw-output-cli"
+description = "The default output and prompt hooks: the terminal chat."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aw-sdk = { path = "../../aw-sdk" }
+serde = { version = "1", features = ["derive"] }
+futures = "0.3"

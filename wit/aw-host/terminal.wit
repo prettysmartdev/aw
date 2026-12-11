@@ -25,6 +25,10 @@ interface terminal {
         /// Whether a person can answer `read-key`. False when input comes from
         /// a pipe.
         interactive: bool,
+        /// Whether the user chats: `read-line` reads from the person at the
+        /// terminal. False for a one-shot run (`aw run -p`, piped stdin),
+        /// where a failed turn ends the run.
+        chat: bool,
     }
 
     /// A key the user pressed.

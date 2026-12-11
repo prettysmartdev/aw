@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["aw-sdk", "aw-sdk-macros", "fixtures/*"]
+members = ["aw-sdk", "aw-sdk-macros", "components/*", "fixtures/*"]
 
 [workspace.package]
 version = "0.1.0"
