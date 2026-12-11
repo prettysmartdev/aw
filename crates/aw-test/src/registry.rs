@@ -32,6 +32,14 @@ pub enum Fault {
     },
     /// Send the next blob with its last byte changed.
     TamperBlob,
+    /// Answer the next request whose path contains `path` with a
+    /// `307 Temporary Redirect` to `location`.
+    Redirect {
+        /// Part of the request path, such as `/blobs/`.
+        path: String,
+        /// Where to send the client.
+        location: String,
+    },
 }
 
 /// What the registry requires before it serves anything.
@@ -58,6 +66,7 @@ struct State {
 pub struct FakeRegistry {
     address: String,
     access: Arc<Mutex<Access>>,
+    realm: Arc<Mutex<Option<String>>>,
     state: Arc<Mutex<State>>,
 }
 
@@ -76,14 +85,28 @@ impl FakeRegistry {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let access = Arc::new(Mutex::new(Access::Open));
+        let realm = Arc::new(Mutex::new(None));
         let state = Arc::new(Mutex::new(State::default()));
         let handler = Handler {
             address: address.clone(),
             access: access.clone(),
+            realm: realm.clone(),
             state: state.clone(),
         };
         serve(listener, move |stream| handler.handle(stream));
-        Self { address, access, state }
+        Self {
+            address,
+            access,
+            realm,
+            state,
+        }
+    }
+
+    /// Names `realm` as the token service in its challenges, instead of its
+    /// own `/token`.
+    pub fn with_realm(self, realm: &str) -> Self {
+        *self.realm.lock().unwrap() = Some(realm.to_string());
+        self
     }
 
     /// Requires a bearer token that the token service gives anyone.
@@ -176,6 +199,7 @@ impl FakeRegistry {
 struct Handler {
     address: String,
     access: Arc<Mutex<Access>>,
+    realm: Arc<Mutex<Option<String>>>,
     state: Arc<Mutex<State>>,
 }
 
@@ -195,7 +219,7 @@ impl Handler {
         let fault = {
             let mut state = self.state.lock().unwrap();
             let index = state.faults.iter().position(|fault| match fault {
-                Fault::Status { path: part, .. } => path.contains(part.as_str()),
+                Fault::Status { path: part, .. } | Fault::Redirect { path: part, .. } => path.contains(part.as_str()),
                 Fault::CutBlob { .. } | Fault::TamperBlob => path.contains("/blobs/"),
             });
             index.and_then(|index| state.faults.remove(index))
@@ -203,13 +227,21 @@ impl Handler {
         if let Some(Fault::Status { status, .. }) = fault {
             return respond(stream, status, &[], b"{}");
         }
+        if let Some(Fault::Redirect { location, .. }) = &fault {
+            return respond(stream, 307, &[("location", location)], b"");
+        }
         if path == "/token" {
             return self.token(request, stream);
         }
         if !self.authorised(request) {
+            let realm = self
+                .realm
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| format!("http://{}/token", self.address));
             let challenge = format!(
-                "Bearer realm=\"http://{}/token\",service=\"fake-registry\",scope=\"repository:{}:pull\"",
-                self.address,
+                "Bearer realm=\"{realm}\",service=\"fake-registry\",scope=\"repository:{}:pull\"",
                 repository(&path)
             );
             return respond(stream, 401, &[("www-authenticate", &challenge)], b"{}");

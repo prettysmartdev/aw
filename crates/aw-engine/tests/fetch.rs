@@ -211,6 +211,61 @@ async fn tokens_are_fetched_anonymously_or_with_the_registrys_credential() {
 }
 
 #[tokio::test]
+async fn credentials_never_go_to_a_token_service_over_plain_http_on_the_network() {
+    let home = TestHome::new();
+    let registry = FakeRegistry::start()
+        .with_private_token("me", "s3cret")
+        .with_realm("http://tokens.example/token");
+    registry.publish("hooks/driver", "1", &driver_bytes());
+    let auth = RegistryAuth::from_env(
+        &ProcessEnv::new("/").with_var(REGISTRY_AUTH_VAR, format!("{}=me:s3cret", registry.address())),
+    )
+    .unwrap();
+    let manifest = manifest(&home, &registry.source("hooks/driver", "1"), "");
+    let fetch = prepare_with(&manifest, &mut Lockfile::default(), LockPolicy::Verify, auth).await;
+    assert_eq!(failure(fetch), FetchFailure::Denied { authenticated: true });
+    assert!(
+        registry
+            .requests()
+            .iter()
+            .all(|request| request.header("authorization").is_none()),
+        "no credential was sent anywhere"
+    );
+}
+
+#[tokio::test]
+async fn redirects_go_to_https_or_loopback_only() {
+    let home = TestHome::new();
+    let registry = FakeRegistry::start();
+    let digest = registry.publish("hooks/driver", "1", &driver_bytes());
+    let source = registry.source("hooks/driver", "1");
+    registry.fault(Fault::Redirect {
+        path: "/blobs/".into(),
+        location: format!("http://{}/v2/hooks/driver/blobs/{digest:?}", registry.address()),
+    });
+    prepare(&manifest(&home, &source, ""), &mut Lockfile::default())
+        .await
+        .result
+        .unwrap();
+
+    let home = TestHome::new();
+    registry.fault(Fault::Redirect {
+        path: "/blobs/".into(),
+        location: "http://blobs.example/component.wasm".into(),
+    });
+    let fetch = prepare(&manifest(&home, &source, ""), &mut Lockfile::default()).await;
+    assert!(
+        !fetch.events.iter().any(|event| event.starts_with("retrying")),
+        "a refused redirect is not retried: {:?}",
+        fetch.events
+    );
+    let FetchFailure::Unreachable { cause } = failure(fetch) else {
+        panic!("not refused");
+    };
+    assert!(cause.contains("not HTTPS"), "{cause}");
+}
+
+#[tokio::test]
 async fn an_interrupted_download_resumes_where_it_stopped() {
     let home = TestHome::new();
     let registry = FakeRegistry::start();
@@ -447,6 +502,7 @@ async fn a_registry_default_must_be_pinned_by_the_release() {
             name: "driver".into(),
             source: source.clone(),
             sha256,
+            terminal: false,
         }])
     };
     let text = "[aw]\nmanifest = 1\n";

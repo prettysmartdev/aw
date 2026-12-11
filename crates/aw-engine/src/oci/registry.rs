@@ -69,6 +69,7 @@ impl Registry {
     pub(crate) fn new(auth: RegistryAuth) -> Result<Self, reqwest::Error> {
         let client = Client::builder()
             .user_agent(concat!("aw/", env!("CARGO_PKG_VERSION")))
+            .redirect(redirect_policy())
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .build()?;
@@ -174,9 +175,7 @@ impl Registry {
             let authorization = match challenge {
                 Some(Challenge::Bearer { realm, service, scope }) => {
                     let scope = scope.unwrap_or_else(|| format!("repository:{}:pull", reference.repository));
-                    let token = self
-                        .token(reference, credential, &realm, service.as_deref(), &scope)
-                        .await?;
+                    let token = self.token(credential, &realm, service.as_deref(), &scope).await?;
                     Authorization::Bearer(token)
                 }
                 Some(Challenge::Basic) if credential.is_some() => Authorization::Basic,
@@ -193,7 +192,6 @@ impl Registry {
     /// named in its challenge.
     async fn token(
         &self,
-        reference: &OciReference,
         credential: Option<&Credential>,
         realm: &str,
         service: Option<&str>,
@@ -205,7 +203,7 @@ impl Registry {
             })
         };
         let mut url = Url::parse(realm).map_err(|_| denied())?;
-        if url.scheme() != "https" && !reference.is_loopback() {
+        if !secure(&url) {
             return Err(denied());
         }
         url.query_pairs_mut().append_pair("scope", scope);
@@ -231,6 +229,40 @@ impl Registry {
         let body: Token = serde_json::from_slice(&body).map_err(|_| denied())?;
         body.token.or(body.access_token).ok_or_else(denied)
     }
+}
+
+/// How many redirects one request follows, as reqwest's default policy does.
+const MAX_REDIRECTS: usize = 10;
+
+/// Whether aw may send a request, and credentials, to `url`: over HTTPS,
+/// or over plain HTTP to the loopback interface only. A loopback registry
+/// may still name a token service or redirect elsewhere, so this looks at
+/// the URL's own host, never at the registry's.
+fn secure(url: &Url) -> bool {
+    match url.scheme() {
+        "https" => true,
+        "http" => url.host_str().is_some_and(|host| {
+            let ip = host.trim_start_matches('[').trim_end_matches(']');
+            host.eq_ignore_ascii_case("localhost") || ip.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        }),
+        _ => false,
+    }
+}
+
+/// Follows redirects to secure URLs only (see [`secure`]): a registry or
+/// the blob store it sends aw to cannot move a download to plain HTTP on
+/// the network.
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else if secure(attempt.url()) {
+            attempt.follow()
+        } else {
+            let refused = format!("refused a redirect to {}, which is not HTTPS", attempt.url());
+            attempt.error(refused)
+        }
+    })
 }
 
 /// `https://<registry>/v2/<repository>/<path>`, or `http://` on loopback.
@@ -270,7 +302,7 @@ fn status_failure(status: StatusCode) -> Attempt {
     }
 }
 
-/// A network failure, which may pass.
+/// A network failure, which may pass; a refused redirect will not.
 pub(crate) fn unreachable(error: reqwest::Error) -> Attempt {
     let mut cause = error.to_string();
     let mut source = std::error::Error::source(&error);
@@ -279,7 +311,12 @@ pub(crate) fn unreachable(error: reqwest::Error) -> Attempt {
         cause.push_str(&inner.to_string());
         source = inner.source();
     }
-    Attempt::Retry(FetchFailure::Unreachable { cause })
+    let failure = FetchFailure::Unreachable { cause };
+    if error.is_redirect() {
+        Attempt::Fatal(failure)
+    } else {
+        Attempt::Retry(failure)
+    }
 }
 
 fn not_a_component(detail: &str) -> Attempt {
@@ -390,6 +427,32 @@ fn parse_params(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_http_goes_to_loopback_only() {
+        let secure = |url: &str| secure(&Url::parse(url).unwrap());
+        for allowed in [
+            "https://ghcr.io/token",
+            "https://203.0.113.9/token",
+            "http://localhost:5000/token",
+            "http://LOCALHOST/token",
+            "http://127.0.0.1:5000/token",
+            "http://127.1.2.3/token",
+            "http://[::1]:5000/token",
+        ] {
+            assert!(secure(allowed), "{allowed}");
+        }
+        for refused in [
+            "http://ghcr.io/token",
+            "http://localhost.example.com/token",
+            "http://10.0.0.1/token",
+            "http://[::2]/token",
+            "ftp://localhost/token",
+            "file:///etc/passwd",
+        ] {
+            assert!(!secure(refused), "{refused}");
+        }
+    }
 
     #[test]
     fn challenges_parse() {

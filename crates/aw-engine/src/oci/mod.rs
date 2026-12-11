@@ -20,9 +20,21 @@ use crate::error::FetchFailure;
 /// How many times a request is tried before its failure is reported.
 pub(crate) const ATTEMPTS: u32 = 3;
 
-/// The largest component aw downloads when the registry does not say how
-/// large it is.
+/// The largest component aw downloads, whatever size the registry gives.
 const MAX_COMPONENT_BYTES: u64 = 256 << 20;
+
+/// The most bytes to accept for a component of `size`, as the registry's
+/// manifest gives it: that size, never more than [`MAX_COMPONENT_BYTES`].
+/// A component declared larger is refused before any of it is fetched.
+fn download_limit(size: Option<u64>) -> Result<u64, Attempt> {
+    match size {
+        Some(size) if size > MAX_COMPONENT_BYTES => Err(Attempt::Fatal(FetchFailure::TooLarge {
+            size,
+            max: MAX_COMPONENT_BYTES,
+        })),
+        size => Ok(size.map_or(MAX_COMPONENT_BYTES, |size| size.min(MAX_COMPONENT_BYTES))),
+    }
+}
 
 /// Why one attempt failed, and whether another may succeed.
 #[derive(Debug)]
@@ -94,6 +106,7 @@ impl OciClient {
             Some(digest) => (digest, None),
             None => {
                 let layer = retry(report, || self.registry.resolve(reference)).await?;
+                download_limit(Some(layer.size))?;
                 (layer.digest, Some(layer.size))
             }
         };
@@ -134,7 +147,7 @@ impl OciClient {
         report: &dyn Report,
     ) -> Result<(), Attempt> {
         let partial = self.cache.partial(digest);
-        let limit = size.unwrap_or(MAX_COMPONENT_BYTES);
+        let limit = download_limit(size)?;
         let mut offset = std::fs::metadata(&partial).map_or(0, |metadata| metadata.len());
         if offset > limit {
             offset = 0;
@@ -200,5 +213,18 @@ mod tests {
     fn retries_wait_longer_each_time() {
         assert_eq!(backoff(1), Duration::from_millis(250));
         assert_eq!(backoff(2), Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn downloads_never_exceed_the_cap() {
+        assert_eq!(download_limit(None).unwrap(), MAX_COMPONENT_BYTES);
+        assert_eq!(download_limit(Some(1000)).unwrap(), 1000);
+        assert_eq!(download_limit(Some(MAX_COMPONENT_BYTES)).unwrap(), MAX_COMPONENT_BYTES);
+        match download_limit(Some(MAX_COMPONENT_BYTES + 1)) {
+            Err(Attempt::Fatal(FetchFailure::TooLarge { size, max })) => {
+                assert_eq!((size, max), (MAX_COMPONENT_BYTES + 1, MAX_COMPONENT_BYTES));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }
