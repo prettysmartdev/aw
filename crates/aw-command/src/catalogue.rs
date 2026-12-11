@@ -38,6 +38,8 @@ pub enum FlagId {
     Color,
     /// `-v, --verbose`.
     Verbose,
+    /// `-p, --prompt <text>`.
+    Prompt,
 }
 
 /// What a flag takes.
@@ -95,6 +97,8 @@ pub struct CommandSpec {
     pub about: &'static str,
     /// Its optional positional arguments, in order.
     pub args: &'static [ArgSpec],
+    /// Flags only this command takes.
+    pub flags: &'static [FlagSpec],
     /// Examples, each a command line and what it does.
     pub examples: &'static [(&'static str, &'static str)],
 }
@@ -122,6 +126,19 @@ const MANIFEST_NAME: ArgSpec = ArgSpec {
     help: "Use the named manifest in the aw home's manifests/ directory",
 };
 
+const PROMPT: FlagSpec = FlagSpec {
+    id: FlagId::Prompt,
+    long: "prompt",
+    short: Some('p'),
+    kind: FlagKind::Value {
+        name: "TEXT",
+        choices: None,
+        default: None,
+    },
+    help: "Run this one prompt to completion, print the answer and exit",
+    env: None,
+};
+
 /// The `--color` values.
 pub const COLOR_CHOICES: &[&str] = &["auto", "always", "never"];
 
@@ -136,9 +153,17 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: "run",
             about: "Run an agent: load its manifest, link its hooks and start its driver.",
             args: &[MANIFEST_NAME],
+            flags: &[PROMPT],
             examples: &[
-                ("aw run", "run the manifest selected from this directory"),
-                ("aw run work", "run manifests/work.toml from the aw home"),
+                (
+                    "aw run",
+                    "chat with the agent of the manifest selected from this directory",
+                ),
+                ("aw run work", "chat with manifests/work.toml from the aw home"),
+                (
+                    "aw run -p \"summarise README.md\"",
+                    "run one prompt and print the answer",
+                ),
             ],
         },
         CommandSpec {
@@ -146,6 +171,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: "check",
             about: "Validate a manifest and its components, and show what each hook is granted.",
             args: &[MANIFEST_NAME],
+            flags: &[],
             examples: &[("aw check -m agent.toml", "check agent.toml without running it")],
         },
         CommandSpec {
@@ -153,6 +179,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: "update",
             about: "Pin every component of a manifest to its current digest in the lock file.",
             args: &[MANIFEST_NAME],
+            flags: &[],
             examples: &[("aw update", "rewrite aw.lock after rebuilding a component")],
         },
     ],
@@ -326,10 +353,18 @@ mod tests {
         let catalogue = CommandCatalogue::get();
         let commands: BTreeSet<_> = catalogue.commands.iter().map(|command| command.name).collect();
         assert_eq!(commands.len(), catalogue.commands.len());
-        let longs: BTreeSet<_> = catalogue.global_flags.iter().map(|flag| flag.long).collect();
-        assert_eq!(longs.len(), catalogue.global_flags.len());
-        let shorts: Vec<_> = catalogue.global_flags.iter().filter_map(|flag| flag.short).collect();
-        assert_eq!(shorts.iter().collect::<BTreeSet<_>>().len(), shorts.len());
+        for command in catalogue.commands {
+            let flags: Vec<_> = catalogue.global_flags.iter().chain(command.flags).collect();
+            let longs: BTreeSet<_> = flags.iter().map(|flag| flag.long).collect();
+            assert_eq!(longs.len(), flags.len(), "{}", command.name);
+            let shorts: Vec<_> = flags.iter().filter_map(|flag| flag.short).collect();
+            assert_eq!(
+                shorts.iter().collect::<BTreeSet<_>>().len(),
+                shorts.len(),
+                "{}",
+                command.name
+            );
+        }
     }
 
     #[test]

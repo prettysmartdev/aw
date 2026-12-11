@@ -22,6 +22,7 @@
 //! a fix, laid out for display by [`AwError::report`].
 
 mod catalogue;
+mod chat;
 mod check;
 mod error;
 mod frontend;
@@ -32,10 +33,12 @@ mod target;
 mod update;
 
 pub use aw_data::{LogLevel, ProcessEnv};
+pub use aw_engine::{Key, StreamInfo, TerminalError, TerminalStream};
 pub use catalogue::{
     ArgId, ArgSpec, COLOR_CHOICES, CommandCatalogue, CommandId, CommandSpec, FlagId, FlagKind, FlagSpec, FlagValue,
     Invocation,
 };
+pub use chat::{ChatTerminal, Console, ConsoleInfo, DOUBLE_PRESS, Interrupts, SLASH_COMMANDS};
 pub use check::{CheckCommand, CheckCommandBuilder, CheckFrontend, CheckReport, CheckedHook};
 pub use error::{AwError, ERROR_CODES, ExitClass, Report, ReportLocation};
 pub use frontend::{Frontend, Notice, Status, StatusKind};
@@ -79,12 +82,23 @@ pub enum Command {
 }
 
 impl Command {
-    /// Builds the command `invocation` names in `env`.
-    pub fn from_invocation(invocation: &Invocation, env: &ProcessEnv) -> Result<Self, AwError> {
+    /// Builds the command `invocation` names in `env`. Ctrl-C presses the
+    /// frontend feeds `interrupts` stop chat turns and runs.
+    pub fn from_invocation(
+        invocation: &Invocation,
+        env: &ProcessEnv,
+        interrupts: &Interrupts,
+    ) -> Result<Self, AwError> {
         let target = ManifestTarget::from_invocation(invocation, env);
         let env = env.clone();
         Ok(match invocation.command {
-            CommandId::Run => Command::Run(RunCommand::builder(env).target(target).build()?),
+            CommandId::Run => Command::Run(
+                RunCommand::builder(env)
+                    .target(target)
+                    .prompt(invocation.text(FlagId::Prompt).map(str::to_string))
+                    .interrupts(interrupts.clone())
+                    .build()?,
+            ),
             CommandId::Check => Command::Check(CheckCommand::builder(env).target(target).build()?),
             CommandId::Update => Command::Update(UpdateCommand::builder(env).target(target).build()?),
         })

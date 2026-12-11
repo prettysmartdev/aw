@@ -45,7 +45,12 @@ fn command(catalogue: &CommandCatalogue) -> clap::Command {
         .disable_help_subcommand(true)
         .subcommand_required(false);
     for flag in catalogue.global_flags {
-        root = root.arg(arg(flag));
+        root = root.arg(arg(flag).global(true));
+    }
+    if let Some(default) = catalogue.command(catalogue.default_command) {
+        for flag in default.flags {
+            root = root.arg(arg(flag));
+        }
     }
     for spec in catalogue.commands {
         let mut command = clap::Command::new(spec.name)
@@ -58,6 +63,9 @@ fn command(catalogue: &CommandCatalogue) -> clap::Command {
                     .help(positional.help)
                     .required(false),
             );
+        }
+        for flag in spec.flags {
+            command = command.arg(arg(flag));
         }
         root = root.subcommand(command);
     }
@@ -78,7 +86,7 @@ fn arg(flag: &FlagSpec) -> Arg {
         Some(env) => format!("{} [env: {env}]", flag.help),
         None => flag.help.to_string(),
     };
-    let mut arg = Arg::new(flag.long).long(flag.long).help(help).global(true);
+    let mut arg = Arg::new(flag.long).long(flag.long).help(help);
     if let Some(short) = flag.short {
         arg = arg.short(short);
     }
@@ -114,7 +122,8 @@ fn invocation(catalogue: &CommandCatalogue, matches: &ArgMatches) -> Invocation 
         }
     }
     let matched = sub.unwrap_or(matches);
-    for flag in catalogue.global_flags {
+    let command_flags = catalogue.command(id).map_or(&[][..], |spec| spec.flags);
+    for flag in catalogue.global_flags.iter().chain(command_flags) {
         let value = match flag.kind {
             FlagKind::Value { .. } if explicit(matched, flag.long) => {
                 matched.get_one::<String>(flag.long).cloned().map(FlagValue::Text)
@@ -170,6 +179,17 @@ mod tests {
             Invocation::new(CommandId::Check).with_flag(FlagId::StateDir, FlagValue::Text("s".into()))
         );
         assert_eq!(parse_ok(&["aw", "update"]), Invocation::new(CommandId::Update));
+    }
+
+    #[test]
+    fn run_takes_a_prompt_bare_or_named() {
+        let prompt = Invocation::new(CommandId::Run).with_flag(FlagId::Prompt, FlagValue::Text("hi".into()));
+        assert_eq!(parse_ok(&["aw", "-p", "hi"]), prompt);
+        assert_eq!(parse_ok(&["aw", "run", "--prompt", "hi"]), prompt);
+        assert!(matches!(
+            parse(vec!["aw".into(), "check".into(), "-p".into(), "x".into()]),
+            Parsed::Error(_)
+        ));
     }
 
     #[test]

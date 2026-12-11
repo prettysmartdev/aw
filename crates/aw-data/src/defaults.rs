@@ -1,7 +1,7 @@
 //! The default hooks a release ships, merged under every manifest that keeps
 //! `[aw] defaults = true`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::digest::Digest;
 use crate::manifest::HookKind;
@@ -25,13 +25,38 @@ pub struct DefaultHook {
     pub sha256: Option<Digest>,
 }
 
+/// The default hooks, in stack order: name, kind and component file.
+const BUILTIN: [(&str, HookKind, &str); 6] = [
+    ("driver", HookKind::Driver, "aw_driver_default.wasm"),
+    ("input", HookKind::Input, "aw_input_stdin.wasm"),
+    ("context", HookKind::Context, "aw_context_basic.wasm"),
+    ("gate", HookKind::Gate, "aw_gate_ask.wasm"),
+    ("output", HookKind::Output, "aw_output_cli.wasm"),
+    ("prompt", HookKind::Prompt, "aw_output_cli.wasm"),
+];
+
 impl Defaults {
-    /// The defaults built into this release.
-    ///
-    /// Phase 2 (#3) registers the default driver, input, context, gate and
-    /// output components here; until then a manifest lists every hook.
+    /// The defaults built into this build of aw: the components in
+    /// `guest/components/`, as `make guest` builds them into the workspace's
+    /// `target/wasm32-wasip3/release/`. Released binaries will pin them by
+    /// digest instead (#6).
     pub fn builtin() -> Self {
-        Self::default()
+        Self::from_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip3/release"))
+    }
+
+    /// The built-in default hooks, with their components in `dir`.
+    pub fn from_dir(dir: &Path) -> Self {
+        Self::new(
+            BUILTIN
+                .iter()
+                .map(|(name, kind, file)| DefaultHook {
+                    name: (*name).to_string(),
+                    kind: *kind,
+                    path: dir.join(file),
+                    sha256: None,
+                })
+                .collect(),
+        )
     }
 
     /// A custom set of defaults, in stack order.
@@ -42,5 +67,31 @@ impl Defaults {
     /// The default hooks.
     pub fn hooks(&self) -> &[DefaultHook] {
         &self.hooks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_default_kind_has_one_hook() {
+        let defaults = Defaults::from_dir(Path::new("/components"));
+        let kinds: Vec<_> = defaults.hooks().iter().map(|hook| hook.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                HookKind::Driver,
+                HookKind::Input,
+                HookKind::Context,
+                HookKind::Gate,
+                HookKind::Output,
+                HookKind::Prompt
+            ]
+        );
+        assert_eq!(
+            defaults.hooks()[0].path,
+            Path::new("/components/aw_driver_default.wasm")
+        );
     }
 }

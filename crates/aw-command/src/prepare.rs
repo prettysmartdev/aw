@@ -36,7 +36,7 @@ struct Progress<'a>(&'a mut dyn Frontend);
 impl FetchObserver for Progress<'_> {
     fn compiling(&mut self, hook: &str) {
         self.0.status(Status {
-            kind: StatusKind::Progress,
+            kind: StatusKind::Working,
             subject: Some(hook.to_string()),
             text: "compiling".to_string(),
             detail: None,

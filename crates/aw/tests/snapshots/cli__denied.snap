@@ -12,10 +12,10 @@ exit: 0
 Ready  2 compiled  [TIME]
 aw.lock  pinned 2 components
 error[AW0213]: hook `sandbox` was denied network access to api.example.com:443
-  --> aw.toml:10:1
+  --> aw.toml:11:1
    |
-10 | [[hook]]
-11 | name = "sandbox"
+11 | [[hook]]
+12 | name = "sandbox"
    |
 help: grant it in the hook's permissions:
       permissions = { http = ["api.example.com:443"] }

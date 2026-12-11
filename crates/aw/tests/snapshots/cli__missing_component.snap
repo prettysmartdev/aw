@@ -6,9 +6,9 @@ exit: 4
 --- stdout
 --- stderr
 error[AW0403]: component [TMP]/work/gone.wasm of hook `driver` does not exist
- --> aw.toml:3:1
+ --> aw.toml:4:1
   |
-3 | [[hook]]
-4 | name = "driver"
+4 | [[hook]]
+5 | name = "driver"
   |
 help: build the component, or fix `path` in the manifest

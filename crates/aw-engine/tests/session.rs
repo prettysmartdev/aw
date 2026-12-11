@@ -10,6 +10,11 @@ fn manifest(hooks: &[String]) -> String {
     format!("{MANIFEST_HEADER}{}", hooks.concat())
 }
 
+/// A manifest that takes the defaults it is resolved with.
+fn with_defaults(hooks: &[String]) -> String {
+    manifest(hooks).replace("defaults = false\n", "")
+}
+
 fn driver(extra: &str) -> String {
     hook("driver", "driver", "driver", extra)
 }
@@ -170,7 +175,7 @@ fn defaults() -> Defaults {
 fn defaults_sit_at_the_bottom_of_their_stacks() {
     let home = TestHome::new();
     let manifest = home.resolve_with(
-        &manifest(&[
+        &with_defaults(&[
             input(r#"["hi"]"#),
             hook("prefix", "model", "model", "config = { prefix = '[mw] ' }"),
         ]),
@@ -187,7 +192,7 @@ fn defaults_sit_at_the_bottom_of_their_stacks() {
 fn a_manifest_entry_replaces_the_default_of_the_same_name_in_place() {
     let home = TestHome::new();
     let manifest = home.resolve_with(
-        &manifest(&[
+        &with_defaults(&[
             hook("model", "model", "model", "config = { reply = 'replaced' }"),
             input(r#"["hi"]"#),
             hook("prefix", "model", "model", "config = { prefix = '[mw] ' }"),

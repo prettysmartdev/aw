@@ -8,9 +8,9 @@ exit: 3
   driver  compiling
   driver  compiled  [TIME]
 error[AW0304]: component of hook `driver` targets WASI 0.2 (it imports `wasi:cli/environment@0.2.0`); aw runs WASI 0.3 components only
- --> aw.toml:3:1
+ --> aw.toml:4:1
   |
-3 | [[hook]]
-4 | name = "driver"
+4 | [[hook]]
+5 | name = "driver"
   |
 help: rebuild it for the wasm32-wasip3 target

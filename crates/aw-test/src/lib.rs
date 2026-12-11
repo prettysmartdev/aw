@@ -32,8 +32,9 @@ pub fn fixture(name: &str) -> PathBuf {
     path
 }
 
-/// The `[aw]` table every test manifest starts with.
-pub const MANIFEST_HEADER: &str = "[aw]\nmanifest = 1\n";
+/// The `[aw]` table every test manifest starts with: no default hooks, so a
+/// test runs exactly the fixtures it names.
+pub const MANIFEST_HEADER: &str = "[aw]\nmanifest = 1\ndefaults = false\n";
 
 /// A `[[hook]]` entry running fixture `fixture`, with `extra` TOML lines
 /// appended inside the entry.

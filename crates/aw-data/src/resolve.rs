@@ -157,6 +157,17 @@ impl ResolvedManifest {
         &self.label
     }
 
+    /// The chat's line history for this manifest:
+    /// `state/history/<label>-<digest of the manifest path>`, so two projects'
+    /// `aw.toml` keep separate histories.
+    pub fn history_file(&self) -> PathBuf {
+        let digest = crate::Digest::of(self.manifest_path.to_string_lossy().as_bytes()).short();
+        self.paths
+            .state_dir()
+            .join("history")
+            .join(format!("{}-{digest}", self.label))
+    }
+
     /// Every hook: manifest entries in file order, then the defaults.
     pub fn hooks(&self) -> &[ResolvedHook] {
         &self.hooks

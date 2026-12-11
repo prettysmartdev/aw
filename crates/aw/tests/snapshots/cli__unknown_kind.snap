@@ -6,8 +6,8 @@ exit: 2
 --- stdout
 --- stderr
 error[AW0105]: unknown hook kind `planner`
-  --> aw.toml:12:8
+  --> aw.toml:13:8
    |
-12 | kind = "planner"
+13 | kind = "planner"
    |
 help: use one of: driver, input, context, model, tools, gate, prompt, output, lifecycle

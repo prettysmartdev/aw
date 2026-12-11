@@ -32,6 +32,11 @@ impl Painter {
         Self { style }
     }
 
+    /// The stream's style.
+    pub(crate) fn style(&self) -> OutputStyle {
+        self.style
+    }
+
     fn paint(&self, text: &str, paint: Paint) -> String {
         if !self.style.color || text.is_empty() {
             return text.to_string();
@@ -139,7 +144,7 @@ impl Painter {
         }
         let line = parts.join("  ");
         match status.kind {
-            StatusKind::Progress => format!("  {line}\n"),
+            StatusKind::Working | StatusKind::Progress => format!("  {line}\n"),
             StatusKind::Done if self.style.terminal => {
                 format!("{} {line}\n", self.paint(self.symbol("✓", "+"), Paint::Success))
             }
@@ -152,6 +157,27 @@ impl Painter {
                 format!("{}\n", self.paint(&plain.join(" "), Paint::Dim))
             }
         }
+    }
+
+    /// A row of the live block: a [`StatusKind::Working`] line with a
+    /// spinner frame for `tick`.
+    pub(crate) fn working(&self, status: &Status, tick: usize) -> String {
+        const UNICODE: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        const ASCII: [&str; 4] = ["|", "/", "-", "\\"];
+        let frame = if self.style.unicode {
+            UNICODE[tick % UNICODE.len()]
+        } else {
+            ASCII[tick % ASCII.len()]
+        };
+        let subject = status
+            .subject
+            .as_deref()
+            .map(|subject| self.paint(subject, Paint::Name));
+        let parts: Vec<String> = subject
+            .into_iter()
+            .chain([status.text.clone(), self.paint(frame, Paint::Dim)])
+            .collect();
+        format!("  {}\n", parts.join("  "))
     }
 
     /// A log record from a hook.
@@ -259,5 +285,12 @@ help: grant it in the hook's permissions:
             unicode: false,
         });
         assert_eq!(terminal.status(&done), "+ Ready  2 compiled  2.4s\n");
+        let working = Status {
+            kind: StatusKind::Working,
+            subject: Some("tools".into()),
+            text: "compiling".into(),
+            detail: None,
+        };
+        assert_eq!(painter(false).working(&working, 1), "  tools  compiling  ⠙\n");
     }
 }

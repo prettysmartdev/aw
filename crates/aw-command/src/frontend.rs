@@ -23,6 +23,9 @@ pub struct Status {
 /// The kind of a [`Status`] line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusKind {
+    /// Work that has started and shows a spinner until a [`StatusKind::Progress`]
+    /// line with the same subject says it finished.
+    Working,
     /// Work in progress.
     Progress,
     /// Work finished, marked as success.

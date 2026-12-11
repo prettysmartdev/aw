@@ -6,10 +6,10 @@ exit: 3
 --- stdout
 --- stderr
 error[AW0301]: component of hook `model` does not match its pinned digest
-  --> aw.toml:16:1
+  --> aw.toml:17:1
    |
-16 | [[hook]]
-17 | name = "model"
+17 | [[hook]]
+18 | name = "model"
    |
 help: if the component changed on purpose, pin the new digest:
       aw update

@@ -6,8 +6,8 @@ exit: 2
 --- stdout
 --- stderr
 error[AW0101]: unclosed array table, expected `]`
- --> aw.toml:3:8
+ --> aw.toml:4:8
   |
-3 | [[hook]
+4 | [[hook]
   |
 help: fix the TOML syntax at the marked position

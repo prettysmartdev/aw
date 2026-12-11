@@ -5,7 +5,9 @@
 //! names and renders progress, results and errors for a terminal or, when a
 //! stream is not one, as plain text.
 
+mod console;
 mod frontend;
+mod live;
 mod parse;
 mod render;
 
@@ -15,14 +17,15 @@ use std::pin::pin;
 
 use futures::future::{self, Either};
 
-use aw_command::{AwError, ColorChoice, Command, GlobalOptions, OutputStyle, ProcessEnv};
+use aw_command::{AwError, ColorChoice, Command, GlobalOptions, Interrupts, OutputStyle, ProcessEnv};
 
 use crate::frontend::Terminal;
 use crate::parse::{Parsed, parse};
 use crate::render::Painter;
 
-/// Runs aw with the process's arguments and environment, stopping with exit
-/// code 130 on Ctrl-C. Returns the exit code.
+/// Runs aw with the process's arguments and environment. Ctrl-C stops a chat
+/// turn, or aw with exit code 130 (see [`Interrupts`]). Returns the exit
+/// code.
 pub fn main() -> u8 {
     let args = std::env::args_os().collect();
     let env = match ProcessEnv::capture() {
@@ -33,13 +36,18 @@ pub fn main() -> u8 {
         Ok(runtime) => runtime,
         Err(error) => return fail(&env, AwError::Startup(error)),
     };
-    runtime.block_on(run(args, env, ctrl_c()))
+    let interrupts = Interrupts::default();
+    runtime.spawn(watch_ctrl_c(interrupts.clone()));
+    let code = runtime.block_on(run(args, env, interrupts));
+    // A line editor or key read may still wait on the terminal.
+    runtime.shutdown_background();
+    code
 }
 
-/// Completes on Ctrl-C; never, if the signal cannot be watched.
-async fn ctrl_c() {
-    if tokio::signal::ctrl_c().await.is_err() {
-        std::future::pending::<()>().await;
+/// Feeds every Ctrl-C to `interrupts`, until the signal cannot be watched.
+async fn watch_ctrl_c(interrupts: Interrupts) {
+    while tokio::signal::ctrl_c().await.is_ok() {
+        interrupts.press();
     }
 }
 
@@ -51,8 +59,8 @@ fn fail(env: &ProcessEnv, error: AwError) -> u8 {
 }
 
 /// Runs aw with `args` (including the program name) in `env`, stopping early
-/// with exit code 130 when `interrupt` completes.
-async fn run(args: Vec<OsString>, env: ProcessEnv, interrupt: impl Future<Output = ()>) -> u8 {
+/// with exit code 130 when `interrupts` says so.
+async fn run(args: Vec<OsString>, env: ProcessEnv, interrupts: Interrupts) -> u8 {
     let stdout = std::io::stdout();
     let (out_terminal, err_terminal) = (stdout.is_terminal(), std::io::stderr().is_terminal());
     let invocation = match parse(args) {
@@ -70,7 +78,7 @@ async fn run(args: Vec<OsString>, env: ProcessEnv, interrupt: impl Future<Output
     let out_style = OutputStyle::resolve(options.color, &env, out_terminal);
     let err_style = OutputStyle::resolve(options.color, &env, err_terminal);
     let mut terminal = terminal(&env, out_style, err_style, options.verbose > 0);
-    let result = match parsed.and_then(|()| Command::from_invocation(&invocation, &env)) {
+    let result = match parsed.and_then(|()| Command::from_invocation(&invocation, &env, &interrupts)) {
         Ok(command) => {
             let work = async {
                 match command {
@@ -79,7 +87,7 @@ async fn run(args: Vec<OsString>, env: ProcessEnv, interrupt: impl Future<Output
                     Command::Update(command) => command.run_with_frontend(&mut terminal).await.map(drop),
                 }
             };
-            interruptible(work, interrupt).await
+            interruptible(work, interrupts.forced()).await
         }
         Err(error) => Err(error),
     };
@@ -105,6 +113,7 @@ fn terminal(
         err_painter: Painter::new(err_style),
         env: env.clone(),
         verbose,
+        live: None,
     }
 }
 

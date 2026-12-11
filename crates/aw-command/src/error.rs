@@ -432,6 +432,10 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
 fn engine_help(error: &EngineError) -> Option<String> {
     let help = match error {
         EngineError::Runtime(_) => return None,
+        EngineError::ComponentNotFound { hook, .. } if hook.location.is_none() => {
+            "it is one of aw's default hooks: build them with `make guest`, or set `defaults = false` under [aw]"
+                .to_string()
+        }
         EngineError::ComponentNotFound { .. } => "build the component, or fix `path` in the manifest".to_string(),
         EngineError::ComponentRead { path, .. } => format!("check that {} is readable", path.display()),
         EngineError::DigestMismatch {

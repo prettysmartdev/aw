@@ -8,9 +8,9 @@ exit: 3
   driver  compiling
   driver  compiled  [TIME]
 error[AW0305]: hook `driver` is a driver hook, but its component does not export `aw:hooks/driver@0.1.0`
- --> aw.toml:4:1
+ --> aw.toml:5:1
   |
-4 | [[hook]]
-5 | name = "driver"
+5 | [[hook]]
+6 | name = "driver"
   |
 help: check the hook's `kind`, or rebuild the component for that kind

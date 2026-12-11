@@ -10,7 +10,9 @@ publish = false
 
 [dependencies]
 aw-command.workspace = true
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
 futures = "0.3"
+rustyline = { version = "17", default-features = false, features = ["custom-bindings", "with-file-history"] }
 tokio = { version = "1", features = ["rt-multi-thread", "signal"] }
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context"] }
 

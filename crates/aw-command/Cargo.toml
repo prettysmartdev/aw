@@ -11,7 +11,9 @@ publish = false
 [dependencies]
 aw-data.workspace = true
 aw-engine.workspace = true
+futures = "0.3"
 thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 wasmtime = { version = "51.0.1", default-features = false, features = ["std"] }

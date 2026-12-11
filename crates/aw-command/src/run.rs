@@ -1,21 +1,31 @@
 //! `aw run`: run an agent.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{EngineError, LockPolicy, Runtime, Session, SessionEvent, SessionFrontend};
 
+use crate::chat::{ChatTerminal, Console, Interrupts};
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
 use crate::target::ManifestTarget;
 
 /// What `aw run` shows while an agent runs.
-pub trait RunFrontend: Frontend {}
+pub trait RunFrontend: Frontend {
+    /// The user's console, with the line editor keeping its history in
+    /// `history`.
+    fn console(&mut self, history: &Path) -> Arc<dyn Console>;
+}
 
 /// `aw run`, ready to run.
 #[derive(Debug)]
 pub struct RunCommand {
     env: ProcessEnv,
     manifest: ResolvedManifest,
+    prompt: Option<String>,
+    interrupts: Interrupts,
 }
 
 /// Builds a [`RunCommand`].
@@ -24,6 +34,8 @@ pub struct RunCommandBuilder {
     env: ProcessEnv,
     target: ManifestTarget,
     defaults: Defaults,
+    prompt: Option<String>,
+    interrupts: Interrupts,
 }
 
 /// How a run that completed ended.
@@ -40,6 +52,8 @@ impl RunCommand {
             env,
             target: ManifestTarget::default(),
             defaults: Defaults::builtin(),
+            prompt: None,
+            interrupts: Interrupts::default(),
         }
     }
 
@@ -67,7 +81,11 @@ impl RunCommand {
                 });
             }
         }
-        let session = Session::builder(&runtime, &self.manifest, &prepared, &self.env).build()?;
+        let console = frontend.console(&self.manifest.history_file());
+        let terminal = ChatTerminal::new(console, self.interrupts, self.prompt)?;
+        let session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
+            .terminal(Arc::new(terminal))
+            .build()?;
         let outcome = session.run_with_frontend(&mut Events(frontend)).await?;
         frontend.status(Status {
             kind: StatusKind::Info,
@@ -86,6 +104,18 @@ impl RunCommandBuilder {
         self
     }
 
+    /// Runs `prompt` to completion instead of chatting.
+    pub fn prompt(mut self, prompt: Option<String>) -> Self {
+        self.prompt = prompt;
+        self
+    }
+
+    /// Takes Ctrl-C presses from `interrupts`.
+    pub fn interrupts(mut self, interrupts: Interrupts) -> Self {
+        self.interrupts = interrupts;
+        self
+    }
+
     /// Uses `defaults` instead of the release's default hooks.
     pub fn defaults(mut self, defaults: Defaults) -> Self {
         self.defaults = defaults;
@@ -98,6 +128,8 @@ impl RunCommandBuilder {
         Ok(RunCommand {
             env: self.env,
             manifest,
+            prompt: self.prompt,
+            interrupts: self.interrupts,
         })
     }
 }

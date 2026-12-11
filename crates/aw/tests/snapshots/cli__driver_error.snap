@@ -12,9 +12,9 @@ exit: 1
 Ready  2 compiled  [TIME]
 aw.lock  pinned 2 components
 error[AW0204]: driver `driver` failed: invalid input: expected ident at line 1 column 2
- --> aw.toml:4:1
+ --> aw.toml:5:1
   |
-4 | [[hook]]
-5 | name = "driver"
+5 | [[hook]]
+6 | name = "driver"
   |
 help: check the hooks the driver calls, or the session log
