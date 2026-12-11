@@ -32,7 +32,12 @@ pub struct Provider {
 pub const PROVIDERS: &[Provider] = &[Provider {
     name: "Anthropic",
     key_var: "ANTHROPIC_API_KEY",
-    models: &["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+    models: &[
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+    ],
     component: "aw_model_anthropic.wasm",
     http: "api.anthropic.com:443",
 }];
