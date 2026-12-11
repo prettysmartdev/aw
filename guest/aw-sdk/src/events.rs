@@ -1,0 +1,188 @@
+//! [`Events`]: the stream of a completion, as a model returns it and an output
+//! hook renders it.
+
+use std::collections::VecDeque;
+
+use futures::channel::mpsc;
+use futures::{SinkExt, StreamExt};
+use wit_bindgen::{StreamReader, StreamWriter};
+
+use crate::Error;
+use crate::types::ModelEvent;
+
+/// How many events a channel holds before [`EventSender::send`] waits.
+const CHANNEL_BUFFER: usize = 16;
+
+/// The events of one completion, in order.
+///
+/// A model hook returns them; an output hook reads them with [`Events::next`].
+/// Dropping `Events` tells the producer to stop, which ends the provider's
+/// response.
+///
+/// ```
+/// use aw::{Events, ModelEvent, StopReason};
+///
+/// # futures::executor::block_on(async {
+/// let mut events = Events::new([ModelEvent::TextDelta("hi".into()), ModelEvent::Stop(StopReason::EndTurn)]);
+/// assert_eq!(events.next().await, Some(ModelEvent::TextDelta("hi".into())));
+/// # });
+/// ```
+pub struct Events {
+    buffered: VecDeque<ModelEvent>,
+    source: Source,
+}
+
+enum Source {
+    Stream(StreamReader<ModelEvent>),
+    Channel(mpsc::Receiver<ModelEvent>),
+    Done,
+}
+
+/// Sends events into the [`Events`] made with [`Events::channel`].
+pub struct EventSender(mpsc::Sender<ModelEvent>);
+
+/// The reader of a stream of events has gone: stop producing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closed;
+
+impl Events {
+    /// A fixed list of events.
+    pub fn new(events: impl IntoIterator<Item = ModelEvent>) -> Self {
+        Self {
+            buffered: events.into_iter().collect(),
+            source: Source::Done,
+        }
+    }
+
+    /// A completion that failed before it started.
+    pub fn failed(error: Error) -> Self {
+        Self::new([ModelEvent::Error(error)])
+    }
+
+    /// Events produced by a task: send them through the [`EventSender`],
+    /// usually from a task started with [`crate::spawn`].
+    ///
+    /// ```no_run
+    /// use aw::{Events, ModelEvent, StopReason};
+    ///
+    /// let (mut sender, events) = Events::channel();
+    /// aw::spawn(async move {
+    ///     for word in ["one ", "two"] {
+    ///         if sender.send(ModelEvent::TextDelta(word.into())).await.is_err() {
+    ///             return; // the reader stopped listening
+    ///         }
+    ///     }
+    ///     let _ = sender.send(ModelEvent::Stop(StopReason::EndTurn)).await;
+    /// });
+    /// # drop(events);
+    /// ```
+    pub fn channel() -> (EventSender, Events) {
+        let (sender, receiver) = mpsc::channel(CHANNEL_BUFFER);
+        let events = Self {
+            buffered: VecDeque::new(),
+            source: Source::Channel(receiver),
+        };
+        (EventSender(sender), events)
+    }
+
+    /// The next event, or `None` when the completion has ended.
+    pub async fn next(&mut self) -> Option<ModelEvent> {
+        if let Some(event) = self.buffered.pop_front() {
+            return Some(event);
+        }
+        let event = match &mut self.source {
+            Source::Stream(reader) => reader.next().await,
+            Source::Channel(receiver) => receiver.next().await,
+            Source::Done => None,
+        };
+        if event.is_none() {
+            self.source = Source::Done;
+        }
+        event
+    }
+
+    /// The next event, without taking it.
+    pub async fn peek(&mut self) -> Option<&ModelEvent> {
+        if self.buffered.is_empty() {
+            let event = self.next().await?;
+            self.buffered.push_back(event);
+        }
+        self.buffered.front()
+    }
+
+    pub(crate) fn from_reader(reader: StreamReader<ModelEvent>) -> Self {
+        Self {
+            buffered: VecDeque::new(),
+            source: Source::Stream(reader),
+        }
+    }
+
+    /// The events as a WIT stream made by `new_stream`, which must use the
+    /// stream type of the function they are passed to or returned from.
+    pub(crate) fn into_reader(
+        self,
+        new_stream: fn() -> (StreamWriter<ModelEvent>, StreamReader<ModelEvent>),
+    ) -> StreamReader<ModelEvent> {
+        let Events { buffered, source } = self;
+        if buffered.is_empty()
+            && let Source::Stream(reader) = source
+        {
+            return reader;
+        }
+        let (mut writer, reader) = new_stream();
+        crate::spawn(async move {
+            let mut rest = Events { buffered, source };
+            while let Some(event) = rest.next().await {
+                if writer.write_one(event).await.is_some() {
+                    return;
+                }
+            }
+        });
+        reader
+    }
+}
+
+impl EventSender {
+    /// Sends `event`, waiting while the reader is behind. Fails once the
+    /// reader has gone.
+    pub async fn send(&mut self, event: ModelEvent) -> Result<(), Closed> {
+        self.0.send(event).await.map_err(|_| Closed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::StopReason;
+
+    #[test]
+    fn peek_keeps_the_event() {
+        futures::executor::block_on(async {
+            let mut events = Events::new([ModelEvent::TextDelta("a".into()), ModelEvent::Stop(StopReason::EndTurn)]);
+            assert_eq!(events.peek().await, Some(&ModelEvent::TextDelta("a".into())));
+            assert_eq!(events.next().await, Some(ModelEvent::TextDelta("a".into())));
+            assert_eq!(events.next().await, Some(ModelEvent::Stop(StopReason::EndTurn)));
+            assert_eq!(events.next().await, None);
+        });
+    }
+
+    #[test]
+    fn channels_end_when_the_sender_goes() {
+        futures::executor::block_on(async {
+            let (mut sender, mut events) = Events::channel();
+            sender.send(ModelEvent::TextDelta("a".into())).await.unwrap();
+            drop(sender);
+            assert_eq!(events.next().await, Some(ModelEvent::TextDelta("a".into())));
+            assert_eq!(events.next().await, None);
+        });
+    }
+
+    #[test]
+    fn senders_learn_that_the_reader_went() {
+        futures::executor::block_on(async {
+            let (mut sender, events) = Events::channel();
+            drop(events);
+            assert_eq!(sender.send(ModelEvent::TextDelta("a".into())).await, Err(Closed));
+        });
+    }
+}

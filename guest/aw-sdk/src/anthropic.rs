@@ -1,0 +1,594 @@
+//! The Anthropic Messages API: building a streaming request from a
+//! [`Request`] and turning the response's server-sent events into
+//! [`ModelEvent`]s.
+//!
+//! A model hook sends [`request_body`] with the [`HEADERS`], checks the status
+//! with [`error_for_status`], and feeds each event of the body to a
+//! [`StreamMapper`].
+
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value, json};
+
+use crate::sse::Event;
+use crate::{Error, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
+
+/// The API version this module speaks, sent as `anthropic-version`.
+pub const API_VERSION: &str = "2023-06-01";
+
+/// What a request needs beyond the [`Request`] itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Options {
+    /// The model, e.g. `claude-sonnet-4-5`.
+    pub model: String,
+    /// The most tokens to generate, unless the request's `max-tokens`
+    /// parameter says otherwise.
+    pub max_tokens: u32,
+    /// Tokens the model may spend thinking before it answers; `None` turns
+    /// extended thinking off.
+    pub thinking_budget: Option<u32>,
+}
+
+/// The JSON body of a streaming Messages API request for `req`.
+///
+/// System prompts become system blocks; tool messages become user messages
+/// with `tool_result` blocks; consecutive messages of one role are merged,
+/// and empty text is dropped, as the API requires. The system prompt and the
+/// last message are marked for prompt caching.
+///
+/// ```
+/// use aw::anthropic::{Options, request_body};
+///
+/// let options = Options { model: "claude-x".into(), max_tokens: 1024, thinking_budget: None };
+/// let body = request_body(&aw::Request::new(vec![aw::Message::user("hi")]), &options);
+/// assert_eq!(body["model"], "claude-x");
+/// assert_eq!(body["messages"][0]["content"][0]["text"], "hi");
+/// assert_eq!(body["stream"], true);
+/// ```
+pub fn request_body(req: &Request, options: &Options) -> Value {
+    let mut body = Map::new();
+    body.insert("model".into(), json!(options.model));
+    let max_tokens = req
+        .param("max-tokens")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(options.max_tokens);
+    body.insert("max_tokens".into(), json!(max_tokens));
+    body.insert("stream".into(), json!(true));
+    if let Some(temperature) = req.param("temperature").and_then(|value| value.parse::<f64>().ok()) {
+        body.insert("temperature".into(), json!(temperature));
+    }
+    let mut system: Vec<String> = req
+        .system
+        .iter()
+        .filter(|text| !text.trim().is_empty())
+        .cloned()
+        .collect();
+    system.extend(
+        req.messages
+            .iter()
+            .filter(|message| message.role == Role::System)
+            .map(Message::text),
+    );
+    if !system.is_empty() {
+        let mut blocks: Vec<Value> = system
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}))
+            .collect();
+        mark_for_cache(blocks.last_mut());
+        body.insert("system".into(), Value::Array(blocks));
+    }
+    let mut messages = messages(&req.messages);
+    if let Some(Value::Array(content)) = messages.last_mut().and_then(|message| message.get_mut("content")) {
+        mark_for_cache(content.last_mut());
+    }
+    body.insert("messages".into(), Value::Array(messages));
+    if !req.tools.is_empty() {
+        let tools = req
+            .tools
+            .iter()
+            .map(|tool| {
+                let schema = serde_json::from_str(&tool.input_schema).unwrap_or_else(|_| json!({"type": "object"}));
+                json!({"name": tool.name, "description": tool.description, "input_schema": schema})
+            })
+            .collect();
+        body.insert("tools".into(), Value::Array(tools));
+    }
+    if let Some(budget) = options.thinking_budget {
+        body.insert("thinking".into(), json!({"type": "enabled", "budget_tokens": budget}));
+    }
+    Value::Object(body)
+}
+
+fn mark_for_cache(block: Option<&mut Value>) {
+    if let Some(Value::Object(block)) = block {
+        block.insert("cache_control".into(), json!({"type": "ephemeral"}));
+    }
+}
+
+/// The API's messages: user and assistant only, alternating.
+fn messages(messages: &[Message]) -> Vec<Value> {
+    let mut merged: Vec<(&str, Vec<Value>)> = Vec::new();
+    for message in messages {
+        let role = match message.role {
+            Role::User | Role::Tool => "user",
+            Role::Assistant => "assistant",
+            Role::System => continue,
+        };
+        let blocks: Vec<Value> = message.parts.iter().filter_map(block).collect();
+        if blocks.is_empty() {
+            continue;
+        }
+        match merged.last_mut() {
+            Some((last, content)) if *last == role => content.extend(blocks),
+            _ => merged.push((role, blocks)),
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(role, content)| json!({"role": role, "content": content}))
+        .collect()
+}
+
+fn block(part: &Part) -> Option<Value> {
+    match part {
+        Part::Text(text) if text.trim().is_empty() => None,
+        Part::Text(text) => Some(json!({"type": "text", "text": text})),
+        Part::ToolCall(call) => {
+            let input: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+            Some(json!({"type": "tool_use", "id": call.id, "name": call.name, "input": input}))
+        }
+        Part::ToolResult(result) => Some(json!({
+            "type": "tool_result",
+            "tool_use_id": result.call_id,
+            "content": result.content,
+            "is_error": result.is_error,
+        })),
+        Part::Blob(blob) if blob.mime.starts_with("image/") => Some(json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": blob.mime, "data": base64(&blob.data)},
+        })),
+        Part::Blob(_) => None,
+        Part::Thinking(thinking) => thinking
+            .signature
+            .as_ref()
+            .map(|signature| json!({"type": "thinking", "thinking": thinking.text, "signature": signature})),
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The error for a response with a status other than 200, with the API's own
+/// message when the body has one.
+///
+/// ```
+/// let body = r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+/// let error = aw::anthropic::error_for_status(529, body);
+/// assert!(error.is_retryable());
+/// assert_eq!(error.to_string(), "Anthropic is overloaded: Overloaded");
+/// ```
+pub fn error_for_status(status: u16, body: &str) -> Error {
+    let (kind, message) = api_error(body).unwrap_or_else(|| (String::new(), format!("HTTP {status}")));
+    match (status, kind.as_str()) {
+        (401, _) | (_, "authentication_error") => Error::Backend(format!(
+            "Anthropic rejected the API key: {message}; check the variable the hook's `api_key` comes from, usually ANTHROPIC_API_KEY"
+        )),
+        (403, _) | (_, "permission_error") => Error::Backend(format!("the API key may not do this: {message}")),
+        (404, _) | (_, "not_found_error") => {
+            Error::InvalidInput(format!("not found: {message}; check the `model` config"))
+        }
+        (429, _) | (_, "rate_limit_error") => Error::Unavailable(format!("rate limited by Anthropic: {message}")),
+        (529, _) | (_, "overloaded_error") => Error::Unavailable(format!("Anthropic is overloaded: {message}")),
+        (500..=599, _) => Error::Unavailable(format!("Anthropic failed with HTTP {status}: {message}")),
+        (400 | 413, _) => Error::InvalidInput(format!("Anthropic refused the request: {message}")),
+        _ => Error::Backend(format!("Anthropic answered HTTP {status}: {message}")),
+    }
+}
+
+/// The type and message of an API error body.
+fn api_error(body: &str) -> Option<(String, String)> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let error = value.get("error")?;
+    let text = |key: &str| error.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    Some((text("type"), text("message")))
+}
+
+/// Turns the server-sent events of a streaming response into model events.
+///
+/// ```
+/// use aw::anthropic::StreamMapper;
+/// use aw::sse::Event;
+///
+/// let mut mapper = StreamMapper::default();
+/// let delta = Event {
+///     event: "content_block_delta".into(),
+///     data: r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#.into(),
+/// };
+/// assert_eq!(mapper.map(&delta), vec![aw::ModelEvent::TextDelta("Hi".into())]);
+/// ```
+#[derive(Debug, Default)]
+pub struct StreamMapper {
+    blocks: BTreeMap<u64, Block>,
+    usage: Usage,
+    stop: Option<StopReason>,
+    finished: bool,
+}
+
+#[derive(Debug)]
+enum Block {
+    Text,
+    Thinking { signature: String },
+    ToolUse { id: String, name: String, json: String },
+    Other,
+}
+
+impl StreamMapper {
+    /// The model events `event` produces, in order.
+    pub fn map(&mut self, event: &Event) -> Vec<ModelEvent> {
+        if event.event == "ping" {
+            return Vec::new();
+        }
+        match serde_json::from_str::<Value>(&event.data) {
+            Ok(data) => self.map_data(&event.event, &data),
+            Err(error) => {
+                self.finished = true;
+                vec![ModelEvent::Error(Error::Backend(format!(
+                    "Anthropic sent an event that is not JSON: {error}"
+                )))]
+            }
+        }
+    }
+
+    /// Whether the response is complete: `message_stop` or an error arrived.
+    /// A body that ends before then was cut off.
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    fn map_data(&mut self, event: &str, data: &Value) -> Vec<ModelEvent> {
+        let index = data.get("index").and_then(Value::as_u64).unwrap_or_default();
+        let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        match event {
+            "message_start" => {
+                let message = &data["message"];
+                self.usage.model = message.get("model").and_then(Value::as_str).map(str::to_string);
+                self.read_usage(&message["usage"]);
+                Vec::new()
+            }
+            "content_block_start" => {
+                let block = &data["content_block"];
+                let (kept, events) = match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let initial = text(block, "text");
+                        let events = if initial.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![ModelEvent::TextDelta(initial)]
+                        };
+                        (Block::Text, events)
+                    }
+                    Some("thinking") => (
+                        Block::Thinking {
+                            signature: text(block, "signature"),
+                        },
+                        Vec::new(),
+                    ),
+                    Some("tool_use") => (
+                        Block::ToolUse {
+                            id: text(block, "id"),
+                            name: text(block, "name"),
+                            json: String::new(),
+                        },
+                        Vec::new(),
+                    ),
+                    _ => (Block::Other, Vec::new()),
+                };
+                self.blocks.insert(index, kept);
+                events
+            }
+            "content_block_delta" => self.delta(index, &data["delta"]),
+            "content_block_stop" => match self.blocks.remove(&index) {
+                Some(Block::ToolUse { id, name, json }) => {
+                    let arguments = if json.trim().is_empty() { "{}".to_string() } else { json };
+                    vec![ModelEvent::ToolCall(ToolCall { id, name, arguments })]
+                }
+                Some(Block::Thinking { signature }) if !signature.is_empty() => {
+                    vec![ModelEvent::ThinkingSignature(signature)]
+                }
+                _ => Vec::new(),
+            },
+            "message_delta" => {
+                self.stop = data["delta"]
+                    .get("stop_reason")
+                    .and_then(Value::as_str)
+                    .map(stop_reason);
+                self.read_usage(&data["usage"]);
+                Vec::new()
+            }
+            "message_stop" => {
+                self.finished = true;
+                vec![
+                    ModelEvent::Usage(self.usage.clone()),
+                    ModelEvent::Stop(self.stop.unwrap_or(StopReason::EndTurn)),
+                ]
+            }
+            "error" => {
+                self.finished = true;
+                let kind = text(&data["error"], "type");
+                let message = text(&data["error"], "message");
+                vec![ModelEvent::Error(stream_error(&kind, &message))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn delta(&mut self, index: u64, delta: &Value) -> Vec<ModelEvent> {
+        let field = |key: &str| delta.get(key).and_then(Value::as_str).unwrap_or_default();
+        match (delta.get("type").and_then(Value::as_str), self.blocks.get_mut(&index)) {
+            (Some("text_delta"), _) => vec![ModelEvent::TextDelta(field("text").to_string())],
+            (Some("thinking_delta"), _) => vec![ModelEvent::ThinkingDelta(field("thinking").to_string())],
+            (Some("signature_delta"), Some(Block::Thinking { signature })) => {
+                signature.push_str(field("signature"));
+                Vec::new()
+            }
+            (Some("input_json_delta"), Some(Block::ToolUse { json, .. })) => {
+                json.push_str(field("partial_json"));
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn read_usage(&mut self, usage: &Value) {
+        let count = |key: &str| usage.get(key).and_then(Value::as_u64);
+        if let Some(input) = count("input_tokens") {
+            self.usage.input_tokens = input;
+        }
+        if let Some(output) = count("output_tokens") {
+            self.usage.output_tokens = output;
+        }
+        if let Some(read) = count("cache_read_input_tokens") {
+            self.usage.cache_read_tokens = Some(read);
+        }
+        if let Some(written) = count("cache_creation_input_tokens") {
+            self.usage.cache_write_tokens = Some(written);
+        }
+    }
+}
+
+fn stop_reason(reason: &str) -> StopReason {
+    match reason {
+        "end_turn" => StopReason::EndTurn,
+        "tool_use" => StopReason::ToolUse,
+        "max_tokens" => StopReason::MaxTokens,
+        _ => StopReason::Other,
+    }
+}
+
+/// The error for an `error` event in the middle of a stream.
+fn stream_error(kind: &str, message: &str) -> Error {
+    match kind {
+        "overloaded_error" => Error::Unavailable(format!("Anthropic is overloaded: {message}")),
+        "rate_limit_error" => Error::Unavailable(format!("rate limited by Anthropic: {message}")),
+        "api_error" => Error::Unavailable(format!("Anthropic failed: {message}")),
+        "invalid_request_error" => Error::InvalidInput(format!("Anthropic refused the request: {message}")),
+        _ => Error::Backend(format!("Anthropic failed ({kind}): {message}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Blob, Thinking, ToolResult, ToolSpec};
+
+    fn options() -> Options {
+        Options {
+            model: "claude-test".into(),
+            max_tokens: 1024,
+            thinking_budget: None,
+        }
+    }
+
+    fn call() -> ToolCall {
+        ToolCall {
+            id: "toolu_1".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"a.txt"}"#.into(),
+        }
+    }
+
+    #[test]
+    fn requests_follow_the_messages_api() {
+        let mut req = Request::new(vec![
+            Message::user("read a.txt"),
+            Message {
+                role: Role::Assistant,
+                parts: vec![
+                    Part::Thinking(Thinking {
+                        text: "hmm".into(),
+                        signature: Some("sig".into()),
+                    }),
+                    Part::Text(" ".into()),
+                    Part::ToolCall(call()),
+                ],
+            },
+            Message::tool_results([ToolResult::ok("toolu_1", "contents")]),
+            Message::user("thanks"),
+        ]);
+        req.system = vec!["Be brief.".into()];
+        req.tools = vec![ToolSpec::without_args("read_file", "Reads.")];
+        req.params = vec![("max-tokens".into(), "99".into())];
+        let body = request_body(&req, &options());
+        assert_eq!(body["max_tokens"], 99);
+        assert_eq!(body["system"][0]["text"], "Be brief.");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3, "tool results and the next user message merge");
+        assert_eq!(messages[1]["content"][0]["type"], "thinking");
+        assert_eq!(messages[1]["content"][1]["type"], "tool_use", "blank text is dropped");
+        assert_eq!(messages[1]["content"][1]["input"]["path"], "a.txt");
+        assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+        assert_eq!(messages[2]["content"][1]["text"], "thanks");
+        assert_eq!(messages[2]["content"][1]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
+        assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn thinking_and_images() {
+        let req = Request::new(vec![Message {
+            role: Role::User,
+            parts: vec![Part::Blob(Blob {
+                mime: "image/png".into(),
+                data: b"hello".to_vec(),
+            })],
+        }]);
+        let body = request_body(
+            &req,
+            &Options {
+                thinking_budget: Some(2048),
+                ..options()
+            },
+        );
+        assert_eq!(body["thinking"]["budget_tokens"], 2048);
+        assert_eq!(body["messages"][0]["content"][0]["source"]["data"], "aGVsbG8=");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"abc"), "YWJj");
+    }
+
+    fn event(event: &str, data: &str) -> Event {
+        Event {
+            event: event.into(),
+            data: data.into(),
+        }
+    }
+
+    #[test]
+    fn streams_map_to_model_events() {
+        let mut mapper = StreamMapper::default();
+        let events = [
+            event(
+                "message_start",
+                r#"{"message":{"model":"claude-test-1","usage":{"input_tokens":12,"cache_read_input_tokens":3,"cache_creation_input_tokens":4,"output_tokens":1}}}"#,
+            ),
+            event(
+                "content_block_start",
+                r#"{"index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            ),
+            event(
+                "content_block_delta",
+                r#"{"index":0,"delta":{"type":"thinking_delta","thinking":"Let me"}}"#,
+            ),
+            event(
+                "content_block_delta",
+                r#"{"index":0,"delta":{"type":"signature_delta","signature":"abc"}}"#,
+            ),
+            event("content_block_stop", r#"{"index":0}"#),
+            event(
+                "content_block_start",
+                r#"{"index":1,"content_block":{"type":"text","text":""}}"#,
+            ),
+            event("ping", "{}"),
+            event(
+                "content_block_delta",
+                r#"{"index":1,"delta":{"type":"text_delta","text":"Reading."}}"#,
+            ),
+            event("content_block_stop", r#"{"index":1}"#),
+            event(
+                "content_block_start",
+                r#"{"index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file","input":{}}}"#,
+            ),
+            event(
+                "content_block_delta",
+                r#"{"index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}"#,
+            ),
+            event(
+                "content_block_delta",
+                r#"{"index":2,"delta":{"type":"input_json_delta","partial_json":"\"a.txt\"}"}}"#,
+            ),
+            event("content_block_stop", r#"{"index":2}"#),
+            event(
+                "message_delta",
+                r#"{"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":40}}"#,
+            ),
+            event("message_stop", "{}"),
+        ];
+        let mapped: Vec<ModelEvent> = events.iter().flat_map(|event| mapper.map(event)).collect();
+        assert_eq!(
+            mapped,
+            vec![
+                ModelEvent::ThinkingDelta("Let me".into()),
+                ModelEvent::ThinkingSignature("abc".into()),
+                ModelEvent::TextDelta("Reading.".into()),
+                ModelEvent::ToolCall(call()),
+                ModelEvent::Usage(Usage {
+                    input_tokens: 12,
+                    output_tokens: 40,
+                    cache_read_tokens: Some(3),
+                    cache_write_tokens: Some(4),
+                    model: Some("claude-test-1".into()),
+                    cost_usd: None,
+                }),
+                ModelEvent::Stop(StopReason::ToolUse),
+            ]
+        );
+        assert!(mapper.is_finished());
+    }
+
+    #[test]
+    fn tool_calls_without_input_get_an_empty_object() {
+        let mut mapper = StreamMapper::default();
+        mapper.map(&event(
+            "content_block_start",
+            r#"{"index":0,"content_block":{"type":"tool_use","id":"t","name":"now"}}"#,
+        ));
+        let mapped = mapper.map(&event("content_block_stop", r#"{"index":0}"#));
+        assert!(matches!(&mapped[..], [ModelEvent::ToolCall(call)] if call.arguments == "{}"));
+    }
+
+    #[test]
+    fn errors_say_what_to_do() {
+        let mut mapper = StreamMapper::default();
+        let mapped = mapper.map(&event(
+            "error",
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+        ));
+        assert_eq!(
+            mapped,
+            vec![ModelEvent::Error(Error::Unavailable(
+                "Anthropic is overloaded: Overloaded".into()
+            ))]
+        );
+        assert!(mapper.is_finished());
+
+        let auth = error_for_status(
+            401,
+            r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+        );
+        assert!(auth.to_string().contains("invalid x-api-key") && auth.to_string().contains("ANTHROPIC_API_KEY"));
+        assert!(error_for_status(429, "").is_retryable());
+        assert!(error_for_status(503, "<html>").is_retryable());
+        assert!(matches!(error_for_status(400, ""), Error::InvalidInput(_)));
+        assert!(matches!(error_for_status(404, ""), Error::InvalidInput(message) if message.contains("model")));
+        assert!(matches!(
+            StreamMapper::default().map(&event("x", "nope")).as_slice(),
+            [ModelEvent::Error(Error::Backend(_))]
+        ));
+    }
+}
