@@ -93,9 +93,10 @@ fn every_kind_scaffolds_builds_tests_and_checks() {
             } else {
                 hook("driver", "driver", "driver", "")
             };
-            // The entry names the crate's own target directory; these builds share one.
+            // The entry names the crate's own target directory, canonical
+            // (`/private/var/…` on macOS); these builds share one.
             let entry = entry.replace(
-                &dir.join("target").display().to_string(),
+                &dir.canonicalize().unwrap().join("target").display().to_string(),
                 &target_dir().display().to_string(),
             );
             let manifest = home.write(&format!("{name}.toml"), &format!("{MANIFEST_HEADER}{driver}\n{entry}"));
