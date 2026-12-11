@@ -134,14 +134,14 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     expect_re(&mut aw, r"\? Model provider [›>] Anthropic\r\n");
     expect(&mut aw, "(recommended)");
     aw.send("\r").unwrap();
-    expect_re(&mut aw, r"\? Model [›>] claude-opus-5-5\r\n");
+    expect_re(&mut aw, r"\? Model [›>] claude-fable-5-2\r\n");
     expect(&mut aw, "Let the agent read and edit files in the current directory");
     aw.send("\r").unwrap();
     expect_re(&mut aw, r"current directory [›>] Yes\r\n");
     expect(&mut aw, "manifests/default.toml");
     expect(&mut aw, "› ");
     let manifest = std::fs::read_to_string(home.aw_home().join("manifests/default.toml")).unwrap();
-    assert!(manifest.contains(r#"model = "claude-opus-5-5""#), "{manifest}");
+    assert!(manifest.contains(r#"model = "claude-fable-5-2""#), "{manifest}");
     assert!(manifest.contains(r#"host = "{cwd}""#), "{manifest}");
 
     aw.send("\x03").unwrap();
