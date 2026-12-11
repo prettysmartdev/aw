@@ -8,7 +8,7 @@ aw runs untrusted code (components, plugins, MCP servers) next to the user's fil
 2. **Grants come only from the manifest.** Settings, slash commands, plugins, `extends` overlays, packaging and reloads can narrow grants or leave them unchanged; they can never add or widen one. A reload or fork that would widen a grant shows the difference and needs explicit approval.
 3. **Pinned bytes.** Every component runs from bytes whose digest matches `aw.lock` (or `sha256` in the manifest). A mismatch is an error, never a warning. Digests change only through `aw update` or `aw add`.
 4. **Secrets stay scoped.** `{ env = "NAME" }` config values are resolved by the host and passed through `wasi:config` to that one component. Components never receive the host environment. `Secret<T>` values never appear in logs, errors or `Debug` output.
-5. **Narrow process spawning.** `aw:host/process` runs only commands on the hook's allowlist, as a single executable token with separate arguments; no shell interpretation. Processes inherit only the environment the grant names and run under the hook's deadline.
+5. **Narrow process spawning.** `aw:host/process` starts only programs on the hook's `permissions.process` allowlist, matched exactly as written: a bare name is looked up on the host's `PATH` (never one the hook sets), an absolute path is used as it is, and nothing else (`./x`, `..`, spaces) can be granted. Arguments are passed separately; there is no shell interpretation, so `sh -c` needs `sh` granted. A process gets only the variables the hook's `env` grant names, plus the hook's own overlay, which may not set dynamic-loader variables (`LD_*`, `DYLD_*`). Its working directory must be inside a granted directory, symbolic links resolved. Waiting for it is bounded by the hook's call deadline, after which it is killed, and it is killed when the hook drops it or its instance ends. A granted program runs natively with the user's rights, outside the Wasm sandbox, so granting one trusts it.
 6. **Network allowlist.** Outgoing HTTP goes only to `host:port` pairs the hook is granted. Redirects to other hosts are refused.
 7. **Limits always apply.** Every component runs with a memory cap and a per-call deadline (defaults, or manifest `limits`). A component that exceeds them fails that call; the session continues.
 8. **Host paths stay host-side.** State, logs, cache and data directories are never visible to components unless a preopen grants them. Components reach state through `aw:host/state` and logs through `aw:host/log`.
@@ -23,7 +23,7 @@ aw runs untrusted code (components, plugins, MCP servers) next to the user's fil
 |---|---|---|
 | `aw` host | trusted | code review, this document |
 | Manifest author (the user) | trusted to grant | grants are explicit and shown by `aw check` |
-| Components, plugins, skills, MCP servers | untrusted | Wasm sandbox, grants, limits, gates |
+| Components, plugins, skills, MCP servers | untrusted | Wasm sandbox, grants, limits, gates; a granted program runs outside the sandbox |
 | Model output | untrusted | tool calls go through gates; nothing is executed on the host directly |
 | Registries | untrusted transport | digests in `aw.lock` |
 

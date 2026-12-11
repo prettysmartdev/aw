@@ -160,6 +160,9 @@ A test case's calls did not produce what its golden file records, or a call fail
 ## AW0215
 `aw test` builds the hook crate with `cargo`, and it could not be started. Install Rust with rustup (https://rustup.rs) and check that `cargo` is on `PATH`.
 
+## AW0216
+A hook tried to start a program it was not granted. Programs must be granted exactly as the hook names them: `git` allows `git` found on `PATH`, not `/usr/bin/git`, `./git` or `sh -c git`. The start fails inside the hook and the session continues. Grant the program in the hook's `permissions.process` if it should be allowed; it then runs natively, with your rights.
+
 ## Integrity
 
 ## AW0301

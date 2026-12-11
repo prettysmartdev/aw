@@ -1,8 +1,8 @@
 //! Test fixture: a tools hook whose tools exercise capabilities, so host tests
 //! can check what a grant allows and what deny-by-default refuses.
 //!
-//! Tools: `read_file {path}`, `write_file {path, content}`, `env {name}` and
-//! `http_get {url}`. Each answers with what happened; failures are results
+//! Tools: `read_file {path}`, `write_file {path, content}`, `env {name}`,
+//! `http_get {url}` and `run {program, args, cwd, env, stdin}`. Each answers with what happened; failures are results
 //! with `is-error` set, never traps.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
@@ -19,6 +19,7 @@ mod bindings {
             world fixture {
                 include aw:hooks/tools-hook@0.1.0;
                 import wasi:http/client@0.3.0;
+                import aw:host/process@0.1.0;
             }
         ",
         path: [
@@ -49,7 +50,7 @@ struct Sandbox;
 
 impl exports::aw::hooks::tools::Guest for Sandbox {
     async fn list() -> Result<Vec<ToolSpec>, HookError> {
-        Ok(["read_file", "write_file", "env", "http_get"]
+        Ok(["read_file", "write_file", "env", "http_get", "run"]
             .into_iter()
             .map(|name| ToolSpec {
                 name: name.to_string(),
@@ -69,6 +70,7 @@ impl exports::aw::hooks::tools::Guest for Sandbox {
                 .map_err(|e| e.to_string()),
             "env" => std::env::var(arg("name")).map_err(|e| e.to_string()),
             "http_get" => http_get(&arg("url")).await,
+            "run" => run(&args).await,
             _ => return Ok(CallOutcome::NotMine),
         };
         let (content, is_error) = match outcome {
@@ -79,6 +81,7 @@ impl exports::aw::hooks::tools::Guest for Sandbox {
             call_id: call.id,
             content,
             is_error,
+            status: None,
         }))
     }
 }
@@ -100,4 +103,57 @@ async fn http_get(url: &str) -> Result<String, String> {
         Err(ErrorCode::HttpRequestDenied) => Err("http request denied".to_string()),
         Err(error) => Err(format!("{error:?}")),
     }
+}
+
+/// Runs `args.program` and answers with how it ended and what it wrote.
+async fn run(args: &Value) -> Result<String, String> {
+    use aw::host::process::{Command, ExitStatus, spawn};
+    let strings = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect()
+    };
+    let command = Command {
+        program: args["program"].as_str().unwrap_or_default().to_string(),
+        args: strings(&args["args"]),
+        cwd: args["cwd"].as_str().map(str::to_string),
+        env: args["env"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_string()))
+            .collect(),
+    };
+    let (mut input, stdin) = wit_stream::new::<u8>();
+    let child = spawn(&command, stdin).map_err(|error| format!("{error:?}"))?;
+    input
+        .write_all(args["stdin"].as_str().unwrap_or_default().as_bytes().to_vec())
+        .await;
+    drop(input);
+    let read = async |stream: Option<wit_bindgen::StreamReader<u8>>| {
+        let mut all = Vec::new();
+        if let Some(mut stream) = stream {
+            loop {
+                let (result, bytes) = stream.read(Vec::with_capacity(4096)).await;
+                all.extend(bytes);
+                if !matches!(result, wit_bindgen::StreamResult::Complete(_)) {
+                    break;
+                }
+            }
+        }
+        all
+    };
+    // Waiting alongside the reads starts the deadline, which kills a program
+    // that never closes its output.
+    let (stdout, stderr, status) = futures::join!(read(child.take_stdout()), read(child.take_stderr()), child.wait());
+    let output = [stdout, stderr].concat();
+    let status = match status {
+        ExitStatus::Exited(code) => format!("exit {code}"),
+        ExitStatus::Killed => "killed".to_string(),
+        ExitStatus::TimedOut(ms) => format!("timed out after {ms} ms"),
+    };
+    Ok(format!("{status}: {}", String::from_utf8_lossy(&output).trim_end()))
 }

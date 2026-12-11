@@ -6,34 +6,48 @@ interface process {
     /// A command to run: one executable and separate arguments, never
     /// interpreted by a shell.
     record command {
+        /// The program, written exactly as in the hook's `process` grant: a
+        /// name the host looks up on its own `PATH`, or an absolute path.
         program: string,
         args: list<string>,
-        /// Working directory, as a path the hook was granted.
+        /// The working directory, as a path inside a directory the hook was
+        /// granted. None runs the process in the directory aw was started in.
         cwd: option<string>,
-        /// Variables added to the environment the grant passes through.
+        /// Variables added to the environment the hook's `env` grant passes
+        /// through. Dynamic loader variables (`LD_*`, `DYLD_*`) are refused.
         env: list<tuple<string, string>>,
     }
 
     /// Why a process could not be run.
     variant error {
-        /// The program is not on this hook's allowlist.
+        /// The program is not on this hook's allowlist, or its working
+        /// directory or environment is not allowed.
         not-allowed(string),
         /// The program could not be started.
         spawn-failed(string),
     }
 
-    /// How a process ended. `code` is none when it was killed by a signal.
-    record exit-status {
-        code: option<s32>,
+    /// How a process ended.
+    variant exit-status {
+        /// It exited with this code.
+        exited(s32),
+        /// A signal ended it, or the hook killed it.
+        killed,
+        /// It was still running when the hook's call deadline, in
+        /// milliseconds, had passed since `wait` was called, so the host
+        /// killed it.
+        timed-out(u64),
     }
 
-    /// A running child process.
+    /// A running child process. It is killed when the resource is dropped
+    /// or the hook's instance ends.
     resource child {
         /// Takes the child's standard output. Returns none after the first call.
         take-stdout: func() -> option<stream<u8>>;
         /// Takes the child's standard error. Returns none after the first call.
         take-stderr: func() -> option<stream<u8>>;
-        /// Waits for the child to exit.
+        /// Waits for the child to exit, for at most the hook's call deadline
+        /// (`limits.call_timeout_ms`); a child still running then is killed.
         wait: async func() -> exit-status;
         /// Kills the child.
         kill: func();

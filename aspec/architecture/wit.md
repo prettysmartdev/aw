@@ -13,7 +13,7 @@ The WIT packages in `wit/` are the only interface between the host and component
 A component may carry custom sections named `aw:metadata`, in any of its core modules. Each holds one or more JSON objects; the host reads them all and merges them. The SDK's `#[aw::hook(permissions(...))]` and `#[aw::tools(permissions(...))]` write them.
 
 ```json
-{"permissions": {"http": ["api.anthropic.com:443"], "env": ["LANG"], "fs": [{"guest": "/work", "mode": "rw"}]}}
+{"permissions": {"http": ["api.anthropic.com:443"], "env": ["LANG"], "fs": [{"guest": "/work", "mode": "rw"}], "process": ["git"]}}
 ```
 
 `permissions` lists what the component asks for, in the shape of a manifest grant; an `fs` request names only the guest path and mode, since the host path is the user's choice. A request grants nothing: `aw inspect` shows it, `aw add` offers it for the user to accept, and `aw check` compares it with the manifest's grants. The host ignores keys it does not know, so later versions can add fields such as declared settings.
@@ -34,7 +34,7 @@ A component may carry custom sections named `aw:metadata`, in any of its core mo
 |---|---|
 | `state` | Conversation state must outlive any single component so hooks can be swapped mid-session. |
 | `log` | Logs from every component must reach one place the host controls, with consistent fields. |
-| `process` | Spawning processes needs the host OS; the allowlist must be enforced outside the guest. |
+| `process` | Spawning processes needs the host OS; the allowlist must be enforced outside the guest. It is only spawn, standard streams, wait and kill: shells, MCP and policy are components. |
 | `terminal` | Raw-mode line editing, terminal size and colour capability belong to the host's terminal. |
 | `commands` | The slash-command registry spans every component and the host's own built-ins. |
 | `model-stacks` | Calling a named stack chosen at run time needs the host's linker. |

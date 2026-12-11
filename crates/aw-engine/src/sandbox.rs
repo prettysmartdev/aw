@@ -14,7 +14,7 @@ use wasmtime_wasi_config::WasiConfigVariables;
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
-use crate::host::{LogSink, StateStore, Terminal};
+use crate::host::{LogSink, ProcessPolicy, StateStore, Terminal};
 use crate::limits::{ComputeBudget, LimitExceeded, MemoryCap};
 use crate::session::SessionEvent;
 
@@ -41,9 +41,10 @@ pub(crate) struct HookCtx {
     pub(crate) budget: ComputeBudget,
     memory: MemoryCap,
     wasi: WasiCtx,
-    table: ResourceTable,
+    pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
     http_policy: HttpPolicy,
+    pub(crate) process: ProcessPolicy,
     config: WasiConfigVariables,
 }
 
@@ -80,6 +81,7 @@ pub(crate) struct Sandbox {
     env: Vec<(String, String)>,
     config: Vec<(String, String)>,
     limits: Limits,
+    process: ProcessPolicy,
 }
 
 impl Sandbox {
@@ -101,6 +103,7 @@ impl Sandbox {
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
             limits: hook.limits,
+            process: ProcessPolicy::new(hook, env),
         };
         sandbox.wasi_ctx()?;
         Ok(sandbox)
@@ -128,6 +131,7 @@ impl Sandbox {
                 allowed: self.grants.http.clone(),
                 events: services.events.clone(),
             },
+            process: self.process.clone(),
             config: self.config.iter().cloned().collect(),
             services,
         };

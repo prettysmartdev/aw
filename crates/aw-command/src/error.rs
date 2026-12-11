@@ -283,6 +283,7 @@ impl AwError {
             },
             AwError::Denied(denial) => match denial.capability {
                 DeniedCapability::Http { .. } => "AW0213",
+                DeniedCapability::Process { .. } => "AW0216",
             },
             AwError::Io { .. } => "AW0205",
             AwError::ManifestExists { .. } => "AW0122",
@@ -340,6 +341,9 @@ impl AwError {
             AwError::Denied(denial) => match &denial.capability {
                 DeniedCapability::Http { authority } => {
                     format!("grant it in the hook's permissions:\npermissions = {{ http = [\"{authority}\"] }}")
+                }
+                DeniedCapability::Process { program } => {
+                    format!("grant it in the hook's permissions:\npermissions = {{ process = [\"{program}\"] }}")
                 }
             },
             AwError::Io { path, .. } => format!("check that {} exists and is writable", dir_of(path)),
@@ -999,6 +1003,15 @@ mod tests {
                 "AW0213",
                 Runtime,
                 "http = [\"api.example.com:443\"]",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::Process { program: "sh".into() },
+                }),
+                "AW0216",
+                Runtime,
+                "process = [\"sh\"]",
             ),
             (
                 e(EngineError::DigestMismatch {

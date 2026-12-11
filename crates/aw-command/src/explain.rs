@@ -229,6 +229,11 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         explanation: r#"`aw test` builds the hook crate with `cargo`, and it could not be started. Install Rust with rustup (https://rustup.rs) and check that `cargo` is on `PATH`."#,
     },
     ErrorDoc {
+        code: "AW0216",
+        summary: "a hook was denied starting a program",
+        explanation: r#"A hook tried to start a program it was not granted. Programs must be granted exactly as the hook names them: `git` allows `git` found on `PATH`, not `/usr/bin/git`, `./git` or `sh -c git`. The start fails inside the hook and the session continues. Grant the program in the hook's `permissions.process` if it should be allowed; it then runs natively, with your rights."#,
+    },
+    ErrorDoc {
         code: "AW0301",
         summary: "a component does not match the lock file",
         explanation: r#"A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest."#,

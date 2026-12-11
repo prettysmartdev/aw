@@ -244,6 +244,11 @@ pub enum DeniedCapability {
         /// The destination, as `host:port`.
         authority: String,
     },
+    /// Starting a program the hook was not granted.
+    Process {
+        /// The program, as the hook named it.
+        program: String,
+    },
 }
 
 impl fmt::Display for Denial {
@@ -251,6 +256,9 @@ impl fmt::Display for Denial {
         match &self.capability {
             DeniedCapability::Http { authority } => {
                 write!(f, "hook {} was denied network access to {authority}", self.hook)
+            }
+            DeniedCapability::Process { program } => {
+                write!(f, "hook {} was denied starting the program `{program}`", self.hook)
             }
         }
     }

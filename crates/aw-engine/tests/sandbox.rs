@@ -233,3 +233,160 @@ fn a_hook_that_computes_past_its_deadline_fails_and_is_replaced() {
     assert_eq!(failure(&run.events), &FailureReason::Deadline { limit_ms: 200 });
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
 }
+
+/// A `run` call of the sandbox fixture.
+fn run(program: &str, args: &[&str], extra: &str) -> String {
+    let args = serde_json::to_string(args).unwrap();
+    format!(r#"{{"name": "run", "arguments": {{"program": "{program}", "args": {args}{extra}}}}}"#)
+}
+
+/// The host environment of the process tests: a `PATH` with the usual
+/// programs.
+fn process_env(home: &TestHome) -> aw_data::ProcessEnv {
+    home.env()
+        .with_var("PATH", "/usr/bin:/bin")
+        .with_var("FIXTURE_GRANTED", "visible")
+        .with_var("FIXTURE_HIDDEN", "invisible")
+}
+
+#[test]
+fn only_granted_programs_start_named_exactly_as_granted() {
+    let home = TestHome::new();
+    let env = process_env(&home);
+    let runs = [
+        run("echo", &["hi"], ""),
+        run("sh", &["-c", "echo smuggled"], ""),
+        run("/bin/echo", &["hi"], ""),
+        run("./echo", &["hi"], ""),
+        run("echo hi", &[], ""),
+        run("env", &["echo", "hi"], ""),
+    ];
+    let manifest = home.resolve_with(
+        &calls(
+            &format!("[{}]", runs.join(", ")),
+            &[sandbox("permissions = { process = ['echo'] }")],
+        ),
+        Default::default(),
+        &env,
+    );
+    let run = home.run_in(&manifest, &env);
+    let trace = run.trace();
+    assert_eq!(trace[0], "call run: ok: exit 0: hi");
+    for (refused, line) in ["sh", "/bin/echo", "./echo", "echo hi", "env"].iter().zip(&trace[1..]) {
+        assert!(
+            line.starts_with("call run: error: Error::NotAllowed("),
+            "{refused}: {line}"
+        );
+        assert!(!line.contains("smuggled"), "{line}");
+    }
+    let denied = run
+        .events
+        .iter()
+        .map(|event| match event {
+            SessionEvent::Denied(denial) => denial.capability.clone(),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        denied,
+        ["sh", "/bin/echo", "./echo", "echo hi", "env"].map(|program| DeniedCapability::Process {
+            program: program.to_string()
+        })
+    );
+}
+
+#[test]
+fn without_a_grant_no_program_starts() {
+    let home = TestHome::new();
+    let env = process_env(&home);
+    let manifest = home.resolve_with(
+        &calls(&format!("[{}]", run("echo", &["hi"], "")), &[sandbox("")]),
+        Default::default(),
+        &env,
+    );
+    let trace = home.run_in(&manifest, &env).trace();
+    assert!(
+        trace[0].starts_with("call run: error: Error::NotAllowed("),
+        "{}",
+        trace[0]
+    );
+}
+
+#[test]
+fn a_program_sees_granted_variables_its_overlay_and_its_input() {
+    let home = TestHome::new();
+    let env = process_env(&home);
+    let script =
+        "read line; echo \"$line ${FIXTURE_GRANTED:-unset} ${FIXTURE_HIDDEN:-unset} $OVERLAY\"; echo oops >&2; exit 3";
+    let runs = [
+        run(
+            "sh",
+            &["-c", script],
+            r#", "env": {"OVERLAY": "set"}, "stdin": "piped\n""#,
+        ),
+        run("sh", &["-c", "true"], r#", "env": {"LD_PRELOAD": "/tmp/x.so"}"#),
+    ];
+    let manifest = home.resolve_with(
+        &calls(
+            &format!("[{}]", runs.join(", ")),
+            &[sandbox("permissions = { process = ['sh'], env = ['FIXTURE_GRANTED'] }")],
+        ),
+        Default::default(),
+        &env,
+    );
+    let trace = home.run_in(&manifest, &env).trace();
+    assert_eq!(trace[..2], ["call run: ok: exit 3: piped visible unset set", "oops"]);
+    assert!(
+        trace[2].starts_with("call run: error: Error::NotAllowed("),
+        "{}",
+        trace[2]
+    );
+    assert!(trace[2].contains("LD_PRELOAD"), "{}", trace[2]);
+}
+
+#[test]
+fn a_program_runs_only_in_granted_directories() {
+    let home = TestHome::new();
+    let env = process_env(&home);
+    let runs = [
+        run("sh", &["-c", "pwd -P"], r#", "cwd": "/work""#),
+        run("sh", &["-c", "pwd"], r#", "cwd": "/work/../etc""#),
+        run("sh", &["-c", "pwd"], r#", "cwd": "/etc""#),
+    ];
+    let manifest = home.resolve_with(
+        &calls(
+            &format!("[{}]", runs.join(", ")),
+            &[sandbox(
+                "permissions = { process = ['sh'], fs = [{ host = '{cwd}', guest = '/work' }] }",
+            )],
+        ),
+        Default::default(),
+        &env,
+    );
+    let trace = home.run_in(&manifest, &env).trace();
+    let work = home.work_dir().canonicalize().unwrap();
+    assert_eq!(trace[0], format!("call run: ok: exit 0: {}", work.display()));
+    for line in &trace[1..] {
+        assert!(line.starts_with("call run: error: Error::NotAllowed("), "{line}");
+    }
+}
+
+#[test]
+fn a_program_past_the_hooks_deadline_is_killed() {
+    let home = TestHome::new();
+    let env = process_env(&home);
+    let manifest = home.resolve_with(
+        &calls(
+            &format!("[{}]", run("sleep", &["30"], "")),
+            &[sandbox(
+                "permissions = { process = ['sleep'] }\nlimits = { call_timeout_ms = 300 }",
+            )],
+        ),
+        Default::default(),
+        &env,
+    );
+    let started = std::time::Instant::now();
+    let trace = home.run_in(&manifest, &env).trace();
+    assert_eq!(trace[0], "call run: ok: timed out after 300 ms: ");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
