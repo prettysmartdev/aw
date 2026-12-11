@@ -26,6 +26,8 @@ The component is `target/wasm32-wasip3/release/no_rm.wasm`. Paste the entry `aw 
 aw add target/wasm32-wasip3/release/no_rm.wasm
 ```
 
+To share it, push the component to any OCI registry as an artifact with one `application/wasm` layer (`oras push ghcr.io/you/no-rm:1.0 no_rm.wasm:application/wasm`); others add it with `aw add oci://ghcr.io/you/no-rm:1.0`.
+
 `aw inspect` shows what a component exports, imports and asks for.
 
 ## Asking for permissions

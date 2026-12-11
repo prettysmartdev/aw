@@ -1,0 +1,50 @@
+# Capabilities and limits
+
+Every hook runs in its own sandbox and gets exactly what its manifest entry grants, nothing more. This page lists what a component has without any grant, every grant, and the limits that always apply. The rules behind them are in [`aspec/architecture/security.md`](../aspec/architecture/security.md).
+
+## Without grants
+
+| Interface | What a component gets |
+|---|---|
+| its kind's `aw:hooks` interface | calls from the hook above it, and, for middleware, the hook below it |
+| other kinds' `aw:hooks` interfaces | calls to the head of that kind's stack, or the stack `uses` names |
+| `aw:host/state` | the session's key-value store: keys of 1 to 128 characters, values up to 16 MiB |
+| `aw:host/log` | records in the session log, tagged with the hook's name |
+| `aw:host/terminal` | the user's terminal, when aw runs in one: lines, keys, size and colour |
+| `wasi:config/store` | the hook's own `config` values, with secrets resolved |
+| `wasi:clocks`, `wasi:random` | time and randomness |
+| `wasi:cli` | only the variables its `env` grant names; no standard input or output |
+| `wasi:filesystem` | no directories |
+| `wasi:http` | every request denied |
+| `wasi:sockets` | no TCP, UDP or name lookups |
+| `aw:host/process` | every program denied |
+
+## Grants
+
+| Grant | Form | Allows |
+|---|---|---|
+| `fs` | `[{ host = "<dir>", guest = "/path", mode = "ro" }]` | the host directory, mounted at the absolute guest path; `mode` is `ro` (default) or `rw`. `{cwd}` in `host` is the directory aw was started in. |
+| `http` | `["host:port"]` | outgoing HTTP requests to exactly that host and port. Each request, including a redirect, is checked. |
+| `env` | `["NAME"]` | the named environment variables, also for the programs the hook starts. |
+| `process` | `["git", "/usr/bin/env"]` | starting exactly these programs: a name found on aw's `PATH`, or an absolute path. Arguments are passed as they are, with no shell. A program sees only the `env` grant's variables and those the hook sets, runs in a granted directory or where aw started, and is killed when waiting for it takes longer than `call_timeout_ms` or the hook ends. |
+
+Components built with `aw-sdk` can say which permissions they need. That grants nothing: `aw check` shows each request the manifest leaves ungranted, `aw inspect` lists them and `aw add` asks before granting each one (`--yes` grants them all).
+
+A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Without an `fs` grant a component sees no files, and without an `env` grant no variables.
+
+A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself, and keep a gate in front of tools that start them.
+
+## Limits
+
+| Limit | Default | Range |
+|---|---|---|
+| `memory_mb` | 256 | 1–4096 |
+| `call_timeout_ms` | 30000 | 1–3600000 |
+
+`memory_mb` caps the component's total linear memory. `call_timeout_ms` caps the time the component itself computes during one call; time spent waiting on other hooks, the network or the user does not count. A hook that breaks a limit fails that call ([AW0202](errors.md#aw0202), [AW0203](errors.md#aw0203)) and the next call gets a fresh instance; the session continues unless the hook was the driver. It also bounds waiting for a program the hook started, which is then killed.
+
+## Fetching
+
+A component from a registry is checked before it is cached or compiled: its bytes must hash to the digest it was fetched by. A component is at most 256 MiB when the registry does not give its size. aw tries a download up to three times, resuming from the bytes it already has.
+
+Private components need a token for their registry in `AW_REGISTRY_AUTH`, as comma-separated `<registry>=<token>` or `<registry>=<user>:<token>` entries, for example `ghcr.io=ghp_…` (a GitHub token with `read:packages`). Each token goes only to its own registry and the token service it names over HTTPS. aw talks plain HTTP only to registries on `localhost`, `127.0.0.1` or `[::1]`.

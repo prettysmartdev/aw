@@ -285,7 +285,12 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             id: CommandId::Add,
             name: "add",
             about: "Add a component to a manifest as a hook, pinning its digest and granting the permissions you accept.",
-            args: &[arg(ArgId::Source, "SOURCE", "The component's .wasm file", true)],
+            args: &[arg(
+                ArgId::Source,
+                "SOURCE",
+                "The component: a .wasm file, `aw:<name>@<version>` or `oci://<registry>/<repository>:<tag>`",
+                true,
+            )],
             flags: &[
                 value(FlagId::To, "to", "NAME", "Add it to manifests/NAME.toml in the aw home"),
                 FlagSpec {
@@ -321,6 +326,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
                     "aw add target/wasm32-wasip3/release/my_gate.wasm",
                     "add a hook to the manifest selected here",
                 ),
+                ("aw add aw:tools-shell@0.1", "add one of aw's published components"),
                 (
                     "aw add clock.wasm --to work -y",
                     "add it to manifests/work.toml with what it asks for",
@@ -395,9 +401,17 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             id: CommandId::Inspect,
             name: "inspect",
             about: "Show a component's hook kinds, imports, requested permissions and tools.",
-            args: &[arg(ArgId::Component, "COMPONENT", "The component's .wasm file", true)],
+            args: &[arg(
+                ArgId::Component,
+                "COMPONENT",
+                "The component: a .wasm file or a registry source",
+                true,
+            )],
             flags: &[JSON],
-            examples: &[("aw inspect my_hook.wasm", "see what a component is and asks for")],
+            examples: &[
+                ("aw inspect my_hook.wasm", "see what a component is and asks for"),
+                ("aw inspect aw:tools-fs@0.1", "fetch a published component and show it"),
+            ],
         },
         CommandSpec {
             id: CommandId::Update,
@@ -405,7 +419,10 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             about: "Pin every component of a manifest to its current digest in the lock file, fetching registry components again.",
             args: &[MANIFEST_NAME],
             flags: &[],
-            examples: &[("aw update", "rewrite aw.lock after rebuilding a component")],
+            examples: &[(
+                "aw update",
+                "rewrite aw.lock after rebuilding a component or when a tag moved",
+            )],
         },
         CommandSpec {
             id: CommandId::Cache,

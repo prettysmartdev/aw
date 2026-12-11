@@ -48,7 +48,7 @@ Two `[[hook]]` entries have the same `name`. Names must be unique; a manifest en
 `kind` is not one of `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`.
 
 ## AW0106
-A hook has no component. Add `path = "<file>.wasm"`.
+A hook has no component. Name one with `source = "aw:<name>@<version>"`, `source = "oci://<registry>/<repository>:<tag>"` or `path = "<file>.wasm"`.
 
 ## AW0107
 A hook's `source`, or the source given to `aw add`, is not a reference aw can fetch. aw's own components are written `aw:<name>@<version>`, such as `aw:tools-fs@0.1`; any other OCI artifact `oci://<registry>/<repository>:<tag>` or `oci://<registry>/<repository>@sha256:<digest>`. Local files use `path` instead.

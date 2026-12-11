@@ -142,6 +142,11 @@ pub mod prelude {
     };
 }
 
+// The README's hook example compiles as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct ReadmeExample;
+
 /// What the macros expand to. Not public API.
 #[doc(hidden)]
 pub mod __private {

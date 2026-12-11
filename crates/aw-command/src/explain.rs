@@ -50,7 +50,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: "AW0106",
         summary: "a hook has no component",
-        explanation: r#"A hook has no component. Add `path = "<file>.wasm"`."#,
+        explanation: r#"A hook has no component. Name one with `source = "aw:<name>@<version>"`, `source = "oci://<registry>/<repository>:<tag>"` or `path = "<file>.wasm"`."#,
     },
     ErrorDoc {
         code: "AW0107",

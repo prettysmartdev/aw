@@ -7,28 +7,28 @@ A manifest (`aw.toml`) lists the hooks of an agent: which component runs each st
 manifest = 1
 
 [[hook]]
-name = "driver"
-kind = "driver"
-path = "components/driver.wasm"
-
-[[hook]]
 name = "fs"
 kind = "tools"
-path = "components/tools-fs.wasm"
+source = "aw:tools-fs@0.1"
 permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
 
 [[hook]]
 name = "anthropic"
 kind = "model"
-path = "components/model-anthropic.wasm"
+source = "aw:model-anthropic@0.1"
 config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
+
+[[hook]]
+name = "no-rm"
+kind = "gate"
+path = "hooks/no_rm.wasm"
 ```
 
-Relative paths are relative to the manifest's directory.
+The release's default hooks (below) supply the driver, input, context, gate, prompt and output.
 
-`aw init` writes a manifest like this one into the aw home by asking which model to use and whether the agent may edit files in the current directory; `aw init --global <name>` writes `manifests/<name>.toml`, which `aw run <name>` runs and `aw ls` lists. `aw add <component.wasm>` appends a hook, pins its digest and offers the permissions the component asks for.
+`aw init` writes a manifest like this one into the aw home by asking which model to use and whether the agent may edit files in the current directory; `aw init --global <name>` writes `manifests/<name>.toml`, which `aw run <name>` runs and `aw ls` lists. `aw add <component>` appends a hook for a file or a registry source, pins its digest and offers the permissions the component asks for.
 
 ## `[aw]`
 
@@ -45,13 +45,22 @@ Relative paths are relative to the manifest's directory.
 |---|---|
 | `name` | Unique name: lowercase letters, digits, `-` and `_`, at most 64 characters. A hook named like a default hook replaces it in place. |
 | `kind` | `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output` or `lifecycle`. A manifest has exactly one driver. |
-| `path` | The component file: a WASI 0.3 component built for `wasm32-wasip3`. |
+| `source` | The component in a registry: `aw:<name>@<version>` for aw's own, or `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>` for any OCI artifact with one `application/wasm` layer. See [Sources](#sources). |
+| `path` | Instead of `source`, a component file, relative to the manifest's directory. |
 | `sha256` | Optional digest the component must match, as 64 hex digits. |
 | `stack` | The named stack the hook belongs to within its kind. Default `main`. |
 | `uses` | Binds the hook's imports of other kinds to named stacks, e.g. `uses = { model = "cheap" }`. |
 | `config` | Values the component reads through `wasi:config`. |
 | `permissions` | What the component may touch. Nothing by default. |
 | `limits` | `{ memory_mb, call_timeout_ms }`. |
+
+### Sources
+
+A hook names its component with exactly one of `source` and `path`; either must be a WASI 0.3 component built for `wasm32-wasip3`.
+
+- `aw:tools-fs@0.1` is shorthand for `oci://ghcr.io/prettysmartdev/aw-tools-fs:0.1`. Each release publishes its components at their full version (`0.1.0`) and at their series (`0.1`), which moves to the latest patch release.
+- aw fetches a registry component the first time a manifest needs it, pins its digest in the lock file and caches it under the aw home's cache, shared by every manifest. Later runs use the cache and need no network. `aw update` fetches the tag again and pins whatever it names now.
+- Private registries need a token in `AW_REGISTRY_AUTH`; see [capabilities.md](capabilities.md#fetching).
 
 ### Stacks
 
@@ -97,7 +106,7 @@ Unless `[aw] defaults = false`, every manifest gets these hooks, so a manifest o
 | `output` | output | `aw-output-cli` | Renders the chat: streamed Markdown, the thinking spinner and tool lines. |
 | `prompt` | prompt | `aw-output-cli` | Asks questions with a single keypress. |
 
-A hook with the same name replaces a default in place, with its own config. In this release the defaults are the components `make guest` builds in `target/wasm32-wasip3/release`; like any hook they are pinned in the lock file, so run `aw update` after rebuilding them.
+A hook with the same name replaces a default in place, with its own config. Each release of aw pins its defaults by digest, so they are verified against the release, not the lock file, and change only when aw is upgraded. A development build with `AW_DEV_COMPONENTS` set loads them from that directory instead, unpinned.
 
 ### Settings of aw's components
 
@@ -136,30 +145,17 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 
 Each key becomes one `wasi:config` value. Strings are passed as they are; other values (numbers, booleans, arrays, tables) are passed as JSON. A value written `{ env = "NAME" }`, at any depth, is replaced by the environment variable `NAME` when aw starts. The hook fails to load if it is unset. Secrets are passed only to the hook whose config names them, never to its environment, the lock file or error messages.
 
-### `permissions`
+### `permissions` and `limits`
 
-| Grant | Form | Allows |
-|---|---|---|
-| `fs` | `[{ host = "<dir>", guest = "/path", mode = "ro" }]` | the host directory, mounted at the absolute guest path; `mode` is `ro` (default) or `rw`. `{cwd}` in `host` is the directory aw was started in. |
-| `http` | `["host:port"]` | outgoing HTTP requests to exactly that host and port. Each request, including a redirect, is checked. |
-| `env` | `["NAME"]` | the named environment variables, also for the programs the hook starts. |
-| `process` | `["git", "/usr/bin/env"]` | starting exactly these programs: a name found on aw's `PATH`, or an absolute path. Arguments are passed as they are, with no shell. A program sees only the `env` grant's variables and those the hook sets, runs in a granted directory or where aw started, and is killed when waiting for it takes longer than `call_timeout_ms` or the hook ends. |
+What a hook may touch and how much it may use. Nothing is granted by default. [capabilities.md](capabilities.md) has every grant, limit and what a component gets without any.
 
-Components built with `aw-sdk` can say which permissions they need. That grants nothing: `aw check` shows each request the manifest leaves ungranted, `aw inspect` lists them and `aw add` asks before granting each one (`--yes` grants them all).
+```toml
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"] }
+limits = { memory_mb = 128, call_timeout_ms = 60000 }
+```
 
-A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Without an `fs` grant a component sees no files, and without an `env` grant no variables.
-
-A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself, and keep a gate in front of tools that start them.
-
-### `limits`
-
-| Limit | Default | Range |
-|---|---|---|
-| `memory_mb` | 256 | 1–4096 |
-| `call_timeout_ms` | 30000 | 1–3600000 |
-
-`memory_mb` caps the component's total linear memory. `call_timeout_ms` caps the time the component itself computes during one call; time spent waiting on other hooks, the network or the user does not count. A hook that breaks a limit fails that call ([AW0202](errors.md#aw0202), [AW0203](errors.md#aw0203)) and the next call gets a fresh instance; the session continues unless the hook was the driver. It also bounds waiting for a program the hook started, which is then killed.
+A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself.
 
 ## The lock file
 
-The lock file sits beside its manifest: `aw.toml` keeps `aw.lock`, `manifests/work.toml` keeps `manifests/work.lock`. It records the SHA-256 of each hook's component the first time it loads. On every later load the component must match ([AW0301](errors.md#aw0301)); run `aw update` after changing a component on purpose. Commit the lock file with the manifest.
+The lock file sits beside its manifest: `aw.toml` keeps `aw.lock`, `manifests/work.toml` keeps `manifests/work.lock`. It records the source and SHA-256 of each of the manifest's hooks the first time it loads; the default hooks are pinned by the release instead. On every later load the component must match ([AW0301](errors.md#aw0301)), and a registry component is fetched by that digest even if its tag has moved. Run `aw update` after changing a component on purpose or to move tags to what they name now. Commit the lock file with the manifest.
