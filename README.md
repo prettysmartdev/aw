@@ -1,8 +1,8 @@
 # aw
 
-aw is an agent harness where every part of the agent is a WebAssembly component: the loop, the model client, tools, context building, approval gates and output. The `aw` binary loads the components a manifest lists, links them, limits what each can access, and runs the loop component.
+aw is an agent harness where every part of the logic is a WebAssembly component: the loop, the model client, tools, context building, approval gates, output, etc. The `aw` binary loads the components from a `manifest.toml`, links them, configures each one’s sandbox, and runs the `driver` component, which orchestrates whatever agent loop it defines.
 
-If you want an agent that does something specific (talks to one odd internal API, uses a model nobody else supports, approves tool calls by your own rules, runs a loop shaped differently from a chat), you write or swap one small component and keep the rest.
+If you want an agent that does something weird (talks to one specific internal API, uses a model nobody else supports, approves tool calls based on the phase of the moon, runs a loop shaped differently from a chat), you write or swap one small component and keep the rest.
 
 ## Install
 
@@ -40,7 +40,9 @@ source = "aw:tools-fs@0.1"
 permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
 ```
 
-Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component. Entries of the same kind stack in file order, so a `model` entry above `claude` can wrap it to retry, cache, redact or route. Components get no files, hosts, env vars or processes unless their entry grants them. A granted program runs natively with your rights, outside the sandbox, so grant only programs you trust. Components are local files (`path`) or OCI references (`source`), pinned by digest in `aw.lock`.
+Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component. Hooks of the same kind **stack** in manifest order, so a `model` entry above `claude` can wrap it to retry, cache, redact or route. 
+
+Components get no files, hosts, env vars or processes unless their entry grants them. A granted resource runs natively with your rights, outside the sandbox, so grant only programs you trust. Components are local files (`path`) or OCI references (`source`), pinned by digest in `aw.lock`.
 
 ## Hook kinds
 
@@ -99,6 +101,7 @@ aw add target/wasm32-wasip3/release/tickets.wasm   # add to your manifest, grant
 - A gate that asks a decision model whether a tool call is safe and only prompts you when it is unsure.
 - A context filter that shows the model 10 of your 300 MCP tools per turn.
 - A plan-then-execute driver reusing every other default hook.
+- So many more, probably!
 
 ## Commands
 
