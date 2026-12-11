@@ -10,7 +10,8 @@ use crate::digest::Digest;
 use crate::env::ProcessEnv;
 use crate::home::AwHome;
 use crate::manifest::{
-    FsMode, HookEntry, HookKind, HttpGrant, LogSettings, Manifest, ManifestError, SourceRef, StackName,
+    ConversationAccess, FsMode, HookEntry, HookKind, HttpGrant, LogSettings, Manifest, ManifestError, SourceRef,
+    StackName,
 };
 use crate::paths::{PathOverrides, RolePaths};
 use crate::source::Location;
@@ -66,6 +67,13 @@ impl ResolvedHook {
             HookOrigin::Default => None,
         }
     }
+
+    /// Whether the hook may append to and replace the conversation: the
+    /// driver always, any other hook only with a `conversation = "write"`
+    /// grant.
+    pub fn writes_conversation(&self) -> bool {
+        self.kind == HookKind::Driver || self.grants.conversation == ConversationAccess::Write
+    }
 }
 
 /// Where a resolved hook comes from.
@@ -89,6 +97,9 @@ pub struct Grants {
     pub env: Vec<String>,
     /// Programs the hook may start, as written in the manifest.
     pub process: Vec<String>,
+    /// What the hook may do with the conversation, as granted. The driver
+    /// writes it whatever this says; see [`ResolvedHook::writes_conversation`].
+    pub conversation: ConversationAccess,
 }
 
 /// A directory preopened for a hook.
@@ -318,6 +329,7 @@ impl ResolvedManifestBuilder<'_> {
             http: entry.permissions.http.clone(),
             env: entry.permissions.env.clone(),
             process: entry.permissions.process.clone(),
+            conversation: entry.permissions.conversation,
         })
     }
 }

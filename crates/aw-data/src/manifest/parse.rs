@@ -8,8 +8,8 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use super::{
-    FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides, LogSettings, Manifest, ManifestError,
-    ManifestPaths, Permissions, SourceRef, StackName, validate_name, validate_program,
+    ConversationAccess, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides, LogSettings, Manifest,
+    ManifestError, ManifestPaths, Permissions, SourceRef, StackName, validate_name, validate_program,
 };
 use crate::oci::InvalidReference;
 use crate::source::SourceFile;
@@ -76,6 +76,7 @@ struct RawPermissions {
     env: Vec<Spanned<String>>,
     #[serde(default)]
     process: Vec<Spanned<String>>,
+    conversation: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -379,7 +380,26 @@ impl Parser<'_> {
                     .map_err(|message| invalid(message, program.span()))
             })
             .collect::<Result<_, _>>()?;
-        Ok(Permissions { fs, http, env, process })
+        let conversation = match raw.conversation {
+            None => ConversationAccess::Read,
+            Some(access) => match access.get_ref().as_str() {
+                "read" => ConversationAccess::Read,
+                "write" => ConversationAccess::Write,
+                other => {
+                    return Err(invalid(
+                        format!("conversation `{other}` must be `read` or `write`"),
+                        access.span(),
+                    ));
+                }
+            },
+        };
+        Ok(Permissions {
+            fs,
+            http,
+            env,
+            process,
+            conversation,
+        })
     }
 
     fn limits(&self, hook: &str, raw: RawLimits) -> Result<LimitOverrides, ManifestError> {
@@ -446,6 +466,7 @@ kind = "context"
 path = "/abs/compact.wasm"
 uses = { model = "cheap" }
 permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
+permissions.conversation = "write"
 "#;
 
     #[test]
@@ -473,6 +494,7 @@ permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
         );
         assert_eq!(local.permissions.env, vec!["LANG".to_string()]);
         assert_eq!(local.permissions.process, ["git", "/usr/bin/env"]);
+        assert_eq!(local.permissions.conversation, ConversationAccess::Read);
         assert_eq!(local.limits.memory_mb, Some(64));
         assert_eq!(local.limits.call_timeout_ms, Some(500));
         assert_eq!(local.location.line, 10);
@@ -483,6 +505,7 @@ permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
         assert_eq!(compact.uses[&HookKind::Model].as_str(), "cheap");
         assert_eq!(compact.permissions.fs[0].host, "{cwd}");
         assert_eq!(compact.permissions.fs[0].mode, FsMode::ReadWrite);
+        assert_eq!(compact.permissions.conversation, ConversationAccess::Write);
     }
 
     #[test]
@@ -595,6 +618,7 @@ permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
             "permissions = { process = [\"./bin/server\"] }",
             "permissions = { process = [\"/usr/../bin/sh\"] }",
             "permissions = { process = [\"sh -c\"] }",
+            "permissions = { conversation = \"all\" }",
         ] {
             let error = hook(&format!("kind = \"tools\"\npath = \"a\"\n{grant}"));
             assert!(

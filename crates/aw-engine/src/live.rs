@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use aw_data::HookKind;
 use tokio::sync::mpsc;
@@ -13,6 +14,7 @@ use crate::bindings::types::{
 };
 use crate::error::{EngineError, HookFailure};
 use crate::graph::{self, Bridged, HookHandle};
+use crate::sandbox::Services;
 use crate::session::SessionEvent;
 use crate::wit;
 
@@ -23,7 +25,8 @@ pub struct LiveHooks {
     tasks: JoinSet<()>,
     events: mpsc::UnboundedReceiver<SessionEvent>,
     aborts: mpsc::UnboundedReceiver<EngineError>,
-    state_dir: PathBuf,
+    session_dir: PathBuf,
+    services: Arc<Services>,
 }
 
 /// One running hook. Each method calls the hook's export of that name; a
@@ -42,15 +45,22 @@ impl LiveHooks {
         tasks: JoinSet<()>,
         events: mpsc::UnboundedReceiver<SessionEvent>,
         aborts: mpsc::UnboundedReceiver<EngineError>,
-        state_dir: PathBuf,
+        session_dir: PathBuf,
+        services: Arc<Services>,
     ) -> Self {
         Self {
             handles,
             tasks,
             events,
             aborts,
-            state_dir,
+            session_dir,
+            services,
         }
+    }
+
+    /// The conversation as it is now.
+    pub fn conversation(&self) -> Vec<Message> {
+        self.services.conversation.snapshot()
     }
 
     /// The hook named `name`.
@@ -68,9 +78,9 @@ impl LiveHooks {
         self.aborts.try_recv().ok()
     }
 
-    /// Where the session's `aw:host/state` values are.
-    pub fn state_dir(&self) -> &Path {
-        &self.state_dir
+    /// The session's directory: hook state and the conversation.
+    pub fn session_dir(&self) -> &Path {
+        &self.session_dir
     }
 
     /// Stops every hook.

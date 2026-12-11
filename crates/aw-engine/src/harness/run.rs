@@ -52,10 +52,11 @@ pub struct Harness {
     vars: Vec<(String, String)>,
     work_dir: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
+    conversation: Vec<Message>,
 }
 
-/// A started hook. Each call records itself and every neighbour call it
-/// made into the [`record`](Running::record).
+/// A started hook. Each call records itself, every neighbour call it made
+/// and the conversation when it changed into the [`record`](Running::record).
 pub struct Running {
     kind: HookKind,
     hook: LiveHook,
@@ -63,6 +64,7 @@ pub struct Running {
     neighbours: Arc<Neighbours>,
     record: Arc<Record>,
     terminal: Option<ScriptedTerminal>,
+    conversation: Vec<Message>,
     _temp: TempDir,
 }
 
@@ -90,6 +92,7 @@ impl Harness {
             vars: Vec::new(),
             work_dir: None,
             cache_dir: None,
+            conversation: Vec::new(),
         })
     }
 
@@ -155,6 +158,12 @@ impl Harness {
     /// Gives the hook `terminal` through `aw:host/terminal`.
     pub fn with_terminal(mut self, terminal: ScriptedTerminal) -> Self {
         self.terminal = Some(terminal);
+        self
+    }
+
+    /// Starts the session's conversation with `messages`.
+    pub fn with_conversation(mut self, messages: Vec<Message>) -> Self {
+        self.conversation = messages;
         self
     }
 
@@ -235,6 +244,7 @@ impl Harness {
             &env,
             self.terminal.clone(),
             Some(Arc::clone(&neighbours) as _),
+            self.conversation.clone(),
         )
         .await?;
         let hook = live.hook(HOOK).ok_or_else(|| HarnessError::NoHook {
@@ -247,6 +257,7 @@ impl Harness {
             neighbours,
             record,
             terminal: self.terminal,
+            conversation: self.conversation,
             _temp: temp,
         })
     }
@@ -276,13 +287,14 @@ async fn start(
     env: &ProcessEnv,
     terminal: Option<ScriptedTerminal>,
     ends: Option<Arc<dyn crate::StackEnds>>,
+    conversation: Vec<Message>,
 ) -> Result<LiveHooks, HarnessError> {
     let runtime = Runtime::new()?;
     let store = ComponentStore::new(&runtime, manifest.paths());
     let prepared = store
         .prepare(manifest, &mut Lockfile::default(), LockPolicy::Verify, &mut ())
         .await?;
-    let mut session = Session::builder(&runtime, manifest, &prepared, env);
+    let mut session = Session::builder(&runtime, manifest, &prepared, env).conversation(conversation);
     if let Some(terminal) = terminal {
         session = session.terminal(Arc::new(terminal));
     }
@@ -316,7 +328,7 @@ impl LiveModel {
             })
             .without_driver()
             .build()?;
-        let live = start(&resolved, env, None, None).await?;
+        let live = start(&resolved, env, None, None, Vec::new()).await?;
         let head = live.hook(&head).ok_or(HarnessError::NoModel { path })?;
         Ok(Self {
             head,
@@ -349,6 +361,11 @@ impl Running {
         self.neighbours.recorded()
     }
 
+    /// The conversation as it is now.
+    pub fn conversation(&self) -> Vec<Message> {
+        self.live.conversation()
+    }
+
     /// What the scripted terminal shows, when the hook has one.
     pub fn screen(&self) -> Option<String> {
         self.terminal.as_ref().map(ScriptedTerminal::screen)
@@ -375,6 +392,11 @@ impl Running {
                 SessionEvent::Denied(denial) => format!("  denied: {denial}"),
                 SessionEvent::HookFailed(failure) => format!("  failed: {failure}"),
             });
+        }
+        let conversation = self.live.conversation();
+        if conversation != self.conversation {
+            self.record.push(format!("  conversation {}", json(&conversation)));
+            self.conversation = conversation;
         }
         self.record.push(match &result {
             Ok(Ok(value)) => format!("ok {}", json(value)),

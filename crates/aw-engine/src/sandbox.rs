@@ -14,13 +14,14 @@ use wasmtime_wasi_config::WasiConfigVariables;
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
-use crate::host::{LogSink, ProcessPolicy, StateStore, Terminal};
+use crate::host::{ConversationStore, LogSink, ProcessPolicy, StateStore, Terminal};
 use crate::limits::{ComputeBudget, LimitExceeded, MemoryCap};
 use crate::session::SessionEvent;
 
 /// What every hook of one session shares.
 pub(crate) struct Services {
     pub(crate) state: StateStore,
+    pub(crate) conversation: ConversationStore,
     pub(crate) log: LogSink,
     pub(crate) terminal: Arc<dyn Terminal>,
     pub(crate) events: UnboundedSender<SessionEvent>,
@@ -45,6 +46,8 @@ pub(crate) struct HookCtx {
     http: WasiHttpCtx,
     http_policy: HttpPolicy,
     pub(crate) process: ProcessPolicy,
+    /// Whether the hook may append to and replace the conversation.
+    pub(crate) writes_conversation: bool,
     config: WasiConfigVariables,
 }
 
@@ -82,6 +85,7 @@ pub(crate) struct Sandbox {
     config: Vec<(String, String)>,
     limits: Limits,
     process: ProcessPolicy,
+    writes_conversation: bool,
 }
 
 impl Sandbox {
@@ -104,6 +108,7 @@ impl Sandbox {
                 .collect(),
             limits: hook.limits,
             process: ProcessPolicy::new(hook, env),
+            writes_conversation: hook.writes_conversation(),
         };
         sandbox.wasi_ctx()?;
         Ok(sandbox)
@@ -132,6 +137,7 @@ impl Sandbox {
                 events: services.events.clone(),
             },
             process: self.process.clone(),
+            writes_conversation: self.writes_conversation,
             config: self.config.iter().cloned().collect(),
             services,
         };

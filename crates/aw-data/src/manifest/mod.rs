@@ -212,6 +212,29 @@ pub struct Permissions {
     pub env: Vec<String>,
     /// Programs the hook may start; see [`validate_program`].
     pub process: Vec<String>,
+    /// What the hook may do with the conversation.
+    pub conversation: ConversationAccess,
+}
+
+/// What a hook may do with the session's conversation. Every hook may read
+/// it; the driver may also write it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConversationAccess {
+    /// Read it: the default.
+    #[default]
+    Read,
+    /// Also append to it and replace it.
+    Write,
+}
+
+impl ConversationAccess {
+    /// The value as written in `permissions.conversation`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConversationAccess::Read => "read",
+            ConversationAccess::Write => "write",
+        }
+    }
 }
 
 /// Checks a `process` grant: a program name the host looks up on its

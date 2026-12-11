@@ -254,6 +254,11 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         explanation: r#"The registry answered with an HTTP status aw cannot act on, such as a server error that persisted after retries. Try again later."#,
     },
     ErrorDoc {
+        code: "AW0220",
+        summary: "a hook was denied writing the conversation",
+        explanation: r#"Every hook may read the conversation, but only the driver may append to it or replace it, because it is the one record of the session the model sees. Any other hook needs `conversation = "write"` in its permissions, as a compaction hook does. The write fails inside the hook and the session continues. Grant it only to hooks you trust to rewrite what the model is told."#,
+    },
+    ErrorDoc {
         code: "AW0301",
         summary: "a component does not match the lock file",
         explanation: r#"A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest."#,

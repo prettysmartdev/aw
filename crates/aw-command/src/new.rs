@@ -446,13 +446,13 @@ struct __TYPE__ {}
 #[aw::hook]
 impl aw::Driver for __TYPE__ {
     async fn run(&self) -> aw::Result<()> {
-        let mut messages = Vec::new();
         while let Some(message) = aw::input::next().await? {
-            messages.push(message);
-            let req = aw::context::prepare(Request::new(messages.clone())).await?;
+            aw::Conversation::append(&message)?;
+            let messages = aw::Conversation::load().into_messages();
+            let req = aw::context::prepare(Request::new(messages)).await?;
             let events = aw::model::complete(req).await?;
             let rendered = aw::output::render(events).await?;
-            messages.push(rendered.message);
+            aw::Conversation::append(&rendered.message)?;
         }
         Ok(())
     }

@@ -3,16 +3,16 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aw_data::{ProcessEnv, ResolvedManifest};
+use aw_data::{ProcessEnv, ResolvedManifest, session};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use crate::bindings::types::HookError;
+use crate::bindings::types::{HookError, Message};
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
 use crate::error::{Denial, EngineError, HookFailure, HookRef};
 use crate::graph::Graph;
-use crate::host::{LogRecord, LogSink, NoTerminal, StateStore, Terminal};
+use crate::host::{ConversationStore, LogRecord, LogSink, NoTerminal, StateStore, Terminal};
 use crate::live::{LiveHook, LiveHooks};
 use crate::runtime::Runtime;
 use crate::sandbox::Services;
@@ -49,7 +49,7 @@ pub struct Session {
     services: Arc<Services>,
     events: mpsc::UnboundedReceiver<SessionEvent>,
     aborts: mpsc::UnboundedReceiver<EngineError>,
-    state_dir: PathBuf,
+    session_dir: PathBuf,
 }
 
 /// How a session that ran to completion ended.
@@ -57,8 +57,9 @@ pub struct Session {
 pub struct SessionOutcome {
     /// The session's id.
     pub id: String,
-    /// Where its `aw:host/state` values are.
-    pub state_dir: PathBuf,
+    /// Its directory: each hook's `aw:host/state` values and the
+    /// conversation, laid out as `aw_data::session` describes.
+    pub session_dir: PathBuf,
     /// Its log file, which exists only if something was logged.
     pub log_file: PathBuf,
 }
@@ -71,6 +72,7 @@ pub struct SessionBuilder<'a> {
     env: &'a ProcessEnv,
     terminal: Arc<dyn Terminal>,
     ends: Arc<dyn StackEnds>,
+    conversation: Vec<Message>,
 }
 
 impl Session {
@@ -89,6 +91,7 @@ impl Session {
             env,
             terminal: Arc::new(NoTerminal),
             ends: Arc::new(TerminalDefaults),
+            conversation: Vec::new(),
         }
     }
 
@@ -102,7 +105,14 @@ impl Session {
     pub fn start(self) -> LiveHooks {
         let mut tasks = JoinSet::new();
         let handles = self.graph.spawn(&mut tasks);
-        LiveHooks::new(handles, tasks, self.events, self.aborts, self.state_dir)
+        LiveHooks::new(
+            handles,
+            tasks,
+            self.events,
+            self.aborts,
+            self.session_dir,
+            self.services,
+        )
     }
 
     /// Runs the driver to completion, passing events to `frontend` as they
@@ -115,7 +125,7 @@ impl Session {
             services,
             mut events,
             mut aborts,
-            state_dir,
+            session_dir,
         } = self;
         let driver = driver.ok_or(EngineError::NoDriver)?;
         let mut tasks = JoinSet::new();
@@ -141,7 +151,7 @@ impl Session {
         match result? {
             Ok(Ok(())) => Ok(SessionOutcome {
                 id,
-                state_dir,
+                session_dir,
                 log_file: services.log.path().clone(),
             }),
             Ok(Err(error)) => Err(EngineError::DriverFailed {
@@ -179,16 +189,23 @@ impl SessionBuilder<'_> {
         self
     }
 
+    /// Starts the conversation with `messages` instead of none.
+    pub fn conversation(mut self, messages: Vec<Message>) -> Self {
+        self.conversation = messages;
+        self
+    }
+
     /// Creates the session's state and log, and links its hooks.
     pub fn build(self) -> Result<Session, EngineError> {
         let id = uuid::Uuid::now_v7().to_string();
         let paths = self.manifest.paths();
         let log = self.manifest.log();
-        let state_dir = paths.session_dir(&id).join("state");
+        let session_dir = paths.session_dir(&id);
         let (sender, events) = mpsc::unbounded_channel();
         let (abort_sender, aborts) = mpsc::unbounded_channel();
         let services = Arc::new(Services {
-            state: StateStore::new(state_dir.clone()),
+            state: StateStore::new(session_dir.clone()),
+            conversation: ConversationStore::new(session_dir.clone(), self.conversation)?,
             log: LogSink::new(
                 paths.log_file(self.manifest.label(), &id),
                 id.clone(),
@@ -215,7 +232,7 @@ impl SessionBuilder<'_> {
             services,
             events,
             aborts,
-            state_dir,
+            session_dir,
         })
     }
 }
@@ -233,8 +250,20 @@ fn describe(error: &HookError) -> String {
 }
 
 impl SessionOutcome {
-    /// The value of `key` in the session's state, if set.
-    pub fn state(&self, key: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.state_dir.join(key)).ok()
+    /// The value of `hook`'s state `key`, if set.
+    pub fn state(&self, hook: &str, key: &str) -> Option<Vec<u8>> {
+        std::fs::read(session::state_file(
+            &session::hook_state_dir(&self.session_dir, hook),
+            key,
+        ))
+        .ok()
+    }
+
+    /// The conversation as the session left it; empty if nothing was said.
+    pub fn conversation(&self) -> Result<Vec<session::Message>, session::ConversationError> {
+        match std::fs::read(self.session_dir.join(session::CONVERSATION_FILE)) {
+            Ok(bytes) => Ok(session::Conversation::parse(&bytes)?.messages),
+            Err(_) => Ok(Vec::new()),
+        }
     }
 }

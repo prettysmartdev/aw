@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use crate::manifest::{FsMode, HttpGrant};
+use crate::manifest::{ConversationAccess, FsMode, HttpGrant};
 use crate::resolve::Grants;
 
 /// The custom section components carry their metadata in.
@@ -35,6 +35,8 @@ pub enum PermissionRequest {
     },
     /// A program it starts through `aw:host/process`.
     Process(String),
+    /// Writing the conversation through `aw:host/conversation`.
+    ConversationWrite,
 }
 
 /// An `aw:metadata` section is not the JSON aw expects.
@@ -58,6 +60,8 @@ struct RawPermissions {
     fs: Vec<RawFs>,
     #[serde(default)]
     process: Vec<String>,
+    #[serde(default)]
+    conversation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +107,12 @@ impl ComponentMetadata {
                 .map(|()| PermissionRequest::Process(program))
                 .map_err(MetadataError)
         });
-        for request in http.chain(env).chain(fs).chain(process) {
+        let conversation = match raw.conversation.as_deref() {
+            None | Some("read") => None,
+            Some("write") => Some(Ok(PermissionRequest::ConversationWrite)),
+            Some(other) => Some(Err(MetadataError(format!("unknown conversation access `{other}`")))),
+        };
+        for request in http.chain(env).chain(fs).chain(process).chain(conversation) {
             let request = request?;
             if !self.permissions.contains(&request) {
                 self.permissions.push(request);
@@ -124,6 +133,7 @@ impl PermissionRequest {
                 preopen.guest == *guest && (preopen.mode == FsMode::ReadWrite || *mode == FsMode::ReadOnly)
             }),
             PermissionRequest::Process(program) => grants.process.contains(program),
+            PermissionRequest::ConversationWrite => grants.conversation == ConversationAccess::Write,
         }
     }
 }
@@ -141,6 +151,7 @@ impl fmt::Display for PermissionRequest {
                 write!(f, "fs {guest} ({mode})")
             }
             PermissionRequest::Process(program) => write!(f, "process {program}"),
+            PermissionRequest::ConversationWrite => f.write_str("conversation write"),
         }
     }
 }
@@ -157,7 +168,7 @@ mod tests {
     #[test]
     fn sections_merge_without_duplicates() {
         let first = br#"{"permissions":{"http":["API.example.com:443"],"env":["LANG"],"fs":[]}}"#;
-        let second = br#"{"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"]},"settings":{}}"#;
+        let second = br#"{"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"],"conversation":"write"},"settings":{}}"#;
         let metadata = ComponentMetadata::parse([&first[..], &second[..]]).unwrap();
         assert_eq!(
             metadata.permissions,
@@ -169,6 +180,7 @@ mod tests {
                     mode: FsMode::ReadWrite
                 },
                 PermissionRequest::Process("git".into()),
+                PermissionRequest::ConversationWrite,
             ]
         );
         let shown: Vec<String> = metadata.permissions.iter().map(ToString::to_string).collect();
@@ -178,7 +190,8 @@ mod tests {
                 "http api.example.com:443",
                 "env LANG",
                 "fs /work (read-write)",
-                "process git"
+                "process git",
+                "conversation write"
             ]
         );
     }
@@ -191,6 +204,7 @@ mod tests {
         assert!(error(r#"{"permissions":{"fs":[{"guest":"work"}]}}"#).contains("not absolute"));
         assert!(error(r#"{"permissions":{"fs":[{"guest":"/w","mode":"x"}]}}"#).contains("unknown fs mode"));
         assert!(error(r#"{"permissions":{"process":["sh -c"]}}"#).contains("program name"));
+        assert!(error(r#"{"permissions":{"conversation":"own"}}"#).contains("conversation access"));
         assert_eq!(ComponentMetadata::parse([]), Ok(ComponentMetadata::default()));
     }
 
@@ -205,6 +219,7 @@ mod tests {
             http: vec!["api.example.com:443".parse().unwrap()],
             env: vec![],
             process: vec!["git".into()],
+            conversation: ConversationAccess::Read,
         };
         let fs = |mode| PermissionRequest::Fs {
             guest: "/work".into(),
@@ -216,5 +231,11 @@ mod tests {
         assert!(!PermissionRequest::Env("HOME".into()).is_granted(&grants));
         assert!(PermissionRequest::Process("git".into()).is_granted(&grants));
         assert!(!PermissionRequest::Process("/usr/bin/git".into()).is_granted(&grants));
+        assert!(!PermissionRequest::ConversationWrite.is_granted(&grants));
+        let writer = Grants {
+            conversation: ConversationAccess::Write,
+            ..grants
+        };
+        assert!(PermissionRequest::ConversationWrite.is_granted(&writer));
     }
 }

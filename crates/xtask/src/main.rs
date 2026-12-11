@@ -17,8 +17,9 @@ const WIT_PACKAGES: &[&str] = &[
     "wit/deps/cli.wit",
     "wit/deps/http.wit",
     "wit/deps/config.wit",
-    "wit/aw-host",
     "wit/aw-hooks",
+    "wit/aw-host",
+    "wit/aw-worlds",
 ];
 
 /// The crate of offline fakes and fixtures: any crate may use it from

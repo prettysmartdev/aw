@@ -24,7 +24,7 @@ use wasmtime::component::{
 };
 
 use crate::bindings::types::{HookError, ModelEvent, Rendered, Request};
-use crate::bindings::{log, process, state, terminal};
+use crate::bindings::{conversation, log, process, state, terminal};
 use crate::component_store::Prepared;
 use crate::ends::StackEnds;
 use crate::error::{EngineError, HookFailure, HookRef};
@@ -119,6 +119,7 @@ fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, HookCtx::config)?;
     state::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
+    conversation::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     log::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     terminal::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     process::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;

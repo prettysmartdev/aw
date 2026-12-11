@@ -175,6 +175,9 @@ The registry answered 401 or 403. Registries such as ghcr.io answer this way bot
 ## AW0219
 The registry answered with an HTTP status aw cannot act on, such as a server error that persisted after retries. Try again later.
 
+## AW0220
+Every hook may read the conversation, but only the driver may append to it or replace it, because it is the one record of the session the model sees. Any other hook needs `conversation = "write"` in its permissions, as a compaction hook does. The write fails inside the hook and the session continues. Grant it only to hooks you trust to rewrite what the model is told.
+
 ## Integrity
 
 ## AW0301

@@ -7,12 +7,13 @@ wasmtime::component::bindgen!({
         world host {
             import aw:hooks/types@0.1.0;
             import aw:host/state@0.1.0;
+            import aw:host/conversation@0.1.0;
             import aw:host/log@0.1.0;
             import aw:host/terminal@0.1.0;
             import aw:host/process@0.1.0;
         }
     ",
-    path: ["../../wit/deps/config.wit", "../../wit/aw-host", "../../wit/aw-hooks"],
+    path: ["../../wit/deps/config.wit", "../../wit/aw-hooks", "../../wit/aw-host"],
     imports: {
         "aw:host/process.spawn": store | trappable,
         "aw:host/process.[method]child.take-stdout": store | trappable,
@@ -25,4 +26,4 @@ wasmtime::component::bindgen!({
 });
 
 pub use aw::hooks::types;
-pub(crate) use aw::host::{log, process, state, terminal};
+pub(crate) use aw::host::{conversation, log, process, state, terminal};

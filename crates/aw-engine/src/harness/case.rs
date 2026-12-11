@@ -108,6 +108,7 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
         .with_limits(raw.limits.clone())
         .with_input(raw.input.iter().cloned())
         .with_terminal(terminal)
+        .with_conversation(raw.conversation.iter().map(RawMessage::message).collect())
         .work_dir(work_dir.path());
     if let Some(kind) = &raw.kind {
         let kind = kind
@@ -229,7 +230,36 @@ struct RawCase {
     #[serde(default)]
     tools: Vec<RawTool>,
     #[serde(default)]
+    conversation: Vec<RawMessage>,
+    #[serde(default)]
     call: Vec<RawCall>,
+}
+
+/// A text message the conversation starts with.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMessage {
+    role: RawRole,
+    text: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawRole {
+    User,
+    Assistant,
+}
+
+impl RawMessage {
+    fn message(&self) -> Message {
+        Message {
+            role: match self.role {
+                RawRole::User => Role::User,
+                RawRole::Assistant => Role::Assistant,
+            },
+            parts: vec![Part::Text(self.text.clone())],
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]

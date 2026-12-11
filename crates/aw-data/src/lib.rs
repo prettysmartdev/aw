@@ -18,6 +18,7 @@ mod oci;
 mod paths;
 mod published;
 mod resolve;
+pub mod session;
 mod source;
 
 pub use config::ResolvedConfig;
@@ -28,7 +29,7 @@ pub use fs::{create_private_dir, write_atomic};
 pub use home::{AwHome, HomeError};
 pub use locate::{LocateError, LocatedManifest, ManifestLocator};
 pub use lock::{LockError, Lockfile, Pin};
-pub use manifest::{HookKind, LogLevel, Manifest, ManifestError, StackName};
+pub use manifest::{ConversationAccess, HookKind, LogLevel, Manifest, ManifestError, StackName};
 pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
 pub use oci::{
     AW_NAMESPACE, AW_REGISTRY, Credential, InvalidReference, OciReference, REGISTRY_AUTH_VAR, Reference, RegistryAuth,

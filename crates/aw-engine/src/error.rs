@@ -349,6 +349,9 @@ pub enum DeniedCapability {
         /// The program, as the hook named it.
         program: String,
     },
+    /// Appending to or replacing the conversation without a
+    /// `conversation = "write"` grant.
+    ConversationWrite,
 }
 
 impl fmt::Display for Denial {
@@ -359,6 +362,9 @@ impl fmt::Display for Denial {
             }
             DeniedCapability::Process { program } => {
                 write!(f, "hook {} was denied starting the program `{program}`", self.hook)
+            }
+            DeniedCapability::ConversationWrite => {
+                write!(f, "hook {} was denied writing the conversation", self.hook)
             }
         }
     }
