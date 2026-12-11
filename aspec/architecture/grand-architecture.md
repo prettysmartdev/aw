@@ -62,7 +62,7 @@ Values, file formats and resolution rules. No Wasmtime, no network, no terminal.
 - `SourceRef` (`path`, `oci://`, `aw:<name>@<version>`, plugin references), `OciReference`, registry credentials (`AW_REGISTRY_AUTH`) and digests.
 - `ComponentMetadata`: requested permissions and declared settings read from a component's custom sections.
 - `Defaults` and `Components`: the release's default components and their digests from the published-components table, or a local build named by `AW_DEV_COMPONENTS`.
-- On-disk formats: the session store (`session`: per-hook state files and the conversation's JSON), JSONL log records, cache layout, plugin data directories, package bundles.
+- On-disk formats: the session store (`session`: per-hook state files; the conversation as an append-only `conversation.jsonl` with a version header, its blobs in `blobs/<sha256>`, and the session's exclusive `lock`), JSONL log records, cache layout, plugin data directories, package bundles.
 - `ResolvedManifest`: defaults, `extends` bases, plugins and overrides merged and validated, ready for the engine.
 
 ### Layer 1: engine (`crates/aw-engine`)
