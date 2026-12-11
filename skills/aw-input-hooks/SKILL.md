@@ -18,7 +18,7 @@ use aw::prelude::*;
 #[derive(serde::Deserialize)]
 struct Line {}
 
-#[aw::hook]
+#[aw::hook(permissions(terminal))]
 impl aw::Input for Line {
     async fn next(&self) -> aw::Result<Option<Message>> {
         Ok(aw::terminal::read_line("> ").await?.map(Message::user))
@@ -42,7 +42,7 @@ impl aw::Input for Trim {
 ## Kind-specific guidance
 
 - Return `Ok(None)` to end the session cleanly; an error ends it with that error.
-- Read the terminal only through `aw::terminal`, which keeps line editing and history in the host.
+- Read the terminal only through `aw::terminal`, which keeps line editing and history in the host. Reading and writing it needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant each call fails with `TerminalError::Io` (AW0223). `aw::terminal::info()` needs no grant.
 - `read_line` returns the line as typed: slash commands are yours to dispatch. Handle `/help` and `/quit` as `aw-input-stdin` does, answer an unknown `/word` with a hint through `write_status`, and send a line like `/etc/hosts: …` as a message. `Ok(None)` means Ctrl-D or the end of a one-shot input; `TerminalError::Interrupted` means Ctrl-C cleared the line, so read again.
 - Keep anything that must outlive the component instance, such as a read position, in `aw::State<T>`.
 

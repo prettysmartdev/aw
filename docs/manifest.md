@@ -142,7 +142,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 
 #### MCP servers
 
-`aw-mcp` reads server entries in the Agent Plugins `mcp.json` format: `{ type = "stdio", command, args, env, cwd }` or `{ type = "streamable-http", url, headers }`. Values may be secrets, such as `headers = { Authorization = { env = "MCP_TOKEN" } }`. A stdio server's `command` must be granted in `permissions.process` and an HTTP server's host in `permissions.http`. An entry with an unknown field or type, or a server that does not start, is skipped with a warning and the others work.
+`aw-mcp` reads server entries in the Agent Plugins `mcp.json` format: `{ type = "stdio", command, args, env, cwd }` or `{ type = "streamable-http", url, headers }`. Values may be secrets, such as `headers = { Authorization = { env = "MCP_TOKEN" } }`. A stdio server's `command` must be granted in `permissions.process` and an HTTP server's host in `permissions.http`. A stdio server runs in its `cwd`, a path inside a granted directory, or else in the hook's first granted directory, so `aw-mcp` needs an `fs` grant to start one; its `env` may not set variables that make the server load or run other code, such as `PATH` or `NODE_OPTIONS`. An entry with an unknown field or type, or a server that does not start, is skipped with a warning and the others work.
 
 ### `config`
 
@@ -153,7 +153,7 @@ Each key becomes one `wasi:config` value. Strings are passed as they are; other 
 What a hook may touch and how much it may use. Nothing is granted by default. [capabilities.md](capabilities.md) has every grant, limit and what a component gets without any.
 
 ```toml
-permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1 }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
 ```
 
