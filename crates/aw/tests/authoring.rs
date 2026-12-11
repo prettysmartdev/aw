@@ -19,7 +19,7 @@ fn init_without_a_terminal_takes_the_defaults_and_names_a_missing_key() {
     let home = TestHome::new();
     snapshot!("init_missing_key", transcript(&home, aw(&home).arg("init")));
     let manifest = std::fs::read_to_string(home.aw_home().join("manifests/default.toml")).unwrap();
-    assert!(manifest.contains(r#"model = "claude-opus-5-5""#), "{manifest}");
+    assert!(manifest.contains(r#"model = "claude-fable-5-2""#), "{manifest}");
     assert!(manifest.contains(r#"permissions = { http = ["api.anthropic.com:443"] }"#));
     snapshot!("init_exists", transcript(&home, aw(&home).arg("init")));
     aw(&home)
