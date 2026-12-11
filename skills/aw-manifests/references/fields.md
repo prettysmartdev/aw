@@ -15,7 +15,8 @@
 |---|---|
 | `name` | Unique name. |
 | `kind` | `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output` or `lifecycle`. |
-| `path` | The component file. |
+| `source` | A registry component: `aw:<name>@<version>`, `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>`. |
+| `path` | Instead of `source`, a component file. |
 | `sha256` | A digest the component must match; wins over the lock file. |
 | `stack` | A named stack within the kind; default `main`. Drivers have no stacks. |
 | `uses` | Named stacks this hook's calls of other kinds go to: `uses = { model = "cheap" }`. |
@@ -40,4 +41,4 @@ A session has exactly one driver.
 
 ## The lock file
 
-`aw.toml` keeps its pins in `aw.lock`, `manifests/work.toml` in `manifests/work.lock`. `aw run` pins new hooks; `aw add` pins the hook it adds; `aw update` re-pins every hook after a rebuild. Commit the lock file with the manifest.
+`aw.toml` keeps its pins in `aw.lock`, `manifests/work.toml` in `manifests/work.lock`. `aw run` pins new hooks; `aw add` pins the hook it adds; `aw update` re-pins every hook after a rebuild and moves registry tags to what they name now. The default hooks are pinned by the aw release instead. Commit the lock file with the manifest.
