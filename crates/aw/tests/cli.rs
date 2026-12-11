@@ -33,7 +33,7 @@ fn trace(state: &Path) -> String {
         .map(|entry| entry.unwrap().path())
         .collect();
     dirs.sort();
-    std::fs::read_to_string(dirs.last().unwrap().join("state/trace")).unwrap()
+    std::fs::read_to_string(dirs.last().unwrap().join("hooks/driver/trace")).unwrap()
 }
 
 #[test]

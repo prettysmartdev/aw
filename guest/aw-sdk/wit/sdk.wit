@@ -3,7 +3,7 @@ package aw:sdk;
 /// Everything a hook may import. Imports a hook does not use are left out of
 /// its component.
 world imports {
-    include aw:hooks/imports@0.1.0;
+    include aw:worlds/imports@0.1.0;
     import aw:hooks/input@0.1.0;
     import aw:hooks/context@0.1.0;
     import aw:hooks/model@0.1.0;

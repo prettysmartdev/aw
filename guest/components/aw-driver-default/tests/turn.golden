@@ -17,4 +17,5 @@ call run
   < {"Ok":null}
   > lifecycle.notify "SessionEnd"
   < {"Ok":null}
+  conversation [{"role":"User","parts":[{"Text":"hello"}]},{"role":"Assistant","parts":[{"Text":"Hi there!"}]}]
 ok null

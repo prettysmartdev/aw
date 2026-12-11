@@ -390,3 +390,53 @@ fn a_program_past_the_hooks_deadline_is_killed() {
     assert_eq!(trace[0], "call run: ok: timed out after 300 ms: ");
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
+
+#[test]
+fn a_hook_reads_and_writes_only_its_own_state() {
+    let home = TestHome::new();
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "state_get", "arguments": {"key": "trace"}}, {"name": "state_set", "arguments": {"key": "trace", "value": "forged"}}, {"name": "state_keys", "arguments": {}}]"#,
+        &[sandbox("")],
+    ));
+    let run = home.run(&manifest);
+    let trace = run.trace();
+    assert_eq!(
+        trace[0], "call state_get: ok: none",
+        "the driver's trace is not visible"
+    );
+    assert_eq!(trace[1], "call state_set: ok: set");
+    assert_eq!(trace[2], "call state_keys: ok: [trace]");
+    assert_eq!(run.outcome().state("sandbox", "trace").unwrap(), b"forged");
+}
+
+#[test]
+fn only_a_granted_hook_writes_the_conversation() {
+    let home = TestHome::new();
+    let script = r#"[{"name": "conversation_append", "arguments": {"text": "injected"}}, {"name": "conversation_length", "arguments": {}}]"#;
+    let manifest = home.resolve(&calls(script, &[sandbox("")]));
+    let run = home.run(&manifest);
+    let trace = run.trace();
+    assert!(
+        trace[0].starts_with(
+            "call conversation_append: error: Error::Denied(\"hook `sandbox` was denied writing the conversation\")"
+        ),
+        "{}",
+        trace[0]
+    );
+    assert_eq!(trace[1], "call conversation_length: ok: 0");
+    assert!(run.events.iter().any(|event| matches!(
+        event,
+        SessionEvent::Denied(denial) if denial.capability == DeniedCapability::ConversationWrite
+    )));
+
+    let manifest = home.resolve(&calls(script, &[sandbox("permissions = { conversation = 'write' }")]));
+    let run = home.run(&manifest);
+    assert_eq!(
+        run.trace(),
+        [
+            "call conversation_append: ok: appended",
+            "call conversation_length: ok: 1"
+        ]
+    );
+    assert_eq!(run.outcome().conversation().unwrap().len(), 1);
+}

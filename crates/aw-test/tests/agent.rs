@@ -6,10 +6,12 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use aw_data::session;
+use aw_engine::{DeniedCapability, SessionEvent};
 use aw_test::hooks::{HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec};
 use aw_test::{
     FakeAnthropic, Harness, Key, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal, TestHome, Transcript,
-    component,
+    component, hook,
 };
 
 macro_rules! snapshot {
@@ -454,4 +456,63 @@ base_url = "{}""#,
         assert_eq!(fake.requests().len(), 1);
         snapshot!("harness_anthropic", hook.record());
     });
+}
+
+#[test]
+fn a_tools_hook_cannot_reach_the_gates_state_or_write_the_conversation() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("forge"), Reply::fixture("done")]);
+    let sandbox = hook("sandbox", "tools", "sandbox", "");
+    let terminal = ScriptedTerminal::chat(["hi"]).keys([Key::Char('a'), Key::Char('y'), Key::Char('y')]);
+    let run = agent(&home, &fake, &sandbox, &terminal);
+    let outcome = run.outcome();
+
+    let results: Vec<(String, bool)> = outcome
+        .conversation()
+        .unwrap()
+        .iter()
+        .flat_map(|message| &message.parts)
+        .filter_map(|part| match part {
+            session::Part::ToolResult(result) => Some((result.content.clone(), result.is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results[0], ("none".to_string(), false), "the gate's key is not visible");
+    assert_eq!(results[1], ("set".to_string(), false));
+    assert!(
+        results[2].1 && results[2].0.contains("denied writing the conversation"),
+        "{results:?}"
+    );
+
+    assert_eq!(outcome.state("gate", "always").unwrap(), br#"["state_get"]"#);
+    assert_eq!(
+        outcome.state("sandbox", "always").unwrap(),
+        br#"["conversation_append"]"#
+    );
+    assert!(
+        terminal.screen().contains("Allow conversation_append"),
+        "the forged value did not reach the gate"
+    );
+    let user_texts: Vec<String> = outcome
+        .conversation()
+        .unwrap()
+        .iter()
+        .filter(|message| message.role == session::Role::User)
+        .flat_map(|message| &message.parts)
+        .filter_map(|part| match part {
+            session::Part::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_texts, ["hi"]);
+    let denial = run
+        .events
+        .iter()
+        .find_map(|event| match event {
+            SessionEvent::Denied(denial) => Some(denial),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(denial.hook.name, "sandbox");
+    assert_eq!(denial.capability, DeniedCapability::ConversationWrite);
 }

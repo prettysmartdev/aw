@@ -20,6 +20,7 @@ struct Permissions {
     env: Vec<String>,
     fs: Vec<FsRequest>,
     process: Vec<String>,
+    conversation: Option<String>,
 }
 
 struct FsRequest {
@@ -57,6 +58,20 @@ impl Parse for Permissions {
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
+            if key == "conversation" {
+                let access: LitStr = input.parse()?;
+                if !matches!(access.value().as_str(), "read" | "write") {
+                    return Err(Error::new(
+                        access.span(),
+                        "the conversation access is \"read\" or \"write\"",
+                    ));
+                }
+                permissions.conversation = Some(access.value());
+                if !input.is_empty() {
+                    input.parse::<Token![,]>()?;
+                }
+                continue;
+            }
             let content;
             bracketed!(content in input);
             match key.to_string().as_str() {
@@ -79,7 +94,12 @@ impl Parse for Permissions {
                         permissions.process.push(program_name(&program)?);
                     }
                 }
-                _ => return Err(Error::new(key.span(), "expected `http`, `env`, `fs` or `process`")),
+                _ => {
+                    return Err(Error::new(
+                        key.span(),
+                        "expected `http`, `env`, `fs`, `process` or `conversation`",
+                    ));
+                }
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
@@ -232,8 +252,13 @@ impl Permissions {
                 )
             })
             .collect();
+        let conversation = self
+            .conversation
+            .as_deref()
+            .map(|access| format!(",\"conversation\":{}", quote_json(access)))
+            .unwrap_or_default();
         format!(
-            "{{\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}}}}}",
+            "{{\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}}}}}",
             list(&self.http),
             list(&self.env),
             fs.join(","),
@@ -273,12 +298,13 @@ mod tests {
                 env = ["LANG"],
                 fs = [{ guest = "/work", mode = "rw" }, { guest = "/docs" }],
                 process = ["git", "/usr/bin/env"],
+                conversation = "write",
             )
         })
         .unwrap();
         assert_eq!(
             args.permissions.unwrap().json(),
-            r#"{"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"]}}"#
+            r#"{"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"],"conversation":"write"}}"#
         );
         assert!(parse(TokenStream2::new()).unwrap().metadata().is_empty());
     }
@@ -299,8 +325,9 @@ mod tests {
             (quote! { permissions(process = ["./bin/x"]) }, "program name"),
             (
                 quote! { permissions(net = ["x"]) },
-                "expected `http`, `env`, `fs` or `process`",
+                "expected `http`, `env`, `fs`, `process` or `conversation`",
             ),
+            (quote! { permissions(conversation = "all") }, "\"read\" or \"write\""),
         ] {
             let error = parse(tokens).err().unwrap_or_default();
             assert!(error.contains(message), "{error}");

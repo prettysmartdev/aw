@@ -17,11 +17,11 @@ mod bindings {
         inline: "
             package fixture:context;
             world fixture {
-                include aw:hooks/context-middleware@0.1.0;
+                include aw:worlds/context-middleware@0.1.0;
                 import aw:hooks/model@0.1.0;
             }
         ",
-        path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+        path: ["../../../wit/deps/config.wit", "../../../wit/aw-hooks", "../../../wit/aw-host", "../../../wit/aw-worlds"],
         generate_all,
     });
 

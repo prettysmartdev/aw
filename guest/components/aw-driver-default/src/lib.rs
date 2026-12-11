@@ -98,7 +98,7 @@ async fn request() -> aw::Result<Request> {
     let tools = tools::list().await?;
     context::prepare(Request {
         system: Vec::new(),
-        messages: Conversation::load()?.into_messages(),
+        messages: Conversation::load().into_messages(),
         tools,
         params: Vec::new(),
     })

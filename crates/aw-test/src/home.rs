@@ -232,9 +232,10 @@ impl Run {
         }
     }
 
-    /// The lines the fixture driver wrote to its `trace` state key.
+    /// The lines the fixture driver, named `driver`, wrote to its `trace`
+    /// state key.
     pub fn trace(&self) -> Vec<String> {
-        let trace = self.outcome().state("trace").unwrap_or_default();
+        let trace = self.outcome().state("driver", "trace").unwrap_or_default();
         String::from_utf8(trace).unwrap().lines().map(str::to_string).collect()
     }
 }

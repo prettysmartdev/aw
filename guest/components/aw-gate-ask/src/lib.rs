@@ -16,8 +16,9 @@ use aw::prelude::*;
 use aw::{State, prompt};
 use serde::Deserialize;
 
-/// The tools the user allowed for the rest of the session.
-const ALWAYS: State<BTreeSet<String>> = State::new("gate-ask.always");
+/// The tools the user allowed for the rest of the session, in this hook's
+/// own state, which no other hook can read or change.
+const ALWAYS: State<BTreeSet<String>> = State::new("always");
 
 /// The gate's config.
 #[derive(Deserialize)]
