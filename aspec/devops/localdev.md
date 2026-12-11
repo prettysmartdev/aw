@@ -24,7 +24,7 @@
 - `cargo run -p aw -- <args>` runs the host.
 - `AW_HOME=$(mktemp -d) cargo run -p aw` gives a clean first-run experience without touching the real aw home.
 - `AW_DEV_COMPONENTS` points aw at a directory of locally built components, which replace the published defaults and the components `aw init` writes into new manifests. The repository's `.cargo/config.toml` sets it to `target/wasm32-wasip3/release` for `cargo run` and `cargo test`, so `make guest` followed by `cargo run` exercises local changes on both sides. Local defaults are not pinned, so rebuilding them needs no `aw update`.
-- A build whose published-components table has no digests refuses to fetch the defaults from the registry and says to set `AW_DEV_COMPONENTS`.
+- A build whose published-components table has no digests has nothing to fetch, so it uses the components `make guest` built in the checkout it was built from: `make build guest` followed by `target/debug/aw` works without setting anything. Without them it refuses to fetch from the registry and says to set `AW_DEV_COMPONENTS`.
 
 ## Conventions
 - Never read or write the developer's real aw home from tests or tools; use a temporary `AW_HOME`.

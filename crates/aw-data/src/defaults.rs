@@ -34,10 +34,18 @@ const DEFAULT_HOOKS: [(&str, HookKind, &str); 6] = [
 
 impl Components {
     /// The local directory in [`DEV_COMPONENTS_VAR`] when it is set, else
-    /// the published components.
+    /// the published components. A build that no release pinned has none
+    /// to fetch, so it uses the components built in its own checkout.
     pub fn from_env(env: &ProcessEnv) -> Self {
-        env.path_var(DEV_COMPONENTS_VAR)
-            .map_or(Components::Published, Components::Local)
+        Self::choose(env, unreleased_checkout())
+    }
+
+    fn choose(env: &ProcessEnv, checkout: Option<&Path>) -> Self {
+        match (env.path_var(DEV_COMPONENTS_VAR), checkout) {
+            (Some(dir), _) => Components::Local(dir),
+            (None, Some(dir)) if dir.is_dir() => Components::Local(dir.to_path_buf()),
+            (None, _) => Components::Published,
+        }
     }
 
     /// The source of component `name` (such as `tools-fs`) at exactly this
@@ -103,6 +111,14 @@ fn local_source(dir: &Path, name: &str) -> SourceRef {
         written: path.to_string_lossy().into_owned(),
         resolved: path,
     }
+}
+
+/// Where `make guest` puts components in the checkout this binary was built
+/// from, when no release pinned this build. The repository's
+/// `.cargo/config.toml` sets [`DEV_COMPONENTS_VAR`] at build time.
+fn unreleased_checkout() -> Option<&'static Path> {
+    let released = published::COMPONENTS.iter().any(|(_, digest)| digest.is_some());
+    option_env!("AW_DEV_COMPONENTS").filter(|_| !released).map(Path::new)
 }
 
 /// This release's `major.minor`.
@@ -204,7 +220,26 @@ mod tests {
             components.starter("model-openai").written(),
             "/repo/target/wasm32-wasip3/release/aw_model_openai.wasm"
         );
-        assert_eq!(Components::from_env(&ProcessEnv::new("/")), Components::Published);
+        assert_eq!(Components::choose(&ProcessEnv::new("/"), None), Components::Published);
+    }
+
+    #[test]
+    fn an_unreleased_build_uses_its_checkout() {
+        let checkout = tempfile::tempdir().unwrap();
+        let env = ProcessEnv::new("/repo");
+        assert_eq!(
+            Components::choose(&env, Some(checkout.path())),
+            Components::Local(checkout.path().to_path_buf())
+        );
+        assert_eq!(
+            Components::choose(&env, Some(Path::new("/not/built"))),
+            Components::Published
+        );
+        let chosen = env.clone().with_var(DEV_COMPONENTS_VAR, "/elsewhere");
+        assert_eq!(
+            Components::choose(&chosen, Some(checkout.path())),
+            Components::Local(PathBuf::from("/elsewhere"))
+        );
     }
 
     /// The table names every component in `guest/components/`, each digest
