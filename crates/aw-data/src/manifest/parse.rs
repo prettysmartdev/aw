@@ -534,10 +534,9 @@ permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
 
     #[test]
     fn registry_sources_parse() {
-        let manifest = parse_text(
-            "[aw]\nmanifest = 1\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\nsource = \"aw:tools-fs@0.1\"\n",
-        )
-        .unwrap();
+        let manifest =
+            parse_text("[aw]\nmanifest = 1\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\nsource = \"aw:tools-fs@0.1\"\n")
+                .unwrap();
         let SourceRef::Oci { written, reference } = &manifest.hooks[0].source else {
             panic!("{:?}", manifest.hooks[0].source);
         };

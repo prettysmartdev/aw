@@ -235,7 +235,8 @@ impl Harness {
             &env,
             self.terminal.clone(),
             Some(Arc::clone(&neighbours) as _),
-        )?;
+        )
+        .await?;
         let hook = live.hook(HOOK).ok_or_else(|| HarnessError::NoHook {
             path: self.info.path.clone(),
         })?;
@@ -270,15 +271,17 @@ fn resolve(manifest: Manifest, env: &ProcessEnv, cache_dir: &Path) -> Result<Res
 }
 
 /// Prepares and starts every hook of `manifest`.
-fn start(
+async fn start(
     manifest: &ResolvedManifest,
     env: &ProcessEnv,
     terminal: Option<ScriptedTerminal>,
     ends: Option<Arc<dyn crate::StackEnds>>,
 ) -> Result<LiveHooks, HarnessError> {
     let runtime = Runtime::new()?;
-    let store = ComponentStore::new(&runtime, manifest.paths().compiled_dir());
-    let prepared = store.prepare(manifest, &mut Lockfile::default(), LockPolicy::Verify, &mut ())?;
+    let store = ComponentStore::new(&runtime, manifest.paths());
+    let prepared = store
+        .prepare(manifest, &mut Lockfile::default(), LockPolicy::Verify, &mut ())
+        .await?;
     let mut session = Session::builder(&runtime, manifest, &prepared, env);
     if let Some(terminal) = terminal {
         session = session.terminal(Arc::new(terminal));
@@ -313,7 +316,7 @@ impl LiveModel {
             })
             .without_driver()
             .build()?;
-        let live = start(&resolved, env, None, None)?;
+        let live = start(&resolved, env, None, None).await?;
         let head = live.hook(&head).ok_or(HarnessError::NoModel { path })?;
         Ok(Self {
             head,

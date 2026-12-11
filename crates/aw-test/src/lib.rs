@@ -14,19 +14,22 @@
 //! the frontend would see. [`ScriptedTerminal`] stands in for the person at
 //! the terminal, and [`FakeAnthropic`] and [`FakeOpenAi`] for the model
 //! APIs, so aw's default components run offline. [`FakeMcp`] and the
-//! `fake-mcp-stdio` program are MCP servers for `aw-mcp`.
+//! `fake-mcp-stdio` program are MCP servers for `aw-mcp`, and
+//! [`FakeRegistry`] is an OCI registry that components are fetched from.
 
 mod home;
 mod loopback;
 pub mod mcp;
 mod models;
+mod registry;
 
 pub use aw_engine::harness::{
     CaseOptions, CaseOutcome, Harness, HarnessError, LiveModel, Running, ScriptedTerminal, Transcript, find_cases,
     run_case,
 };
 pub use aw_engine::{EngineError, Key, hooks};
-pub use home::{MANIFEST_HEADER, Run, TestHome, component, fixture, hook};
+pub use home::{MANIFEST_HEADER, Run, TestHome, component, components_dir, fixture, hook};
 pub use loopback::{Reply, Request};
 pub use mcp::FakeMcp;
 pub use models::{FakeAnthropic, FakeOpenAi};
+pub use registry::{FakeRegistry, Fault};

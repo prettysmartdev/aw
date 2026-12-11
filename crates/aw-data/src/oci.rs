@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::digest::Digest;
+use crate::env::ProcessEnv;
 
 /// The registry aw's own components are published to.
 pub const AW_REGISTRY: &str = "ghcr.io";
@@ -60,12 +61,13 @@ impl OciReference {
                 .map_err(|_| InvalidReference(format!("`{digest}` in `{source}` is not a sha256 digest")))?;
             (repository, Reference::Digest(digest))
         } else {
-            let (repository, tag) = path.rsplit_once(':').ok_or_else(|| {
-                InvalidReference(format!("`{source}` needs a tag or digest, as in `{source}:0.1.0`"))
-            })?;
+            let (repository, tag) = path
+                .rsplit_once(':')
+                .ok_or_else(|| InvalidReference(format!("`{source}` needs a tag or digest, as in `{source}:0.1.0`")))?;
             (repository, Reference::Tag(tag.to_string()))
         };
-        Self::new(registry, repository, reference).map_err(|message| InvalidReference(format!("{message} in `{source}`")))
+        Self::new(registry, repository, reference)
+            .map_err(|message| InvalidReference(format!("{message} in `{source}`")))
     }
 
     /// aw's own component `name` at `version`:
@@ -131,6 +133,81 @@ impl fmt::Display for Reference {
     }
 }
 
+/// The variable holding registry credentials: `<registry>=<token>` or
+/// `<registry>=<user>:<token>`, several separated by commas.
+pub const REGISTRY_AUTH_VAR: &str = "AW_REGISTRY_AUTH";
+
+/// Credentials for the registries named in [`REGISTRY_AUTH_VAR`]. Each is
+/// sent only to its own registry and the token service it names.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct RegistryAuth {
+    credentials: Vec<(String, Credential)>,
+}
+
+/// A user name and token for one registry.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Credential {
+    /// The user name; registries that only check the token ignore it.
+    pub username: String,
+    /// The token or password.
+    pub secret: String,
+}
+
+impl fmt::Debug for RegistryAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.credentials.iter().map(|(registry, _)| registry))
+            .finish()
+    }
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Credential({}, [redacted])", self.username)
+    }
+}
+
+impl RegistryAuth {
+    /// Reads [`REGISTRY_AUTH_VAR`]; none when it is not set.
+    pub fn from_env(env: &ProcessEnv) -> Result<Self, InvalidReference> {
+        let Some(value) = env.var(REGISTRY_AUTH_VAR) else {
+            return Ok(Self::default());
+        };
+        let credentials = value
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let (registry, secret) = entry
+                    .split_once('=')
+                    .filter(|(registry, secret)| valid_registry(registry) && !secret.is_empty())
+                    .ok_or_else(|| {
+                        InvalidReference(format!(
+                            "{REGISTRY_AUTH_VAR} must look like `ghcr.io=<token>`, with entries separated by commas"
+                        ))
+                    })?;
+                let (username, secret) = secret.split_once(':').unwrap_or(("aw", secret));
+                Ok((
+                    registry.to_ascii_lowercase(),
+                    Credential {
+                        username: username.to_string(),
+                        secret: secret.to_string(),
+                    },
+                ))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { credentials })
+    }
+
+    /// The credential for `registry`, if any.
+    pub fn get(&self, registry: &str) -> Option<&Credential> {
+        self.credentials
+            .iter()
+            .find(|(name, _)| name == registry)
+            .map(|(_, credential)| credential)
+    }
+}
+
 /// `host` or `host:port`, with an IPv6 address in brackets.
 fn valid_registry(registry: &str) -> bool {
     let (host, port) = match registry.rsplit_once(':') {
@@ -161,8 +238,13 @@ fn valid_repository(repository: &str) -> bool {
 /// 1 to 128 letters, digits, `_`, `.` and `-`, not starting with `.` or `-`.
 fn valid_tag(tag: &str) -> bool {
     tag.len() <= 128
-        && tag.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-        && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        && tag
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 #[cfg(test)]
@@ -199,6 +281,25 @@ mod tests {
         assert_eq!(pinned.to_string(), format!("registry.example.com/a/b@sha256:{HEX}"));
         assert!(parse("oci://[::1]:5000/a:1").is_loopback());
         assert!(parse("oci://127.0.0.1/a:1").is_loopback());
+    }
+
+    #[test]
+    fn credentials_are_scoped_to_their_registry_and_redacted() {
+        let env = ProcessEnv::new("/").with_var(REGISTRY_AUTH_VAR, "ghcr.io=ghp_x, localhost:5000=me:pass");
+        let auth = RegistryAuth::from_env(&env).unwrap();
+        let ghcr = auth.get("ghcr.io").unwrap();
+        assert_eq!((ghcr.username.as_str(), ghcr.secret.as_str()), ("aw", "ghp_x"));
+        assert_eq!(auth.get("localhost:5000").unwrap().username, "me");
+        assert!(auth.get("example.com").is_none());
+        assert!(!format!("{auth:?}{ghcr:?}").contains("ghp_x"));
+        assert_eq!(
+            RegistryAuth::from_env(&ProcessEnv::new("/")).unwrap(),
+            RegistryAuth::default()
+        );
+        for bad in ["ghp_x", "ghcr.io=", "bad host=x"] {
+            let env = ProcessEnv::new("/").with_var(REGISTRY_AUTH_VAR, bad);
+            assert!(RegistryAuth::from_env(&env).is_err(), "{bad}");
+        }
     }
 
     #[test]

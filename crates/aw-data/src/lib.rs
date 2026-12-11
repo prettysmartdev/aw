@@ -30,7 +30,9 @@ pub use locate::{LocateError, LocatedManifest, ManifestLocator};
 pub use lock::{LockError, Lockfile, Pin};
 pub use manifest::{HookKind, LogLevel, Manifest, ManifestError, StackName};
 pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
-pub use oci::{AW_NAMESPACE, AW_REGISTRY, InvalidReference, OciReference, Reference};
+pub use oci::{
+    AW_NAMESPACE, AW_REGISTRY, Credential, InvalidReference, OciReference, REGISTRY_AUTH_VAR, Reference, RegistryAuth,
+};
 pub use paths::{PathOverrides, RolePaths};
 pub use resolve::{
     DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ResolvedHook, ResolvedManifest,

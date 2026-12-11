@@ -15,13 +15,16 @@ use tempfile::TempDir;
 
 use aw_engine::harness::ScriptedTerminal;
 
+/// Where `make guest` builds components and fixtures.
+pub fn components_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip3/release")
+}
+
 /// The fixture component `name`, e.g. `driver` for `guest/fixtures/fixture-driver`.
 ///
 /// Panics with instructions when the fixtures have not been built.
 pub fn fixture(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/wasm32-wasip3/release")
-        .join(format!("fixture_{}.wasm", name.replace('-', "_")));
+    let path = components_dir().join(format!("fixture_{}.wasm", name.replace('-', "_")));
     assert!(
         path.is_file(),
         "fixture `{name}` is not built: run `make guest` first ({} is missing)",
@@ -34,9 +37,7 @@ pub fn fixture(name: &str) -> PathBuf {
 ///
 /// Panics with instructions when the components have not been built.
 pub fn component(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/wasm32-wasip3/release")
-        .join(format!("{}.wasm", name.replace('-', "_")));
+    let path = components_dir().join(format!("{}.wasm", name.replace('-', "_")));
     assert!(
         path.is_file(),
         "component `{name}` is not built: run `make guest` first ({} is missing)",
@@ -151,7 +152,7 @@ impl TestHome {
     /// Writes `text` as `aw.toml` and resolves it with aw's default hooks, as
     /// `make guest` builds them, in `env`.
     pub fn resolve_with_builtin(&self, text: &str, env: &ProcessEnv) -> ResolvedManifest {
-        self.resolve_with(text, Defaults::builtin(), env)
+        self.resolve_with(text, Defaults::local(&components_dir()), env)
     }
 
     /// Writes `text` as `aw.toml` and resolves it without defaults.
@@ -161,10 +162,10 @@ impl TestHome {
 
     /// Prepares the components of `manifest` against its lock, saving the
     /// lock when it changes, as `aw run` does.
-    pub fn prepare(&self, runtime: &Runtime, manifest: &ResolvedManifest) -> Result<Prepared, EngineError> {
+    pub async fn prepare(&self, runtime: &Runtime, manifest: &ResolvedManifest) -> Result<Prepared, EngineError> {
         let mut lock = Lockfile::load(&manifest.lock_path()).unwrap();
-        let store = ComponentStore::new(runtime, manifest.paths().compiled_dir());
-        let prepared = store.prepare(manifest, &mut lock, LockPolicy::Verify, &mut ())?;
+        let store = ComponentStore::new(runtime, manifest.paths());
+        let prepared = store.prepare(manifest, &mut lock, LockPolicy::Verify, &mut ()).await?;
         if prepared.lock_changed() {
             lock.save(&manifest.lock_path()).unwrap();
         }
@@ -189,18 +190,18 @@ impl TestHome {
     ) -> Run {
         let runtime = Runtime::new().unwrap();
         let mut recorder = Recorder::default();
-        let result = self.prepare(&runtime, manifest).and_then(|prepared| {
-            let mut builder = Session::builder(&runtime, manifest, &prepared, env);
-            if let Some(terminal) = terminal {
-                builder = builder.terminal(terminal);
-            }
-            let session = builder.build()?;
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(session.run_with_frontend(&mut recorder))
-        });
+        let result = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let prepared = self.prepare(&runtime, manifest).await?;
+                let mut builder = Session::builder(&runtime, manifest, &prepared, env);
+                if let Some(terminal) = terminal {
+                    builder = builder.terminal(terminal);
+                }
+                builder.build()?.run_with_frontend(&mut recorder).await
+            });
         Run {
             result,
             events: recorder.0,

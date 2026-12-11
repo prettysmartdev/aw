@@ -10,8 +10,8 @@
 //!
 //! let runtime = Runtime::new()?;
 //! let mut lock = aw_data::Lockfile::default();
-//! let store = ComponentStore::new(&runtime, manifest.paths().compiled_dir());
-//! let prepared = store.prepare(&manifest, &mut lock, LockPolicy::Verify, &mut ())?;
+//! let store = ComponentStore::new(&runtime, manifest.paths());
+//! let prepared = store.prepare(&manifest, &mut lock, LockPolicy::Verify, &mut ()).await?;
 //! let outcome = Session::builder(&runtime, &manifest, &prepared, &env)
 //!     .build()?
 //!     .run_with_frontend(&mut ())
@@ -33,6 +33,7 @@ mod host;
 mod inspect;
 mod limits;
 mod live;
+mod oci;
 mod runtime;
 mod sandbox;
 mod session;
@@ -40,9 +41,11 @@ mod wit;
 
 /// The values of the `aw:hooks` contracts, as hooks send and receive them.
 pub use bindings::types as hooks;
-pub use component_store::{ComponentStore, FetchObserver, LockPolicy, Prepared};
+pub use component_store::{ComponentStore, FetchObserver, FetchedComponent, LockPolicy, Prepared};
 pub use ends::{StackEnds, TerminalDefaults};
-pub use error::{Denial, DeniedCapability, EngineError, FailureReason, HookFailure, HookRef, PinnedBy};
+pub use error::{
+    Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, HookRef, PinnedBy,
+};
 pub use host::{Key, LogRecord, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
 pub use inspect::{ComponentInfo, ExportedHook, InspectError};
 pub use live::{HookCall, LiveHook, LiveHooks};

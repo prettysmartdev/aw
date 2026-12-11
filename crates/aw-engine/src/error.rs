@@ -180,6 +180,106 @@ pub enum EngineError {
         /// The error it returned.
         message: String,
     },
+    /// A component could not be fetched from its registry.
+    #[error(transparent)]
+    Fetch(Box<FetchError>),
+    /// A default hook's component comes from the registry, but this build of
+    /// aw pins no digest for it.
+    #[error("default hook {hook} has no digest pinned by this build of aw")]
+    UnpinnedDefault {
+        /// The hook.
+        hook: HookRef,
+    },
+}
+
+/// Fetching a component from a registry failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.message())]
+pub struct FetchError {
+    /// The hook the component is for; none when no hook uses it yet, as in
+    /// `aw add`.
+    pub hook: Option<HookRef>,
+    /// The source as written, such as `aw:tools-fs@0.1`.
+    pub source_ref: String,
+    /// The registry's host.
+    pub registry: String,
+    /// What went wrong.
+    pub failure: FetchFailure,
+}
+
+impl FetchError {
+    fn message(&self) -> String {
+        let FetchError {
+            source_ref,
+            registry,
+            failure,
+            ..
+        } = self;
+        let source = match &self.hook {
+            Some(hook) => format!("`{source_ref}` for hook {hook}"),
+            None => format!("`{source_ref}`"),
+        };
+        match failure {
+            FetchFailure::Unreachable { .. } => format!("could not reach {registry} to fetch {source}"),
+            FetchFailure::Denied { .. } => format!("{registry} refused access to {source}"),
+            FetchFailure::NotFound { pinned: false } => format!("{source} was not found in {registry}"),
+            FetchFailure::NotFound { pinned: true } => {
+                format!("{registry} no longer has the component {source} is pinned to")
+            }
+            FetchFailure::Status { status } => format!("{registry} answered HTTP {status} for {source}"),
+            FetchFailure::Tampered { .. } => {
+                format!("the component {registry} sent for {source} does not match its digest")
+            }
+            FetchFailure::Oversized { size } => {
+                format!("{registry} sent more than the {size} bytes of {source}")
+            }
+            FetchFailure::NotAComponent { detail } => {
+                format!("{source} is not a WebAssembly component artifact: {detail}")
+            }
+        }
+    }
+}
+
+/// Why a fetch failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchFailure {
+    /// The registry could not be reached, after retries.
+    Unreachable {
+        /// The network error, for verbose output.
+        cause: String,
+    },
+    /// The registry refused access.
+    Denied {
+        /// Whether aw sent a credential.
+        authenticated: bool,
+    },
+    /// The registry does not have the component.
+    NotFound {
+        /// Whether it was asked for by a pinned digest rather than a tag.
+        pinned: bool,
+    },
+    /// The registry answered with an unexpected status, after retries.
+    Status {
+        /// The HTTP status.
+        status: u16,
+    },
+    /// The bytes do not match the digest they were fetched by.
+    Tampered {
+        /// The digest asked for.
+        expected: Digest,
+        /// The digest of the bytes sent.
+        actual: Digest,
+    },
+    /// The registry sent more bytes than the component has.
+    Oversized {
+        /// The size its manifest gives.
+        size: u64,
+    },
+    /// The artifact is not a single Wasm component.
+    NotAComponent {
+        /// What it is instead.
+        detail: String,
+    },
 }
 
 /// A hook trapped or broke a limit. The call fails; the session goes on with a

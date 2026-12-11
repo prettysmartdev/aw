@@ -182,7 +182,10 @@ mod tests {
     fn published_defaults_name_this_release() {
         let defaults = Components::Published.defaults();
         let driver = &defaults.hooks()[0];
-        assert_eq!(driver.source.written(), format!("aw:driver-default@{}", published::VERSION));
+        assert_eq!(
+            driver.source.written(),
+            format!("aw:driver-default@{}", published::VERSION)
+        );
         assert_eq!(driver.source, SourceRef::oci(driver.source.written()).unwrap());
         let starter = Components::Published.starter("tools-fs");
         assert_eq!(starter.written(), format!("aw:tools-fs@{}", release_series()));

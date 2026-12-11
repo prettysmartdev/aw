@@ -1,18 +1,24 @@
-//! Loading components: digest checks against the manifest and the lock,
-//! WASI 0.3 and contract checks, and the compile cache.
+//! Loading components: fetching from registries, digest checks against the
+//! manifest, the release and the lock, WASI 0.3 and contract checks, and the
+//! compile cache.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aw_data::manifest::SourceRef;
-use aw_data::{ComponentMetadata, Digest, HookOrigin, Lockfile, ResolvedHook, ResolvedManifest};
+use aw_data::{
+    ComponentMetadata, Digest, HookOrigin, Lockfile, OciReference, RegistryAuth, ResolvedHook, ResolvedManifest,
+    RolePaths,
+};
 use wasmtime::component::Component;
 use wasmtime::component::types::ComponentItem;
 
-use crate::error::{EngineError, HookRef, PinnedBy};
+use crate::error::{EngineError, FetchError, FetchFailure, HookRef, PinnedBy};
 use crate::inspect::ComponentInfo;
+use crate::oci::{self, Attempt, BlobCache, Fetcher, Report};
 use crate::runtime::Runtime;
 use crate::wit;
 
@@ -25,25 +31,57 @@ pub enum LockPolicy {
     Repin,
 }
 
-/// Told about slow work while components are prepared.
+/// Told about slow work while components are prepared. Each call names its
+/// subject: a registry source as written, such as `aw:tools-fs@0.1`, or the
+/// hook a local component is for.
 pub trait FetchObserver {
-    /// Compilation of the component of hook `hook` started.
-    fn compiling(&mut self, hook: &str);
-    /// Compilation of the component of hook `hook` finished.
-    fn compiled(&mut self, hook: &str, elapsed: Duration);
+    /// Fetching `subject` from its registry started.
+    fn fetching(&mut self, subject: &str);
+    /// `received` bytes of `subject`'s `size` have arrived.
+    fn received(&mut self, subject: &str, received: u64, size: Option<u64>);
+    /// An attempt to fetch `subject` failed, and attempt `attempt` of
+    /// `attempts` starts.
+    fn retrying(&mut self, subject: &str, attempt: u32, attempts: u32);
+    /// Fetching `subject` finished: `downloaded` bytes came over the network,
+    /// or none when the registry named bytes already cached.
+    fn fetched(&mut self, subject: &str, downloaded: Option<u64>, elapsed: Duration);
+    /// Compilation of `subject` started.
+    fn compiling(&mut self, subject: &str);
+    /// Compilation of `subject` finished.
+    fn compiled(&mut self, subject: &str, elapsed: Duration);
 }
 
 /// Ignores every notification.
 impl FetchObserver for () {
-    fn compiling(&mut self, _hook: &str) {}
-    fn compiled(&mut self, _hook: &str, _elapsed: Duration) {}
+    fn fetching(&mut self, _subject: &str) {}
+    fn received(&mut self, _subject: &str, _received: u64, _size: Option<u64>) {}
+    fn retrying(&mut self, _subject: &str, _attempt: u32, _attempts: u32) {}
+    fn fetched(&mut self, _subject: &str, _downloaded: Option<u64>, _elapsed: Duration) {}
+    fn compiling(&mut self, _subject: &str) {}
+    fn compiled(&mut self, _subject: &str, _elapsed: Duration) {}
 }
 
-/// Loads, checks and compiles components, caching compiled code under the
-/// aw home's cache so every manifest shares it.
+/// Loads, fetches, checks and compiles components. Fetched components are
+/// cached by digest and compiled code by digest and engine, under the aw
+/// home's cache, so every manifest shares them.
 pub struct ComponentStore {
     runtime: Runtime,
     compiled_dir: PathBuf,
+    blobs: BlobCache,
+    auth: RegistryAuth,
+}
+
+/// A component fetched from a registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedComponent {
+    /// Its bytes.
+    pub bytes: Vec<u8>,
+    /// Their digest.
+    pub digest: Digest,
+    /// Where they are cached.
+    pub path: PathBuf,
+    /// Whether they came over the network rather than from the cache.
+    pub downloaded: bool,
 }
 
 /// The components of a manifest, ready to link.
@@ -51,6 +89,7 @@ pub struct Prepared {
     components: BTreeMap<String, Component>,
     metadata: BTreeMap<String, ComponentMetadata>,
     lock_changed: bool,
+    fetched: usize,
     compiled: usize,
 }
 
@@ -70,6 +109,11 @@ impl Prepared {
         self.lock_changed
     }
 
+    /// How many components were downloaded rather than found in the cache.
+    pub fn fetched(&self) -> usize {
+        self.fetched
+    }
+
     /// How many components were compiled rather than loaded from the cache.
     pub fn compiled(&self) -> usize {
         self.compiled
@@ -77,17 +121,27 @@ impl Prepared {
 }
 
 impl ComponentStore {
-    /// A store caching compiled code in `compiled_dir`.
-    pub fn new(runtime: &Runtime, compiled_dir: impl Into<PathBuf>) -> Self {
+    /// A store keeping fetched and compiled components in `paths`' cache.
+    pub fn new(runtime: &Runtime, paths: &RolePaths) -> Self {
         Self {
             runtime: runtime.clone(),
-            compiled_dir: compiled_dir.into(),
+            compiled_dir: paths.compiled_dir(),
+            blobs: BlobCache::new(paths.blobs_dir()),
+            auth: RegistryAuth::default(),
         }
     }
 
-    /// Loads every hook of `manifest`, checking digests against `lock` and
-    /// updating it as `policy` says.
-    pub fn prepare(
+    /// Sends `auth`'s credentials to their registries.
+    pub fn registry_auth(mut self, auth: RegistryAuth) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    /// Loads every hook of `manifest`, fetching registry components first,
+    /// checking digests against the manifest, the release and `lock`, and
+    /// updating `lock` as `policy` says. Only manifest entries are locked:
+    /// default hooks are pinned by the release.
+    pub async fn prepare(
         &self,
         manifest: &ResolvedManifest,
         lock: &mut Lockfile,
@@ -95,26 +149,35 @@ impl ComponentStore {
         observer: &mut dyn FetchObserver,
     ) -> Result<Prepared, EngineError> {
         let before = lock.clone();
+        let (fetched, downloads) = self.fetch_all(manifest, lock, policy, observer).await?;
         let mut by_digest: BTreeMap<Digest, Component> = BTreeMap::new();
         let mut prepared = Prepared {
             components: BTreeMap::new(),
             metadata: BTreeMap::new(),
             lock_changed: false,
+            fetched: downloads,
             compiled: 0,
         };
         for hook in manifest.hooks() {
-            let SourceRef::Path { written, resolved } = &hook.source;
-            let bytes = read(hook, resolved)?;
+            let (bytes, path) = match &hook.source {
+                SourceRef::Path { resolved, .. } => (read(hook, resolved)?, resolved.clone()),
+                SourceRef::Oci { .. } => match fetched.get(&hook.name) {
+                    Some(component) => (component.bytes.clone(), component.path.clone()),
+                    None => continue,
+                },
+            };
             let digest = Digest::of(&bytes);
-            check_pins(hook, written, &digest, lock, policy)?;
-            lock.set(&hook.name, written, digest);
+            check_pins(hook, &digest, lock, policy)?;
+            if matches!(hook.origin, HookOrigin::Manifest(_)) {
+                lock.set(&hook.name, hook.source.written(), digest);
+            }
             let component = match by_digest.get(&digest) {
                 Some(component) => component.clone(),
                 None => {
                     if !is_component(&bytes) {
                         return Err(EngineError::NotAComponent {
                             hook: HookRef::of(hook),
-                            path: resolved.clone(),
+                            path,
                         });
                     }
                     let (component, compiled) = self.load(hook, &bytes, &digest, observer)?;
@@ -131,9 +194,118 @@ impl ComponentStore {
             prepared.metadata.insert(hook.name.clone(), metadata);
             prepared.components.insert(hook.name.clone(), component);
         }
-        lock.retain(manifest.hooks().iter().map(|hook| hook.name.as_str()));
+        lock.retain(
+            manifest
+                .hooks()
+                .iter()
+                .filter(|hook| matches!(hook.origin, HookOrigin::Manifest(_)))
+                .map(|hook| hook.name.as_str()),
+        );
         prepared.lock_changed = *lock != before;
         Ok(prepared)
+    }
+
+    /// Fetches the component `reference` names now, as `aw add` does before
+    /// any hook uses it. `written` is the source as the user wrote it.
+    pub async fn fetch(
+        &self,
+        reference: &OciReference,
+        written: &str,
+        observer: &mut dyn FetchObserver,
+    ) -> Result<FetchedComponent, EngineError> {
+        let observer = RefCell::new(observer);
+        self.fetch_one(reference, None, written, None, &observer).await
+    }
+
+    /// Fetches every registry component `manifest` uses, at once. Returns
+    /// them by hook name, with how many were downloaded.
+    async fn fetch_all(
+        &self,
+        manifest: &ResolvedManifest,
+        lock: &Lockfile,
+        policy: LockPolicy,
+        observer: &mut dyn FetchObserver,
+    ) -> Result<(BTreeMap<String, FetchedComponent>, usize), EngineError> {
+        // Hooks sharing a source and pin share one fetch.
+        let mut wanted: Vec<(&OciReference, Option<Digest>, Vec<&ResolvedHook>)> = Vec::new();
+        for hook in manifest.hooks() {
+            let SourceRef::Oci { reference, .. } = &hook.source else {
+                continue;
+            };
+            let pinned = pinned(hook, lock, policy)?;
+            match wanted
+                .iter_mut()
+                .find(|(other, other_pin, _)| *other == reference && *other_pin == pinned)
+            {
+                Some((_, _, hooks)) => hooks.push(hook),
+                None => wanted.push((reference, pinned, vec![hook])),
+            }
+        }
+        let observer = RefCell::new(observer);
+        let fetches = wanted.iter().map(|(reference, pinned, hooks)| {
+            let first = hooks.first().copied();
+            let subject = first.map_or("", |hook| hook.source.written());
+            self.fetch_one(reference, *pinned, subject, first, &observer)
+        });
+        let results = futures::future::join_all(fetches).await;
+        let mut fetched = BTreeMap::new();
+        let mut downloads = 0;
+        for ((_, _, hooks), result) in wanted.iter().zip(results) {
+            let component = result?;
+            downloads += usize::from(component.downloaded);
+            for hook in hooks {
+                fetched.insert(hook.name.clone(), component.clone());
+            }
+        }
+        Ok((fetched, downloads))
+    }
+
+    /// One fetch: from the cache when `pinned` bytes are there, else from
+    /// the registry, reported to `observer` under `subject`.
+    async fn fetch_one(
+        &self,
+        reference: &OciReference,
+        pinned: Option<Digest>,
+        subject: &str,
+        hook: Option<&ResolvedHook>,
+        observer: &RefCell<&mut dyn FetchObserver>,
+    ) -> Result<FetchedComponent, EngineError> {
+        if let Some(digest) = pinned
+            && let Some(bytes) = self.blobs.get(&digest)
+        {
+            return Ok(FetchedComponent {
+                bytes,
+                digest,
+                path: self.blobs.path(&digest),
+                downloaded: false,
+            });
+        }
+        let failed = |attempt: Attempt| match attempt {
+            Attempt::Retry(failure) | Attempt::Fatal(failure) => EngineError::Fetch(Box::new(FetchError {
+                hook: hook.map(HookRef::of),
+                source_ref: subject.to_string(),
+                registry: reference.registry.clone(),
+                failure,
+            })),
+            Attempt::Write { path, source } => EngineError::Write { path, source },
+        };
+        let fetcher = Fetcher::new(self.auth.clone(), self.blobs.clone()).map_err(|error| {
+            failed(Attempt::Fatal(FetchFailure::Unreachable {
+                cause: error.to_string(),
+            }))
+        })?;
+        observer.borrow_mut().fetching(subject);
+        let started = Instant::now();
+        let reporter = Reporter { observer, subject };
+        let fetched = fetcher.fetch(reference, pinned, &reporter).await.map_err(failed)?;
+        let downloaded = fetched.downloaded.then_some(fetched.bytes.len() as u64);
+        observer.borrow_mut().fetched(subject, downloaded, started.elapsed());
+        Ok(FetchedComponent {
+            path: self.blobs.path(&fetched.digest),
+            bytes: fetched.bytes,
+            digest: fetched.digest,
+            downloaded: fetched.downloaded,
+        })
     }
 
     /// The component from the cache, or compiled and cached. Returns whether
@@ -171,7 +343,8 @@ impl ComponentStore {
                 return Ok((component, false));
             }
         }
-        observer.compiling(&hook.name);
+        let subject = subject(hook);
+        observer.compiling(subject);
         let started = Instant::now();
         let component = Component::new(engine, bytes).map_err(|source| EngineError::InvalidComponent {
             hook: HookRef::of(hook),
@@ -185,7 +358,7 @@ impl ComponentStore {
             path: cached.clone(),
             source,
         })?;
-        observer.compiled(&hook.name, started.elapsed());
+        observer.compiled(subject, started.elapsed());
         Ok((component, true))
     }
 
@@ -239,15 +412,52 @@ fn read(hook: &ResolvedHook, path: &Path) -> Result<Vec<u8>, EngineError> {
     })
 }
 
+/// The digest a registry component must have before it is fetched: the
+/// manifest's or release's `sha256`, else, when verifying, the lock's pin.
+/// A default hook from a registry must be pinned by the release.
+fn pinned(hook: &ResolvedHook, lock: &Lockfile, policy: LockPolicy) -> Result<Option<Digest>, EngineError> {
+    match (hook.sha256, &hook.origin) {
+        (Some(digest), _) => Ok(Some(digest)),
+        (None, HookOrigin::Default) => Err(EngineError::UnpinnedDefault {
+            hook: HookRef::of(hook),
+        }),
+        (None, HookOrigin::Manifest(_)) => Ok(match policy {
+            LockPolicy::Verify => lock.pin(&hook.name, hook.source.written()).copied(),
+            LockPolicy::Repin => None,
+        }),
+    }
+}
+
+/// What progress about `hook`'s component is reported under: its source
+/// when it comes from a registry, else the hook's name.
+fn subject(hook: &ResolvedHook) -> &str {
+    match &hook.source {
+        SourceRef::Oci { written, .. } => written,
+        SourceRef::Path { .. } => &hook.name,
+    }
+}
+
+/// Passes one fetch's progress on to the observer.
+struct Reporter<'a, 'o> {
+    observer: &'a RefCell<&'o mut dyn FetchObserver>,
+    subject: &'a str,
+}
+
+impl Report for Reporter<'_, '_> {
+    fn received(&self, received: u64, size: Option<u64>) {
+        self.observer.borrow_mut().received(self.subject, received, size);
+    }
+
+    fn retrying(&self, attempt: u32) {
+        self.observer
+            .borrow_mut()
+            .retrying(self.subject, attempt, oci::ATTEMPTS);
+    }
+}
+
 /// Checks `digest` against the manifest's or release's `sha256` and, when
 /// verifying, against the lock.
-fn check_pins(
-    hook: &ResolvedHook,
-    source: &str,
-    digest: &Digest,
-    lock: &Lockfile,
-    policy: LockPolicy,
-) -> Result<(), EngineError> {
+fn check_pins(hook: &ResolvedHook, digest: &Digest, lock: &Lockfile, policy: LockPolicy) -> Result<(), EngineError> {
     let mismatch = |expected: &Digest, pinned_by| EngineError::DigestMismatch {
         hook: HookRef::of(hook),
         expected: *expected,
@@ -264,7 +474,8 @@ fn check_pins(
         return Err(mismatch(expected, pinned_by));
     }
     if policy == LockPolicy::Verify
-        && let Some(expected) = lock.pin(&hook.name, source)
+        && matches!(hook.origin, HookOrigin::Manifest(_))
+        && let Some(expected) = lock.pin(&hook.name, hook.source.written())
         && expected != digest
     {
         return Err(mismatch(expected, PinnedBy::Lock));
