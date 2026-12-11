@@ -42,7 +42,12 @@ pub const PROVIDERS: &[Provider] = &[
     Provider {
         name: "Anthropic",
         key_var: Some("ANTHROPIC_API_KEY"),
-        models: &["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+        models: &[
+            "claude-fable-5-2",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+        ],
         component: "aw_model_anthropic.wasm",
         address: Where::Hosted("api.anthropic.com:443"),
     },
@@ -86,7 +91,8 @@ impl LocalModels for Probe {
         let target = address.to_socket_addrs().ok()?.next()?;
         let mut stream = TcpStream::connect_timeout(&target, wait).ok()?;
         stream.set_read_timeout(Some(wait * 3)).ok()?;
-        write!(stream, "GET /api/tags HTTP/1.0\r\nHost: {address}\r\n\r\n").ok()?;
+        let request = format!("GET /api/tags HTTP/1.0\r\nHost: {address}\r\n\r\n");
+        stream.write_all(request.as_bytes()).ok()?;
         let mut response = String::new();
         stream.read_to_string(&mut response).ok()?;
         let (head, body) = response.split_once("\r\n\r\n")?;
@@ -519,8 +525,11 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0; 1024];
-            let _ = stream.read(&mut request);
+            let mut request = Vec::new();
+            let mut byte = [0; 1];
+            while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                request.push(byte[0]);
+            }
             let body = r#"{"models":[{"name":"qwen3:8b"},{"name":"llama3.1:8b"}]}"#;
             let _ = write!(
                 stream,
