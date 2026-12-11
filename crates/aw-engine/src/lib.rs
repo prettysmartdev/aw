@@ -1,0 +1,39 @@
+//! aw layer 1: the engine.
+//!
+//! Loads WASI 0.3 components, checks them against their pins and the `aw:hooks`
+//! contracts, links hook stacks, sandboxes every hook in its own store and runs
+//! a session's driver.
+//!
+//! ```no_run
+//! # async fn run(manifest: aw_data::ResolvedManifest, env: aw_data::ProcessEnv) -> Result<(), aw_engine::EngineError> {
+//! use aw_engine::{ComponentStore, LockPolicy, Runtime, Session};
+//!
+//! let runtime = Runtime::new()?;
+//! let mut lock = aw_data::Lockfile::default();
+//! let store = ComponentStore::new(&runtime, manifest.paths().compiled_dir());
+//! let prepared = store.prepare(&manifest, &mut lock, LockPolicy::Verify, &mut ())?;
+//! let outcome = Session::builder(&runtime, &manifest, &prepared, &env)
+//!     .build()?
+//!     .run_with_frontend(&mut ())
+//!     .await?;
+//! println!("session {}", outcome.id);
+//! # Ok(())
+//! # }
+//! ```
+
+mod bindings;
+mod component_store;
+mod error;
+mod graph;
+mod host;
+mod limits;
+mod runtime;
+mod sandbox;
+mod session;
+mod wit;
+
+pub use component_store::{ComponentStore, LockPolicy, PrepareObserver, Prepared};
+pub use error::{Denial, DeniedCapability, EngineError, FailureReason, HookFailure, HookRef, PinnedBy};
+pub use host::LogRecord;
+pub use runtime::Runtime;
+pub use session::{Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome};

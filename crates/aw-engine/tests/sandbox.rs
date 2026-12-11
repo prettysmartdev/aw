@@ -1,0 +1,235 @@
+//! Component tests: deny-by-default capabilities, secrets and limits.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+use aw_engine::{DeniedCapability, FailureReason, SessionEvent};
+use aw_test::{MANIFEST_HEADER, TestHome, hook};
+
+/// A session whose driver makes `calls` (a JSON array) directly to the tools
+/// hooks given.
+fn calls(calls: &str, tools: &[String]) -> String {
+    let driver = hook(
+        "driver",
+        "driver",
+        "driver",
+        &format!("config = {{ tool_calls = '{calls}' }}"),
+    );
+    format!("{MANIFEST_HEADER}{driver}{}", tools.concat())
+}
+
+fn sandbox(extra: &str) -> String {
+    hook("sandbox", "tools", "sandbox", extra)
+}
+
+#[test]
+fn files_are_reachable_only_through_granted_preopens() {
+    let home = TestHome::new();
+    home.write("notes.txt", "hello from the host");
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "read_file", "arguments": {"path": "/work/notes.txt"}}, {"name": "write_file", "arguments": {"path": "/work/new.txt", "content": "x"}}, {"name": "read_file", "arguments": {"path": "/etc/hostname"}}]"#,
+        &[sandbox("permissions = { fs = [{ host = '{cwd}', guest = '/work' }] }")],
+    ));
+    let trace = home.run(&manifest).trace();
+    assert_eq!(trace[0], "call read_file: ok: hello from the host");
+    assert!(
+        trace[1].starts_with("call write_file: error: "),
+        "read-only grant: {}",
+        trace[1]
+    );
+    assert!(
+        trace[2].starts_with("call read_file: error: "),
+        "ungranted path: {}",
+        trace[2]
+    );
+    assert!(!home.work_dir().join("new.txt").exists());
+}
+
+#[test]
+fn a_read_write_grant_allows_writes() {
+    let home = TestHome::new();
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "write_file", "arguments": {"path": "/work/new.txt", "content": "written by a hook"}}]"#,
+        &[sandbox(
+            "permissions = { fs = [{ host = '{cwd}', guest = '/work', mode = 'rw' }] }",
+        )],
+    ));
+    assert_eq!(home.run(&manifest).trace(), ["call write_file: ok: written"]);
+    assert_eq!(
+        std::fs::read_to_string(home.work_dir().join("new.txt")).unwrap(),
+        "written by a hook"
+    );
+}
+
+#[test]
+fn without_grants_a_hook_sees_no_files() {
+    let home = TestHome::new();
+    home.write("notes.txt", "secret");
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "read_file", "arguments": {"path": "notes.txt"}}]"#,
+        &[sandbox("")],
+    ));
+    let trace = home.run(&manifest).trace();
+    assert!(trace[0].starts_with("call read_file: error: "), "{}", trace[0]);
+}
+
+#[test]
+fn only_granted_environment_variables_are_visible() {
+    let home = TestHome::new();
+    let env = home
+        .env()
+        .with_var("FIXTURE_GRANTED", "visible")
+        .with_var("FIXTURE_HIDDEN", "invisible");
+    let manifest = home.resolve_with(
+        &calls(
+            r#"[{"name": "env", "arguments": {"name": "FIXTURE_GRANTED"}}, {"name": "env", "arguments": {"name": "FIXTURE_HIDDEN"}}]"#,
+            &[sandbox("permissions = { env = ['FIXTURE_GRANTED'] }")],
+        ),
+        Default::default(),
+        &env,
+    );
+    let trace = home.run_in(&manifest, &env).trace();
+    assert_eq!(trace[0], "call env: ok: visible");
+    assert!(trace[1].starts_with("call env: error: "), "{}", trace[1]);
+}
+
+#[test]
+fn a_secret_reaches_only_the_hook_whose_config_names_it() {
+    let home = TestHome::new();
+    let env = home.env().with_var("FIXTURE_SECRET", "s3cret");
+    let text = format!(
+        "{MANIFEST_HEADER}{}{}{}{}{}",
+        hook(
+            "driver",
+            "driver",
+            "driver",
+            r#"config = { tool_calls = '[{"name": "env", "arguments": {"name": "FIXTURE_SECRET"}}]' }"#
+        ),
+        hook("input", "input", "input", r#"config = { messages = '["hi"]' }"#),
+        hook(
+            "model",
+            "model",
+            "model",
+            "config = { reply = { env = 'FIXTURE_SECRET' } }"
+        ),
+        hook("output", "output", "output", ""),
+        sandbox(""),
+    );
+    let manifest = home.resolve_with(&text, Default::default(), &env);
+    let trace = home.run_in(&manifest, &env).trace();
+    assert_eq!(trace[2], "assistant: s3cret");
+    assert!(trace[3].starts_with("call env: error: "), "{}", trace[3]);
+    let lock = std::fs::read_to_string(home.work_dir().join("aw.lock")).unwrap();
+    assert!(!lock.contains("s3cret"));
+}
+
+/// Answers one HTTP request on localhost with `204 No Content`.
+fn local_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer);
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+        }
+    });
+    port
+}
+
+#[test]
+fn http_requests_go_only_to_granted_hosts() {
+    let home = TestHome::new();
+    let port = local_server();
+    let manifest = home.resolve(&calls(
+        &format!(
+            r#"[{{"name": "http_get", "arguments": {{"url": "http://127.0.0.1:{port}/"}}}}, {{"name": "http_get", "arguments": {{"url": "http://localhost:{port}/"}}}}]"#
+        ),
+        &[sandbox(&format!("permissions = {{ http = ['127.0.0.1:{port}'] }}"))],
+    ));
+    let run = home.run(&manifest);
+    assert_eq!(
+        run.trace(),
+        [
+            "call http_get: ok: status 204".to_string(),
+            "call http_get: error: http request denied".to_string(),
+        ]
+    );
+    match &run.events[..] {
+        [SessionEvent::Denied(denial)] => {
+            assert_eq!(denial.hook.name, "sandbox");
+            assert_eq!(
+                denial.capability,
+                DeniedCapability::Http {
+                    authority: format!("localhost:{port}")
+                }
+            );
+            assert!(denial.hook.location.is_some(), "points at the manifest entry");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn limits(extra: &str) -> String {
+    hook("limits", "tools", "limits", extra)
+}
+
+fn failure(events: &[SessionEvent]) -> &FailureReason {
+    match events {
+        [SessionEvent::HookFailed(failure)] => {
+            assert_eq!(failure.hook.name, "limits");
+            &failure.reason
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn a_hook_that_outgrows_its_memory_cap_fails_and_is_replaced() {
+    let home = TestHome::new();
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "grow", "arguments": {"mb": 64}}, {"name": "ping"}]"#,
+        &[limits("limits = { memory_mb = 32 }")],
+    ));
+    let run = home.run(&manifest);
+    assert_eq!(
+        run.trace(),
+        [
+            "call grow: hook-error: failed: hook `limits` exceeded its memory limit of 32 MiB",
+            "call ping: ok: pong",
+        ]
+    );
+    assert_eq!(failure(&run.events), &FailureReason::MemoryLimit { limit_mb: 32 });
+}
+
+#[test]
+fn a_hook_within_its_memory_cap_runs() {
+    let home = TestHome::new();
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "grow", "arguments": {"mb": 8}}]"#,
+        &[limits("limits = { memory_mb = 32 }")],
+    ));
+    assert_eq!(home.run(&manifest).trace(), ["call grow: ok: grew 8388608"]);
+}
+
+#[test]
+fn a_hook_that_computes_past_its_deadline_fails_and_is_replaced() {
+    let home = TestHome::new();
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "spin"}, {"name": "ping"}]"#,
+        &[limits("limits = { call_timeout_ms = 200 }")],
+    ));
+    let started = std::time::Instant::now();
+    let run = home.run(&manifest);
+    assert_eq!(
+        run.trace(),
+        [
+            "call spin: hook-error: failed: hook `limits` exceeded its call deadline of 200 ms",
+            "call ping: ok: pong",
+        ]
+    );
+    assert_eq!(failure(&run.events), &FailureReason::Deadline { limit_ms: 200 });
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}
