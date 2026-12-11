@@ -21,9 +21,9 @@ aw has two sides that meet only at WIT.
 └────────────────────────────┬─────────────────────────────┘
                              │ WIT · wit/aw-hooks, aw-host, aw-worlds
 ┌──────────────────── guest · guest/ ──────────────────────┐
-│ aw-sdk, aw-sdk-macros                                    │
+│ aw-sdk, aw-sdk-macros, aw-provider-anthropic, -openai    │
 │ components: driver, input, context, model, tools, gate,  │
-│             prompt, output, lifecycle, decide            │
+│             prompt, output, decide                       │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -42,10 +42,11 @@ Every change upholds these.
 
 ## The agent model
 
-- **Hooks.** Every step of the loop is a WIT interface with a default component behind it: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`, `decide`.
+- **Hooks.** Every step of the loop is a WIT interface with a default component behind it: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `decide`. The driver assembles each assistant message; `output` only observes, showing completions as they stream and the session's events (turns, tool activity, errors) through `notify`.
+- **Entries and instances.** A manifest entry is one component instance. Its kinds come from the component's exports: it joins the stack of every kind it exports, and its optional `kind` narrows that set. The default `ui` entry is `aw-output-cli` serving both `output` and `prompt` from one instance, so the two never write over each other on the terminal.
 - **Stacks.** Hooks of one kind stack in manifest order. A middleware imports and exports the same interface; the host links import N to export N+1. A kind can have several named stacks, and a hook binds its imports to a named stack with `uses`.
 - **State.** The conversation lives in `aw:host/conversation` and each hook's own values in `aw:host/state`, never in component memory, so any hook can be swapped without losing the session. State is scoped per hook; the conversation is shared, read by every hook and written by the driver and hooks granted `conversation = "write"`.
-- **Settings and commands.** A component declares settings (typed config keys) that can be exposed as CLI flags and as run-time slash commands such as `/model`, and may export `commands` for code-backed slash commands such as `/compact`. The host collects them into one command registry. Run-time changes apply at turn boundaries (the driver's call to the head of the `input` stack, see `wit.md` rule 10) and never touch grants.
+- **Settings and commands.** A component declares settings (typed config keys) in its component metadata; they can be exposed as CLI flags and as run-time slash commands such as `/model`. A changed setting re-creates the hook's instance at the next turn boundary (the driver's call to the head of the `input` stack, see `wit.md` rule 10), so no component exports a settings interface, and a change never touches grants. Code-backed slash commands such as `/compact` need a new WIT version when they are designed; nothing is reserved for them.
 - **Skills and plugins.** Agent Skills are served by a component (`aw-skills`). Agent Plugins are manifest entries that the host expands into skills and MCP configuration; plugins can carry aw hooks under the `dev.prettysmart.aw` namespace.
 - **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>`. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
 - **Packaging.** `awpkg` turns a manifest and its components into a single branded binary with frozen grants, and forks packaged agents through `extends`.
@@ -73,7 +74,7 @@ Mechanics, with no knowledge of how anything is presented. It reports progress a
 - `OciClient`: registry pulls, anonymous or with a token, with retries and resumable downloads into the content-addressed cache (`cache/blobs/sha256/`), every byte verified against its digest.
 - `Graph`: stacks, named stacks, `uses`, host-linked trampolines, terminal defaults, and atomic replacement at turn boundaries for reloads.
 - `Sandbox`: per-component preopens, HTTP allowlist, process allowlist, host-resolved secrets, memory caps and per-call deadlines.
-- Host interfaces: `aw:host/state`, `aw:host/conversation`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/commands`, `aw:host/model-stacks`.
+- Host interfaces: `aw:host/state`, `aw:host/conversation`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/model-stacks`.
 - `Session`: one running agent (graph, state store, log, command registry, settings overlay), run with `session.run_with_frontend(&mut impl SessionFrontend)`. The frontend supplies terminal I/O and interrupts; the engine never touches the terminal.
 - `harness`: the hook test harness (`Harness`, `run_case`, `Transcript`, `LiveModel`, a scripted terminal and the scripted ends that answer a hook's stacks). Runs one hook in-process against scripted neighbours; `aw test` and `aw inspect` are built on it.
 
@@ -101,7 +102,8 @@ Presentation and input only.
 - `crates/xtask`: WIT, layer and skill checks, the published-components table and release tagging (`cargo xtask`).
 
 ## Guest side
-- `guest/aw-sdk` and `guest/aw-sdk-macros` are the only way components touch WIT: one trait per kind, `Next<…>` for middleware, `#[aw::hook]`, `#[aw::tools]`, `#[aw::command]`, `#[derive(Settings)]`, `#[derive(Decide)]`, typed config with `Secret<T>`, `aw::log!`, `State<T>`, and provider helpers.
+- `guest/aw-sdk` and `guest/aw-sdk-macros` are the only way components touch WIT: one trait per kind, `Next<…>` for middleware, `#[aw::hook]`, `#[aw::tools]`, `#[aw::command]`, `#[derive(Settings)]`, `#[derive(Decide)]`, typed config with `Secret<T>`, `aw::log!`, `State<T>`, `aw::driver::render` to assemble a completion, and the HTTP and server-sent-event helpers providers build on (`aw::http`, `aw::sse`, `aw::provider`). The SDK owns its types (`#[non_exhaustive]`, with builders) and converts them to the generated bindings at the boundary; it re-exports no generated type.
+- `guest/aw-provider-anthropic` and `guest/aw-provider-openai` are the provider clients, outside the SDK so a hook that calls no provider does not carry them and a provider can change without an SDK release. They depend only on `aw-sdk` and ordinary crates.
 - `guest/components/<name>` holds one crate per default component, depending only on `aw-sdk` and ordinary crates. Their unit tests run natively in the crate; their golden transcript tests run the built components through `aw-test`, in `crates/aw-test/tests/`, because a guest crate cannot depend on a host crate.
 - `guest/` is its own Cargo workspace with its own toolchain file and the `wasm32-wasip3` target.
 
@@ -129,7 +131,7 @@ aw/
 │   └── aw-test/  awpkg/  xtask/
 ├── guest/
 │   ├── Cargo.toml  rust-toolchain.toml
-│   ├── aw-sdk/  aw-sdk-macros/
+│   ├── aw-sdk/  aw-sdk-macros/  aw-provider-anthropic/  aw-provider-openai/
 │   ├── components/aw-*/
 │   └── fixtures/           # test-only components for host tests
 ├── wit/

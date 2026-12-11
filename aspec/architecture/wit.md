@@ -4,9 +4,9 @@ The WIT packages in `wit/` are the only interface between the host and component
 
 ## Packages
 
-- **`aw:hooks`**: shared types and one interface per hook kind (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`, `decide`), and the `commands` and `settings` interfaces any hook may also export.
-- **`aw:host`**: what only the host can provide: `state`, `conversation`, `log`, `process`, `terminal`, `commands`, `model-stacks`. It uses the `aw:hooks` types.
-- **`aw:worlds`**: the worlds components target: a terminal world (export only) and a middleware world (import and export the same interface) per stackable kind. They name both packages above, so they live in a package of their own; WIT packages may not depend on each other in a cycle.
+- **`aw:hooks`**: shared types and one interface per hook kind (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `decide`). There are no reserved interfaces: adding one is a new package version either way. Settings are declared in component metadata (see below), and a changed setting re-creates the hook's instance at the turn boundary (rule 10), so no hook exports a settings interface.
+- **`aw:host`**: what only the host can provide: `state`, `conversation`, `log`, `process`, `terminal`, `model-stacks`. It uses the `aw:hooks` types.
+- **`aw:worlds`**: the worlds components target. `world hook` imports everything a hook may import: the WASI 0.3 CLI imports, `wasi:http/client`, `wasi:config/store`, every `aw:host` interface and every hook kind but `driver`. Each kind has `world <kind> { include hook; export aw:hooks/<kind>; }`, and the SDK builds against these worlds. A component imports only what it uses, and imports grant nothing: capabilities come only from the manifest. The worlds name both packages above, so they live in a package of their own; WIT packages may not depend on each other in a cycle.
 - **WASI 0.3**: `wasi:http`, `wasi:filesystem`, `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:sockets`, vendored in `wit/deps/`. `wasi:config` has no 0.3 release yet; `wasi:config/store@0.2.0-rc.1` (synchronous functions only) is vendored beside them and is the one non-0.3 interface components may import.
 
 ## Component metadata
@@ -23,14 +23,16 @@ A component may carry custom sections named `aw:metadata`, in any of its core mo
 
 1. **WASI 0.3 only.** Interfaces use native `async func`, `stream<T>` and `future<T>`.
 2. **Versions and extension points.** While aw is 0.x, every change to a WIT package is a new package version, shipped with a host adapter so that components built against every earlier version aw has released keep loading. Additive data that changes no meaning goes in the extension points instead and needs no version: `ext` (a list of namespaced keys with JSON values, on `request`, `tool-spec`, `tool-result`, `usage`, `check-request` and `question`) and `custom` (a namespaced type with JSON data, a case of `part`, `result-part` and `model-event`). Open sets of names (`stop-reason`) end in an `other(string)` case for the same reason.
-3. **Middleware symmetry.** A stackable kind's middleware world imports and exports the same interface, so any entry can be removed or reordered without changing its neighbours.
+3. **Middleware symmetry.** A middleware imports and exports the same interface, so any entry can be removed or reordered without changing its neighbours.
 4. **No host-specific leaks.** Interfaces describe agent concepts (requests, events, tool calls, decisions), never host internals such as paths, Wasmtime types or CLI details.
 5. **Data in, data out.** Structured data crosses as WIT records and variants. JSON strings are used only where the payload is itself JSON by nature (tool arguments, JSON Schema, nested config).
 6. **Host interfaces are a last resort.** A new `aw:host` interface needs a short entry below explaining why a component cannot provide it.
 7. **Data at rest is language-neutral.** Whatever the host persists for components (state values as the bytes a hook wrote, the conversation as versioned JSON with WIT names) is documented in `docs/wit.md`; it is never the serde output of one language's bindings.
-8. **The SDK hides bindings.** Every WIT change ships with the matching `aw-sdk` change, so component authors never write against raw bindings.
+8. **The SDK hides bindings.** Every WIT change ships with the matching `aw-sdk` change, so component authors never write against raw bindings. The SDK never re-exports a generated type: it owns `#[non_exhaustive]` types with constructors and builders and converts them at the boundary, so a later WIT version does not break hook code.
 9. **One way to fail.** A function has one failure channel. `model.complete` returns only its stream, and every failure, also one before anything streamed, is the stream's `error` event; the other functions return `result<_, hook-error>`. There is no "no opinion" answer: a middleware without one passes the call to the next hook, and the end of each stack answers (the gate denies, the tools end refuses an unknown tool with `invalid-input`, the model end streams `unsupported`).
 10. **Turns.** A turn starts at the driver's call to the head of the `input` stack, which the host routes. That call is the turn boundary: reloads, run-time setting changes and manifest edits apply there and nowhere else.
+11. **Kinds come from exports.** A component may export several kinds. A manifest entry is one instance that joins the stack of every kind its component exports; its optional `kind` narrows that set and names only kinds the component exports.
+12. **Output observes.** The driver assembles each assistant message from the model's events, with the SDK's `aw::driver::render`, while `output.render` shows the same events; nothing an output hook returns changes the message. Session events (start and end, turn start and end, tool activity, a failure that ended a turn, `custom`) reach the output stack through `output.notify`. A stream that ends without `stop` or `error` was interrupted. The end of the output stack shows nothing, so a session runs without an output hook.
 
 ## Why each host interface exists
 
@@ -41,5 +43,4 @@ A component may carry custom sections named `aw:metadata`, in any of its core mo
 | `log` | Logs from every component must reach one place the host controls, with consistent fields. |
 | `process` | Spawning processes needs the host OS; the allowlist must be enforced outside the guest. It is only spawn, standard streams, wait and kill: shells, MCP and policy are components. |
 | `terminal` | Raw-mode line editing, terminal size and colour capability belong to the host's terminal. |
-| `commands` | The slash-command registry spans every component and the host's own built-ins. |
 | `model-stacks` | Calling a named stack chosen at run time needs the host's linker. |
