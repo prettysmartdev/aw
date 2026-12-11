@@ -171,6 +171,21 @@ if !output.status.success() {
 - `aw::log!(info, "read {path}")` writes to the session log; fields go before the message: `aw::log!(warn, { "attempt": 2 }, "retrying")`.
 - `aw::Conversation::load()` reads the conversation so far, `Conversation::length()` counts it and `Conversation::tail(n)` reads the last `n` messages. The driver adds messages with `Conversation::append`; `Conversation::replace` swaps them all, as compaction does. Any hook but the driver needs `#[aw::hook(permissions(conversation = "write"))]` and the manifest grant to write.
 
+## The terminal and status lines
+
+- `aw::terminal::read_line(prompt)` returns the line as the user typed it, slash commands included, or `None` at Ctrl-D or the end of a one-shot input. The input hook dispatches slash commands; the default one handles `/help` and `/quit`.
+- `aw::terminal::read_key()` returns an `aw::terminal::Key`: `Char(c)`, `Enter`, `Escape`, `Tab`, `Up`, `Down`, `Left`, `Right`, or `Named(name)` for `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert` and `f1` to `f12` (`key.is_named("page-up")`). `Key` is `#[non_exhaustive]`, so a `match` needs a `_` arm.
+- `aw::status::set(&lines)` keeps a few lines on screen under the input and the spinner, such as usage after each turn; `aw::status::clear()` removes them. A line is spans of text with a `Color` (`Accent`, `Success`, `Warning`, `Error`, `Muted`) and `bold()`. The hook needs `#[aw::hook(permissions(status = 1))]` and the manifest grant, at most 8 lines; setting more lines than granted is refused whole with `aw::Error::Denied`. aw removes control characters, cuts lines to the width and draws nothing without a terminal.
+
+```rust
+use aw::status::{self, Color, Line, Span};
+
+status::set(&[Line::new()
+    .with(Span::new("fable-5-2").color(Color::Accent).bold())
+    .with(Span::new(" · 41k in / 5.2k out · $0.12 · "))
+    .with(Span::new("ctx 18%").color(Color::Muted))])?;
+```
+
 ## Calling other hooks
 
 A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::gate::check(request)`, `aw::prompt::ask(question)`, `aw::output::notify(event)` and so on. A driver shows each completion with `aw::driver::render(events)`, which sends the events to the output stack while it assembles the message and returns a `Completion`: the message, its tool calls, the stop reason and usage, and whether the user interrupted it. Output hooks only observe. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
@@ -216,7 +231,7 @@ Every trait method returns `aw::Result<T>`; an error from a model hook reaches i
 
 Trait methods are ordinary async functions, so a hook's logic can be unit-tested natively: `cargo test --target x86_64-unknown-linux-gnu` (or your host's triple) in the crate.
 
-`aw test` builds the crate and runs each case in `tests/*.toml` against the hook, with scripted neighbours: the hooks it calls with `next`, the model, the tools and the terminal. It writes every call and answer to `tests/<case>.golden` the first time and compares them on every later run; a difference fails the test and shows the changed lines. Delete the golden file to accept a new behaviour.
+`aw test` builds the crate and runs each case in `tests/*.toml` against the hook, with scripted neighbours: the hooks it calls with `next`, the model, the tools and the terminal. It writes every call and answer, and the hook's status lines when they change, to `tests/<case>.golden` the first time and compares them on every later run; a difference fails the test and shows the changed lines. Delete the golden file to accept a new behaviour.
 
 ```toml
 # tests/rm.toml: a gate refusing `rm`.
@@ -230,7 +245,7 @@ check = { name = "run", arguments = '{"command":"rm -rf /"}' }
 | `config`, `permissions`, `limits` | The hook's `config`, grants and limits, as in a manifest. |
 | `replies` | Text replies of the scripted model, one per completion. |
 | `input` | Lines of user input, for `input.next` and the terminal. |
-| `keys` | Keys the terminal reads: one character, `enter` or `escape`. |
+| `keys` | Keys the terminal reads: one character, `enter`, `escape`, `tab`, `up`, `down`, `left`, `right`, or a named key such as `page-up` or `f1`. |
 | `files` | Files in the granted directory, by relative path. |
 | `[[tools]]` | Tools the next tools hook offers: `name`, `description`, `schema`, and the `result` it returns. |
 | `[[call]]` | The calls to make, in order; each sets one of `run`, `next`, `prepare`, `complete`, `list`, `call`, `check`, `ask`, `render`, `notify` (`session-start`, `session-end`, `turn-start`, `turn-end`), `notify-tool` (a tool call starting and finishing). Without any, the kind's main function runs with a short prompt. |

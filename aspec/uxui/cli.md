@@ -117,7 +117,14 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Prompt marker `› ` in bold. Line editing, history (persisted per manifest in the aw home), and bracketed paste come from the host line editor.
 - Enter sends. Alt-Enter or Ctrl-J inserts a newline; pasted multi-line text stays one message.
 - Tab completes slash commands, their arguments and file paths.
-- `/help` lists every slash command and setting with a one-line summary.
+- The line editor returns each line as typed, and the input hook dispatches slash commands. `aw-input-stdin` handles `/help`, which lists every slash command with a one-line summary, and `/quit`; it answers any other `/word` with `unknown command /word; /help lists the commands`, and sends a line such as `/etc/hosts: what is it?` as a message.
+- Pickers read single keys: characters, Enter, Escape, Tab, the arrows, and named keys such as `page-up` or `f1`.
+
+### Status lines
+- Hooks granted `status = N` keep up to N lines each on screen, for example usage, cost and context fill updated after each turn. Each hook has its own slot; slots are drawn in manifest order.
+- While the user types, the lines sit under the input line; during a turn, under the spinner and streamed text. They are not part of the scrollback: they are erased before anything is written and drawn again after it.
+- Lines are styled spans: `accent` cyan, `success` green, `warning` yellow, `error` red, `muted` dim, and bold. Control characters are removed and each line is cut to the terminal width with `…` (`~` without Unicode). Redraws are coalesced to at most one every 50 ms.
+- Without a terminal, nothing is drawn, and the lines are cleared when the session ends.
 
 ### Output
 - While waiting for the first token: a dim spinner with elapsed time, `⠼ thinking 3s`. It disappears when text arrives.
@@ -156,6 +163,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Manifest selection, first match wins: `-m, --manifest <path>` → `aw run <name>` → `$AW_MANIFEST` (path or name) → `./aw.toml` → `manifests/default.toml`.
 - Session state, logs, plugin data and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest.
 - Nothing is written next to a manifest except its lock file.
+- A manifest may say which aw it needs with `[aw] requires = ">=0.2"`. An aw that does not meet it, or that does not know the file's `manifest` version, stops with one error saying to update aw (AW0117, AW0103) before it reports any field it does not know.
 
 ## Help text
 

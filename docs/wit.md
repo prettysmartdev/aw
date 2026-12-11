@@ -5,7 +5,7 @@ Hooks and the host meet only at the WIT packages in [`wit/`](../wit). Components
 | Package | Where | What |
 |---|---|---|
 | `aw:hooks@0.1.0` | [`wit/aw-hooks`](../wit/aw-hooks) | the shared types and one interface per hook kind |
-| `aw:host@0.1.0` | [`wit/aw-host`](../wit/aw-host) | what only the host can provide: `state`, `conversation`, `log`, `process`, `terminal` |
+| `aw:host@0.1.0` | [`wit/aw-host`](../wit/aw-host) | what only the host can provide: `state`, `conversation`, `log`, `process`, `terminal`, `status` |
 | `aw:worlds@0.1.0` | [`wit/aw-worlds`](../wit/aw-worlds) | the worlds components target |
 | WASI 0.3 | [`wit/deps`](../wit/deps) | `wasi:http`, `wasi:filesystem`, `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:sockets`, and `wasi:config/store@0.2.0-rc.1`, the one interface from before 0.3 |
 
@@ -41,7 +41,7 @@ Every function is `async`. Each returns `result<_, hook-error>` except `model.co
 
 A component may export several kinds, such as `output` and `prompt`. A manifest entry joins every stack its component exports, as one instance, unless its `kind` narrows it.
 
-A component may import any kind's interface but `driver` to call the head of that kind's stack, and `aw:host/terminal`, `aw:host/process` and the WASI 0.3 interfaces. A component importing anything else is refused with [AW0306](errors.md#aw0306), and a WASI 0.2 component with [AW0304](errors.md#aw0304).
+A component may import any kind's interface but `driver` to call the head of that kind's stack, and every `aw:host` interface and the WASI 0.3 interfaces. A component importing anything else is refused with [AW0306](errors.md#aw0306), and a WASI 0.2 component with [AW0304](errors.md#aw0304).
 
 ## Host interfaces
 
@@ -50,7 +50,8 @@ A component may import any kind's interface but `driver` to call the head of tha
 | `aw:host/state` | the calling hook's own key-value store, outliving any instance: `get`, `set`, `delete`, `keys(prefix)`. The host scopes keys to the hook's manifest name, so no hook reaches another's. |
 | `aw:host/conversation` | the session's messages: `messages`, `length`, `tail(count)`, and, for the driver or a hook granted `conversation = "write"`, `append(message)` and `replace(messages)` |
 | `aw:host/log` | `log(level, message, fields)` into the session log |
-| `aw:host/terminal` | terminal capabilities, `read-line`, `read-key`, and writes to stdout and stderr |
+| `aw:host/terminal` | terminal capabilities, `read-line`, `read-key`, and writes to stdout and stderr. `read-line` returns the line as typed, slash commands included, or none at Ctrl-D and at the end of a one-shot or piped input; the input hook dispatches slash commands. `read-key` returns a `key`: `char(c)`, `enter`, `escape`, `tab`, `up`, `down`, `left`, `right`, or `named(name)` with `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert` or `f1` to `f12`. |
+| `aw:host/status` | `set(lines)`: replaces the calling hook's status lines, kept on screen under the input and the spinner; an empty list removes them. A line is a list of `span`s, each `text` with a `color` (`default`, `accent`, `success`, `warning`, `error`, `muted`) and `bold`. Needs `permissions = { status = N }`; more than N lines, or any without the grant, returns `denied` and shows nothing. |
 | `aw:host/process` | `spawn` of a granted program, with its standard streams, `wait` and `kill` |
 
 ## Metadata
@@ -58,10 +59,10 @@ A component may import any kind's interface but `driver` to call the head of tha
 A component may carry `aw:metadata` custom sections holding JSON. `permissions` lists what it asks to be granted, in the form of a manifest grant:
 
 ```json
-{"permissions": {"http": ["api.anthropic.com:443"], "fs": [{"guest": "/work", "mode": "rw"}], "process": ["git"]}}
+{"aw": 1, "requires": [">=0.2"], "permissions": {"http": ["api.anthropic.com:443"], "fs": [{"guest": "/work", "mode": "rw"}], "process": ["git"], "status": 1}}
 ```
 
-`"conversation": "write"` asks to write the conversation. Requests grant nothing; `aw inspect` shows them and `aw add` offers them.
+`aw` is the version of this format, 1 (an object without it is read as 1). `requires` lists semver requirements on aw's version, all of which must hold. aw refuses a component whose metadata version it does not know, or whose `requires` it does not meet, with [AW0316](errors.md#aw0316). `"conversation": "write"` asks to write the conversation and `"status": N` to show N status lines. Requests grant nothing; `aw inspect` shows them and `aw add` offers them.
 
 ## Session files
 

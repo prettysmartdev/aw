@@ -5,7 +5,9 @@
 | Field | Meaning |
 |---|---|
 | `manifest` | Format version; `1`. Required. |
+| `requires` | Optional semver requirement on aw's version, e.g. `">=0.2"`. An older aw stops with AW0117 before reporting unknown fields. |
 | `defaults` | `false` drops the release's default hooks. Default `true`. |
+| `remove` | Names of hooks from lower layers (defaults, plugins) to drop, e.g. `["gate"]`. A name no lower layer has is AW0119. |
 | `log` | `{ level, stderr, file }`: session log level (default `info`), the level also shown on stderr (default `warn`), a log file. |
 | `paths` | `{ state, data, cache }`: move these directories for this manifest. |
 
@@ -13,7 +15,8 @@
 
 | Field | Meaning |
 |---|---|
-| `name` | Unique name. |
+| `name` | Unique name. `:` is reserved for plugin hooks, named `<plugin>:<hook>`. |
+| `replace` | `true` replaces the hook of the same name from a lower layer, in its place. A lower layer's name without it is AW0118; `replace` with no such hook is AW0119. |
 | `kind` | Optional: the hook joins every kind its component exports (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`) as one instance. A kind, or a list such as `["output", "prompt"]`, narrows it to those. |
 | `source` | A registry component: `aw:<name>@<version>`, `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>`. |
 | `path` | Instead of `source`, a component file. |
@@ -21,7 +24,7 @@
 | `stack` | A named stack within the kind; default `main`. Drivers have no stacks. |
 | `uses` | Named stacks this hook's calls of other kinds go to: `uses = { model = "cheap" }`. |
 | `config` | Values passed to the component through `wasi:config`; `{ env = "NAME" }` reads a variable when aw starts. |
-| `permissions` | `fs = [{ host, guest, mode }]`, `http = ["host:port"]`, `env = ["NAME"]`, `process = ["program"]` (exact names or absolute paths the hook may start, outside the sandbox), `conversation = "write"` (append to and replace the conversation, which every hook reads and only the driver writes otherwise). |
+| `permissions` | `fs = [{ host, guest, mode }]`, `http = ["host:port"]`, `env = ["NAME"]`, `process = ["program"]` (exact names or absolute paths the hook may start, outside the sandbox), `conversation = "write"` (append to and replace the conversation, which every hook reads and only the driver writes otherwise), `status = N` (1 to 8 status lines kept on screen under the input; more than granted is refused whole, AW0222). |
 | `limits` | `{ memory_mb, call_timeout_ms }`; defaults 256 MB and 30 s. |
 
 ## Stacks
@@ -37,7 +40,7 @@ Hooks of one kind stack in manifest order, above the default hooks. A middleware
 | `tools` | no tools; every call is not handled |
 | `gate` | deny |
 
-A session has exactly one driver. The default hooks are `driver`, `input`, `context`, `gate` and `ui`, the terminal's output and prompt hooks in one component; an entry with one of those names replaces it.
+A session has exactly one driver. The default hooks are `driver`, `input`, `context`, `gate` and `ui`, the terminal's output and prompt hooks in one component; an entry with one of those names and `replace = true` replaces it in place, and `[aw] remove = ["gate"]` drops one.
 
 ## The lock file
 

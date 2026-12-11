@@ -19,6 +19,7 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 | `wasi:http` | every request denied |
 | `wasi:sockets` | no TCP, UDP or name lookups |
 | `aw:host/process` | every program denied |
+| `aw:host/status` | no status lines |
 
 ## Grants
 
@@ -28,11 +29,12 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 | `http` | `["host:port"]` | outgoing HTTP requests to exactly that host and port. Each request, including a redirect, is checked. |
 | `env` | `["NAME"]` | the named environment variables, also for the programs the hook starts. |
 | `conversation` | `"write"` | appending to and replacing the conversation, as compaction does. The driver writes it without the grant. |
+| `status` | `1` to `8` | up to that many status lines kept on screen under the input and the spinner, in a slot of the hook's own, drawn in manifest order. Control characters are removed and lines are cut to the terminal width. |
 | `process` | `["git", "/usr/bin/env"]` | starting exactly these programs: a name found on aw's `PATH`, or an absolute path. Arguments are passed as they are, with no shell. A program sees only the `env` grant's variables and those the hook sets, runs in a granted directory or where aw started, and is killed when waiting for it takes longer than `call_timeout_ms` or the hook ends. |
 
 Components built with `aw-sdk` can say which permissions they need. That grants nothing: `aw check` shows each request the manifest leaves ungranted, `aw inspect` lists them and `aw add` asks before granting each one (`--yes` grants them all).
 
-A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Writing the conversation without the grant fails the same way with [AW0220](errors.md#aw0220). Without an `fs` grant a component sees no files, and without an `env` grant no variables.
+A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Writing the conversation without the grant fails the same way with [AW0220](errors.md#aw0220), and showing status lines without the grant, or more than granted, with [AW0222](errors.md#aw0222); none of those lines are shown. Without an `fs` grant a component sees no files, and without an `env` grant no variables.
 
 A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself, and keep a gate in front of tools that start them.
 

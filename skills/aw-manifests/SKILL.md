@@ -49,6 +49,8 @@ Prefer `aw add` over writing an entry by hand: it pins the digest in the lock fi
 - `conversation = "write"` lets a hook other than the driver rewrite what the model is told; grant it only to hooks that need it, such as `aw-context-compact`.
 - After changing a component, run `aw update`; a digest that differs from the lock file is an error, never a warning.
 - A private registry needs `AW_REGISTRY_AUTH=<registry>=<token>` in the environment, never a token in the manifest.
-- Hook names are lowercase letters, digits, `-` and `_`, unique in the manifest. An entry named like a default hook replaces it.
+- `status = N` lets a hook keep N status lines on screen (at most 8); grant only what the component requests.
+- Hook names are lowercase letters, digits, `-` and `_`, unique in the manifest; `:` is reserved for plugin hooks (`<plugin>:<hook>`). To replace a default or plugin hook, use its name with `replace = true` (it keeps its place in the stack); to drop one, `[aw] remove = ["gate"]`. Reusing a lower layer's name without `replace` is an error (AW0118).
+- `[aw] requires = ">=0.2"` says which aw the manifest needs, so an older aw says to update instead of failing on unknown fields.
 
 See [references/fields.md](references/fields.md) for every field, stacks and `uses`.

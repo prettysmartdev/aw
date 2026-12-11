@@ -21,12 +21,14 @@ The first run compiles each component, one spinner line per component, then a si
 | Ctrl-C | Clears the line; on an empty line, shows `Press Ctrl-C again to exit`, and a second Ctrl-C within two seconds exits. |
 | Ctrl-D | Exits. |
 
-Lines starting with `/` are aw's own commands, never sent to the model:
+Slash commands are handled by the input hook and never sent to the model. The default input hook, `aw-input-stdin`, has these:
 
 | Command | Does |
 |---|---|
 | `/help` | Lists the commands. |
 | `/quit` | Ends the chat. |
+
+Any other `/word` is answered with `unknown command /word; /help lists the commands`. A line that only starts with `/`, such as `/etc/hosts: what is it?`, is a message.
 
 ## What you see
 
@@ -44,6 +46,7 @@ The notes say **buy milk**.
 - Thinking is hidden and summarised as `thought for 6s`; set `show_thinking = true` in the output hook's config to see it dim.
 - Each tool call is one line with a spinner while it runs, then `✓` and its duration, `✗` with the first lines of the failure, or `✗ refused` with the reason. A tool that says how it ended shows it before the duration, as the shell does: `● shell cargo test  ✗ exit 101 · 4.2s`. MCP tools show their server: `● github/search_issues is:open  ✓ 0.8s`.
 - An error during a turn, such as the provider rejecting the key, is shown in place and the prompt returns.
+- Hooks granted `status` lines keep them under the input while you type and under the spinner and the answer during a turn, such as usage and cost after each turn. They are not part of the scrollback and go away when the chat ends.
 
 ## Approving tool calls
 
@@ -60,6 +63,7 @@ To allow tools without asking, give the gate an `allow` list:
 ```toml
 [[hook]]
 name = "gate"
+replace = true
 kind = "gate"
 path = "../target/wasm32-wasip3/release/aw_gate_ask.wasm"
 config = { allow = ["read_file", "list_dir"] }

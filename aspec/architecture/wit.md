@@ -4,8 +4,8 @@ The WIT packages in `wit/` are the only interface between the host and component
 
 ## Packages
 
-- **`aw:hooks`**: shared types and one interface per hook kind (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `decide`). There are no reserved interfaces: adding one is a new package version either way. Settings are declared in component metadata (see below), and a changed setting re-creates the hook's instance at the turn boundary (rule 10), so no hook exports a settings interface.
-- **`aw:host`**: what only the host can provide: `state`, `conversation`, `log`, `process`, `terminal`, `model-stacks`. It uses the `aw:hooks` types.
+- **`aw:hooks`**: shared types and one interface per hook kind (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`). There are no reserved interfaces: adding one is a new package version either way. Settings are not designed yet; when they are, they will be declared in component metadata and a changed setting will re-create the hook's instance at the turn boundary (rule 10), so no hook will export a settings interface.
+- **`aw:host`**: what only the host can provide: `state`, `conversation`, `log`, `process`, `terminal`, `status`. It uses the `aw:hooks` types.
 - **`aw:worlds`**: the worlds components target. `world hook` imports everything a hook may import: the WASI 0.3 CLI imports, `wasi:http/client`, `wasi:config/store`, every `aw:host` interface and every hook kind but `driver`. Each kind has `world <kind> { include hook; export aw:hooks/<kind>; }`, and the SDK builds against these worlds. A component imports only what it uses, and imports grant nothing: capabilities come only from the manifest. The worlds name both packages above, so they live in a package of their own; WIT packages may not depend on each other in a cycle.
 - **WASI 0.3**: `wasi:http`, `wasi:filesystem`, `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:sockets`, vendored in `wit/deps/`. `wasi:config` has no 0.3 release yet; `wasi:config/store@0.2.0-rc.1` (synchronous functions only) is vendored beside them and is the one non-0.3 interface components may import.
 
@@ -14,10 +14,10 @@ The WIT packages in `wit/` are the only interface between the host and component
 A component may carry custom sections named `aw:metadata`, in any of its core modules. Each holds one or more JSON objects; the host reads them all and merges them. The SDK's `#[aw::hook(permissions(...))]` and `#[aw::tools(permissions(...))]` write them.
 
 ```json
-{"permissions": {"http": ["api.anthropic.com:443"], "env": ["LANG"], "fs": [{"guest": "/work", "mode": "rw"}], "process": ["git"], "conversation": "write"}}
+{"aw": 1, "requires": [">=0.2"], "permissions": {"http": ["api.anthropic.com:443"], "env": ["LANG"], "fs": [{"guest": "/work", "mode": "rw"}], "process": ["git"], "conversation": "write", "status": 1}}
 ```
 
-`permissions` lists what the component asks for, in the shape of a manifest grant; an `fs` request names only the guest path and mode, since the host path is the user's choice. A request grants nothing: `aw inspect` shows it, `aw add` offers it for the user to accept, and `aw check` compares it with the manifest's grants. The host ignores keys it does not know, so later versions can add fields such as declared settings.
+`aw` is the metadata format's version, 1 here; an object without it is version 1. A host refuses a version it does not know (AW0316) rather than ignore restrictions it cannot read. `requires` lists semver requirements on aw's version, all of which must hold; an unmet one is AW0316 too, naming the requirement. `permissions` lists what the component asks for, in the shape of a manifest grant; an `fs` request names only the guest path and mode, since the host path is the user's choice. A request grants nothing: `aw inspect` shows it, `aw add` offers it for the user to accept, and `aw check` compares it with the manifest's grants. Within version 1 the host ignores keys it does not know, so a later minor change can add a field whose absence changes no meaning; a field an old host must not ignore needs a new `aw` version.
 
 ## Rules
 
@@ -42,5 +42,5 @@ A component may carry custom sections named `aw:metadata`, in any of its core mo
 | `conversation` | The conversation is the one shared, trusted record of the session: every request is built from it, so a hook that could rewrite it could make an injected prompt persist. The host keeps it and enforces who writes it: the driver, and hooks granted `conversation = "write"`. It is typed with `aw:hooks/types.message` and stored as documented JSON (`docs/wit.md`), so hooks and tools in any language read it. |
 | `log` | Logs from every component must reach one place the host controls, with consistent fields. |
 | `process` | Spawning processes needs the host OS; the allowlist must be enforced outside the guest. It is only spawn, standard streams, wait and kill: shells, MCP and policy are components. |
-| `terminal` | Raw-mode line editing, terminal size and colour capability belong to the host's terminal. |
-| `model-stacks` | Calling a named stack chosen at run time needs the host's linker. |
+| `terminal` | Raw-mode line editing, terminal size and colour capability belong to the host's terminal. `read-line` returns lines as typed, slash commands included, so they are dispatched in one place, the input hook; `read-key` returns printable characters, Enter, Escape, Tab, the arrows and `named` keys (`backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert`, `f1` to `f12`). |
+| `status` | Lines that stay on screen under the input and the spinner (usage, running threads, a gate's mode) share the terminal with the line editor, which only the host can redraw around. Each hook granted `status = N` has one slot of at most N lines, ordered as in the manifest; the host strips control characters, cuts lines to the width, coalesces redraws and draws nothing without a terminal. |

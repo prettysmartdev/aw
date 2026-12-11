@@ -62,6 +62,7 @@ impl aw::Output for Turns {
 - `ModelEvent::Error` in the stream is the completion's failure; the driver does not repeat it as `Event::Error`.
 - Write through `aw::terminal`, never stdout: `write` for the reply, `write_status` for transient lines; `aw::terminal::info()` says whether colour and a terminal are available.
 - Match enums with a `_` arm: the SDK's types are `#[non_exhaustive]`.
+- For lines that stay on screen, such as usage, cost and context fill, update them on `Event::TurnEnd` with `aw::status::set(&[Line::new().with(Span::new("ctx 18%").color(Color::Muted))])`. It needs `#[aw::hook(permissions(status = 1))]` and the manifest grant; more lines than granted are refused whole with `aw::Error::Denied`. The host strips control characters, cuts to the width and draws nothing without a terminal, so pass plain text with a `Color`, never escape codes.
 - Middleware passes every event on with `next`, also when its own handling fails. Keep it fast: the driver waits.
 
 ## Build, test and add
@@ -79,5 +80,5 @@ aw add target/wasm32-wasip3/release/my_output.wasm
 - Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
 - The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
 - Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
-- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. The sixth, `Failed`, is the host's: it reports a hook that trapped or ran out of time, so never return it yourself. Never panic: a panic traps the component.
 - No `unsafe`: hook crates deny `unsafe_code`.
