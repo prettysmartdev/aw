@@ -29,7 +29,13 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
       - id: version
         name: Version
         run: |
@@ -86,7 +92,13 @@ jobs:
       VERSION: ${{ needs.components.outputs.version }}
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
       - uses: actions/download-artifact@v4
         with:
           name: published-table
@@ -130,7 +142,13 @@ jobs:
       VERSION: ${{ needs.components.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -150,7 +168,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           git commit -am "Pin the default components published with $VERSION"
-          git push origin "$branch"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $auth" push origin "$branch"
           gh pr create --base main --head "$branch" \
             --title "Pin the default components published with $VERSION" \
             --body "Digests of the components the $GITHUB_REF_NAME release pushed to ghcr.io, so builds from main load them."
@@ -170,7 +189,13 @@ jobs:
       VERSION: ${{ needs.components.outputs.version }}
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
       - uses: actions/download-artifact@v4
         with:
           name: SHA256SUMS
