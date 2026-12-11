@@ -153,6 +153,7 @@ mod tests {
                 call_id: "1".into(),
                 content: content.into(),
                 is_error,
+                status: None,
             },
             duration_ms: 120,
         })

@@ -160,6 +160,7 @@ impl StackEnds for Neighbours {
                     call_id: call.id.clone(),
                     content,
                     is_error: false,
+                    status: None,
                 }),
                 None => CallOutcome::NotMine,
             });

@@ -141,6 +141,7 @@ impl ToolResult {
             call_id: call_id.into(),
             content: content.into(),
             is_error: false,
+            status: None,
         }
     }
 
@@ -151,7 +152,20 @@ impl ToolResult {
             call_id: call_id.into(),
             content: content.into(),
             is_error: true,
+            status: None,
         }
+    }
+
+    /// The result with `status`: how the call ended, in a few words the
+    /// output shows beside the call, such as `exit 101`. Models never see it.
+    ///
+    /// ```
+    /// let result = aw::ToolResult::error("1", "tests failed").with_status("exit 101");
+    /// assert_eq!(result.status.as_deref(), Some("exit 101"));
+    /// ```
+    pub fn with_status(mut self, status: impl Into<String>) -> Self {
+        self.status = Some(status.into());
+        self
     }
 }
 

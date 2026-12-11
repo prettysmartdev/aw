@@ -123,6 +123,7 @@ fn error_result(call: &ToolCall, content: &str) -> ToolResult {
         call_id: call.id.clone(),
         content: content.to_string(),
         is_error: true,
+        status: None,
     }
 }
 

@@ -48,6 +48,7 @@ impl exports::aw::hooks::tools::Guest for Limits {
             call_id: call.id,
             content,
             is_error: false,
+            status: None,
         }))
     }
 }

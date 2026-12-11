@@ -49,6 +49,7 @@ impl exports::aw::hooks::tools::Guest for Tools {
             call_id: call.id,
             content: config("result").unwrap_or_default(),
             is_error: false,
+            status: None,
         }))
     }
 }

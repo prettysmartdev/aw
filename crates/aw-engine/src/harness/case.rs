@@ -466,6 +466,7 @@ impl RawCall {
                 call_id: call.id.clone(),
                 content: raw.result.clone(),
                 is_error: raw.error,
+                status: None,
             };
             let _ = hook
                 .show_tool(ToolActivity::Finished(ToolRun {

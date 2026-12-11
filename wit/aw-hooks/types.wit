@@ -34,6 +34,10 @@ interface types {
         call-id: string,
         content: string,
         is-error: bool,
+        /// How the call ended, in a few words for the user, such as
+        /// `exit 101`. Output hooks show it beside the call; models never
+        /// see it.
+        status: option<string>,
     }
 
     /// Binary content such as an image.
