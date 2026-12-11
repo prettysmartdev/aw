@@ -34,6 +34,7 @@ lint:
 	cd guest && cargo clippy --release --all-targets -- -D warnings
 	cargo run --quiet -p xtask -- wit-check
 	cargo run --quiet -p xtask -- layers
+	cargo run --quiet -p xtask -- skills
 
 check: lint test
 

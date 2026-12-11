@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Development tasks for aw: WIT checks and layer checks."
+description = "Development tasks for aw: WIT, layer and skill checks."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

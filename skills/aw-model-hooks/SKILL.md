@@ -1,0 +1,68 @@
+---
+name: aw-model-hooks
+description: "Writes aw model hooks and model middleware in Rust with aw-sdk: providers that turn a request into streamed model events, and wrappers that rewrite requests, retry, cache or route. Use when creating or changing an aw component of kind `model`, or when asked to connect aw to a model API."
+---
+
+# aw model hooks
+
+A model hook turns a `Request` (system lines, messages, offered tools, params) into a stream of `ModelEvent`s: `TextDelta`, `ThinkingDelta`, tool calls, `Usage` and a final `Stop`. The driver calls the head of the model stack once per turn. When the stack runs out the call fails as `unsupported`, so the bottom model hook must answer.
+
+## A model hook
+
+Leave `next` out of the method to end the stack; `#[aw::hook]` adds it.
+
+```rust
+use aw::prelude::*;
+
+/// Replies with the last user message.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Echo {}
+
+#[aw::hook]
+impl aw::Model for Echo {
+    async fn complete(&self, req: Request) -> aw::Result<Events> {
+        let text = req.messages.last().map(Message::text).unwrap_or_default();
+        Ok(Events::new([ModelEvent::TextDelta(text), ModelEvent::Stop(StopReason::EndTurn)]))
+    }
+}
+```
+
+## Middleware
+
+Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
+
+```rust
+#[aw::hook]
+impl aw::Model for Short {
+    async fn complete(&self, mut req: Request, next: &Next<Self>) -> aw::Result<Events> {
+        req.system.push("Answer in one sentence.".into());
+        next.complete(req).await
+    }
+}
+```
+
+## Kind-specific guidance
+
+- Providers: `aw::http` sends requests over `wasi:http`; `response.into_body().events()` reads Server-Sent Events. `aw::anthropic::complete` maps a request to the Anthropic Messages API; see [references/provider.md](references/provider.md).
+- Stream as you receive: build `Events` from an `aw::EventSender` instead of collecting the whole reply.
+- Always end with exactly one `ModelEvent::Stop`.
+- Report a retryable failure (rate limit, overload) as `aw::Error::Unavailable` so `aw-model-retry` can retry it.
+
+## Build, test and add
+
+```sh
+aw new --kind model [--middleware] my-model   # crate, test case and manifest entry
+cd my-model && aw test                 # build for wasm32-wasip3, run tests/*.toml
+aw add target/wasm32-wasip3/release/my_model.wasm
+```
+
+`aw test` writes `tests/<case>.golden` on the first run and compares later runs with it; use the `aw-hook-testing` skill for the case format. `aw inspect <file.wasm>` shows what the component exports, imports and requests; `aw check` shows what a manifest grants it.
+
+## Rules
+
+- Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
+- The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
+- Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- No `unsafe`: hook crates deny `unsafe_code`.

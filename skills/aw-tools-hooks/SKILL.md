@@ -1,0 +1,83 @@
+---
+name: aw-tools-hooks
+description: "Writes aw tools hooks in Rust with aw-sdk: tools the model can call, each a method with a JSON-schema argument type, and tools middleware that filters or wraps another hook's tools. Use when creating or changing an aw component of kind `tools`, or when asked to give an aw agent a new tool."
+---
+
+# aw tools hooks
+
+A tools hook offers tools (`list`) and runs calls to them (`call`). The driver lists the head of the tools stack for every request and sends each call the model makes, after the gate allows it, down the stack until a hook handles it. A call no hook handles is `NotMine`.
+
+## A tools hook
+
+Leave `next` out of the method to end the stack; `#[aw::hook]` adds it.
+
+```rust
+use std::convert::Infallible;
+
+/// Greets people. Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct Greeter {}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct Name {
+    /// Who to greet.
+    name: String,
+}
+
+#[aw::tools]
+impl Greeter {
+    /// Greets someone by name.
+    async fn greet(&self, args: Name) -> Result<String, Infallible> {
+        Ok(format!("Hello, {}!", args.name))
+    }
+}
+```
+
+`#[aw::tools]` makes each method a tool: the doc comment is the description, the argument type's `schemars` schema the input schema (field doc comments describe fields). `Ok` is the result the model sees; `Err` is a failed result it can recover from. Calls to other tools pass down the stack. Add `schemars = "1"` to the dependencies.
+
+## Middleware
+
+Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
+
+```rust
+#[aw::hook]
+impl aw::Tools for Hide {
+    async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
+        let mut tools = next.list().await?;
+        tools.retain(|tool| !self.hidden.contains(&tool.name));
+        Ok(tools)
+    }
+
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<CallOutcome> {
+        if self.hidden.contains(&call.name) {
+            return Ok(CallOutcome::NotMine);
+        }
+        next.call(call).await
+    }
+}
+```
+
+## Kind-specific guidance
+
+- Name tools `snake_case`, describe them in one sentence the model can act on, and make every argument field's doc comment say what a valid value is.
+- Files: request `fs = [{ guest = "/work", mode = "rw" }]`; inside the component `std::fs` works under the granted guest paths, and `aw::fs::granted_dirs()` lists them. Resolve paths against the grant and refuse `..` escapes.
+- Return failures the model can fix (bad path, missing file) as `Err` text, not `aw::Error`; keep `aw::Error` for failures of the hook itself.
+- Tools never run unless a gate allows the call; do not ask the user yourself.
+
+## Build, test and add
+
+```sh
+aw new --kind tools [--middleware] my-tools   # crate, test case and manifest entry
+cd my-tools && aw test                 # build for wasm32-wasip3, run tests/*.toml
+aw add target/wasm32-wasip3/release/my_tools.wasm
+```
+
+`aw test` writes `tests/<case>.golden` on the first run and compares later runs with it; use the `aw-hook-testing` skill for the case format. `aw inspect <file.wasm>` shows what the component exports, imports and requests; `aw check` shows what a manifest grants it.
+
+## Rules
+
+- Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
+- The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
+- Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- No `unsafe`: hook crates deny `unsafe_code`.
