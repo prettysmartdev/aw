@@ -12,6 +12,7 @@ A case is a TOML file in the hook crate's `tests/` directory. Unknown fields are
 | `input` | Lines of user input, returned by `input.next` and read from the terminal. |
 | `keys` | Keys the terminal reads: one character, `enter` or `escape`. |
 | `files` | Files to create in the granted directory: `files = { "notes.txt" = "buy milk" }`. |
+| `[[conversation]]` | Messages the conversation starts with: `role` (`user` or `assistant`) and `text`. |
 | `[[tools]]` | Tools the next tools hook offers: `name`, `description`, `schema` (JSON text, default `{"type":"object"}`) and the `result` a call returns (default `ok`). |
 | `[[call]]` | The calls to make, in order. Each sets exactly one key, below. |
 
@@ -40,4 +41,4 @@ call check {"id":"call-1","name":"run","arguments":"{\"command\":\"rm -rf /\"}"}
 ok {"Deny":"`rm` is blocked"}
 ```
 
-`call` lines are the case's calls, indented `>` lines the hook's calls to its neighbours and `<` lines their answers, `ok`, `error` or `failed:` the hook's answer. `log` lines are the hook's log records, and `--- screen` is what it wrote to the terminal.
+`call` lines are the case's calls, indented `>` lines the hook's calls to its neighbours and `<` lines their answers, `ok`, `error` or `failed:` the hook's answer. `log` lines are the hook's log records, `denied:` lines capabilities it was refused, `conversation` lines the whole conversation after a call that changed it, and `--- screen` is what it wrote to the terminal.

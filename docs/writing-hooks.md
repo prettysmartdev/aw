@@ -159,9 +159,9 @@ if !output.status.success() {
 
 ## State, logs and the conversation
 
-- `aw::State<T>` stores a typed value in the session's state, which outlives any one component instance. Prefix keys with the hook's purpose: `const SEEN: aw::State<u32> = aw::State::new("my-hook.seen");`, then `SEEN.get()`, `SEEN.set(&3)` or `SEEN.update(|n| *n += 1)`.
+- `aw::State<T>` stores a typed value in the hook's own state, which outlives any one component instance: `const SEEN: aw::State<u32> = aw::State::new("seen");`, then `SEEN.get()`, `SEEN.set(&3)` or `SEEN.update(|n| *n += 1)`. Keys belong to the hook, so no other hook reads or changes them. Values are JSON.
 - `aw::log!(info, "read {path}")` writes to the session log; fields go before the message: `aw::log!(warn, { "attempt": 2 }, "retrying")`.
-- `aw::Conversation::load()` reads the conversation so far. `Conversation::append` adds a message; usually only the driver does.
+- `aw::Conversation::load()` reads the conversation so far, `Conversation::length()` counts it and `Conversation::tail(n)` reads the last `n` messages. The driver adds messages with `Conversation::append`; `Conversation::replace` swaps them all, as compaction does. Any hook but the driver needs `#[aw::hook(permissions(conversation = "write"))]` and the manifest grant to write.
 
 ## Calling other hooks
 

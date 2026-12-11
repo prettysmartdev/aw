@@ -19,7 +19,7 @@ aw has two sides that meet only at WIT.
 │ L0  data       aw-data      manifests, locks, paths,     │
 │                             resolution, formats          │
 └────────────────────────────┬─────────────────────────────┘
-                             │ WIT · wit/aw-hooks, wit/aw-host
+                             │ WIT · wit/aw-hooks, aw-host, aw-worlds
 ┌──────────────────── guest · guest/ ──────────────────────┐
 │ aw-sdk, aw-sdk-macros                                    │
 │ components: driver, input, context, model, tools, gate,  │
@@ -44,7 +44,7 @@ Every change upholds these.
 
 - **Hooks.** Every step of the loop is a WIT interface with a default component behind it: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`, `decide`.
 - **Stacks.** Hooks of one kind stack in manifest order. A middleware imports and exports the same interface; the host links import N to export N+1. A kind can have several named stacks, and a hook binds its imports to a named stack with `uses`.
-- **State.** Conversation state lives in `aw:host/state`, never in component memory, so any hook can be swapped without losing the session.
+- **State.** The conversation lives in `aw:host/conversation` and each hook's own values in `aw:host/state`, never in component memory, so any hook can be swapped without losing the session. State is scoped per hook; the conversation is shared, read by every hook and written by the driver and hooks granted `conversation = "write"`.
 - **Settings and commands.** A component declares settings (typed config keys) that can be exposed as CLI flags and as run-time slash commands such as `/model`, and may export `commands` for code-backed slash commands such as `/compact`. The host collects them into one command registry. Run-time changes apply at turn boundaries and never touch grants.
 - **Skills and plugins.** Agent Skills are served by a component (`aw-skills`). Agent Plugins are manifest entries that the host expands into skills and MCP configuration; plugins can carry aw hooks under the `dev.prettysmart.aw` namespace.
 - **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>`. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
@@ -62,7 +62,7 @@ Values, file formats and resolution rules. No Wasmtime, no network, no terminal.
 - `SourceRef` (`path`, `oci://`, `aw:<name>@<version>`, plugin references), `OciReference`, registry credentials (`AW_REGISTRY_AUTH`) and digests.
 - `ComponentMetadata`: requested permissions and declared settings read from a component's custom sections.
 - `Defaults` and `Components`: the release's default components and their digests from the published-components table, or a local build named by `AW_DEV_COMPONENTS`.
-- On-disk formats: session store, JSONL log records, cache layout, plugin data directories, package bundles.
+- On-disk formats: the session store (`session`: per-hook state files and the conversation's JSON), JSONL log records, cache layout, plugin data directories, package bundles.
 - `ResolvedManifest`: defaults, `extends` bases, plugins and overrides merged and validated, ready for the engine.
 
 ### Layer 1: engine (`crates/aw-engine`)
@@ -73,7 +73,7 @@ Mechanics, with no knowledge of how anything is presented. It reports progress a
 - `OciClient`: registry pulls, anonymous or with a token, with retries and resumable downloads into the content-addressed cache (`cache/blobs/sha256/`), every byte verified against its digest.
 - `Graph`: stacks, named stacks, `uses`, host-linked trampolines, terminal defaults, and atomic replacement at turn boundaries for reloads.
 - `Sandbox`: per-component preopens, HTTP allowlist, process allowlist, host-resolved secrets, memory caps and per-call deadlines.
-- Host interfaces: `aw:host/state`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/commands`, `aw:host/model-stacks`.
+- Host interfaces: `aw:host/state`, `aw:host/conversation`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/commands`, `aw:host/model-stacks`.
 - `Session`: one running agent (graph, state store, log, command registry, settings overlay), run with `session.run_with_frontend(&mut impl SessionFrontend)`. The frontend supplies terminal I/O and interrupts; the engine never touches the terminal.
 - `harness`: the hook test harness (`Harness`, `run_case`, `Transcript`, `LiveModel`, a scripted terminal and the scripted ends that answer a hook's stacks). Runs one hook in-process against scripted neighbours; `aw test` and `aw inspect` are built on it.
 
@@ -133,7 +133,7 @@ aw/
 │   ├── components/aw-*/
 │   └── fixtures/           # test-only components for host tests
 ├── wit/
-│   ├── aw-hooks/  aw-host/
+│   ├── aw-hooks/  aw-host/  aw-worlds/
 │   └── deps/
 ├── skills/                 # authoring skills, published as an Agent Plugin
 ├── docs/                   # user documentation

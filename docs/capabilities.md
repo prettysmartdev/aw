@@ -8,7 +8,8 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 |---|---|
 | its kind's `aw:hooks` interface | calls from the hook above it, and, for middleware, the hook below it |
 | other kinds' `aw:hooks` interfaces | calls to the head of that kind's stack, or the stack `uses` names |
-| `aw:host/state` | the session's key-value store: keys of 1 to 128 characters, values up to 16 MiB |
+| `aw:host/state` | the hook's own key-value store for the session: keys of 1 to 128 characters, values up to 16 MiB. No hook sees another's keys. |
+| `aw:host/conversation` | reading the conversation; the driver also writes it |
 | `aw:host/log` | records in the session log, tagged with the hook's name |
 | `aw:host/terminal` | the user's terminal, when aw runs in one: lines, keys, size and colour |
 | `wasi:config/store` | the hook's own `config` values, with secrets resolved |
@@ -26,11 +27,12 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 | `fs` | `[{ host = "<dir>", guest = "/path", mode = "ro" }]` | the host directory, mounted at the absolute guest path; `mode` is `ro` (default) or `rw`. `{cwd}` in `host` is the directory aw was started in. |
 | `http` | `["host:port"]` | outgoing HTTP requests to exactly that host and port. Each request, including a redirect, is checked. |
 | `env` | `["NAME"]` | the named environment variables, also for the programs the hook starts. |
+| `conversation` | `"write"` | appending to and replacing the conversation, as compaction does. The driver writes it without the grant. |
 | `process` | `["git", "/usr/bin/env"]` | starting exactly these programs: a name found on aw's `PATH`, or an absolute path. Arguments are passed as they are, with no shell. A program sees only the `env` grant's variables and those the hook sets, runs in a granted directory or where aw started, and is killed when waiting for it takes longer than `call_timeout_ms` or the hook ends. |
 
 Components built with `aw-sdk` can say which permissions they need. That grants nothing: `aw check` shows each request the manifest leaves ungranted, `aw inspect` lists them and `aw add` asks before granting each one (`--yes` grants them all).
 
-A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Without an `fs` grant a component sees no files, and without an `env` grant no variables.
+A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Writing the conversation without the grant fails the same way with [AW0220](errors.md#aw0220). Without an `fs` grant a component sees no files, and without an `env` grant no variables.
 
 A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself, and keep a gate in front of tools that start them.
 

@@ -46,7 +46,8 @@ impl aw::Context for Project {
 
 - Keep it deterministic and cheap: it runs before every model call.
 - To summarise with a model, call `aw::model::complete` and point the hook's model calls at a cheaper stack with `uses = { model = "cheap" }` in the manifest.
-- Keep state across turns in `aw::State<T>` with a key prefixed by the hook's purpose.
+- Keep state across turns in `aw::State<T>`; its keys are the hook's own, so no prefix is needed.
+- Read the conversation with `aw::Conversation::load()`. To compact it for good, `aw::Conversation::replace` it: that needs `#[aw::hook(permissions(conversation = "write"))]` and the grant in the manifest.
 - Never drop the last user message or a tool result the model is waiting for.
 
 ## Build, test and add

@@ -51,7 +51,7 @@ insta::assert_snapshot!(hook.record());
 hook.stop().await;
 ```
 
-`with_tool(spec, result)`, `with_input(lines)`, `with_terminal(..)`, `with_permissions(..)` and `with_live_model(..)` script the other neighbours.
+`with_tool(spec, result)`, `with_input(lines)`, `with_terminal(..)`, `with_permissions(..)` and `with_live_model(..)` script the other neighbours; `with_conversation(messages)` sets the conversation the session starts with, and `hook.conversation()` reads it.
 
 ## Unit tests
 

@@ -127,7 +127,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-model-openai` | `model` (required); `api_key`; `base_url`, ending in `/v1`; `max_tokens`; `reasoning_effort` (`minimal` … `high`). Speaks the Chat Completions API of OpenAI and of compatible servers such as Ollama, vLLM and LM Studio. | no key; `https://api.openai.com/v1`; the server's limit; the model's default |
 | `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
-| `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses`. | `100000`; `2` |
+| `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
 
 #### Ollama
 
@@ -150,7 +150,7 @@ Each key becomes one `wasi:config` value. Strings are passed as they are; other 
 What a hook may touch and how much it may use. Nothing is granted by default. [capabilities.md](capabilities.md) has every grant, limit and what a component gets without any.
 
 ```toml
-permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"] }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write" }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
 ```
 

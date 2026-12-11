@@ -21,13 +21,13 @@ struct Chat {}
 #[aw::hook]
 impl aw::Driver for Chat {
     async fn run(&self) -> aw::Result<()> {
-        let mut messages = Vec::new();
         while let Some(message) = aw::input::next().await? {
-            messages.push(message);
-            let req = aw::context::prepare(Request::new(messages.clone())).await?;
+            aw::Conversation::append(&message)?;
+            let messages = aw::Conversation::load().into_messages();
+            let req = aw::context::prepare(Request::new(messages)).await?;
             let events = aw::model::complete(req).await?;
             let rendered = aw::output::render(events).await?;
-            messages.push(rendered.message);
+            aw::Conversation::append(&rendered.message)?;
         }
         Ok(())
     }
@@ -38,7 +38,7 @@ impl aw::Driver for Chat {
 
 - Gate every tool call: run it only after `aw::gate::check` returns `Decision::Allow`, run the call it returns (it may be rewritten), and refuse calls to tools that were not offered in the request. See [references/tool-loop.md](references/tool-loop.md).
 - Offer tools with `req.tools = aw::tools::list().await?` before preparing the request.
-- Persist the conversation with `aw::Conversation` so other hooks and later sessions can read it.
+- Record every message with `aw::Conversation::append` and build each request from `aw::Conversation::load()`: the conversation is the session's one shared record, which other hooks read and compaction may replace between requests. Only the driver writes it without a grant.
 - Notify `LifecycleEvent::SessionStart`, `TurnEnd` and `SessionEnd`; report errors the session continues after as `LifecycleEvent::Error`.
 - `guest/components/aw-driver-default` is the complete reference loop.
 

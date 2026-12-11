@@ -19,6 +19,7 @@ name = "compact"
 kind = "context"
 path = "../target/wasm32-wasip3/release/aw_context_compact.wasm"
 config = { threshold = 6000, keep_turns = 2 }
+permissions = { conversation = "write" }
 
 [[hook]]
 name = "ollama"
