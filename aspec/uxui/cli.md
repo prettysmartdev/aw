@@ -53,7 +53,7 @@ Welcome to aw. Let's set up your first agent.
 ›
 ```
 
-- At most three questions, each with a sensible preselected default. Providers whose API key variable is already set, or that are reachable locally, are listed first and marked.
+- At most three questions, each with a sensible preselected default. Providers whose API key variable is already set, or that are reachable locally, are listed first and marked. A question with only one possible answer, such as the provider while aw ships one, is not asked.
 - If the chosen provider's key is missing, setup says which variable to set and how, and exits with code 2 instead of asking for the secret.
 - The result is a normal named manifest in the aw home; `aw init` runs the same flow on demand, and `aw init --global <name>` creates further named manifests.
 - Without a terminal, first run does not prompt: it fails with exit code 2 and tells the user to run `aw init`.
