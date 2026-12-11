@@ -47,7 +47,7 @@ pub const OLLAMA_URL: &str = "http://localhost:11434/v1";
 /// What a request needs beyond the [`Request`] itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    /// The model, e.g. `gpt-5.1` or `qwen3:8b`.
+    /// The model, e.g. `gpt-6.2-astra` or `qwen3:8b`.
     pub model: String,
     /// The most tokens to generate, unless the request's `max-tokens`
     /// parameter says otherwise; `None` leaves the server's default.

@@ -60,14 +60,14 @@ fn a_streamed_tool_call_runs_and_its_result_goes_back() {
     home.write("notes.txt", "buy milk\n");
     let fake = FakeOpenAi::start([Reply::openai_fixture("read_notes"), Reply::openai_fixture("summary")]);
     let terminal = ScriptedTerminal::chat(["what do my notes say?"]).keys([Key::Char('y')]);
-    agent(&home, &fake, "gpt-5.1", &terminal);
+    agent(&home, &fake, "gpt-6.2-astra", &terminal);
     snapshot!("openai_screen", terminal.screen());
     snapshot!("openai_requests", requests(&fake));
 
     let request = &fake.requests()[0];
     assert_eq!(request.path, "/v1/chat/completions");
     assert_eq!(request.header("authorization"), Some("Bearer sk-test"));
-    assert_eq!(request.body["model"], "gpt-5.1");
+    assert_eq!(request.body["model"], "gpt-6.2-astra");
     assert_eq!(request.body["stream_options"]["include_usage"], true);
     assert!(request.body.get("max_completion_tokens").is_none());
     assert_eq!(request.body["tools"][0]["type"], "function");
@@ -141,7 +141,7 @@ fn block<F: Future>(test: F) -> F::Output {
 fn errors_say_what_to_do() {
     let rejected = error_for(
         Reply::openai_error(401, "invalid_api_key", "Incorrect API key provided: sk-test."),
-        "gpt-5.1",
+        "gpt-6.2-astra",
     );
     assert!(
         rejected.contains("rejected the API key: Incorrect API key provided"),
@@ -149,12 +149,12 @@ fn errors_say_what_to_do() {
     );
     let quota = error_for(
         Reply::openai_error(429, "insufficient_quota", "You exceeded your current quota."),
-        "gpt-5.1",
+        "gpt-6.2-astra",
     );
     assert!(quota.contains("out of credit") && quota.contains("billing"), "{quota}");
     let limited = error_for(
         Reply::openai_error(429, "rate_limit_exceeded", "Rate limit reached."),
-        "gpt-5.1",
+        "gpt-6.2-astra",
     );
     assert!(limited.contains("rate limited"), "{limited}");
     let missing = error_for(

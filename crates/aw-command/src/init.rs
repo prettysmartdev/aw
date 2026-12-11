@@ -49,7 +49,7 @@ pub const PROVIDERS: &[Provider] = &[
     Provider {
         name: "OpenAI",
         key_var: Some("OPENAI_API_KEY"),
-        models: &["gpt-5.1", "gpt-5-mini", "gpt-5-nano"],
+        models: &["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
         component: "aw_model_openai.wasm",
         address: Where::Hosted("api.openai.com:443"),
     },

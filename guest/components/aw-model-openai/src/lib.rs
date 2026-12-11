@@ -7,7 +7,7 @@
 //! name = "openai"
 //! kind = "model"
 //! path = "components/aw_model_openai.wasm"
-//! config = { model = "gpt-5.1", api_key = { env = "OPENAI_API_KEY" } }
+//! config = { model = "gpt-6.2-astra", api_key = { env = "OPENAI_API_KEY" } }
 //! permissions = { http = ["api.openai.com:443"] }
 //! ```
 //!
