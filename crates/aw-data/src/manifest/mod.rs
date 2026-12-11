@@ -15,6 +15,7 @@ pub use kind::{HookKind, UnknownKind};
 pub use write::{NEW_MANIFEST_HEADER, NewHook, REQUESTED_FS_HOST};
 
 use crate::digest::Digest;
+use crate::oci::{InvalidReference, OciReference};
 use crate::source::{Location, SourceFile};
 
 /// A parsed and validated manifest, before defaults and the environment are
@@ -101,6 +102,14 @@ pub enum SourceRef {
         /// The path made absolute against the manifest's directory.
         resolved: PathBuf,
     },
+    /// A component in an OCI registry, written as `oci://…` or
+    /// `aw:<name>@<version>`.
+    Oci {
+        /// The source as written.
+        written: String,
+        /// Where it is published.
+        reference: OciReference,
+    },
 }
 
 impl SourceRef {
@@ -110,13 +119,25 @@ impl SourceRef {
         let resolved = base.join(&written);
         SourceRef::Path { written, resolved }
     }
+
+    /// A registry source: `oci://…` or `aw:<name>@<version>`.
+    pub fn oci(written: impl Into<String>) -> Result<Self, InvalidReference> {
+        let written = written.into();
+        let reference = OciReference::parse(&written)?;
+        Ok(SourceRef::Oci { written, reference })
+    }
+
+    /// The source as written in the manifest.
+    pub fn written(&self) -> &str {
+        match self {
+            SourceRef::Path { written, .. } | SourceRef::Oci { written, .. } => written,
+        }
+    }
 }
 
 impl fmt::Display for SourceRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SourceRef::Path { written, .. } => f.write_str(written),
-        }
+        f.write_str(self.written())
     }
 }
 

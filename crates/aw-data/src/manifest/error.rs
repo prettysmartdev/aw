@@ -72,13 +72,13 @@ pub enum ManifestError {
         /// The hook entry.
         location: Location,
     },
-    /// A hook's source cannot be fetched by this version of aw.
-    #[error("hook `{hook}` uses source `{source_ref}`, which this version of aw cannot fetch")]
-    UnsupportedSource {
+    /// A hook's `source` is not a component reference.
+    #[error("hook `{hook}` has an invalid source: {message}")]
+    InvalidSource {
         /// The hook.
         hook: String,
-        /// The source as written.
-        source_ref: String,
+        /// What is wrong.
+        message: String,
         /// The `source` field.
         location: Location,
     },
@@ -181,7 +181,7 @@ impl ManifestError {
             | ManifestError::InvalidName { location, .. }
             | ManifestError::DuplicateName { location, .. }
             | ManifestError::MissingSource { location, .. }
-            | ManifestError::UnsupportedSource { location, .. }
+            | ManifestError::InvalidSource { location, .. }
             | ManifestError::InvalidDigest { location, .. }
             | ManifestError::InvalidGrant { location, .. }
             | ManifestError::GrantPathMissing { location, .. }

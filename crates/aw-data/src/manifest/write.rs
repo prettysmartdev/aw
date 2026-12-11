@@ -1,6 +1,6 @@
 //! Writing manifest entries, for `aw init` and `aw add`.
 
-use crate::manifest::{FsMode, HookKind};
+use crate::manifest::{FsMode, HookKind, SourceRef};
 use crate::metadata::PermissionRequest;
 
 /// The `[aw]` table at the top of the manifests aw creates.
@@ -17,8 +17,9 @@ pub struct NewHook {
     pub name: String,
     /// Its kind.
     pub kind: HookKind,
-    /// The component's path as it should be written.
-    pub path: String,
+    /// The component, written as `path` for a file and `source` for a
+    /// registry reference.
+    pub source: SourceRef,
     /// Its config; empty for none.
     pub config: toml::Table,
     /// What it is granted; `fs` grants use [`REQUESTED_FS_HOST`].
@@ -29,11 +30,15 @@ impl NewHook {
     /// The entry as TOML, starting with a blank line so it can be appended
     /// to any manifest.
     pub fn to_toml(&self) -> String {
+        let key = match self.source {
+            SourceRef::Path { .. } => "path",
+            SourceRef::Oci { .. } => "source",
+        };
         let mut text = format!(
-            "\n[[hook]]\nname = {}\nkind = {}\npath = {}\n",
+            "\n[[hook]]\nname = {}\nkind = {}\n{key} = {}\n",
             toml::Value::from(self.name.as_str()),
             toml::Value::from(self.kind.as_str()),
-            toml::Value::from(self.path.as_str()),
+            toml::Value::from(self.source.written()),
         );
         if !self.config.is_empty() {
             text.push_str(&format!("config = {}\n", toml::Value::Table(self.config.clone())));
@@ -78,6 +83,8 @@ impl NewHook {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::manifest::Manifest;
     use crate::source::SourceFile;
@@ -89,7 +96,7 @@ mod tests {
         let hook = NewHook {
             name: "fs".into(),
             kind: HookKind::Tools,
-            path: "C:\\components\\it's.wasm".into(),
+            source: SourceRef::path("C:\\components\\it's.wasm", Path::new("/")),
             config,
             grants: vec![
                 PermissionRequest::Fs {
@@ -126,13 +133,21 @@ mod tests {
         let hook = NewHook {
             name: "gate".into(),
             kind: HookKind::Gate,
-            path: "gate.wasm".into(),
+            source: SourceRef::path("gate.wasm", Path::new("/")),
             config: toml::Table::new(),
             grants: Vec::new(),
         };
         assert_eq!(
             hook.to_toml(),
             "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\npath = \"gate.wasm\"\n"
+        );
+        let published = NewHook {
+            source: SourceRef::oci("aw:gate-ask@0.1").unwrap(),
+            ..hook
+        };
+        assert_eq!(
+            published.to_toml(),
+            "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\nsource = \"aw:gate-ask@0.1\"\n"
         );
     }
 }

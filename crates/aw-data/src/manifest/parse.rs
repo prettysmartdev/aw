@@ -11,6 +11,7 @@ use super::{
     FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides, LogSettings, Manifest, ManifestError,
     ManifestPaths, Permissions, SourceRef, StackName, validate_name, validate_program,
 };
+use crate::oci::InvalidReference;
 use crate::source::SourceFile;
 
 /// The manifest format version this aw reads.
@@ -190,11 +191,13 @@ impl Parser<'_> {
         let source = match (raw.path, raw.source) {
             (Some(path), None) => SourceRef::path(path.into_inner(), self.dir()),
             (None, Some(source)) => {
-                return Err(ManifestError::UnsupportedSource {
-                    hook: name,
-                    source_ref: source.get_ref().clone(),
-                    location: self.file.location(source.span()),
-                });
+                SourceRef::oci(source.get_ref().as_str()).map_err(|InvalidReference(message)| {
+                    ManifestError::InvalidSource {
+                        hook: name.clone(),
+                        message,
+                        location: self.file.location(source.span()),
+                    }
+                })?
             }
             (Some(_), Some(source)) => {
                 return Err(self.invalid(
@@ -530,6 +533,19 @@ permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
     }
 
     #[test]
+    fn registry_sources_parse() {
+        let manifest = parse_text(
+            "[aw]\nmanifest = 1\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\nsource = \"aw:tools-fs@0.1\"\n",
+        )
+        .unwrap();
+        let SourceRef::Oci { written, reference } = &manifest.hooks[0].source else {
+            panic!("{:?}", manifest.hooks[0].source);
+        };
+        assert_eq!(written, "aw:tools-fs@0.1");
+        assert_eq!(reference.to_string(), "ghcr.io/prettysmartdev/aw-tools-fs:0.1");
+    }
+
+    #[test]
     fn hook_field_errors() {
         assert!(matches!(
             hook("kind = \"modle\"\npath = \"a.wasm\""),
@@ -537,8 +553,8 @@ permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
         ));
         assert!(matches!(hook("kind = \"model\""), ManifestError::MissingSource { .. }));
         assert!(matches!(
-            hook("kind = \"model\"\nsource = \"aw:model-anthropic@0.1\""),
-            ManifestError::UnsupportedSource { .. }
+            hook("kind = \"model\"\nsource = \"aw:model-anthropic\""),
+            ManifestError::InvalidSource { .. }
         ));
         assert!(matches!(
             hook("kind = \"model\"\npath = \"a\"\nsource = \"oci://x\""),

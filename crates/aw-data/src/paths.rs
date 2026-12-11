@@ -94,6 +94,13 @@ impl RolePaths {
     pub fn compiled_dir(&self) -> PathBuf {
         self.cache.join("compiled")
     }
+
+    /// Components fetched from registries, by digest:
+    /// `cache/blobs/sha256/<digest>`, with `<digest>.partial` beside each
+    /// download still in progress.
+    pub fn blobs_dir(&self) -> PathBuf {
+        self.cache.join("blobs").join("sha256")
+    }
 }
 
 #[cfg(test)]
@@ -117,6 +124,7 @@ mod tests {
         assert_eq!(paths.data_dir(), Path::new("/home/data"));
         assert_eq!(paths.cache_dir(), Path::new("/home/cache"));
         assert_eq!(paths.compiled_dir(), Path::new("/home/cache/compiled"));
+        assert_eq!(paths.blobs_dir(), Path::new("/home/cache/blobs/sha256"));
         assert_eq!(paths.session_dir("s1"), Path::new("/home/state/sessions/s1"));
         assert_eq!(
             paths.log_file("default", "s1"),

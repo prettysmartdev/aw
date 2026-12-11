@@ -139,7 +139,7 @@ impl ResolvedManifest {
             manifest,
             env,
             home,
-            defaults: Defaults::builtin(),
+            defaults: Defaults::builtin(env),
             overrides: PathOverrides::default(),
             name: None,
             driver_required: true,
@@ -327,10 +327,7 @@ fn from_default(default: &DefaultHook) -> ResolvedHook {
         name: default.name.clone(),
         kind: default.kind,
         stack: StackName::main(),
-        source: SourceRef::Path {
-            written: default.path.to_string_lossy().into_owned(),
-            resolved: default.path.clone(),
-        },
+        source: default.source.clone(),
         sha256: default.sha256,
         uses: BTreeMap::new(),
         config: ResolvedConfig::default(),
@@ -412,7 +409,7 @@ mod tests {
         DefaultHook {
             name: name.into(),
             kind,
-            path: format!("/defaults/{name}.wasm").into(),
+            source: SourceRef::path(format!("/defaults/{name}.wasm"), Path::new("/")),
             sha256: None,
         }
     }

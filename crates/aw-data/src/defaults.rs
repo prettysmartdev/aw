@@ -1,10 +1,114 @@
-//! The default hooks a release ships, merged under every manifest that keeps
-//! `[aw] defaults = true`.
+//! aw's own components: the default hooks merged under every manifest that
+//! keeps `[aw] defaults = true`, and the components `aw init` starts with.
 
 use std::path::{Path, PathBuf};
 
 use crate::digest::Digest;
-use crate::manifest::HookKind;
+use crate::env::ProcessEnv;
+use crate::manifest::{HookKind, SourceRef};
+use crate::oci::{AW_NAMESPACE, AW_REGISTRY, OciReference, Reference};
+use crate::published;
+
+/// The variable that points aw at locally built components instead of the
+/// published ones, for developing aw itself.
+pub const DEV_COMPONENTS_VAR: &str = "AW_DEV_COMPONENTS";
+
+/// Where aw's own components come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Components {
+    /// The registry, at the versions and digests this release pins.
+    Published,
+    /// A directory of components built with `make guest`, unpinned.
+    Local(PathBuf),
+}
+
+/// The default hooks, in stack order: name, kind and component.
+const DEFAULT_HOOKS: [(&str, HookKind, &str); 6] = [
+    ("driver", HookKind::Driver, "driver-default"),
+    ("input", HookKind::Input, "input-stdin"),
+    ("context", HookKind::Context, "context-basic"),
+    ("gate", HookKind::Gate, "gate-ask"),
+    ("output", HookKind::Output, "output-cli"),
+    ("prompt", HookKind::Prompt, "output-cli"),
+];
+
+impl Components {
+    /// The local directory in [`DEV_COMPONENTS_VAR`] when it is set, else
+    /// the published components.
+    pub fn from_env(env: &ProcessEnv) -> Self {
+        env.path_var(DEV_COMPONENTS_VAR)
+            .map_or(Components::Published, Components::Local)
+    }
+
+    /// The source of component `name` (such as `tools-fs`) at exactly this
+    /// release's version, with the digest the release pins it to.
+    fn pinned(&self, name: &str) -> (SourceRef, Option<Digest>) {
+        match self {
+            Components::Published => {
+                let digest = published::COMPONENTS
+                    .iter()
+                    .find(|(component, _)| *component == name)
+                    .and_then(|(_, digest)| digest.and_then(|digest| digest.parse().ok()));
+                (aw_source(name, published::VERSION), digest)
+            }
+            Components::Local(dir) => (local_source(dir, name), None),
+        }
+    }
+
+    /// The source a new manifest entry names component `name` by:
+    /// `aw:<name>@<major>.<minor>`, so `aw update` moves it to later patch
+    /// releases, or the local file.
+    pub fn starter(&self, name: &str) -> SourceRef {
+        match self {
+            Components::Published => aw_source(name, &release_series()),
+            Components::Local(dir) => local_source(dir, name),
+        }
+    }
+
+    /// The default hooks these components provide.
+    pub fn defaults(&self) -> Defaults {
+        Defaults::new(
+            DEFAULT_HOOKS
+                .iter()
+                .map(|(hook, kind, component)| {
+                    let (source, sha256) = self.pinned(component);
+                    DefaultHook {
+                        name: (*hook).to_string(),
+                        kind: *kind,
+                        source,
+                        sha256,
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+/// `aw:<name>@<version>`.
+fn aw_source(name: &str, version: &str) -> SourceRef {
+    SourceRef::Oci {
+        written: format!("aw:{name}@{version}"),
+        reference: OciReference {
+            registry: AW_REGISTRY.to_string(),
+            repository: format!("{AW_NAMESPACE}/aw-{name}"),
+            reference: Reference::Tag(version.to_string()),
+        },
+    }
+}
+
+/// `<dir>/aw_<name>.wasm`, as `make guest` names it.
+fn local_source(dir: &Path, name: &str) -> SourceRef {
+    let path = dir.join(format!("aw_{}.wasm", name.replace('-', "_")));
+    SourceRef::Path {
+        written: path.to_string_lossy().into_owned(),
+        resolved: path,
+    }
+}
+
+/// This release's `major.minor`.
+fn release_series() -> String {
+    published::VERSION.splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
+}
 
 /// The default hooks, each at the bottom of its kind's main stack.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,50 +123,22 @@ pub struct DefaultHook {
     pub name: String,
     /// The hook's kind.
     pub kind: HookKind,
-    /// The component file.
-    pub path: PathBuf,
-    /// The digest the release pins it to.
+    /// The component.
+    pub source: SourceRef,
+    /// The digest the release pins it to; none for local components.
     pub sha256: Option<Digest>,
 }
 
-/// The default hooks, in stack order: name, kind and component file.
-const BUILTIN: [(&str, HookKind, &str); 6] = [
-    ("driver", HookKind::Driver, "aw_driver_default.wasm"),
-    ("input", HookKind::Input, "aw_input_stdin.wasm"),
-    ("context", HookKind::Context, "aw_context_basic.wasm"),
-    ("gate", HookKind::Gate, "aw_gate_ask.wasm"),
-    ("output", HookKind::Output, "aw_output_cli.wasm"),
-    ("prompt", HookKind::Prompt, "aw_output_cli.wasm"),
-];
-
 impl Defaults {
-    /// The defaults built into this build of aw: the components in
-    /// `guest/components/`, as `make guest` builds them into the workspace's
-    /// `target/wasm32-wasip3/release/`. Released binaries will pin them by
-    /// digest instead (#6).
-    pub fn builtin() -> Self {
-        Self::from_dir(&Self::builtin_dir())
+    /// The defaults of this build of aw in `env`: the published components,
+    /// or those in [`DEV_COMPONENTS_VAR`] when it is set.
+    pub fn builtin(env: &ProcessEnv) -> Self {
+        Components::from_env(env).defaults()
     }
 
-    /// Where the components built into this build of aw are: the default
-    /// hooks and the other components in `guest/components/`.
-    pub fn builtin_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip3/release")
-    }
-
-    /// The built-in default hooks, with their components in `dir`.
-    pub fn from_dir(dir: &Path) -> Self {
-        Self::new(
-            BUILTIN
-                .iter()
-                .map(|(name, kind, file)| DefaultHook {
-                    name: (*name).to_string(),
-                    kind: *kind,
-                    path: dir.join(file),
-                    sha256: None,
-                })
-                .collect(),
-        )
+    /// The default hooks with their components built in `dir`.
+    pub fn local(dir: &Path) -> Self {
+        Components::Local(dir.to_path_buf()).defaults()
     }
 
     /// A custom set of defaults, in stack order.
@@ -82,7 +158,7 @@ mod tests {
 
     #[test]
     fn every_default_kind_has_one_hook() {
-        let defaults = Defaults::from_dir(Path::new("/components"));
+        let defaults = Defaults::local(Path::new("/components"));
         let kinds: Vec<_> = defaults.hooks().iter().map(|hook| hook.kind).collect();
         assert_eq!(
             kinds,
@@ -96,8 +172,57 @@ mod tests {
             ]
         );
         assert_eq!(
-            defaults.hooks()[0].path,
-            Path::new("/components/aw_driver_default.wasm")
+            defaults.hooks()[0].source.written(),
+            "/components/aw_driver_default.wasm"
         );
+        assert!(defaults.hooks().iter().all(|hook| hook.sha256.is_none()));
+    }
+
+    #[test]
+    fn published_defaults_name_this_release() {
+        let defaults = Components::Published.defaults();
+        let driver = &defaults.hooks()[0];
+        assert_eq!(driver.source.written(), format!("aw:driver-default@{}", published::VERSION));
+        assert_eq!(driver.source, SourceRef::oci(driver.source.written()).unwrap());
+        let starter = Components::Published.starter("tools-fs");
+        assert_eq!(starter.written(), format!("aw:tools-fs@{}", release_series()));
+        assert_eq!(starter, SourceRef::oci(starter.written()).unwrap());
+    }
+
+    #[test]
+    fn the_dev_variable_selects_local_components() {
+        let env = ProcessEnv::new("/repo").with_var(DEV_COMPONENTS_VAR, "target/wasm32-wasip3/release");
+        let components = Components::from_env(&env);
+        assert_eq!(
+            components,
+            Components::Local(PathBuf::from("/repo/target/wasm32-wasip3/release"))
+        );
+        assert_eq!(
+            components.starter("model-openai").written(),
+            "/repo/target/wasm32-wasip3/release/aw_model_openai.wasm"
+        );
+        assert_eq!(Components::from_env(&ProcessEnv::new("/")), Components::Published);
+    }
+
+    /// The table names every component in `guest/components/`, each digest
+    /// is valid, and the defaults are among them.
+    #[test]
+    fn the_published_table_is_complete() {
+        let guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/components");
+        let mut built: Vec<String> = std::fs::read_dir(&guest)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter_map(|name| name.strip_prefix("aw-").map(str::to_string))
+            .collect();
+        built.sort();
+        let listed: Vec<&str> = published::COMPONENTS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(listed, built);
+        for (name, digest) in published::COMPONENTS {
+            assert!(digest.is_none_or(|digest| digest.parse::<Digest>().is_ok()), "{name}");
+        }
+        for (_, _, component) in DEFAULT_HOOKS {
+            assert!(listed.contains(&component), "{component}");
+        }
+        assert_eq!(published::VERSION, env!("CARGO_PKG_VERSION"));
     }
 }
