@@ -49,6 +49,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aw-mcp"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "futures",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aw-model-anthropic"
 version = "0.1.0"
 dependencies = [

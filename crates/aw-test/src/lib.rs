@@ -13,10 +13,12 @@
 //! [`TestHome::run`] runs a manifest's session in-process, recording what
 //! the frontend would see. [`ScriptedTerminal`] stands in for the person at
 //! the terminal, and [`FakeAnthropic`] and [`FakeOpenAi`] for the model
-//! APIs, so aw's default components run offline.
+//! APIs, so aw's default components run offline. [`FakeMcp`] and the
+//! `fake-mcp-stdio` program are MCP servers for `aw-mcp`.
 
 mod home;
 mod loopback;
+pub mod mcp;
 mod models;
 
 pub use aw_engine::harness::{
@@ -26,4 +28,5 @@ pub use aw_engine::harness::{
 pub use aw_engine::{EngineError, Key, hooks};
 pub use home::{MANIFEST_HEADER, Run, TestHome, component, fixture, hook};
 pub use loopback::{Reply, Request};
+pub use mcp::FakeMcp;
 pub use models::{FakeAnthropic, FakeOpenAi};

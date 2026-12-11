@@ -1,0 +1,18 @@
+---
+source: crates/aw-test/tests/mcp.rs
+expression: "record.replace(env!(\"CARGO_BIN_EXE_fake-mcp-stdio\"),\n\"[FAKE]\").replace(fake.address(), \"[ADDRESS]\")"
+---
+call list
+  > tools.list
+  < []
+ok [{"name":"local__echo","description":"Echoes text.","input_schema":"{\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}"},{"name":"local__fail","description":"Always fails.","input_schema":"{\"type\":\"object\"}"},{"name":"web__echo","description":"Echoes text.","input_schema":"{\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}"},{"name":"web__fail","description":"Always fails.","input_schema":"{\"type\":\"object\"}"}]
+call call {"id":"call-1","name":"web__echo","arguments":"{\"text\":\"over http\"}"}
+ok {"Handled":{"call_id":"call-1","content":"over http","is_error":false,"status":null}}
+call call {"id":"call-1","name":"local__echo","arguments":"{\"text\":\"over stdio\"}"}
+ok {"Handled":{"call_id":"call-1","content":"over stdio","is_error":false,"status":null}}
+call call {"id":"call-1","name":"local__fail","arguments":"{}"}
+ok {"Handled":{"call_id":"call-1","content":"it failed","is_error":true,"status":null}}
+call call {"id":"call-1","name":"read_file","arguments":"{}"}
+  > tools.call {"id":"call-1","name":"read_file","arguments":"{}"}
+  < {"Ok":"NotMine"}
+ok "NotMine"

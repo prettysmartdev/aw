@@ -1,0 +1,13 @@
+---
+source: crates/aw-test/tests/mcp.rs
+expression: "record.replace(fake.address(), \"[ADDRESS]\")"
+---
+call list
+  > tools.list
+  < []
+  log warn: MCP server `closed` skipped: could not connect: the connection was refused
+  log warn: MCP server `odd` skipped: unknown field `shell`, expected one of `command`, `args`, `env`, `cwd`
+  log warn: MCP server `old` skipped: the legacy `sse` transport is not supported; use `streamable-http`
+  denied: hook `hook` was denied starting the program `sh`
+  log warn: MCP server `shell` skipped: `sh` is not on this hook's process allowlist
+ok [{"name":"web__echo","description":"Echoes text.","input_schema":"{\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}"},{"name":"web__fail","description":"Always fails.","input_schema":"{\"type\":\"object\"}"}]
