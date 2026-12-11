@@ -22,8 +22,7 @@ Every function is `async`. Each returns `result<_, hook-error>` except `model.co
 | `tools` | `list() -> list<tool-spec>`, `call(tool-call) -> tool-result`; a call no hook of the stack has fails at its end with `invalid-input` |
 | `gate` | `check(check-request) -> decision` (`allow(tool-call)` or `deny(reason)`); a middleware with no opinion returns what the gates below decide, and the end of the stack denies |
 | `prompt` | `ask(question) -> string`: the key of the chosen answer |
-| `output` | `render(stream<model-event>) -> rendered`, `show-tool(tool-activity)` |
-| `lifecycle` | `notify(lifecycle-event)`: `session-start`, `turn-end`, `session-end`, `error` |
+| `output` | `render(stream<model-event>)`: shows a completion while the driver assembles the message from the same events; a stream that ends without `stop` or `error` was interrupted. `notify(event)`: `session-start`, `session-end`, `turn-start`, `turn-end`, `tool(tool-activity)`, `error(hook-error)` for a failure that ended a turn, and `custom`. Output only observes, and the end of the stack shows nothing. |
 
 `hook-error` is `unsupported`, `invalid-input`, `backend`, `denied`, `failed` or `unavailable`, each but the first with a message. The main types, in [`types.wit`](../wit/aw-hooks/types.wit):
 
@@ -38,7 +37,9 @@ Every function is `async`. Each returns `result<_, hook-error>` except `model.co
 
 ## Worlds
 
-[`worlds.wit`](../wit/aw-worlds/worlds.wit) has two worlds per kind except `driver`: `<kind>-hook` exports the kind's interface and ends its stack, `<kind>-middleware` also imports it, and the host links that import to the next hook of the stack. `driver-hook` exports `driver` and imports every other kind. All of them include `imports`: `aw:host/state`, `aw:host/conversation`, `aw:host/log` and `wasi:config/store`. The worlds are a package of their own because they name both `aw:hooks` and `aw:host`, and `aw:host` uses the `aw:hooks` types.
+[`worlds.wit`](../wit/aw-worlds/worlds.wit) has one world, `hook`, with everything a hook may import: the WASI 0.3 CLI imports, `wasi:http/client`, `wasi:config/store`, every `aw:host` interface and every hook kind but `driver`. Each kind has a world of its own that includes `hook` and exports the kind: `world gate { include hook; export aw:hooks/gate@0.1.0; }`. A component only imports what it uses, and the host grants nothing a manifest does not. A middleware imports its own kind, and the host links that import to the next hook of the stack. The worlds are a package of their own because they name both `aw:hooks` and `aw:host`, and `aw:host` uses the `aw:hooks` types.
+
+A component may export several kinds, such as `output` and `prompt`. A manifest entry joins every stack its component exports, as one instance, unless its `kind` narrows it.
 
 A component may import any kind's interface but `driver` to call the head of that kind's stack, and `aw:host/terminal`, `aw:host/process` and the WASI 0.3 interfaces. A component importing anything else is refused with [AW0306](errors.md#aw0306), and a WASI 0.2 component with [AW0304](errors.md#aw0304).
 

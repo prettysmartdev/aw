@@ -4,7 +4,7 @@ A case is a TOML file in the hook crate's `tests/` directory. Unknown fields are
 
 | Field | Meaning |
 |---|---|
-| `kind` | The kind to test, when the component exports several. |
+| `kind` | The kind to test. The hook joins every kind its component exports; a case without `[[call]]` needs one, so name it when the component exports several. |
 | `config` | The hook's `config`, as in a manifest. |
 | `permissions` | The hook's grants, as in a manifest; `{cwd}` is a temporary directory holding `files`. |
 | `limits` | The hook's limits, as in a manifest: `limits = { call_timeout_ms = 2000 }`. |
@@ -29,8 +29,8 @@ A case is a TOML file in the hook crate's `tests/` directory. Unknown fields are
 | `check` | `{ name, arguments }` | `gate.check` |
 | `ask` | `{ text, choices, default }` | `prompt.ask`; `choices = [["y", "yes"], ["n", "no"]]` |
 | `render` | `{ text }` | `output.render` of a text reply |
-| `show-tool` | `{ name, arguments, result, error, status }` | `output.show-tool` |
-| `notify` | `"session-start"`, `"turn-end"` or `"session-end"` | `lifecycle.notify` |
+| `notify` | `"session-start"`, `"session-end"`, `"turn-start"` or `"turn-end"` | `output.notify` |
+| `notify-tool` | `{ name, arguments, result, error, status }` | `output.notify` of the call starting, then finishing |
 
 ## The record
 

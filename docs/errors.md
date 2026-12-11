@@ -45,7 +45,7 @@ A field is unknown, missing or has the wrong type, for example `nmae = "x"` or `
 Two `[[hook]]` entries have the same `name`. Names must be unique; a manifest entry with the name of a default hook replaces it.
 
 ## AW0105
-`kind` is not one of `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`.
+`kind` is not one of `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`.
 
 ## AW0106
 A hook has no component. Name one with `source = "aw:<name>@<version>"`, `source = "oci://<registry>/<repository>:<tag>"` or `path = "<file>.wasm"`.
@@ -72,10 +72,10 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
 A limit is out of range. `memory_mb` is 1 to 4096, `call_timeout_ms` is 1 to 3600000.
 
 ## AW0112
-No hook has `kind = "driver"`. A session needs exactly one driver to run its loop.
+No hook is a driver: none has a component that exports `aw:hooks/driver@0.1.0` without a `kind` that leaves `driver` out. A session needs exactly one driver to run its loop.
 
 ## AW0113
-More than one hook is a driver. Remove one, or give it another kind.
+More than one hook is a driver. A hook joins every kind its component exports, so a component that exports `driver` is a driver unless its `kind` leaves `driver` out. Remove one, or narrow its `kind` to other kinds.
 
 ## AW0114
 A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. Set it before running aw. The value is passed only to that hook.
@@ -193,7 +193,7 @@ The file is a core WebAssembly module or not WebAssembly at all. Build it as a W
 The component targets WASI 0.2. aw runs WASI 0.3 components only; rebuild it for `wasm32-wasip3`.
 
 ## AW0305
-The component does not export the interface of its hook's `kind`, for example a model hook without `aw:hooks/model@0.1.0`. `aw inspect` lists the kinds a component exports.
+The hook's `kind` names a kind its component does not export, for example `kind = "model"` for a component without `aw:hooks/model@0.1.0`. `kind` only narrows the kinds a component exports; `aw inspect` lists them. Leave `kind` out to use them all.
 
 ## AW0306
 The component imports an interface aw does not provide. aw provides WASI 0.3, `wasi:config/store`, `aw:host/state`, `aw:host/log` and the `aw:hooks` interfaces.
@@ -254,7 +254,7 @@ A hook asked the user something, such as whether a tool call may run, but aw is 
 No manifest exists yet and aw is not running in a terminal, so it cannot ask the setup questions. Run `aw init` in a terminal, or write a manifest and pass it with `-m <path>`.
 
 ## AW0503
-`aw add` adds one hook, and the component exports the interfaces of several kinds. Pick one with `--kind`; add the component again for each other kind.
+A test case without `[[call]]` makes the default call of one kind, and the component exports several. Name the kind in the case with `kind = "<kind>"`, or list the calls to make.
 
 ## AW0504
 `aw new` creates a directory named after the crate and will not write into one that exists. Pick another name, or move the directory away.

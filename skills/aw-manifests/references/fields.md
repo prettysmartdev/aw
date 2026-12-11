@@ -14,7 +14,7 @@
 | Field | Meaning |
 |---|---|
 | `name` | Unique name. |
-| `kind` | `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output` or `lifecycle`. |
+| `kind` | Optional: the hook joins every kind its component exports (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`) as one instance. A kind, or a list such as `["output", "prompt"]`, narrows it to those. |
 | `source` | A registry component: `aw:<name>@<version>`, `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>`. |
 | `path` | Instead of `source`, a component file. |
 | `sha256` | A digest the component must match; wins over the lock file. |
@@ -32,12 +32,12 @@ Hooks of one kind stack in manifest order, above the default hooks. A middleware
 |---|---|
 | `input` | no more input: the session ends |
 | `context` | the request unchanged |
-| `model`, `prompt`, `output` | `unsupported` |
+| `model`, `prompt` | `unsupported` |
+| `output` | nothing is shown |
 | `tools` | no tools; every call is not handled |
 | `gate` | deny |
-| `lifecycle` | nothing |
 
-A session has exactly one driver.
+A session has exactly one driver. The default hooks are `driver`, `input`, `context`, `gate` and `ui`, the terminal's output and prompt hooks in one component; an entry with one of those names replaces it.
 
 ## The lock file
 

@@ -1,6 +1,6 @@
 # Writing a hook
 
-A hook is a WebAssembly component that implements one step of the agent loop: reading input, preparing the request, calling a model, offering tools, deciding on tool calls, asking the user, showing output or reacting to lifecycle events. You write it in Rust with `aw-sdk`, which hides the WIT bindings: one trait per hook kind and an attribute that exports it.
+A hook is a WebAssembly component that implements one step of the agent loop: reading input, preparing the request, calling a model, offering tools, deciding on tool calls, asking the user, or showing the session and reacting to its events. You write it in Rust with `aw-sdk`, which hides the WIT bindings: one trait per hook kind and an attribute that exports it.
 
 The crate's API documentation (`cargo doc -p aw-sdk --open` in `guest/`) has an example on every item. This page walks through the common cases.
 
@@ -78,6 +78,14 @@ config = { line = "Answer in French." }
 ```
 
 A config value that fails to parse fails the hook's first call with a message naming the key. Wrap API keys in `aw::Secret<String>`: its `Debug` output is redacted, it cannot be displayed or serialised, and `expose()` gives the value where it is needed. In the manifest, write the key as `{ env = "NAME" }` so it comes from the environment.
+
+## Several kinds in one component
+
+A component may implement several kinds, one `#[aw::hook]` impl each: `aw-output-cli` implements `Output` and `Prompt` on one type. A manifest entry joins every stack its component exports, as one instance sharing the hook's value, so the kinds can share what they know. The entry's `kind` narrows it to some of them.
+
+## The types
+
+The types hooks exchange, such as `Message`, `Request`, `ToolResult` and `ModelEvent`, belong to `aw-sdk`. They are `#[non_exhaustive]`, so a later minor version can add a field or a case without breaking your hook: build them with their constructors and `with_` methods (`Request::new(messages).with_system("Be brief.")`, `ToolSpec::with_schema(name, description, schema)`, `Usage::new(input, output).with_model(model)`), read and change their public fields, and give each `match` on their enums a `_` arm.
 
 ## Middleware and `next`
 
@@ -165,15 +173,15 @@ if !output.status.success() {
 
 ## Calling other hooks
 
-A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::gate::check(request)`, `aw::prompt::ask(question)`, `aw::output::render(events)` and so on. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
+A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::gate::check(request)`, `aw::prompt::ask(question)`, `aw::output::notify(event)` and so on. A driver shows each completion with `aw::driver::render(events)`, which sends the events to the output stack while it assembles the message and returns a `Completion`: the message, its tool calls, the stop reason and usage, and whether the user interrupted it. Output hooks only observe. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
 
 ## Model providers
 
-`aw::http` sends requests over `wasi:http` and reads Server-Sent Events from the response with `response.into_body().events()`. `aw::anthropic` maps aw's request to the Anthropic Messages API and its stream back to model events, which is all `aw-model-anthropic` does:
+`aw::http` sends requests over `wasi:http` and reads Server-Sent Events from the response with `response.into_body().events()`, and `aw::provider` turns them into model events. The `aw-provider-anthropic` crate maps aw's request to the Anthropic Messages API and its stream back to model events, which is all `aw-model-anthropic` does:
 
 ```rust
-use aw::anthropic::{self, Options};
 use aw::prelude::*;
+use aw_provider_anthropic::{self as anthropic, Options};
 
 #[derive(serde::Deserialize)]
 struct Claude {
@@ -196,7 +204,7 @@ impl Model for Claude {
 
 The hook needs an `http` grant for each host it calls, such as `permissions = { http = ["api.anthropic.com:443"] }`.
 
-`aw::openai` does the same for the Chat Completions API of OpenAI and compatible servers: `openai::complete(base_url, api_key, &req, &Options::new(model))`, with `openai::BASE_URL` or `openai::OLLAMA_URL`; `api_key` is an `Option`, since local servers need none. It absorbs the differences between servers, such as tool calls that arrive whole, and names the fix in its errors: the key's variable, `ollama pull <model>`, `ollama serve`.
+`aw-provider-openai` does the same for the Chat Completions API of OpenAI and compatible servers: `openai::complete(base_url, api_key, &req, &Options::new(model))`, with `openai::BASE_URL` or `openai::OLLAMA_URL`; `api_key` is an `Option`, since local servers need none. It absorbs the differences between servers, such as tool calls that arrive whole, and names the fix in its errors: the key's variable, `ollama pull <model>`, `ollama serve`.
 
 `aw::model::complete(req)` always returns the events: a completion that fails, also before it starts, ends with a `ModelEvent::Error`. A hook that asks a model something and needs only the answer reads it with `aw::model::complete(req).await.text().await?`, which returns that error, as `aw-context-compact` does.
 
@@ -218,14 +226,14 @@ check = { name = "run", arguments = '{"command":"rm -rf /"}' }
 
 | Field | Meaning |
 |---|---|
-| `kind` | The kind to test, when the component exports several. |
+| `kind` | The kind to test. A case without `[[call]]` needs one kind, so name it when the component exports several. |
 | `config`, `permissions`, `limits` | The hook's `config`, grants and limits, as in a manifest. |
 | `replies` | Text replies of the scripted model, one per completion. |
 | `input` | Lines of user input, for `input.next` and the terminal. |
 | `keys` | Keys the terminal reads: one character, `enter` or `escape`. |
 | `files` | Files in the granted directory, by relative path. |
 | `[[tools]]` | Tools the next tools hook offers: `name`, `description`, `schema`, and the `result` it returns. |
-| `[[call]]` | The calls to make, in order; each sets one of `run`, `next`, `prepare`, `complete`, `list`, `call`, `check`, `ask`, `render`, `show-tool`, `notify`. Without any, the kind's main function runs with a short prompt. |
+| `[[call]]` | The calls to make, in order; each sets one of `run`, `next`, `prepare`, `complete`, `list`, `call`, `check`, `ask`, `render`, `notify` (`session-start`, `session-end`, `turn-start`, `turn-end`), `notify-tool` (a tool call starting and finishing). Without any, the kind's main function runs with a short prompt. |
 
 `aw test --record` sends model requests to the model hooks of the selected manifest instead (`-m <path>` or a name), and saves the replies to `tests/<case>.transcript.json` and the calls to the golden file. Later runs replay the transcript offline.
 

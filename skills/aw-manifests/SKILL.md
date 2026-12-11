@@ -20,12 +20,11 @@ permissions = { http = ["api.anthropic.com:443"] }
 
 [[hook]]
 name = "fs"
-kind = "tools"
 source = "aw:tools-fs@0.1"
 permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
 ```
 
-`source` names a component in a registry (`aw:<name>@<version>` for aw's own, `oci://<registry>/<repository>:<tag>` for any other); `path` names a local file, relative to the manifest. Unless `[aw] defaults = false`, the release's default driver, input, context, gate, output and prompt hooks sit at the bottom of their stacks, so a working agent needs only a model hook.
+`source` names a component in a registry (`aw:<name>@<version>` for aw's own, `oci://<registry>/<repository>:<tag>` for any other); `path` names a local file, relative to the manifest. A hook joins every kind its component exports, as one instance; `kind` is optional and narrows it to a kind or a list of kinds. Unless `[aw] defaults = false`, the release's default hooks (`driver`, `input`, `context`, `gate`, and `ui` for the terminal's output and prompt) sit at the bottom of their stacks, so a working agent needs only a model hook.
 
 ## Commands
 

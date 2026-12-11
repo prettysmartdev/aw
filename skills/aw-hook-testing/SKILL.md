@@ -21,7 +21,7 @@ config = { blocked = ["rm"] }
 check = { name = "run", arguments = '{"command":"rm -rf /"}' }
 ```
 
-Without `[[call]]` the case makes the kind's main call with a short prompt: `run`, `next`, `prepare`, `complete`, `list`, `check`, `ask`, `render` or `notify`. See [references/case-format.md](references/case-format.md) for every field.
+Without `[[call]]` the case makes the kind's main call with a short prompt: `run`, `next`, `prepare`, `complete`, `list`, `check`, `ask` or `render`. See [references/case-format.md](references/case-format.md) for every field.
 
 ## Model replies
 

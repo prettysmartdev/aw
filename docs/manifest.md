@@ -44,7 +44,7 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 | Field | Meaning |
 |---|---|
 | `name` | Unique name: lowercase letters, digits, `-` and `_`, at most 64 characters. A hook named like a default hook replaces it in place. |
-| `kind` | `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output` or `lifecycle`. A manifest has exactly one driver. |
+| `kind` | Optional. A hook joins every kind its component exports (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`) as one instance; `kind` narrows it to one kind or a list, such as `kind = ["output", "prompt"]`. Naming a kind the component does not export is an error. A manifest has exactly one driver. |
 | `source` | The component in a registry: `aw:<name>@<version>` for aw's own, or `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>` for any OCI artifact with one `application/wasm` layer. See [Sources](#sources). |
 | `path` | Instead of `source`, a component file, relative to the manifest's directory. |
 | `sha256` | Optional digest the component must match, as 64 hex digits. |
@@ -71,10 +71,10 @@ Hooks of one kind stack in manifest order. A middleware component imports and ex
 | `input` | no more input: the session ends |
 | `context` | the request unchanged |
 | `model` | a stream holding one `unsupported` error |
-| `prompt`, `output` | `unsupported` |
+| `prompt` | `unsupported` |
+| `output` | nothing is shown |
 | `tools` | no tools; a call fails with `invalid-input`: no tools hook has the tool |
 | `gate` | deny: no gate allowed the call |
-| `lifecycle` | nothing |
 
 A hook's imports of other kinds go to the head of that kind's `main` stack, or to the stack `uses` names. For example, a context hook that summarises with a cheaper model:
 
@@ -104,8 +104,7 @@ Unless `[aw] defaults = false`, every manifest gets these hooks, so a manifest o
 | `input` | input | `aw-input-stdin` | Reads messages at the `›` prompt. |
 | `context` | context | `aw-context-basic` | Adds the system prompt. |
 | `gate` | gate | `aw-gate-ask` | Asks before each tool call. |
-| `output` | output | `aw-output-cli` | Renders the chat: streamed Markdown, the thinking spinner and tool lines. |
-| `prompt` | prompt | `aw-output-cli` | Asks questions with a single keypress. |
+| `ui` | output, prompt | `aw-output-cli` | Renders the chat (streamed Markdown, the thinking spinner and tool lines) and asks questions with a single keypress, as one instance. |
 
 A hook with the same name replaces a default in place, with its own config. Each release of aw pins its defaults by digest, so they are verified against the release, not the lock file, and change only when aw is upgraded. A development build with `AW_DEV_COMPONENTS` set loads them from that directory instead, unpinned.
 
