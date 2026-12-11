@@ -2,10 +2,10 @@
 source: crates/aw-test/tests/agent.rs
 expression: hook.record()
 ---
-call complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}
-  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}
-  < {"Ok":[{"Error":{"Unavailable":"overloaded"}}]}
-  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}
-  < {"Ok":[{"TextDelta":"hi"},{"Stop":"EndTurn"}]}
+call complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+  < [{"Error":{"Unavailable":"overloaded"}}]
+  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+  < [{"TextDelta":"hi"},{"Stop":"EndTurn"}]
   log info: retrying in 1ms after: overloaded
 ok [{"TextDelta":"hi"},{"Stop":"EndTurn"}]

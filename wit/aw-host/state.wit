@@ -1,10 +1,12 @@
 package aw:host@0.1.0;
 
-/// The session's key-value store.
+/// The calling hook's own key-value store for the session.
 ///
-/// Conversation state lives here rather than in component memory, so any hook
-/// can be replaced mid-session without losing the conversation. Every hook in a
-/// session shares one store.
+/// Values live here rather than in component memory, so a hook that is
+/// replaced or restarted mid-session finds them again. The host scopes every
+/// key to the calling hook by its manifest name: a hook reads, writes and
+/// lists only its own keys, and no hook can reach another hook's values. The
+/// conversation is not kept here but in `conversation`.
 interface state {
     /// Why a state operation failed.
     variant error {
@@ -26,6 +28,7 @@ interface state {
     /// Removes `key`. Removing a missing key succeeds.
     delete: func(key: string) -> result<_, error>;
 
-    /// Lists the keys that start with `prefix`, in lexicographic order.
+    /// Lists this hook's keys that start with `prefix`, in lexicographic
+    /// order.
     keys: func(prefix: string) -> result<list<string>, error>;
 }

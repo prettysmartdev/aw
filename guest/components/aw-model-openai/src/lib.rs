@@ -19,8 +19,8 @@
 //! ```
 
 use aw::Secret;
-use aw::openai::{self, Options};
 use aw::prelude::*;
+use aw_provider_openai::{self as openai, Options};
 use serde::Deserialize;
 
 /// The hook's config.

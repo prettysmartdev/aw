@@ -5,6 +5,9 @@ use std::time::Duration;
 
 use aw::http;
 use aw::process::{Child, Command, Pipe, Stdin};
+use aw::{Blob, ResultPart};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
 use futures::future::{Either, select};
 use serde_json::{Value, json};
@@ -39,11 +42,13 @@ pub struct Tool {
     pub name: String,
     pub description: String,
     pub input_schema: Value,
+    /// The server's hints about the tool, such as `readOnlyHint`.
+    pub annotations: Option<Value>,
 }
 
-/// What a tool call answered: its text, and whether it failed.
+/// What a tool call answered: its content, and whether it failed.
 pub struct Answer {
-    pub text: String,
+    pub content: Vec<ResultPart>,
     pub is_error: bool,
 }
 
@@ -93,6 +98,7 @@ impl Client {
                         .get("inputSchema")
                         .cloned()
                         .unwrap_or_else(|| json!({"type": "object"})),
+                    annotations: tool.get("annotations").filter(|value| value.is_object()).cloned(),
                 });
             }
             match page["nextCursor"].as_str() {
@@ -107,28 +113,7 @@ impl Client {
         let result = self
             .request("tools/call", json!({"name": name, "arguments": arguments}))
             .await?;
-        let text = result["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|item| match item["type"].as_str() {
-                Some("text") => item["text"].as_str().unwrap_or_default().to_string(),
-                Some("resource") => item["resource"]["text"]
-                    .as_str()
-                    .map_or_else(|| "[resource]".to_string(), str::to_string),
-                Some(kind) => format!("[{kind}]"),
-                None => String::new(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let text = match (text.is_empty(), result.get("structuredContent")) {
-            (true, Some(structured)) => structured.to_string(),
-            _ => text,
-        };
-        Ok(Answer {
-            text,
-            is_error: result["isError"].as_bool().unwrap_or(false),
-        })
+        Ok(answer(&result))
     }
 
     /// Sends a request and waits for its result, at most the timeout.
@@ -227,6 +212,53 @@ fn reply_to(request: &Value) -> Option<Value> {
     })
 }
 
+/// The answer in a `tools/call` result: text, images and audio as parts,
+/// and structured content as text when there is no other content.
+fn answer(result: &Value) -> Answer {
+    let mut content: Vec<ResultPart> = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(part)
+        .collect();
+    if content.is_empty()
+        && let Some(structured) = result.get("structuredContent")
+    {
+        content.push(ResultPart::Text(structured.to_string()));
+    }
+    Answer {
+        content,
+        is_error: result["isError"].as_bool().unwrap_or(false),
+    }
+}
+
+/// One content item of a tool result.
+fn part(item: &Value) -> Option<ResultPart> {
+    let text = |value: &Value| value.as_str().map(str::to_string);
+    match item["type"].as_str()? {
+        "text" => text(&item["text"]).map(ResultPart::Text),
+        "image" | "audio" => Some(blob(&item["mimeType"], &item["data"], item["type"].as_str()?)),
+        "resource" => {
+            let resource = &item["resource"];
+            match (text(&resource["text"]), resource.get("blob")) {
+                (Some(text), _) => Some(ResultPart::Text(text)),
+                (None, Some(data)) => Some(blob(&resource["mimeType"], data, "resource")),
+                (None, None) => Some(ResultPart::Text("[resource]".to_string())),
+            }
+        }
+        kind => Some(ResultPart::Text(format!("[{kind}]"))),
+    }
+}
+
+/// A base64 blob, or a placeholder naming `kind` when its data is not valid.
+fn blob(mime: &Value, data: &Value, kind: &str) -> ResultPart {
+    let decoded = data.as_str().and_then(|data| STANDARD.decode(data).ok());
+    match (mime.as_str(), decoded) {
+        (Some(mime), Some(data)) => ResultPart::Blob(Blob::new(mime, data)),
+        _ => ResultPart::Text(format!("[{kind} with invalid data]")),
+    }
+}
+
 async fn write_line(stdin: &mut Stdin, message: &Value) -> Result<(), String> {
     let mut line = message.to_string();
     line.push('\n');
@@ -297,4 +329,37 @@ async fn post(
         }
     }
     Err("the server's event stream ended without a response".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_become_blob_parts() {
+        let result = json!({"content": [
+            {"type": "text", "text": "a chart"},
+            {"type": "image", "mimeType": "image/png", "data": "AQI="},
+            {"type": "image", "mimeType": "image/png", "data": "not base64!"},
+            {"type": "resource_link", "uri": "file:///a"},
+        ]});
+        let answer = answer(&result);
+        assert_eq!(
+            answer.content,
+            vec![
+                ResultPart::Text("a chart".into()),
+                ResultPart::Blob(Blob::new("image/png", vec![1, 2])),
+                ResultPart::Text("[image with invalid data]".into()),
+                ResultPart::Text("[resource_link]".into()),
+            ]
+        );
+        assert!(!answer.is_error);
+    }
+
+    #[test]
+    fn structured_content_is_text_when_there_is_nothing_else() {
+        let answer = answer(&json!({"structuredContent": {"n": 1}, "isError": true}));
+        assert_eq!(answer.content, vec![ResultPart::Text(r#"{"n":1}"#.into())]);
+        assert!(answer.is_error);
+    }
 }

@@ -26,7 +26,7 @@ pub trait Input {
 
 /// The next user message from the input stack, or `None` at the end.
 pub async fn next() -> Result<Option<Message>> {
-    host::next().await
+    Ok(host::next().await?.map(Into::into))
 }
 
 impl<H: Input + ?Sized> Next<H> {
@@ -39,9 +39,10 @@ impl<H: Input + ?Sized> Next<H> {
 #[doc(hidden)]
 pub mod export {
     use super::Input;
-    use crate::{Init, Message, Next, Result};
+    use crate::bindings::types as wit;
+    use crate::{Init, Next, Result};
 
-    pub async fn next<H: Input + Init + 'static>() -> Result<Option<Message>> {
-        crate::init::instance::<H>()?.next(&Next::new()).await
+    pub async fn next<H: Input + Init + 'static>() -> Result<Option<wit::Message>> {
+        Ok(crate::init::instance::<H>()?.next(&Next::new()).await?.map(Into::into))
     }
 }

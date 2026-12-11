@@ -2,8 +2,10 @@
 //! can check what a grant allows and what deny-by-default refuses.
 //!
 //! Tools: `read_file {path}`, `write_file {path, content}`, `env {name}`,
-//! `http_get {url}` and `run {program, args, cwd, env, stdin}`. Each answers with what happened; failures are results
-//! with `is-error` set, never traps.
+//! `http_get {url}`, `run {program, args, cwd, env, stdin}`, `state_get {key}`,
+//! `state_set {key, value}`, `state_keys`, `conversation_append {text}` and
+//! `conversation_length`. Each answers with what happened; failures are
+//! results with `is-error` set, never traps.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
 // imports and exports. Its invariants are wit-bindgen's and the component
@@ -13,15 +15,7 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "fixture",
-        inline: "
-            package fixture:sandbox;
-            world fixture {
-                include aw:hooks/tools-hook@0.1.0;
-                import wasi:http/client@0.3.0;
-                import aw:host/process@0.1.0;
-            }
-        ",
+        world: "aw:worlds/tools",
         path: [
             "../../../wit/deps/clocks.wit",
             "../../../wit/deps/random.wit",
@@ -30,8 +24,9 @@ mod bindings {
             "../../../wit/deps/cli.wit",
             "../../../wit/deps/http.wit",
             "../../../wit/deps/config.wit",
-            "../../../wit/aw-host",
             "../../../wit/aw-hooks",
+            "../../../wit/aw-host",
+            "../../../wit/aw-worlds",
         ],
         generate_all,
     });
@@ -42,7 +37,7 @@ mod bindings {
 
 use bindings::*;
 
-use aw::hooks::types::{CallOutcome, HookError, ToolCall, ToolResult, ToolSpec};
+use aw::hooks::types::{HookError, Message, Part, ResultPart, Role, ToolCall, ToolResult, ToolSpec};
 use serde_json::Value;
 use wasi::http::types::{ErrorCode, Fields, Request, Scheme};
 
@@ -50,17 +45,29 @@ struct Sandbox;
 
 impl exports::aw::hooks::tools::Guest for Sandbox {
     async fn list() -> Result<Vec<ToolSpec>, HookError> {
-        Ok(["read_file", "write_file", "env", "http_get", "run"]
-            .into_iter()
-            .map(|name| ToolSpec {
-                name: name.to_string(),
-                description: format!("Fixture tool {name}."),
-                input_schema: r#"{"type":"object"}"#.to_string(),
-            })
-            .collect())
+        Ok([
+            "read_file",
+            "write_file",
+            "env",
+            "http_get",
+            "run",
+            "state_get",
+            "state_set",
+            "state_keys",
+            "conversation_append",
+            "conversation_length",
+        ]
+        .into_iter()
+        .map(|name| ToolSpec {
+            name: name.to_string(),
+            description: format!("Fixture tool {name}."),
+            input_schema: r#"{"type":"object"}"#.to_string(),
+            ext: Vec::new(),
+        })
+        .collect())
     }
 
-    async fn call(call: ToolCall) -> Result<CallOutcome, HookError> {
+    async fn call(call: ToolCall) -> Result<ToolResult, HookError> {
         let args: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
         let arg = |name: &str| args[name].as_str().unwrap_or_default().to_string();
         let outcome = match call.name.as_str() {
@@ -71,18 +78,38 @@ impl exports::aw::hooks::tools::Guest for Sandbox {
             "env" => std::env::var(arg("name")).map_err(|e| e.to_string()),
             "http_get" => http_get(&arg("url")).await,
             "run" => run(&args).await,
-            _ => return Ok(CallOutcome::NotMine),
+            "state_get" => aw::host::state::get(&arg("key"))
+                .map(|value| value.map_or("none".to_string(), |bytes| String::from_utf8_lossy(&bytes).into_owned()))
+                .map_err(|e| format!("{e:?}")),
+            "state_set" => aw::host::state::set(&arg("key"), arg("value").as_bytes())
+                .map(|()| "set".to_string())
+                .map_err(|e| format!("{e:?}")),
+            "state_keys" => aw::host::state::keys("")
+                .map(|keys| format!("[{}]", keys.join(", ")))
+                .map_err(|e| format!("{e:?}")),
+            "conversation_append" => {
+                let message = Message {
+                    role: Role::User,
+                    parts: vec![Part::Text(arg("text"))],
+                };
+                aw::host::conversation::append(&message)
+                    .map(|()| "appended".to_string())
+                    .map_err(|e| format!("{e:?}"))
+            }
+            "conversation_length" => Ok(aw::host::conversation::length().to_string()),
+            _ => return Err(HookError::InvalidInput(format!("no tool named `{}`", call.name))),
         };
         let (content, is_error) = match outcome {
             Ok(content) => (content, false),
             Err(error) => (error, true),
         };
-        Ok(CallOutcome::Handled(ToolResult {
+        Ok(ToolResult {
             call_id: call.id,
-            content,
+            content: vec![ResultPart::Text(content)],
             is_error,
             status: None,
-        }))
+            ext: Vec::new(),
+        })
     }
 }
 

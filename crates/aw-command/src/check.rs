@@ -2,7 +2,9 @@
 //! and compare what each component asks for with what it is granted.
 
 use aw_data::manifest::FsMode;
-use aw_data::{Defaults, Digest, Lockfile, ProcessEnv, ResolvedHook, ResolvedManifest};
+use aw_data::{
+    ConversationAccess, Defaults, Digest, Lockfile, PermissionRequest, ProcessEnv, ResolvedHook, ResolvedManifest,
+};
 use aw_engine::{LockPolicy, Runtime};
 use serde::Serialize;
 
@@ -48,7 +50,8 @@ pub struct CheckReport {
 pub struct CheckedHook {
     /// The hook's name.
     pub name: String,
-    /// Its kind and, when not `main`, its stack: `model` or `model/cheap`.
+    /// The kinds whose stacks it joins, each with its stack when not
+    /// `main`: `model`, `output, prompt` or `model/cheap`.
     pub kind: String,
     /// The short digest of its component.
     pub digest: String,
@@ -71,12 +74,12 @@ impl CheckCommand {
 
     /// Loads, verifies and links every component, then reports the hooks
     /// and their grants. The lock file is checked, never written.
-    pub async fn run_with_frontend(self, frontend: &mut dyn CheckFrontend) -> Result<CheckReport, AwError> {
+    pub async fn run_with_frontend(mut self, frontend: &mut dyn CheckFrontend) -> Result<CheckReport, AwError> {
         let runtime = Runtime::new()?;
         let mut lock = Lockfile::load(&self.manifest.lock_path())?;
         let prepared = prepare(
             &runtime,
-            &self.manifest,
+            &mut self.manifest,
             &self.env,
             &mut lock,
             LockPolicy::Verify,
@@ -90,8 +93,13 @@ impl CheckCommand {
             .map(|hook| CheckedHook {
                 name: hook.name.clone(),
                 kind: match hook.stack.as_str() {
-                    "main" => hook.kind.to_string(),
-                    stack => format!("{}/{stack}", hook.kind),
+                    "main" => hook.kinds_text(),
+                    stack => hook
+                        .kinds
+                        .iter()
+                        .map(|kind| format!("{kind}/{stack}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                 },
                 digest: prepared.digest(&hook.name).map(Digest::short).unwrap_or_default(),
                 grants: grants(hook, &self.env),
@@ -142,7 +150,15 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
         .map(|grant| format!("http {}:{}", grant.host, grant.port));
     let vars = hook.grants.env.iter().map(|name| format!("env {name}"));
     let programs = hook.grants.process.iter().map(|program| format!("process {program}"));
-    fs.chain(http).chain(vars).chain(programs).collect()
+    let conversation =
+        (hook.grants.conversation == ConversationAccess::Write).then(|| "conversation write".to_string());
+    let status = (hook.grants.status > 0).then(|| PermissionRequest::Status(hook.grants.status).to_string());
+    fs.chain(http)
+        .chain(vars)
+        .chain(programs)
+        .chain(conversation)
+        .chain(status)
+        .collect()
 }
 
 impl CheckCommandBuilder {

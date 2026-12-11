@@ -43,6 +43,7 @@ impl aw::Input for Trim {
 
 - Return `Ok(None)` to end the session cleanly; an error ends it with that error.
 - Read the terminal only through `aw::terminal`, which keeps line editing and history in the host.
+- `read_line` returns the line as typed: slash commands are yours to dispatch. Handle `/help` and `/quit` as `aw-input-stdin` does, answer an unknown `/word` with a hint through `write_status`, and send a line like `/etc/hosts: …` as a message. `Ok(None)` means Ctrl-D or the end of a one-shot input; `TerminalError::Interrupted` means Ctrl-C cleared the line, so read again.
 - Keep anything that must outlive the component instance, such as a read position, in `aw::State<T>`.
 
 ## Build, test and add
@@ -60,5 +61,5 @@ aw add target/wasm32-wasip3/release/my_input.wasm
 - Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
 - The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
 - Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
-- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. The sixth, `Failed`, is the host's: it reports a hook that trapped or ran out of time, so never return it yourself. Never panic: a panic traps the component.
 - No `unsafe`: hook crates deny `unsafe_code`.

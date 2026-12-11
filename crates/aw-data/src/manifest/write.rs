@@ -1,6 +1,6 @@
 //! Writing manifest entries, for `aw init` and `aw add`.
 
-use crate::manifest::{FsMode, HookKind, SourceRef};
+use crate::manifest::{ConversationAccess, FsMode, HookKind, SourceRef};
 use crate::metadata::PermissionRequest;
 
 /// The `[aw]` table at the top of the manifests aw creates.
@@ -15,8 +15,9 @@ pub const REQUESTED_FS_HOST: &str = "{cwd}";
 pub struct NewHook {
     /// The hook's name.
     pub name: String,
-    /// Its kind.
-    pub kind: HookKind,
+    /// The kind it is narrowed to; none for every kind its component
+    /// exports.
+    pub kind: Option<HookKind>,
     /// The component, written as `path` for a file and `source` for a
     /// registry reference.
     pub source: SourceRef,
@@ -34,12 +35,11 @@ impl NewHook {
             SourceRef::Path { .. } => "path",
             SourceRef::Oci { .. } => "source",
         };
-        let mut text = format!(
-            "\n[[hook]]\nname = {}\nkind = {}\n{key} = {}\n",
-            toml::Value::from(self.name.as_str()),
-            toml::Value::from(self.kind.as_str()),
-            toml::Value::from(self.source.written()),
-        );
+        let mut text = format!("\n[[hook]]\nname = {}\n", toml::Value::from(self.name.as_str()));
+        if let Some(kind) = self.kind {
+            text.push_str(&format!("kind = {}\n", toml::Value::from(kind.as_str())));
+        }
+        text.push_str(&format!("{key} = {}\n", toml::Value::from(self.source.written())));
         if !self.config.is_empty() {
             text.push_str(&format!("config = {}\n", toml::Value::Table(self.config.clone())));
         }
@@ -55,6 +55,8 @@ impl NewHook {
         let mut http = Vec::new();
         let mut env = Vec::new();
         let mut process = Vec::new();
+        let mut conversation = None;
+        let mut status = None;
         for grant in &self.grants {
             match grant {
                 PermissionRequest::Http(grant) => http.push(toml::Value::from(grant.to_string())),
@@ -71,13 +73,22 @@ impl NewHook {
                     fs.push(toml::Value::Table(table));
                 }
                 PermissionRequest::Process(program) => process.push(toml::Value::from(program.as_str())),
+                PermissionRequest::ConversationWrite => conversation = Some(ConversationAccess::Write),
+                PermissionRequest::Status(lines) => status = status.max(Some(*lines)),
             }
         }
-        [("fs", fs), ("http", http), ("env", env), ("process", process)]
+        let mut table: toml::Table = [("fs", fs), ("http", http), ("env", env), ("process", process)]
             .into_iter()
             .filter(|(_, values)| !values.is_empty())
             .map(|(key, values)| (key.to_string(), toml::Value::Array(values)))
-            .collect()
+            .collect();
+        if let Some(access) = conversation {
+            table.insert("conversation".into(), access.as_str().into());
+        }
+        if let Some(lines) = status {
+            table.insert("status".into(), i64::from(lines).into());
+        }
+        table
     }
 }
 
@@ -95,7 +106,7 @@ mod tests {
         config.insert("model".into(), "claude-opus-5-5".into());
         let hook = NewHook {
             name: "fs".into(),
-            kind: HookKind::Tools,
+            kind: Some(HookKind::Tools),
             source: SourceRef::path("C:\\components\\it's.wasm", Path::new("/")),
             config,
             grants: vec![
@@ -106,12 +117,14 @@ mod tests {
                 PermissionRequest::Http("api.example.com:443".parse().unwrap()),
                 PermissionRequest::Env("LANG".into()),
                 PermissionRequest::Process("git".into()),
+                PermissionRequest::ConversationWrite,
+                PermissionRequest::Status(2),
             ],
         };
         let text = format!("{NEW_MANIFEST_HEADER}{}", hook.to_toml());
         assert!(text.contains("\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\n"), "{text}");
         assert!(
-            text.contains(r#"permissions = { env = ["LANG"], fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], process = ["git"] }"#),
+            text.contains(r#"permissions = { conversation = "write", env = ["LANG"], fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], process = ["git"], status = 2 }"#),
             "{text}"
         );
         let manifest = Manifest::parse(SourceFile::new("/m/aw.toml", text)).unwrap();
@@ -126,28 +139,27 @@ mod tests {
         assert_eq!(entry.permissions.http[0].to_string(), "api.example.com:443");
         assert_eq!(entry.permissions.env, ["LANG"]);
         assert_eq!(entry.permissions.process, ["git"]);
+        assert_eq!(entry.permissions.conversation, ConversationAccess::Write);
+        assert_eq!(entry.permissions.status, 2);
     }
 
     #[test]
     fn entries_without_config_or_grants_are_short() {
         let hook = NewHook {
             name: "gate".into(),
-            kind: HookKind::Gate,
+            kind: None,
             source: SourceRef::path("gate.wasm", Path::new("/")),
             config: toml::Table::new(),
             grants: Vec::new(),
         };
-        assert_eq!(
-            hook.to_toml(),
-            "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\npath = \"gate.wasm\"\n"
-        );
+        assert_eq!(hook.to_toml(), "\n[[hook]]\nname = \"gate\"\npath = \"gate.wasm\"\n");
         let published = NewHook {
             source: SourceRef::oci("aw:gate-ask@0.1").unwrap(),
             ..hook
         };
         assert_eq!(
             published.to_toml(),
-            "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\nsource = \"aw:gate-ask@0.1\"\n"
+            "\n[[hook]]\nname = \"gate\"\nsource = \"aw:gate-ask@0.1\"\n"
         );
     }
 }

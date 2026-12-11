@@ -1,60 +1,69 @@
 ---
 name: aw-output-hooks
-description: "Writes aw output hooks in Rust with aw-sdk: renderers that show the model's streamed reply and tool activity, and output middleware that observes or transforms them. Use when creating or changing an aw component of kind `output`, or when asked to change how an aw agent's replies are displayed or recorded."
+description: "Writes aw output hooks in Rust with aw-sdk: renderers that show the model's streamed reply and the session's events (turns, tool activity, errors), and output middleware that observes them for logging, metrics or notifications. Use when creating or changing an aw component of kind `output`, or when asked to change how an aw agent's replies are displayed or recorded."
 ---
 
 # aw output hooks
 
-An output hook renders each model reply as it streams (`render`) and returns the assembled message and its tool calls as `Rendered`; `show_tool` shows a tool call's progress and result. The driver passes every reply through the head of the output stack, so the bottom output hook must assemble the message. The default output hook, `aw-output-cli`, renders Markdown in the terminal.
+An output hook shows the session; it only observes. `render` shows each model reply as it streams, while the driver assembles the message from the same events with `aw::driver::render`. `notify` shows what happens in the session: `Event::SessionStart`, `SessionEnd`, `TurnStart`, `TurnEnd`, `Tool(ToolActivity)` for each tool call, `Error` for a failure that ended a turn, and `Custom`. Both methods default to passing the call down, so implement only what you show. The default output hook, `aw-output-cli`, renders Markdown in the terminal; its component also exports `prompt`, and one manifest entry joins both stacks as one instance.
 
 ## An output hook
 
-Leave `next` out of the method to end the stack; `#[aw::hook]` adds it.
+Leave `next` out of a method to end the stack there; `#[aw::hook]` adds it.
 
 ```rust
 use aw::prelude::*;
 
-/// Writes the reply's text to the terminal and assembles the message.
+/// Writes the reply's text to the terminal, and a line per tool call.
 #[derive(serde::Deserialize)]
 struct Plain {}
 
 #[aw::hook]
 impl aw::Output for Plain {
-    async fn render(&self, mut events: Events) -> aw::Result<Rendered> {
-        let mut message = aw::output::Assembler::default();
+    async fn render(&self, mut events: Events) -> aw::Result<()> {
         while let Some(event) = events.next().await {
             if let ModelEvent::TextDelta(text) = &event {
                 aw::terminal::write(text).await?;
             }
-            message.push(event)?;
         }
         aw::terminal::write("\n").await?;
-        Ok(message.finish())
+        Ok(())
+    }
+
+    async fn notify(&self, event: Event) -> aw::Result<()> {
+        if let Event::Tool(ToolActivity::Started(call)) = &event {
+            aw::terminal::write_status(&format!("running {}\n", call.name)).await?;
+        }
+        Ok(())
     }
 }
 ```
 
 ## Middleware
 
-Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
+Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack. A hook that only watches the session, for logging, metrics or notifications, implements `notify` and keeps the default `render`.
 
 ```rust
 #[aw::hook]
-impl aw::Output for Count {
-    async fn render(&self, events: Events, next: &Next<Self>) -> aw::Result<Rendered> {
-        let rendered = next.render(events).await?;
-        aw::log!(info, "rendered a message");
-        Ok(rendered)
+impl aw::Output for Turns {
+    async fn notify(&self, event: Event, next: &Next<Self>) -> aw::Result<()> {
+        if matches!(event, Event::TurnEnd) {
+            aw::log!(info, "turn ended");
+        }
+        next.notify(event).await
     }
 }
 ```
 
 ## Kind-specific guidance
 
-- Push every event into `aw::output::Assembler`, including ones you do not show: the driver needs the complete message and its tool calls.
+- Output never decides: what you return does not change the message, and a failure you return is reported after the driver has assembled it.
+- A stream that ends without `ModelEvent::Stop` or `ModelEvent::Error` was cut short because the user interrupted the turn; say so.
+- `ModelEvent::Error` in the stream is the completion's failure; the driver does not repeat it as `Event::Error`.
 - Write through `aw::terminal`, never stdout: `write` for the reply, `write_status` for transient lines; `aw::terminal::info()` says whether colour and a terminal are available.
-- `show_tool` has a default that shows nothing; override it to show tool activity.
-- An interrupted turn ends the stream early; finish the message with what arrived.
+- Match enums with a `_` arm: the SDK's types are `#[non_exhaustive]`.
+- For lines that stay on screen, such as usage, cost and context fill, update them on `Event::TurnEnd` with `aw::status::set(&[Line::new().with(Span::new("ctx 18%").color(Color::Muted))])`. It needs `#[aw::hook(permissions(status = 1))]` and the manifest grant; more lines than granted are refused whole with `aw::Error::Denied`. The host strips control characters, cuts to the width and draws nothing without a terminal, so pass plain text with a `Color`, never escape codes.
+- Middleware passes every event on with `next`, also when its own handling fails. Keep it fast: the driver waits.
 
 ## Build, test and add
 
@@ -71,5 +80,5 @@ aw add target/wasm32-wasip3/release/my_output.wasm
 - Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
 - The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
 - Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
-- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. The sixth, `Failed`, is the host's: it reports a hook that trapped or ran out of time, so never return it yourself. Never panic: a panic traps the component.
 - No `unsafe`: hook crates deny `unsafe_code`.

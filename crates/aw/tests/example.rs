@@ -14,7 +14,7 @@ use common::{aw, example, example_file, transcript};
 /// A gate that allows `read_file` without asking, replacing the default one.
 fn allow_reads() -> String {
     format!(
-        "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\npath = '{}'\nconfig = {{ allow = [\"read_file\"] }}\n",
+        "\n[[hook]]\nname = \"gate\"\nreplace = true\nkind = \"gate\"\npath = '{}'\nconfig = {{ allow = [\"read_file\"] }}\n",
         component("aw-gate-ask").display()
     )
 }

@@ -30,7 +30,7 @@ pub trait Context {
 
 /// Prepares `req` with the context stack.
 pub async fn prepare(req: Request) -> Result<Request> {
-    host::prepare(req).await
+    Ok(host::prepare(req.into()).await?.into())
 }
 
 impl<H: Context + ?Sized> Next<H> {
@@ -43,9 +43,13 @@ impl<H: Context + ?Sized> Next<H> {
 #[doc(hidden)]
 pub mod export {
     use super::Context;
-    use crate::{Init, Next, Request, Result};
+    use crate::bindings::types as wit;
+    use crate::{Init, Next, Result};
 
-    pub async fn prepare<H: Context + Init + 'static>(req: Request) -> Result<Request> {
-        crate::init::instance::<H>()?.prepare(req, &Next::new()).await
+    pub async fn prepare<H: Context + Init + 'static>(req: wit::Request) -> Result<wit::Request> {
+        Ok(crate::init::instance::<H>()?
+            .prepare(req.into(), &Next::new())
+            .await?
+            .into())
     }
 }

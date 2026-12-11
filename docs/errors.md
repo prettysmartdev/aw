@@ -39,13 +39,13 @@ The manifest is not valid TOML. The pointer marks where parsing stopped.
 A field is unknown, missing or has the wrong type, for example `nmae = "x"` or `limits = 5`. See [manifest.md](manifest.md) for every field.
 
 ## AW0103
-`[aw] manifest` names a format version this aw cannot read. This release reads `manifest = 1`.
+`[aw] manifest` names a format version this aw cannot read. This release reads `manifest = 1`. aw checks the version before any other field, so a manifest written for a newer aw gets this message rather than an unknown-field error; update aw to read it.
 
 ## AW0104
-Two `[[hook]]` entries have the same `name`. Names must be unique; a manifest entry with the name of a default hook replaces it.
+Two `[[hook]]` entries have the same `name`. Names must be unique within a manifest. To replace a default hook, give the entry its name and `replace = true`.
 
 ## AW0105
-`kind` is not one of `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`.
+`kind` is not one of `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`.
 
 ## AW0106
 A hook has no component. Name one with `source = "aw:<name>@<version>"`, `source = "oci://<registry>/<repository>:<tag>"` or `path = "<file>.wasm"`.
@@ -72,10 +72,10 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
 A limit is out of range. `memory_mb` is 1 to 4096, `call_timeout_ms` is 1 to 3600000.
 
 ## AW0112
-No hook has `kind = "driver"`. A session needs exactly one driver to run its loop.
+No hook is a driver: none has a component that exports `aw:hooks/driver@0.1.0` without a `kind` that leaves `driver` out. A session needs exactly one driver to run its loop.
 
 ## AW0113
-More than one hook is a driver. Remove one, or give it another kind.
+More than one hook is a driver. A hook joins every kind its component exports, so a component that exports `driver` is a driver unless its `kind` leaves `driver` out. Remove one, or narrow its `kind` to other kinds.
 
 ## AW0114
 A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. Set it before running aw. The value is passed only to that hook.
@@ -85,6 +85,15 @@ A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. Se
 
 ## AW0116
 `uses` or `stack` names the driver kind. A session has one driver, so drivers have no stacks.
+
+## AW0117
+`[aw] requires` says which aw versions the manifest is written for, as a version requirement such as `">=0.2"`, and this aw is not one of them. aw checks it before anything else in the manifest, so a manifest that uses fields a newer aw added gets this message rather than an unknown-field error. Update aw, or change `requires` if the manifest works with this version.
+
+## AW0118
+Hooks come together in layers: the release's defaults, then the manifest (and, later, bases, plugins and agent overrides). A hook named like a hook of a layer below would replace it, so aw asks you to say so: add `replace = true` to the entry to replace that hook in its place. To keep both, give the new hook another name. To drop the hook below, list it in `[aw] remove`. See the layers in [manifest.md](manifest.md#layers).
+
+## AW0119
+`replace = true` replaces a hook of a layer below, and `[aw] remove` drops one, by name. The name given is not the name of any hook below the manifest, for example because of a typo, or because `defaults = false` left the defaults out. The message lists the names there are.
 
 ## AW0120
 No manifest was given and none was found. aw looks, in order, at `-m <path>`, `aw run <name>`, `$AW_MANIFEST`, `./aw.toml` and `manifests/default.toml` in the aw home. Create `aw.toml` or pass `-m <path>`.
@@ -112,6 +121,9 @@ A test case file in a hook crate's `tests/` directory is not valid TOML or has a
 
 ## AW0128
 `AW_REGISTRY_AUTH` gives aw tokens for private registries, as comma-separated `<registry>=<token>` or `<registry>=<user>:<token>` entries, for example `ghcr.io=ghp_…`. aw sends each token only to its own registry.
+
+## AW0129
+Hooks a plugin brings are named `<plugin>:<hook>`, so they never share a name with your own hooks and never replace one by accident. A manifest entry may use such a name only to replace that plugin hook, with `replace = true`. Name your own hooks without `:`.
 
 ## Runtime
 
@@ -175,6 +187,15 @@ The registry answered 401 or 403. Registries such as ghcr.io answer this way bot
 ## AW0219
 The registry answered with an HTTP status aw cannot act on, such as a server error that persisted after retries. Try again later.
 
+## AW0220
+Every hook may read the conversation, but only the driver may append to it or replace it, because it is the one record of the session the model sees. Any other hook needs `conversation = "write"` in its permissions, as a compaction hook does. The write fails inside the hook and the session continues. Grant it only to hooks you trust to rewrite what the model is told.
+
+## AW0221
+Each session belongs to one aw process at a time, which holds a lock on `sessions/<id>/lock` until it exits, so two processes never interleave writes to the session's conversation or state. aw does not wait for the lock. Close the other aw, or start a new session.
+
+## AW0222
+Hooks show status lines, such as a session's usage, through `aw:host/status`, and only with a grant of the most lines they may show: `permissions = { status = 2 }`, from 1 to 8. The hook asked to show lines without the grant, or more lines than it is granted. The call fails inside the hook, its lines stay as they were, and the session continues. `aw inspect` shows how many lines a component asks for.
+
 ## Integrity
 
 ## AW0301
@@ -190,7 +211,7 @@ The file is a core WebAssembly module or not WebAssembly at all. Build it as a W
 The component targets WASI 0.2. aw runs WASI 0.3 components only; rebuild it for `wasm32-wasip3`.
 
 ## AW0305
-The component does not export the interface of its hook's `kind`, for example a model hook without `aw:hooks/model@0.1.0`. `aw inspect` lists the kinds a component exports.
+The hook's `kind` names a kind its component does not export, for example `kind = "model"` for a component without `aw:hooks/model@0.1.0`. `kind` only narrows the kinds a component exports; `aw inspect` lists them. Leave `kind` out to use them all.
 
 ## AW0306
 The component imports an interface aw does not provide. aw provides WASI 0.3, `wasi:config/store`, `aw:host/state`, `aw:host/log` and the `aw:hooks` interfaces.
@@ -215,6 +236,15 @@ The artifact the source names is not a WebAssembly component: it has no single `
 
 ## AW0313
 aw's default hooks come from the registry, pinned by digests built into each release. This build was not made by the release workflow and has no digests, so it will not fetch them. Install a release, or build the components with `make guest` and point `AW_DEV_COMPONENTS` at `target/wasm32-wasip3/release`, which `cargo run` in the repository does for you.
+
+## AW0314
+The session's `conversation.jsonl` is not what aw writes: its first line is not the `{"version":1}` header, a newer aw wrote it, or a complete line in it is not a message. aw only appends whole lines and replaces the file by renaming, so this means the file was changed outside aw. (A last line that a crash cut short is not an error: aw ignores it.) The message names the line; restore it, or start a new session. See the session files in docs/wit.md.
+
+## AW0315
+Blob parts of the conversation keep their bytes in `sessions/<id>/blobs/`, in a file named by the bytes' SHA-256. The file a message names is gone, or its bytes no longer hash to its name, so the files were changed outside aw. Restore the file, or start a new session.
+
+## AW0316
+A component's `aw:metadata` section says which aw it is for: `"aw"`, the version of the metadata format, and `"requires"`, a version requirement such as `">=0.2"`. This aw does not know that metadata version, or is not a version the requirement allows. aw refuses the component rather than ignore restrictions it does not understand. Update aw, or use a version of the component built for this one.
 
 ## Not found
 
@@ -251,7 +281,7 @@ A hook asked the user something, such as whether a tool call may run, but aw is 
 No manifest exists yet and aw is not running in a terminal, so it cannot ask the setup questions. Run `aw init` in a terminal, or write a manifest and pass it with `-m <path>`.
 
 ## AW0503
-`aw add` adds one hook, and the component exports the interfaces of several kinds. Pick one with `--kind`; add the component again for each other kind.
+A test case without `[[call]]` makes the default call of one kind, and the component exports several. Name the kind in the case with `kind = "<kind>"`, or list the calls to make.
 
 ## AW0504
 `aw new` creates a directory named after the crate and will not write into one that exists. Pick another name, or move the directory away.

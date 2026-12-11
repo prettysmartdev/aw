@@ -9,9 +9,133 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::bindings::aw::host::terminal as host;
-pub use crate::bindings::aw::host::terminal::{Info, Key, StreamInfo};
+
+/// How text written to one stream may be decorated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StreamInfo {
+    /// Whether the stream is a terminal. Spinners, cursor movement and
+    /// redrawing are allowed only then.
+    pub terminal: bool,
+    /// Whether to use colour.
+    pub color: bool,
+    /// The width to wrap text at, when the stream is a terminal.
+    pub columns: Option<u16>,
+}
+
+/// What the user's terminal supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Info {
+    /// Standard output, where [`write`] goes.
+    pub output: StreamInfo,
+    /// Standard error, where [`write_status`] goes.
+    pub status: StreamInfo,
+    /// Whether symbols may use Unicode rather than their ASCII fallbacks.
+    pub unicode: bool,
+    /// Whether a person can answer [`read_key`]. False when input comes from
+    /// a pipe.
+    pub interactive: bool,
+    /// Whether the user chats: [`read_line`] reads from the person at the
+    /// terminal. False for a one-shot run, where a failed turn ends the run.
+    pub chat: bool,
+}
+
+/// A key the user pressed. Give a `match` on it a `_` arm: later versions
+/// add keys.
+///
+/// ```
+/// use aw::terminal::Key;
+///
+/// /// Moves a picker's selection.
+/// fn step(selected: usize, count: usize, key: &Key) -> usize {
+///     match key {
+///         Key::Down | Key::Tab => (selected + 1) % count,
+///         Key::Up => (selected + count - 1) % count,
+///         key if key.is_named("home") => 0,
+///         _ => selected,
+///     }
+/// }
+/// assert_eq!(step(0, 3, &Key::Up), 2);
+/// assert_eq!(step(2, 3, &Key::named("home")), 0);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Key {
+    /// A character.
+    Char(char),
+    /// Enter.
+    Enter,
+    /// Escape, or Ctrl-D.
+    Escape,
+    /// Tab.
+    Tab,
+    /// The up arrow.
+    Up,
+    /// The down arrow.
+    Down,
+    /// The left arrow.
+    Left,
+    /// The right arrow.
+    Right,
+    /// Any other key, by name: `backspace`, `delete`, `home`, `end`,
+    /// `page-up`, `page-down`, `back-tab`, `insert` or `f1` to `f12`. Later
+    /// versions may name more keys.
+    Named(String),
+}
+
+impl Key {
+    /// The key named `name`, such as `backspace`.
+    pub fn named(name: impl Into<String>) -> Self {
+        Key::Named(name.into())
+    }
+
+    /// Whether this is the key named `name`.
+    pub fn is_named(&self, name: &str) -> bool {
+        matches!(self, Key::Named(named) if named == name)
+    }
+}
+
+impl From<host::StreamInfo> for StreamInfo {
+    fn from(info: host::StreamInfo) -> Self {
+        Self {
+            terminal: info.terminal,
+            color: info.color,
+            columns: info.columns,
+        }
+    }
+}
+
+impl From<host::Info> for Info {
+    fn from(info: host::Info) -> Self {
+        Self {
+            output: info.output.into(),
+            status: info.status.into(),
+            unicode: info.unicode,
+            interactive: info.interactive,
+            chat: info.chat,
+        }
+    }
+}
+
+impl From<host::Key> for Key {
+    fn from(key: host::Key) -> Self {
+        match key {
+            host::Key::Char(c) => Key::Char(c),
+            host::Key::Enter => Key::Enter,
+            host::Key::Escape => Key::Escape,
+            host::Key::Tab => Key::Tab,
+            host::Key::Up => Key::Up,
+            host::Key::Down => Key::Down,
+            host::Key::Left => Key::Left,
+            host::Key::Right => Key::Right,
+            host::Key::Named(name) => Key::Named(name),
+        }
+    }
+}
 
 /// Why a terminal operation failed.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalError {
     /// The user pressed Ctrl-C.
@@ -40,11 +164,13 @@ impl From<TerminalError> for crate::Error {
 /// What the terminal supports: whether each stream is a terminal, its width
 /// and colour, Unicode, and whether a person can answer questions.
 pub fn info() -> Info {
-    host::get_info()
+    host::get_info().into()
 }
 
-/// Reads one message with the host's line editor, showing `prompt`. `None`
-/// means the input has ended and the session should end.
+/// Reads one line with the host's line editor, showing `prompt`, as the
+/// user typed it: slash commands such as `/help` come back like any other
+/// line, for the hook to dispatch. `None` means the input has ended and the
+/// session should end.
 pub async fn read_line(prompt: &str) -> Result<Option<String>, TerminalError> {
     host::read_line(prompt.to_string()).await
 }
@@ -52,7 +178,7 @@ pub async fn read_line(prompt: &str) -> Result<Option<String>, TerminalError> {
 /// Reads a single keypress. If nobody can answer, the host ends the session
 /// with an error telling the user to run in a terminal.
 pub async fn read_key() -> Result<Key, TerminalError> {
-    host::read_key().await
+    host::read_key().await.map(Into::into)
 }
 
 /// Writes `text` to standard output: the answer.

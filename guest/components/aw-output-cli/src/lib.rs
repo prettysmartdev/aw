@@ -5,6 +5,9 @@
 //! errors are shown inline. Questions are answered with one keypress. When
 //! stdout is not a terminal, only the final text of each turn is written to
 //! it, and tool activity goes to stderr as plain lines.
+//!
+//! The component exports both kinds, so one manifest entry joins the output
+//! and prompt stacks as one instance.
 
 mod activity;
 mod markdown;
@@ -34,20 +37,39 @@ struct Cli {
 
 #[aw::hook]
 impl Output for Cli {
-    async fn render(&self, events: Events) -> aw::Result<Rendered> {
+    async fn render(&self, events: Events) -> aw::Result<()> {
         render::render(events, self.show_thinking).await
     }
 
-    async fn show_tool(&self, activity: ToolActivity) -> aw::Result<()> {
+    async fn notify(&self, event: Event) -> aw::Result<()> {
         let info = terminal::info();
         let style = Style {
             color: info.status.color,
             unicode: info.unicode,
         };
-        let width = info.status.columns.map(usize::from);
+        match event {
+            Event::Tool(activity) => self.show_tool(&info, style, activity).await,
+            Event::Error(error) => {
+                self.stop_ticker();
+                render::show_error(info.chat, style, &error).await
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Cli {
+    fn stop_ticker(&self) {
         if let Some(ticker) = self.ticker.borrow_mut().take() {
             ticker.stop();
         }
+    }
+
+    /// Shows what happened to a tool call: a spinner while it runs, then
+    /// one line with how it ended.
+    async fn show_tool(&self, info: &terminal::Info, style: Style, activity: ToolActivity) -> aw::Result<()> {
+        let width = info.status.columns.map(usize::from);
+        self.stop_ticker();
         if !info.status.terminal {
             if let Some(line) = activity::plain(&activity) {
                 terminal::write_status(&line).await?;
@@ -86,6 +108,7 @@ impl Prompt for Cli {
                     .default_key
                     .as_ref()
                     .and_then(|key| question.choices.iter().find(|choice| &choice.key == key)),
+                Ok(_) => None,
                 Err(error) => return Err(error.into()),
             };
             if let Some(choice) = chosen {

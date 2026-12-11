@@ -8,6 +8,7 @@ use wasmtime::component::{Accessor, HasSelf};
 
 use crate::bindings::terminal::{self, Error, Info, Key as WitKey, StreamInfo as WitStreamInfo};
 use crate::error::{EngineError, HookRef};
+use crate::host::StatusLine;
 use crate::sandbox::{HookCtx, Services};
 
 /// How text written to one stream may be decorated.
@@ -37,7 +38,7 @@ pub struct TerminalInfo {
 }
 
 /// A key the user pressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
     /// A character key.
     Char(char),
@@ -45,6 +46,64 @@ pub enum Key {
     Enter,
     /// Escape or Ctrl-D.
     Escape,
+    /// Tab.
+    Tab,
+    /// The up arrow.
+    Up,
+    /// The down arrow.
+    Down,
+    /// The left arrow.
+    Left,
+    /// The right arrow.
+    Right,
+    /// Any other key, by its name in [`Key::NAMED`].
+    Named(String),
+}
+
+impl Key {
+    /// The keys that go by name: [`Key::Named`] holds one of these.
+    pub const NAMED: &[&str] = &[
+        "backspace",
+        "delete",
+        "home",
+        "end",
+        "page-up",
+        "page-down",
+        "back-tab",
+        "insert",
+        "f1",
+        "f2",
+        "f3",
+        "f4",
+        "f5",
+        "f6",
+        "f7",
+        "f8",
+        "f9",
+        "f10",
+        "f11",
+        "f12",
+    ];
+
+    /// The key a name stands for: one character, `enter`, `escape`, `tab`,
+    /// an arrow (`up`, `down`, `left`, `right`) or one of [`Key::NAMED`].
+    pub fn from_name(name: &str) -> Option<Key> {
+        let mut chars = name.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            return Some(Key::Char(c));
+        }
+        match name {
+            "enter" => Some(Key::Enter),
+            "escape" => Some(Key::Escape),
+            "tab" => Some(Key::Tab),
+            "up" => Some(Key::Up),
+            "down" => Some(Key::Down),
+            "left" => Some(Key::Left),
+            "right" => Some(Key::Right),
+            named if Key::NAMED.contains(&named) => Some(Key::Named(named.to_string())),
+            _ => None,
+        }
+    }
 }
 
 /// Where written text goes.
@@ -90,6 +149,15 @@ pub trait Terminal: Send + Sync {
 
     /// Completes when the user interrupts the current turn.
     fn interrupted(&self) -> BoxFuture<'static, ()>;
+
+    /// Shows `lines`, every status line of the session in slot order, in
+    /// place of the lines shown before; none removes them. The engine has
+    /// already checked the grants and removed control characters. A
+    /// terminal draws them under the input and under the spinner, and draws
+    /// nothing when it is not one.
+    fn status(&self, lines: Vec<StatusLine>) {
+        let _ = lines;
+    }
 }
 
 /// No terminal: nothing to read, writes are dropped and nobody can answer.
@@ -136,6 +204,20 @@ fn wit_error(error: TerminalError) -> Error {
     }
 }
 
+fn wit_key(key: Key) -> WitKey {
+    match key {
+        Key::Char(c) => WitKey::Char(c),
+        Key::Enter => WitKey::Enter,
+        Key::Escape => WitKey::Escape,
+        Key::Tab => WitKey::Tab,
+        Key::Up => WitKey::Up,
+        Key::Down => WitKey::Down,
+        Key::Left => WitKey::Left,
+        Key::Right => WitKey::Right,
+        Key::Named(name) => WitKey::Named(name),
+    }
+}
+
 fn wit_stream_info(info: StreamInfo) -> WitStreamInfo {
     WitStreamInfo {
         terminal: info.terminal,
@@ -178,9 +260,7 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
     async fn read_key(accessor: &Accessor<T, Self>) -> Result<WitKey, Error> {
         let (terminal, hook, services) = terminal_of(accessor);
         match terminal.read_key().await {
-            Ok(Key::Char(c)) => Ok(WitKey::Char(c)),
-            Ok(Key::Enter) => Ok(WitKey::Enter),
-            Ok(Key::Escape) => Ok(WitKey::Escape),
+            Ok(key) => Ok(wit_key(key)),
             Err(TerminalError::Unavailable) => {
                 services.abort(EngineError::NeedsTerminal { hook });
                 Err(wit_error(TerminalError::Unavailable))
@@ -202,5 +282,22 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
     async fn interrupted(accessor: &Accessor<T, Self>) {
         let (terminal, _, _) = terminal_of(accessor);
         terminal.interrupted().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_by_name() {
+        assert_eq!(Key::from_name("y"), Some(Key::Char('y')));
+        assert_eq!(Key::from_name("enter"), Some(Key::Enter));
+        assert_eq!(Key::from_name("tab"), Some(Key::Tab));
+        assert_eq!(Key::from_name("up"), Some(Key::Up));
+        assert_eq!(Key::from_name("f12"), Some(Key::Named("f12".into())));
+        assert_eq!(Key::from_name("yes"), None);
+        assert_eq!(Key::from_name(""), None);
+        assert_eq!(wit_key(Key::Named("home".into())), WitKey::Named("home".into()));
     }
 }

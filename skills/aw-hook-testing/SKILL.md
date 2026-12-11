@@ -7,7 +7,7 @@ description: "Tests aw hooks with `aw test`, golden files and recorded model tra
 
 `aw test` builds the hook crate in the current directory (or the one given) for `wasm32-wasip3` and runs every `tests/<case>.toml` against the built component. The hook's neighbours are scripted: the next hook of its stack, the model, the tools, the gate (it allows every call) and the terminal. Every call the case makes, every call the hook makes to a neighbour and every answer is written as text.
 
-- No `tests/<case>.golden` yet: it is written and the case counts as recorded.
+- No `tests/<case>.golden` yet: it is written and the case counts as recorded. It holds every call and answer, the screen, and a `status [...]` line whenever the hook's status lines change.
 - A golden file exists: the text must match it. A difference fails with exit code 1 and shows the changed lines, `-` golden and `+` now.
 - The change is intended: delete the golden file and run `aw test` again, then review the new file before committing it.
 
@@ -21,7 +21,7 @@ config = { blocked = ["rm"] }
 check = { name = "run", arguments = '{"command":"rm -rf /"}' }
 ```
 
-Without `[[call]]` the case makes the kind's main call with a short prompt: `run`, `next`, `prepare`, `complete`, `list`, `check`, `ask`, `render` or `notify`. See [references/case-format.md](references/case-format.md) for every field.
+Without `[[call]]` the case makes the kind's main call with a short prompt: `run`, `next`, `prepare`, `complete`, `list`, `check`, `ask` or `render`. See [references/case-format.md](references/case-format.md) for every field.
 
 ## Model replies
 
@@ -51,7 +51,7 @@ insta::assert_snapshot!(hook.record());
 hook.stop().await;
 ```
 
-`with_tool(spec, result)`, `with_input(lines)`, `with_terminal(..)`, `with_permissions(..)` and `with_live_model(..)` script the other neighbours.
+`with_tool(spec, result)`, `with_input(lines)`, `with_terminal(..)`, `with_permissions(..)` and `with_live_model(..)` script the other neighbours; `with_conversation(messages)` sets the conversation the session starts with, and `hook.conversation()` reads it.
 
 ## Unit tests
 

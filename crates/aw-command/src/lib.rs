@@ -45,7 +45,7 @@ mod update;
 
 pub use add::{AddCommand, AddCommandBuilder, Added};
 pub use aw_data::{HookKind, LogLevel, ProcessEnv};
-pub use aw_engine::{Key, StreamInfo, TerminalError, TerminalStream};
+pub use aw_engine::{Key, StatusColor, StatusLine, StatusSpan, StreamInfo, TerminalError, TerminalStream};
 pub use cache::{CacheAction, CacheCommand, CacheOutcome};
 pub use catalogue::{
     ArgId, ArgSpec, CACHE_ACTIONS, COLOR_CHOICES, CommandCatalogue, CommandId, CommandSpec, FlagId, FlagKind, FlagSpec,

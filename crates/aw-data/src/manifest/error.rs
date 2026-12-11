@@ -40,6 +40,45 @@ pub enum ManifestError {
         /// The `manifest` field.
         location: Location,
     },
+    /// `[aw] requires` names aw versions this aw is not.
+    #[error("the manifest needs aw {requires}, and this is aw {}", crate::AW_VERSION)]
+    NeedsNewerAw {
+        /// The requirement as written.
+        requires: String,
+        /// The `requires` field.
+        location: Location,
+    },
+    /// A hook name uses `:`, which is reserved for hooks from plugins.
+    #[error("hook name `{name}` uses `:`, which is reserved for hooks from plugins")]
+    ReservedName {
+        /// The name as written.
+        name: String,
+        /// The name.
+        location: Location,
+    },
+    /// A hook is named like a hook of a layer below without `replace`.
+    #[error("hook `{name}` is already {below}")]
+    NameTaken {
+        /// The shared name.
+        name: String,
+        /// The hook below, described: `a default hook`.
+        below: String,
+        /// The entry's name, when it is in a file.
+        location: Option<Location>,
+    },
+    /// `replace` or `remove` names a hook no layer below has.
+    #[error("`{field}` names hook `{name}`, but no layer below this manifest has a hook of that name")]
+    NotBelow {
+        /// The name.
+        name: String,
+        /// `replace` or `remove`.
+        field: &'static str,
+        /// The hooks the layers below have, in stack order.
+        known: Vec<String>,
+        /// Where the name is written, when it is in a file. Boxed to keep
+        /// the error small.
+        location: Option<Box<Location>>,
+    },
     /// `kind` names no hook kind.
     #[error("unknown hook kind `{kind}`")]
     UnknownKind {
@@ -173,10 +212,15 @@ impl ManifestError {
     pub fn location(&self) -> Option<&Location> {
         match self {
             ManifestError::Read { .. } | ManifestError::NoDriver { .. } => None,
-            ManifestError::MultipleDrivers { location, .. } => location.as_ref(),
+            ManifestError::MultipleDrivers { location, .. } | ManifestError::NameTaken { location, .. } => {
+                location.as_ref()
+            }
+            ManifestError::NotBelow { location, .. } => location.as_deref(),
             ManifestError::Syntax { location, .. }
             | ManifestError::Invalid { location, .. }
             | ManifestError::UnsupportedVersion { location, .. }
+            | ManifestError::NeedsNewerAw { location, .. }
+            | ManifestError::ReservedName { location, .. }
             | ManifestError::UnknownKind { location, .. }
             | ManifestError::InvalidName { location, .. }
             | ManifestError::DuplicateName { location, .. }

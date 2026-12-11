@@ -1,9 +1,11 @@
-//! `aw:host/state`: the session's key-value store, persisted under the
+//! `aw:host/state`: each hook's own key-value store, persisted under the
 //! session directory so it outlives any one component.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+use aw_data::session;
 
 use crate::bindings::state::{self, Error};
 use crate::sandbox::HookCtx;
@@ -13,51 +15,62 @@ const MAX_VALUE_BYTES: usize = 16 << 20;
 /// The longest key.
 const MAX_KEY_LEN: usize = 128;
 
-/// One session's state: in memory for reads, written through to
-/// `<session>/state/<key>` on every change.
+/// One session's state, scoped by hook: in memory for reads, written through
+/// to `<session>/hooks/<hook>/<key>` on every change.
 pub(crate) struct StateStore {
-    dir: PathBuf,
-    entries: Mutex<BTreeMap<String, Vec<u8>>>,
+    session_dir: PathBuf,
+    hooks: Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>,
 }
 
 impl StateStore {
-    pub(crate) fn new(dir: PathBuf) -> Self {
+    pub(crate) fn new(session_dir: PathBuf) -> Self {
         Self {
-            dir,
-            entries: Mutex::new(BTreeMap::new()),
+            session_dir,
+            hooks: Mutex::new(BTreeMap::new()),
         }
     }
 
-    fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
-        self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn hooks(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeMap<String, Vec<u8>>>> {
+        self.hooks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+    fn file(&self, hook: &str, key: &str) -> PathBuf {
+        session::state_file(&session::hook_state_dir(&self.session_dir, hook), key)
+    }
+
+    fn get(&self, hook: &str, key: &str) -> Result<Option<Vec<u8>>, Error> {
         check_key(key)?;
-        Ok(self.entries().get(key).cloned())
+        Ok(self.hooks().get(hook).and_then(|values| values.get(key)).cloned())
     }
 
-    fn set(&self, key: &str, value: Vec<u8>) -> Result<(), Error> {
+    fn set(&self, hook: &str, key: &str, value: Vec<u8>) -> Result<(), Error> {
         check_key(key)?;
         if value.len() > MAX_VALUE_BYTES {
             return Err(Error::TooLarge);
         }
-        aw_data::write_atomic(&self.dir.join(key), &value).map_err(|e| Error::Storage(e.to_string()))?;
-        self.entries().insert(key.to_string(), value);
+        let mut hooks = self.hooks();
+        aw_data::write_atomic(&self.file(hook, key), &value).map_err(|e| Error::Storage(e.to_string()))?;
+        hooks
+            .entry(hook.to_string())
+            .or_default()
+            .insert(key.to_string(), value);
         Ok(())
     }
 
-    fn delete(&self, key: &str) -> Result<(), Error> {
+    fn delete(&self, hook: &str, key: &str) -> Result<(), Error> {
         check_key(key)?;
-        if self.entries().remove(key).is_some() {
-            std::fs::remove_file(self.dir.join(key)).map_err(|e| Error::Storage(e.to_string()))?;
+        let mut hooks = self.hooks();
+        if hooks.get_mut(hook).and_then(|values| values.remove(key)).is_some() {
+            std::fs::remove_file(self.file(hook, key)).map_err(|e| Error::Storage(e.to_string()))?;
         }
         Ok(())
     }
 
-    fn keys(&self, prefix: &str) -> Vec<String> {
-        self.entries()
-            .keys()
+    fn keys(&self, hook: &str, prefix: &str) -> Vec<String> {
+        self.hooks()
+            .get(hook)
+            .into_iter()
+            .flat_map(BTreeMap::keys)
             .filter(|key| key.starts_with(prefix))
             .cloned()
             .collect()
@@ -80,19 +93,19 @@ fn check_key(key: &str) -> Result<(), Error> {
 
 impl state::Host for HookCtx {
     fn get(&mut self, key: String) -> Result<Option<Vec<u8>>, Error> {
-        self.services.state.get(&key)
+        self.services.state.get(&self.hook.name, &key)
     }
 
     fn set(&mut self, key: String, value: Vec<u8>) -> Result<(), Error> {
-        self.services.state.set(&key, value)
+        self.services.state.set(&self.hook.name, &key, value)
     }
 
     fn delete(&mut self, key: String) -> Result<(), Error> {
-        self.services.state.delete(&key)
+        self.services.state.delete(&self.hook.name, &key)
     }
 
     fn keys(&mut self, prefix: String) -> Result<Vec<String>, Error> {
-        Ok(self.services.state.keys(&prefix))
+        Ok(self.services.state.keys(&self.hook.name, &prefix))
     }
 }
 
@@ -101,26 +114,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn values_persist_under_the_session() {
+    fn values_persist_under_the_hook() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StateStore::new(dir.path().join("state"));
-        store.set("conversation", b"hello".to_vec()).unwrap();
-        store.set("usage.total", b"3".to_vec()).unwrap();
-        assert_eq!(store.get("conversation").unwrap(), Some(b"hello".to_vec()));
-        assert_eq!(std::fs::read(dir.path().join("state/conversation")).unwrap(), b"hello");
-        assert_eq!(store.keys("usage"), vec!["usage.total".to_string()]);
-        store.delete("conversation").unwrap();
-        store.delete("conversation").unwrap();
-        assert_eq!(store.get("conversation").unwrap(), None);
-        assert!(!dir.path().join("state/conversation").exists());
+        let store = StateStore::new(dir.path().to_path_buf());
+        store.set("gate", "seen", b"hello".to_vec()).unwrap();
+        store.set("gate", "usage.total", b"3".to_vec()).unwrap();
+        assert_eq!(store.get("gate", "seen").unwrap(), Some(b"hello".to_vec()));
+        assert_eq!(std::fs::read(dir.path().join("hooks/gate/seen")).unwrap(), b"hello");
+        assert_eq!(store.keys("gate", "usage"), vec!["usage.total".to_string()]);
+        store.delete("gate", "seen").unwrap();
+        store.delete("gate", "seen").unwrap();
+        assert_eq!(store.get("gate", "seen").unwrap(), None);
+        assert!(!dir.path().join("hooks/gate/seen").exists());
     }
 
     #[test]
-    fn keys_cannot_escape_the_session() {
+    fn hooks_see_only_their_own_keys() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StateStore::new(dir.path().join("state"));
+        let store = StateStore::new(dir.path().to_path_buf());
+        store.set("gate", "always", b"[\"shell\"]".to_vec()).unwrap();
+        store.set("plugin:tools", "always", b"[]".to_vec()).unwrap();
+        assert_eq!(store.get("tools", "always").unwrap(), None);
+        assert_eq!(store.keys("tools", ""), Vec::<String>::new());
+        store.delete("tools", "always").unwrap();
+        assert_eq!(store.get("gate", "always").unwrap(), Some(b"[\"shell\"]".to_vec()));
+        assert_eq!(store.get("plugin:tools", "always").unwrap(), Some(b"[]".to_vec()));
+        assert!(dir.path().join("hooks/plugin%3Atools/always").exists());
+    }
+
+    #[test]
+    fn keys_cannot_escape_the_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::new(dir.path().to_path_buf());
         for key in ["", "../x", "a/b", ".hidden", &"k".repeat(129)] {
-            assert!(matches!(store.set(key, Vec::new()), Err(Error::InvalidKey(_))), "{key}");
+            assert!(
+                matches!(store.set("h", key, Vec::new()), Err(Error::InvalidKey(_))),
+                "{key}"
+            );
         }
     }
 
@@ -129,7 +159,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::new(dir.path().to_path_buf());
         assert!(matches!(
-            store.set("big", vec![0; MAX_VALUE_BYTES + 1]),
+            store.set("h", "big", vec![0; MAX_VALUE_BYTES + 1]),
             Err(Error::TooLarge)
         ));
     }

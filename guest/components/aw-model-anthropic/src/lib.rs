@@ -11,8 +11,8 @@
 //! ```
 
 use aw::Secret;
-use aw::anthropic::{self, Options};
 use aw::prelude::*;
+use aw_provider_anthropic::{self as anthropic, Options};
 use serde::Deserialize;
 
 /// The hook's config.

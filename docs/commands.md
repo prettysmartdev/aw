@@ -86,7 +86,7 @@ aw add <SOURCE> [OPTIONS]
 | Flag | Meaning |
 |---|---|
 | `--to <NAME>` | Add it to manifests/NAME.toml in the aw home. |
-| `--kind <KIND>` | The hook's kind, when the component exports several: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`. |
+| `--kind <KIND>` | Narrow the hook to this kind; without it, it joins every kind its component exports: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`. |
 | `--name <NAME>` | The hook's name, instead of one from the file name. |
 | `-y, --yes` | Grant every permission the component asks for without asking. |
 

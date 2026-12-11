@@ -9,8 +9,19 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "aw:hooks/gate-middleware",
-        path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+        world: "aw:worlds/gate",
+        path: [
+            "../../../wit/deps/clocks.wit",
+            "../../../wit/deps/random.wit",
+            "../../../wit/deps/filesystem.wit",
+            "../../../wit/deps/sockets.wit",
+            "../../../wit/deps/cli.wit",
+            "../../../wit/deps/http.wit",
+            "../../../wit/deps/config.wit",
+            "../../../wit/aw-hooks",
+            "../../../wit/aw-host",
+            "../../../wit/aw-worlds",
+        ],
         generate_all,
     });
 
@@ -21,17 +32,17 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::gate;
-use aw::hooks::types::{Decision, HookError, ToolCall};
+use aw::hooks::types::{CheckRequest, Decision, HookError};
 
 struct Gate;
 
 impl exports::aw::hooks::gate::Guest for Gate {
-    async fn check(call: ToolCall) -> Result<Decision, HookError> {
+    async fn check(request: CheckRequest) -> Result<Decision, HookError> {
         let decision = wasi::config::store::get("decision").ok().flatten();
         match decision.as_deref() {
-            Some("allow") => Ok(Decision::Allow(call)),
+            Some("allow") => Ok(Decision::Allow(request.call)),
             Some("deny") => Ok(Decision::Deny("the fixture gate denies every call".to_string())),
-            _ => gate::check(call).await,
+            _ => gate::check(request).await,
         }
     }
 }

@@ -1,12 +1,12 @@
 //! Gate hooks: whether a tool call may run.
 
 use crate::bindings::aw::hooks::gate as host;
-use crate::{Decision, Next, Result, ToolCall};
+use crate::{CheckRequest, Decision, Next, Result};
 
 /// Decides whether a tool call may run.
 ///
-/// Gates stack: the first decision other than [`Decision::Pass`] wins, and
-/// when every gate passes the call is denied.
+/// Gates stack: a gate with no opinion returns what the gates below it
+/// decide, and the end of the stack denies.
 ///
 /// ```
 /// use aw::prelude::*;
@@ -17,37 +17,42 @@ use crate::{Decision, Next, Result, ToolCall};
 ///
 /// #[aw::hook]
 /// impl Gate for NoDelete {
-///     async fn check(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<Decision> {
-///         if call.name.starts_with("delete") {
+///     async fn check(&self, request: CheckRequest, next: &Next<Self>) -> aw::Result<Decision> {
+///         if request.call.name.starts_with("delete") {
 ///             return Ok(Decision::Deny("deleting is not allowed".into()));
 ///         }
-///         next.check(call).await
+///         next.check(request).await
 ///     }
 /// }
 /// ```
 pub trait Gate {
-    /// Allows (possibly rewriting), denies or passes on `call`.
-    async fn check(&self, call: ToolCall, next: &Next<Self>) -> Result<Decision>;
+    /// Allows the request's call (possibly rewritten), denies it, or
+    /// returns what the gates below decide.
+    async fn check(&self, request: CheckRequest, next: &Next<Self>) -> Result<Decision>;
 }
 
-/// Asks the gate stack about `call`.
-pub async fn check(call: ToolCall) -> Result<Decision> {
-    host::check(call).await
+/// Asks the gate stack about a call.
+pub async fn check(request: CheckRequest) -> Result<Decision> {
+    Ok(host::check(request.into()).await?.into())
 }
 
 impl<H: Gate + ?Sized> Next<H> {
     /// Asks the gates below this one.
-    pub async fn check(&self, call: ToolCall) -> Result<Decision> {
-        check(call).await
+    pub async fn check(&self, request: CheckRequest) -> Result<Decision> {
+        check(request).await
     }
 }
 
 #[doc(hidden)]
 pub mod export {
     use super::Gate;
-    use crate::{Decision, Init, Next, Result, ToolCall};
+    use crate::bindings::types as wit;
+    use crate::{Init, Next, Result};
 
-    pub async fn check<H: Gate + Init + 'static>(call: ToolCall) -> Result<Decision> {
-        crate::init::instance::<H>()?.check(call, &Next::new()).await
+    pub async fn check<H: Gate + Init + 'static>(request: wit::CheckRequest) -> Result<wit::Decision> {
+        Ok(crate::init::instance::<H>()?
+            .check(request.into(), &Next::new())
+            .await?
+            .into())
     }
 }

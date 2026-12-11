@@ -1,5 +1,6 @@
 ---
 source: crates/aw/tests/cli.rs
+assertion_line: 186
 expression: "transcript(&home, aw(&home).args(&args))"
 ---
 exit: 3
@@ -13,4 +14,4 @@ error[AW0305]: hook `driver` is a driver hook, but its component does not export
 5 | [[hook]]
 6 | name = "driver"
   |
-help: check the hook's `kind`, or rebuild the component for that kind
+help: narrow `kind` to kinds the component exports, as `aw inspect` lists them, or leave `kind` out

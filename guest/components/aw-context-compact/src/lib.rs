@@ -1,11 +1,10 @@
 //! A context hook that keeps long conversations within the model's context:
 //! once a request grows past `threshold` estimated tokens, the turns before
-//! the last `keep_turns` are summarised by a model, and the summary takes
-//! their place in this and every later request.
+//! the last `keep_turns` are summarised by a model, and the conversation is
+//! replaced by the summary followed by the turns it kept.
 //!
-//! The summary is kept in the session's state, so a replaced or restarted
-//! hook finds it again; the conversation itself is never changed. Bind the
-//! summariser to a cheaper model stack with `uses`:
+//! Replacing the conversation needs a write grant, which the component asks
+//! for. Bind the summariser to a cheaper model stack with `uses`:
 //!
 //! ```toml
 //! [[hook]]
@@ -14,6 +13,7 @@
 //! path = "components/aw_context_compact.wasm"
 //! config = { threshold = 100000, keep_turns = 2 }
 //! uses = { model = "summary" }
+//! permissions = { conversation = "write" }
 //!
 //! [[hook]]
 //! name = "haiku"
@@ -24,11 +24,9 @@
 //! permissions = { http = ["api.anthropic.com:443"] }
 //! ```
 
+use aw::Conversation;
 use aw::prelude::*;
-use serde::{Deserialize, Serialize};
-
-/// Where the summary is kept.
-const SUMMARY: aw::State<Summary> = aw::State::new("compact.summary");
+use serde::Deserialize;
 
 /// What the summariser is asked to do.
 const INSTRUCTIONS: &str = "You summarise the earlier part of a conversation between a user and an AI \
@@ -36,8 +34,7 @@ coding assistant, so the assistant can continue without it. Keep the user's goal
 decisions made, files and commands involved, what was changed, and what is still open. Write plain \
 prose and short lists; leave out pleasantries. Answer with the summary only.";
 
-/// How the start of the conversation is introduced in place of the turns
-/// the summary covers.
+/// How the summary that starts a compacted conversation begins.
 const PREFIX: &str = "Summary of the earlier conversation:";
 
 /// The most characters of one tool result the summariser reads.
@@ -64,44 +61,38 @@ fn default_keep_turns() -> usize {
     2
 }
 
-/// The summary of the first `covered` messages of the conversation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Summary {
-    text: String,
-    covered: usize,
-}
-
-#[aw::hook]
+#[aw::hook(permissions(conversation = "write"))]
 impl Context for Compact {
     async fn prepare(&self, req: Request, next: &Next<Self>) -> aw::Result<Request> {
         let mut req = next.prepare(req).await?;
-        let mut summary = SUMMARY.get()?.filter(|summary| summary.covered <= req.messages.len());
-        if tokens(&with_summary(&req, summary.as_ref())) > self.threshold {
-            let covered = summary.as_ref().map_or(0, |summary| summary.covered);
-            let cut = cut(&req.messages, self.keep_turns);
-            if cut > covered {
-                let text = summarise(summary.as_ref(), &req.messages[covered..cut]).await?;
-                aw::log!(info, "summarised {} earlier messages", cut - covered);
-                let new = Summary { text, covered: cut };
-                SUMMARY.set(&new)?;
-                summary = Some(new);
-            }
+        if tokens(&req) <= self.threshold {
+            return Ok(req);
         }
-        req.messages = with_summary(&req, summary.as_ref()).messages;
+        let messages = Conversation::load().into_messages();
+        let previous = summary(&messages);
+        let start = usize::from(previous.is_some());
+        let cut = cut(&messages[start..], self.keep_turns) + start;
+        if cut <= start {
+            return Ok(req);
+        }
+        let text = summarise(previous, &messages[start..cut]).await?;
+        aw::log!(info, "summarised {} earlier messages", cut - start);
+        let compacted: Vec<Message> = std::iter::once(Message::user(format!("{PREFIX}\n\n{text}")))
+            .chain(messages[cut..].iter().cloned())
+            .collect();
+        Conversation::replace(&compacted)?;
+        req.messages = compacted;
         Ok(req)
     }
 }
 
-/// `req` with the messages `summary` covers replaced by it.
-fn with_summary(req: &Request, summary: Option<&Summary>) -> Request {
-    let mut req = req.clone();
-    if let Some(summary) = summary {
-        let rest = req.messages.split_off(summary.covered);
-        req.messages = std::iter::once(Message::user(format!("{PREFIX}\n\n{}", summary.text)))
-            .chain(rest)
-            .collect();
+/// The summary a compacted conversation starts with, if it is one.
+fn summary(messages: &[Message]) -> Option<&str> {
+    let first = messages.first().filter(|message| message.role == Role::User)?;
+    match first.parts.as_slice() {
+        [Part::Text(text)] => text.strip_prefix(PREFIX).map(str::trim_start),
+        _ => None,
     }
-    req
 }
 
 /// Where the kept turns start: the `keep` latest user messages and what
@@ -133,10 +124,10 @@ fn tokens(req: &Request) -> usize {
 }
 
 /// Asks the model stack for a summary of `previous` and `messages`.
-async fn summarise(previous: Option<&Summary>, messages: &[Message]) -> aw::Result<String> {
+async fn summarise(previous: Option<&str>, messages: &[Message]) -> aw::Result<String> {
     let mut text = String::new();
     if let Some(previous) = previous {
-        text.push_str(&format!("{PREFIX}\n{}\n\n", previous.text));
+        text.push_str(&format!("{PREFIX}\n{previous}\n\n"));
     }
     text.push_str("The conversation:\n\n");
     for message in messages {
@@ -145,7 +136,7 @@ async fn summarise(previous: Option<&Summary>, messages: &[Message]) -> aw::Resu
     }
     let mut req = Request::new(vec![Message::user(text)]);
     req.system = vec![INSTRUCTIONS.to_string()];
-    let summary = aw::model::complete(req).await?.text().await?;
+    let summary = aw::model::complete(req).await.text().await?;
     if summary.trim().is_empty() {
         return Err(aw::Error::Backend(
             "the model answered the summary request with no text".to_string(),
@@ -157,10 +148,10 @@ async fn summarise(previous: Option<&Summary>, messages: &[Message]) -> aw::Resu
 /// `message` as plain text for the summariser.
 fn transcript(message: &Message) -> String {
     let role = match message.role {
-        Role::System => "System",
         Role::User => "User",
         Role::Assistant => "Assistant",
         Role::Tool => "Tool",
+        _ => "Other",
     };
     message
         .parts
@@ -169,13 +160,14 @@ fn transcript(message: &Message) -> String {
             Part::Text(text) => Some(format!("{role}: {text}")),
             Part::ToolCall(call) => Some(format!("{role} called {}({})", call.name, call.arguments)),
             Part::ToolResult(result) => {
-                let mut content: String = result.content.chars().take(MAX_RESULT).collect();
-                if content.len() < result.content.len() {
+                let text = result.text();
+                let mut content: String = text.chars().take(MAX_RESULT).collect();
+                if content.len() < text.len() {
                     content.push_str(" […]");
                 }
                 Some(format!("Result of the call: {content}"))
             }
-            Part::Thinking(_) | Part::Blob(_) => None,
+            _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -188,19 +180,12 @@ mod tests {
     fn turn(prompt: &str) -> Vec<Message> {
         vec![
             Message::user(prompt),
-            Message {
-                role: Role::Assistant,
-                parts: vec![Part::ToolCall(ToolCall {
-                    id: "1".into(),
-                    name: "read_file".into(),
-                    arguments: "{}".into(),
-                })],
-            },
+            Message::new(
+                Role::Assistant,
+                vec![Part::ToolCall(ToolCall::new("1", "read_file", "{}"))],
+            ),
             Message::tool_results([ToolResult::ok("1", "x")]),
-            Message {
-                role: Role::Assistant,
-                parts: vec![Part::Text("done".into())],
-            },
+            Message::assistant("done"),
         ]
     }
 
@@ -215,20 +200,11 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_replaces_what_it_covers() {
-        let req = Request::new(["one", "two"].into_iter().flat_map(turn).collect());
-        let summary = Summary {
-            text: "The user said one.".into(),
-            covered: 4,
-        };
-        let compacted = with_summary(&req, Some(&summary));
-        assert_eq!(compacted.messages.len(), 5);
-        assert_eq!(
-            compacted.messages[0].text(),
-            "Summary of the earlier conversation:\n\nThe user said one."
-        );
-        assert_eq!(compacted.messages[1].text(), "two");
-        assert!(tokens(&compacted) < tokens(&req) + 20);
+    fn a_compacted_conversation_starts_with_its_summary() {
+        let mut messages = turn("one");
+        assert_eq!(summary(&messages), None);
+        messages.insert(0, Message::user(format!("{PREFIX}\n\nThe user said zero.")));
+        assert_eq!(summary(&messages), Some("The user said zero."));
     }
 
     #[test]

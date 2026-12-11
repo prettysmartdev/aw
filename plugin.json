@@ -4,6 +4,5 @@
   "version": "0.1.0",
   "description": "Skills for writing aw agents: hooks of every kind in Rust with aw-sdk, their tests, and manifests.",
   "license": "Apache-2.0",
-  "repository": "https://github.com/prettysmartdev/aw",
-  "skills": "./skills/"
+  "repository": "https://github.com/prettysmartdev/aw"
 }

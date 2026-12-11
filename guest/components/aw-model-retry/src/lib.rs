@@ -33,17 +33,11 @@ impl Model for Retry {
     async fn complete(&self, req: Request, next: &Next<Self>) -> aw::Result<Events> {
         let mut attempt = 1;
         loop {
-            let error = match next.complete(req.clone()).await {
-                Ok(mut events) => match events.peek().await {
-                    Some(ModelEvent::Error(error)) if error.is_retryable() => error.clone(),
-                    _ => return Ok(events),
-                },
-                Err(error) if error.is_retryable() => error,
-                Err(error) => return Err(error),
+            let mut events = next.complete(req.clone()).await;
+            let error = match events.peek().await {
+                Some(ModelEvent::Error(error)) if error.is_retryable() && attempt < self.attempts => error.clone(),
+                _ => return Ok(events),
             };
-            if attempt >= self.attempts {
-                return Err(error);
-            }
             let delay = Duration::from_millis(self.delay_ms.saturating_mul(1 << (attempt - 1).min(16)));
             aw::log!(info, { "attempt": attempt + 1, "of": self.attempts }, "retrying in {}ms after: {error}", delay.as_millis());
             aw::sleep(delay).await;

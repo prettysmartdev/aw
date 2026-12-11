@@ -1,0 +1,70 @@
+package aw:worlds@0.1.0;
+
+/// Everything a hook may import: WASI 0.3, `wasi:config`, the `aw:host`
+/// interfaces and the hook interfaces of every kind it may call. A
+/// component's imports are only those it uses; what it needs beyond its
+/// manifest grants is refused at run time, not at link time.
+world hook {
+    include wasi:cli/imports@0.3.0;
+    import wasi:http/client@0.3.0;
+    import wasi:config/store@0.2.0-rc.1;
+
+    import aw:host/state@0.1.0;
+    import aw:host/conversation@0.1.0;
+    import aw:host/log@0.1.0;
+    import aw:host/terminal@0.1.0;
+    import aw:host/process@0.1.0;
+    import aw:host/status@0.1.0;
+
+    import aw:hooks/input@0.1.0;
+    import aw:hooks/context@0.1.0;
+    import aw:hooks/model@0.1.0;
+    import aw:hooks/tools@0.1.0;
+    import aw:hooks/gate@0.1.0;
+    import aw:hooks/prompt@0.1.0;
+    import aw:hooks/output@0.1.0;
+}
+
+/// A hook of one kind. A component may target several of these worlds: one
+/// instance joins every stack whose interface it exports. A hook that calls
+/// its own kind's interface is middleware, linked to the next hook of its
+/// stack.
+world driver {
+    include hook;
+    export aw:hooks/driver@0.1.0;
+}
+
+world input {
+    include hook;
+    export aw:hooks/input@0.1.0;
+}
+
+world context {
+    include hook;
+    export aw:hooks/context@0.1.0;
+}
+
+world model {
+    include hook;
+    export aw:hooks/model@0.1.0;
+}
+
+world tools {
+    include hook;
+    export aw:hooks/tools@0.1.0;
+}
+
+world gate {
+    include hook;
+    export aw:hooks/gate@0.1.0;
+}
+
+world prompt {
+    include hook;
+    export aw:hooks/prompt@0.1.0;
+}
+
+world output {
+    include hook;
+    export aw:hooks/output@0.1.0;
+}

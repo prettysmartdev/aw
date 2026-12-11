@@ -18,15 +18,13 @@ pub enum HookKind {
     Gate,
     /// Asks the user questions.
     Prompt,
-    /// Renders the event stream.
+    /// Shows the session to the user.
     Output,
-    /// Observes the session.
-    Lifecycle,
 }
 
 impl HookKind {
     /// Every kind, in loop order.
-    pub const ALL: [HookKind; 9] = [
+    pub const ALL: [HookKind; 8] = [
         HookKind::Driver,
         HookKind::Input,
         HookKind::Context,
@@ -35,7 +33,6 @@ impl HookKind {
         HookKind::Gate,
         HookKind::Prompt,
         HookKind::Output,
-        HookKind::Lifecycle,
     ];
 
     /// The kind's name as written in manifests and WIT.
@@ -49,7 +46,6 @@ impl HookKind {
             HookKind::Gate => "gate",
             HookKind::Prompt => "prompt",
             HookKind::Output => "output",
-            HookKind::Lifecycle => "lifecycle",
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Tools hooks: tools the model can call.
 
 use crate::bindings::aw::hooks::tools as host;
-use crate::{CallOutcome, Next, Result, ToolCall, ToolSpec};
+use crate::{Next, Result, ToolCall, ToolResult, ToolSpec};
 
 /// Lists and runs tools.
 ///
@@ -35,18 +35,19 @@ pub trait Tools {
     /// The tools this hook and the hooks below it offer.
     async fn list(&self, next: &Next<Self>) -> Result<Vec<ToolSpec>>;
 
-    /// Runs `call` if it is this hook's, else passes it down.
-    async fn call(&self, call: ToolCall, next: &Next<Self>) -> Result<CallOutcome>;
+    /// Runs `call` if it is this hook's, else passes it down. The end of the
+    /// stack refuses a call to a tool no hook has.
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> Result<ToolResult>;
 }
 
 /// Every tool the tools stack offers.
 pub async fn list() -> Result<Vec<ToolSpec>> {
-    host::list().await
+    Ok(host::list().await?.into_iter().map(Into::into).collect())
 }
 
 /// Runs `call` on the tools stack.
-pub async fn call(call: ToolCall) -> Result<CallOutcome> {
-    host::call(call).await
+pub async fn call(call: ToolCall) -> Result<ToolResult> {
+    Ok(host::call(call.into()).await?.into())
 }
 
 impl<H: Tools + ?Sized> Next<H> {
@@ -56,7 +57,7 @@ impl<H: Tools + ?Sized> Next<H> {
     }
 
     /// Offers `call` to the hooks below this one.
-    pub async fn call(&self, tool_call: ToolCall) -> Result<CallOutcome> {
+    pub async fn call(&self, tool_call: ToolCall) -> Result<ToolResult> {
         call(tool_call).await
     }
 }
@@ -66,30 +67,32 @@ pub mod export {
     use std::fmt::Display;
 
     use super::Tools;
-    use crate::{CallOutcome, Init, Next, Result, ToolCall, ToolResult, ToolSpec};
+    use crate::bindings::types as wit;
+    use crate::{Init, Next, Result, ToolCall, ToolResult};
 
-    pub async fn list<H: Tools + Init + 'static>() -> Result<Vec<ToolSpec>> {
-        crate::init::instance::<H>()?.list(&Next::new()).await
+    pub async fn list<H: Tools + Init + 'static>() -> Result<Vec<wit::ToolSpec>> {
+        let tools = crate::init::instance::<H>()?.list(&Next::new()).await?;
+        Ok(tools.into_iter().map(Into::into).collect())
     }
 
-    pub async fn call<H: Tools + Init + 'static>(call: ToolCall) -> Result<CallOutcome> {
-        crate::init::instance::<H>()?.call(call, &Next::new()).await
+    pub async fn call<H: Tools + Init + 'static>(call: wit::ToolCall) -> Result<wit::ToolResult> {
+        Ok(crate::init::instance::<H>()?
+            .call(call.into(), &Next::new())
+            .await?
+            .into())
     }
 
     /// The result for a call whose arguments do not fit the tool.
-    pub fn invalid_args(call: &ToolCall, error: &crate::Error) -> CallOutcome {
-        CallOutcome::Handled(ToolResult::error(
-            &call.id,
-            format!("invalid arguments for {}: {error}", call.name),
-        ))
+    pub fn invalid_args(call: &ToolCall, error: &crate::Error) -> ToolResult {
+        ToolResult::error(&call.id, format!("invalid arguments for {}: {error}", call.name))
     }
 
     /// The result of a tool method, as the model sees it.
-    pub fn outcome<T: Display, E: Display>(call: &ToolCall, result: Result<T, E>) -> CallOutcome {
-        CallOutcome::Handled(match result {
+    pub fn outcome<T: Display, E: Display>(call: &ToolCall, result: Result<T, E>) -> ToolResult {
+        match result {
             Ok(content) => ToolResult::ok(&call.id, content.to_string()),
             Err(error) => ToolResult::error(&call.id, error.to_string()),
-        })
+        }
     }
 }
 
@@ -109,7 +112,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::Tools;
-    use crate::{CallOutcome, Next, ToolCall, ToolResult};
+    use crate::{Next, ToolCall, ToolResult};
 
     #[derive(Deserialize)]
     struct Greeter {
@@ -135,38 +138,24 @@ mod tests {
         }
     }
 
-    fn run(name: &str, arguments: &str) -> CallOutcome {
+    fn run(name: &str, arguments: &str) -> ToolResult {
         let greeter = Greeter {
             greeting: "Hello".into(),
         };
-        let call = ToolCall {
-            id: "1".into(),
-            name: name.into(),
-            arguments: arguments.into(),
-        };
+        let call = ToolCall::new("1", name, arguments);
         block_on(greeter.call(call, &Next::new())).expect("the call is handled")
     }
 
     #[test]
     fn methods_are_tools() {
-        assert_eq!(
-            run("greet", r#"{"name":"Ada"}"#),
-            CallOutcome::Handled(ToolResult::ok("1", "Hello, Ada!"))
+        assert_eq!(run("greet", r#"{"name":"Ada"}"#), ToolResult::ok("1", "Hello, Ada!"));
+        assert_eq!(run("fail", "{}"), ToolResult::error("1", "no luck"));
+        let result = run("greet", r#"{"nom":"Ada"}"#);
+        assert!(result.is_error);
+        assert!(
+            result.text().starts_with("invalid arguments for greet: "),
+            "{}",
+            result.text()
         );
-        assert_eq!(
-            run("fail", "{}"),
-            CallOutcome::Handled(ToolResult::error("1", "no luck"))
-        );
-        match run("greet", r#"{"nom":"Ada"}"#) {
-            CallOutcome::Handled(result) => {
-                assert!(result.is_error);
-                assert!(
-                    result.content.starts_with("invalid arguments for greet: "),
-                    "{}",
-                    result.content
-                );
-            }
-            other => panic!("unexpected {other:?}"),
-        }
     }
 }

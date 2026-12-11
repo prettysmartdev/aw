@@ -4,46 +4,54 @@ Hooks and the host meet only at the WIT packages in [`wit/`](../wit). Components
 
 | Package | Where | What |
 |---|---|---|
-| `aw:hooks@0.1.0` | [`wit/aw-hooks`](../wit/aw-hooks) | the shared types, one interface per hook kind, and the worlds components target |
-| `aw:host@0.1.0` | [`wit/aw-host`](../wit/aw-host) | what only the host can provide: `state`, `log`, `process`, `terminal` |
+| `aw:hooks@0.1.0` | [`wit/aw-hooks`](../wit/aw-hooks) | the shared types and one interface per hook kind |
+| `aw:host@0.1.0` | [`wit/aw-host`](../wit/aw-host) | what only the host can provide: `state`, `conversation`, `log`, `process`, `terminal`, `status` |
+| `aw:worlds@0.1.0` | [`wit/aw-worlds`](../wit/aw-worlds) | the worlds components target |
 | WASI 0.3 | [`wit/deps`](../wit/deps) | `wasi:http`, `wasi:filesystem`, `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:sockets`, and `wasi:config/store@0.2.0-rc.1`, the one interface from before 0.3 |
 
 ## Hook interfaces
 
-Every function is `async` and returns `result<_, hook-error>`.
+Every function is `async`. Each returns `result<_, hook-error>` except `model.complete`, whose failures arrive in its stream.
 
 | Interface | Functions |
 |---|---|
 | `driver` | `run()`: runs the session to completion |
 | `input` | `next() -> option<message>`: the next user message, or none to end the session |
 | `context` | `prepare(request) -> request` |
-| `model` | `complete(request) -> stream<model-event>` |
-| `tools` | `list() -> list<tool-spec>`, `call(tool-call) -> call-outcome` (`handled(tool-result)` or `not-mine`) |
-| `gate` | `check(tool-call) -> decision` (`pass`, `allow(tool-call)` or `deny(reason)`) |
+| `model` | `complete(request) -> stream<model-event>`: every failure, also one before anything streamed, is the stream's `error` event |
+| `tools` | `list() -> list<tool-spec>`, `call(tool-call) -> tool-result`; a call no hook of the stack has fails at its end with `invalid-input` |
+| `gate` | `check(check-request) -> decision` (`allow(tool-call)` or `deny(reason)`); a middleware with no opinion returns what the gates below decide, and the end of the stack denies |
 | `prompt` | `ask(question) -> string`: the key of the chosen answer |
-| `output` | `render(stream<model-event>) -> rendered`, `show-tool(tool-activity)` |
-| `lifecycle` | `notify(lifecycle-event)`: `session-start`, `turn-end`, `session-end`, `error` |
+| `output` | `render(stream<model-event>)`: shows a completion while the driver assembles the message from the same events; a stream that ends without `stop` or `error` was interrupted. `notify(event)`: `session-start`, `session-end`, `turn-start`, `turn-end`, `tool(tool-activity)`, `error(hook-error)` for a failure that ended a turn, and `custom`. Output only observes, and the end of the stack shows nothing. |
 
-`hook-error` is `unsupported`, `invalid-input`, `backend`, `denied` or `failed`, each but the first with a message. The main types, in [`types.wit`](../wit/aw-hooks/types.wit):
+`hook-error` is `unsupported`, `invalid-input`, `backend`, `denied`, `failed` or `unavailable`, each but the first with a message. The main types, in [`types.wit`](../wit/aw-hooks/types.wit):
 
-- `request`: `system` prompts, `messages`, offered `tools` and provider `params`.
-- `message`: a `role` (`system`, `user`, `assistant`, `tool`) and `parts`: text, tool calls, tool results, blobs and thinking.
-- `model-event`: text and thinking deltas, tool calls, usage, the stop reason, or an error.
-- `tool-spec`: a name, a description and a JSON Schema; `tool-call` carries JSON arguments.
+- `request`: `system` prompts, `messages`, offered `tools`, provider `params` and `meta`.
+- `message`: a `role` (`user`, `assistant`, `tool`) and `parts`: text, tool calls, tool results, blobs, thinking, redacted thinking and `custom`. System prompts are only in `request.system`.
+- `tool-result`: the `call-id`, `content` as a list of `result-part`s (text, blobs, `custom`), `is-error`, a `status` for the user, and `ext`.
+- `model-event`: text and thinking deltas, a thinking signature, redacted thinking, tool calls, `custom` data, usage (with `reasoning-tokens` and `ext`), the stop reason (`end-turn`, `tool-use`, `max-tokens`, `refusal` or `other(name)`), or an error.
+- `tool-spec`: a name, a description, a JSON Schema and `ext`; `tool-call` carries JSON arguments.
+- `check-request`: the `call`, the `spec` of the tool called, the call's `origin` when not the model, and `ext`.
+- `question`: the `text`, `choices`, `default-key`, the `source` that asks, and `ext`.
+- `ext`: a list of `(key, value)` pairs, the key namespaced (`mcp.annotations`, `anthropic.cache`) and the value JSON. `custom` is a namespaced `type` with JSON `data`. Both carry data the other types have no field for, so it needs no new version.
 
 ## Worlds
 
-[`worlds.wit`](../wit/aw-hooks/worlds.wit) has two worlds per kind except `driver`: `<kind>-hook` exports the kind's interface and ends its stack, `<kind>-middleware` also imports it, and the host links that import to the next hook of the stack. `driver-hook` exports `driver` and imports every other kind. All of them include `imports`: `aw:host/state`, `aw:host/log` and `wasi:config/store`.
+[`worlds.wit`](../wit/aw-worlds/worlds.wit) has one world, `hook`, with everything a hook may import: the WASI 0.3 CLI imports, `wasi:http/client`, `wasi:config/store`, every `aw:host` interface and every hook kind but `driver`. Each kind has a world of its own that includes `hook` and exports the kind: `world gate { include hook; export aw:hooks/gate@0.1.0; }`. A component only imports what it uses, and the host grants nothing a manifest does not. A middleware imports its own kind, and the host links that import to the next hook of the stack. The worlds are a package of their own because they name both `aw:hooks` and `aw:host`, and `aw:host` uses the `aw:hooks` types.
 
-A component may import any kind's interface but `driver` to call the head of that kind's stack, and `aw:host/terminal`, `aw:host/process` and the WASI 0.3 interfaces. A component importing anything else is refused with [AW0306](errors.md#aw0306), and a WASI 0.2 component with [AW0304](errors.md#aw0304).
+A component may export several kinds, such as `output` and `prompt`. A manifest entry joins every stack its component exports, as one instance, unless its `kind` narrows it.
+
+A component may import any kind's interface but `driver` to call the head of that kind's stack, and every `aw:host` interface and the WASI 0.3 interfaces. A component importing anything else is refused with [AW0306](errors.md#aw0306), and a WASI 0.2 component with [AW0304](errors.md#aw0304).
 
 ## Host interfaces
 
 | Interface | Gives |
 |---|---|
-| `aw:host/state` | the session's key-value store, shared by every hook and outliving any instance: `get`, `set`, `delete`, `keys(prefix)` |
+| `aw:host/state` | the calling hook's own key-value store, outliving any instance: `get`, `set`, `delete`, `keys(prefix)`. The host scopes keys to the hook's manifest name, so no hook reaches another's. |
+| `aw:host/conversation` | the session's messages: `messages`, `length`, `tail(count)`, and, for the driver or a hook granted `conversation = "write"`, `append(message)` and `replace(messages)` |
 | `aw:host/log` | `log(level, message, fields)` into the session log |
-| `aw:host/terminal` | terminal capabilities, `read-line`, `read-key`, and writes to stdout and stderr |
+| `aw:host/terminal` | terminal capabilities, `read-line`, `read-key`, and writes to stdout and stderr. `read-line` returns the line as typed, slash commands included, or none at Ctrl-D and at the end of a one-shot or piped input; the input hook dispatches slash commands. `read-key` returns a `key`: `char(c)`, `enter`, `escape`, `tab`, `up`, `down`, `left`, `right`, or `named(name)` with `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert` or `f1` to `f12`. |
+| `aw:host/status` | `set(lines)`: replaces the calling hook's status lines, kept on screen under the input and the spinner; an empty list removes them. A line is a list of `span`s, each `text` with a `color` (`default`, `accent`, `success`, `warning`, `error`, `muted`) and `bold`. Needs `permissions = { status = N }`; more than N lines, or any without the grant, returns `denied` and shows nothing. |
 | `aw:host/process` | `spawn` of a granted program, with its standard streams, `wait` and `kill` |
 
 ## Metadata
@@ -51,11 +59,37 @@ A component may import any kind's interface but `driver` to call the head of tha
 A component may carry `aw:metadata` custom sections holding JSON. `permissions` lists what it asks to be granted, in the form of a manifest grant:
 
 ```json
-{"permissions": {"http": ["api.anthropic.com:443"], "fs": [{"guest": "/work", "mode": "rw"}], "process": ["git"]}}
+{"aw": 1, "requires": [">=0.2"], "permissions": {"http": ["api.anthropic.com:443"], "fs": [{"guest": "/work", "mode": "rw"}], "process": ["git"], "status": 1}}
 ```
 
-Requests grant nothing; `aw inspect` shows them and `aw add` offers them.
+`aw` is the version of this format, 1 (an object without it is read as 1). `requires` lists semver requirements on aw's version, all of which must hold. aw refuses a component whose metadata version it does not know, or whose `requires` it does not meet, with [AW0316](errors.md#aw0316). `"conversation": "write"` asks to write the conversation and `"status": N` to show N status lines. Requests grant nothing; `aw inspect` shows them and `aw add` offers them.
+
+## Session files
+
+Each session keeps its data under `sessions/<id>/` in the state directory, in formats any language reads:
+
+- `hooks/<hook>/<key>`: one file per `aw:host/state` key, holding the bytes the hook stored. `aw-sdk` stores JSON. Hook names and keys are written with every byte other than `a-z 0-9 . _ -`, a leading `.` and the first letter of a Windows device name (`con`, `nul`, `com1` …) as `%XX`, so `plugin:gate` is `plugin%3Agate` and `Trace` is `%54race`.
+- `conversation.jsonl`: the conversation, as an append-only log. The first line is the header `{"version":1}`; each line after it is one message, oldest first:
+
+```json
+{"version":1}
+{"role": "user", "parts": [{"type": "text", "text": "what is in this picture?"}, {"type": "blob", "mime": "image/png", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}
+{"role": "assistant", "parts": [{"type": "thinking", "text": "…", "signature": null}, {"type": "tool-call", "id": "toolu_1", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}]}
+{"role": "tool", "parts": [{"type": "tool-result", "call-id": "toolu_1", "content": [{"type": "text", "text": "buy milk"}], "is-error": false, "status": null}]}
+```
+
+- `blobs/<sha256>`: the bytes of each blob part, in a file named by their SHA-256 as 64 lowercase hex digits. A blob is written once, through a temporary file, and shared by every message that holds the same bytes.
+- `lock`: locked by the aw process that runs the session for as long as it runs.
+
+`role` is `user`, `assistant` or `tool`. Each part has a `type` and the fields of that case of `aw:hooks/types.part`, named as in WIT: `text` (`text`), `tool-call` (`id`, `name`, `arguments` as JSON text), `tool-result` (`call-id`, `content`, `is-error`, `status`, and `ext` when not empty), `blob` (`mime`, and `sha256`, which names the file in `blobs/` holding its bytes), `thinking` (`text`, `signature`), `redacted-thinking` (`data`) and `custom` (`custom-type`, `data` as JSON text). A tool result's `content` is a list of parts of type `text`, `blob` or `custom`; `ext` is a list of `[key, value]` pairs.
+
+How aw writes the log, and what a reader can rely on:
+
+- An append writes its lines, each ending in a newline, in one write and syncs the file before it returns. A message's blobs are written before its line.
+- A replace (such as compaction) writes the whole log to `conversation.jsonl.tmp`, syncs it and renames it over the log, so a reader sees the log before or after it, never part of it.
+- A last line with no newline that does not parse is an append a crash cut short: readers ignore it, and aw truncates it away before its next append. A bad or missing header, a header with a `version` the reader does not know, a complete line that is not a message, or a blob whose file is missing or does not hash to its name is an error ([AW0314](errors.md#aw0314), [AW0315](errors.md#aw0315)).
+- One aw process at a time uses a session: it takes an exclusive lock on `lock` and holds it until it exits, and a second aw on the same session fails with [AW0221](errors.md#aw0221) instead of waiting. Within the process every read and write of the conversation goes through one lock, so the order of the messages in memory is the order of the lines on disk.
 
 ## Versions
 
-Adding a function, a variant case at the end or an interface is a minor version of a package; anything else is a major version, and aw keeps supporting every major version of `aw:hooks` it has shipped.
+While aw is 0.x, every change to a WIT package is a new version of it, and the host keeps an adapter for each version it has shipped, so components built against an older one keep loading. Data that adds to what crosses the boundary without changing its meaning goes in an `ext` list or a `custom` value instead, and needs no new version.

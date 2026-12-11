@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::hooks::{
-    CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered, Request, Role,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Part, Question, Request, ResultPart, Role,
     ToolActivity, ToolCall, ToolResult, ToolSpec,
 };
 use crate::{LiveHook, StackEnds};
@@ -90,21 +90,23 @@ impl Neighbours {
     }
 
     /// The model's answer to the next completion.
-    async fn completion(&self, request: Request) -> Result<Vec<ModelEvent>, HookError> {
+    async fn completion(&self, request: Request) -> Vec<ModelEvent> {
         let live = match &mut lock(&self.script).model {
             ModelSource::Transcript(completions) => {
-                return completions
-                    .pop_front()
-                    .ok_or_else(|| HookError::Unavailable("the transcript has no more completions".to_string()));
+                return completions.pop_front().unwrap_or_else(|| {
+                    vec![ModelEvent::Error(HookError::Unavailable(
+                        "the transcript has no more completions".to_string(),
+                    ))]
+                });
             }
             ModelSource::Live(hook) => hook.clone(),
         };
         let events = live
             .complete(request)
             .await
-            .unwrap_or_else(|failure| Err(HookError::Failed(failure.to_string())))?;
+            .unwrap_or_else(|failure| vec![ModelEvent::Error(HookError::Failed(failure.to_string()))]);
         lock(&self.recorded).completions.push(events.clone());
-        Ok(events)
+        events
     }
 }
 
@@ -129,12 +131,13 @@ impl StackEnds for Neighbours {
         })
     }
 
-    fn complete(self: Arc<Self>, request: Request) -> BoxFuture<'static, Result<Vec<ModelEvent>, HookError>> {
+    fn complete(self: Arc<Self>, request: Request) -> BoxFuture<'static, Vec<ModelEvent>> {
         Box::pin(async move {
             let params = json(&request);
-            let answer = self.completion(request).await;
-            self.record.neighbour("model.complete", Some(params), &answer);
-            answer
+            let events = self.completion(request).await;
+            self.record.push(format!("  > model.complete {params}"));
+            self.record.push(format!("  < {}", json(&events)));
+            events
         })
     }
 
@@ -148,31 +151,32 @@ impl StackEnds for Neighbours {
         })
     }
 
-    fn call(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, Result<CallOutcome, HookError>> {
+    fn call(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, Result<ToolResult, HookError>> {
         Box::pin(async move {
             let result = lock(&self.script)
                 .tools
                 .iter()
                 .find(|tool| tool.spec.name == call.name)
                 .map(|tool| tool.result.clone());
-            let answer = Ok(match result {
-                Some(content) => CallOutcome::Handled(ToolResult {
+            let answer = match result {
+                Some(content) => Ok(ToolResult {
                     call_id: call.id.clone(),
-                    content,
+                    content: vec![ResultPart::Text(content)],
                     is_error: false,
                     status: None,
+                    ext: Vec::new(),
                 }),
-                None => CallOutcome::NotMine,
-            });
+                None => Err(crate::ends::unknown_tool(&call)),
+            };
             self.record.neighbour("tools.call", Some(json(&call)), &answer);
             answer
         })
     }
 
-    fn check(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, Result<Decision, HookError>> {
+    fn check(self: Arc<Self>, request: CheckRequest) -> BoxFuture<'static, Result<Decision, HookError>> {
         Box::pin(async move {
-            let params = json(&call);
-            let answer = Ok(Decision::Allow(call));
+            let params = json(&request);
+            let answer = Ok(Decision::Allow(request.call));
             self.record.neighbour("gate.check", Some(params), &answer);
             answer
         })
@@ -190,73 +194,29 @@ impl StackEnds for Neighbours {
         })
     }
 
-    fn render(self: Arc<Self>, events: Vec<ModelEvent>) -> BoxFuture<'static, Result<Rendered, HookError>> {
+    fn render(self: Arc<Self>, events: Vec<ModelEvent>) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async move {
-            let params = json(&events);
-            // Like every output hook, a completion that failed fails the
-            // message with its error.
-            let failed = events.iter().find_map(|event| match event {
-                ModelEvent::Error(error) => Some(error.clone()),
-                _ => None,
-            });
-            let answer = match failed {
-                Some(error) => Err(error),
-                None => Ok(rendered(events)),
-            };
-            self.record.neighbour("output.render", Some(params), &answer);
-            answer
+            self.record.neighbour("output.render", Some(json(&events)), &Ok(()));
+            Ok(())
         })
     }
 
-    fn show_tool(self: Arc<Self>, activity: ToolActivity) -> BoxFuture<'static, Result<(), HookError>> {
+    fn notify(self: Arc<Self>, event: Event) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async move {
             self.record
-                .neighbour("output.show-tool", Some(json(&steady(activity))), &Ok(()));
-            Ok(())
-        })
-    }
-
-    fn notify(self: Arc<Self>, event: LifecycleEvent) -> BoxFuture<'static, Result<(), HookError>> {
-        Box::pin(async move {
-            self.record.neighbour("lifecycle.notify", Some(json(&event)), &Ok(()));
+                .neighbour("output.notify", Some(json(&steady(event))), &Ok(()));
             Ok(())
         })
     }
 }
 
-/// `activity` without its duration, which differs from run to run.
-pub(crate) fn steady(activity: ToolActivity) -> ToolActivity {
-    match activity {
-        ToolActivity::Finished(mut run) => {
+/// `event` without a tool call's duration, which differs from run to run.
+pub(crate) fn steady(event: Event) -> Event {
+    match event {
+        Event::Tool(ToolActivity::Finished(mut run)) => {
             run.duration_ms = 0;
-            ToolActivity::Finished(run)
+            Event::Tool(ToolActivity::Finished(run))
         }
         other => other,
-    }
-}
-
-/// The assistant message a stream of events makes, as an output hook
-/// renders it.
-fn rendered(events: Vec<ModelEvent>) -> Rendered {
-    let mut text = String::new();
-    let mut calls = Vec::new();
-    for event in events {
-        match event {
-            ModelEvent::TextDelta(delta) => text.push_str(&delta),
-            ModelEvent::ToolCall(call) => calls.push(call),
-            _ => {}
-        }
-    }
-    let mut parts = Vec::new();
-    if !text.is_empty() {
-        parts.push(Part::Text(text));
-    }
-    parts.extend(calls.iter().cloned().map(Part::ToolCall));
-    Rendered {
-        message: Message {
-            role: Role::Assistant,
-            parts,
-        },
-        calls,
     }
 }

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::Key;
 use crate::hooks::{
-    LifecycleEvent, Message, ModelEvent, Part, Question, Request, Role, StopReason, ToolActivity, ToolCall, ToolResult,
-    ToolRun, ToolSpec,
+    CheckRequest, Event, Message, ModelEvent, Part, Question, Request, ResultPart, Role, StopReason, ToolActivity,
+    ToolCall, ToolResult, ToolRun, ToolSpec,
 };
 use aw_data::{HookKind, SourceFile};
 use serde::Deserialize;
@@ -98,7 +98,11 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
         .iter()
         .map(|key| {
             parse_key(key)
-                .ok_or_else(|| invalid(format!("unknown key `{key}`: use one character, `enter` or `escape`")))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "unknown key `{key}`: use one character, `enter`, `escape`, `tab`, an arrow such as `up`, or a key name such as `backspace`"
+                    ))
+                })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let terminal = ScriptedTerminal::chat(raw.input.iter().cloned()).keys(keys);
@@ -108,6 +112,7 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
         .with_limits(raw.limits.clone())
         .with_input(raw.input.iter().cloned())
         .with_terminal(terminal)
+        .with_conversation(raw.conversation.iter().map(RawMessage::message).collect())
         .work_dir(work_dir.path());
     if let Some(kind) = &raw.kind {
         let kind = kind
@@ -130,7 +135,7 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
     };
     let mut running = harness.start().await?;
     let calls = if raw.call.is_empty() {
-        vec![RawCall::default_for(running.kind())]
+        vec![RawCall::default_for(running.kind()?)]
     } else {
         raw.call.clone()
     };
@@ -170,15 +175,7 @@ fn write(path: &Path, text: &str) -> Result<(), HarnessError> {
 }
 
 fn parse_key(key: &str) -> Option<Key> {
-    let mut chars = key.chars();
-    match (chars.next(), chars.next()) {
-        (Some(char), None) => Some(Key::Char(char)),
-        _ => match key {
-            "enter" => Some(Key::Enter),
-            "escape" => Some(Key::Escape),
-            _ => None,
-        },
-    }
+    Key::from_name(key)
 }
 
 /// The lines that differ, as `-` golden and `+` now, with their line
@@ -229,7 +226,36 @@ struct RawCase {
     #[serde(default)]
     tools: Vec<RawTool>,
     #[serde(default)]
+    conversation: Vec<RawMessage>,
+    #[serde(default)]
     call: Vec<RawCall>,
+}
+
+/// A text message the conversation starts with.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMessage {
+    role: RawRole,
+    text: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawRole {
+    User,
+    Assistant,
+}
+
+impl RawMessage {
+    fn message(&self) -> Message {
+        Message {
+            role: match self.role {
+                RawRole::User => Role::User,
+                RawRole::Assistant => Role::Assistant,
+            },
+            parts: vec![Part::Text(self.text.clone())],
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -258,6 +284,7 @@ impl RawTool {
             name: self.name.clone(),
             description: self.description.clone(),
             input_schema: self.schema.clone(),
+            ext: Vec::new(),
         }
     }
 }
@@ -275,8 +302,8 @@ struct RawCall {
     check: Option<RawToolCall>,
     ask: Option<RawQuestion>,
     render: Option<RawRender>,
-    show_tool: Option<RawToolRun>,
     notify: Option<String>,
+    notify_tool: Option<RawToolRun>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -386,10 +413,6 @@ impl RawCall {
                 }),
                 ..Self::default()
             },
-            HookKind::Lifecycle => Self {
-                notify: Some("session-start".to_string()),
-                ..Self::default()
-            },
         }
     }
 
@@ -406,11 +429,11 @@ impl RawCall {
             self.check.is_some(),
             self.ask.is_some(),
             self.render.is_some(),
-            self.show_tool.is_some(),
             self.notify.is_some(),
+            self.notify_tool.is_some(),
         ];
         if given.iter().filter(|given| **given).count() != 1 {
-            return Err("each [[call]] sets exactly one of run, next, prepare, complete, list, call, check, ask, render, show-tool, notify".to_string());
+            return Err("each [[call]] sets exactly one of run, next, prepare, complete, list, call, check, ask, render, notify, notify-tool".to_string());
         }
         let request = |raw: &RawRequest| Request {
             system: raw.system.clone(),
@@ -424,6 +447,7 @@ impl RawCall {
                 Vec::new()
             },
             params: Vec::new(),
+            meta: Vec::new(),
         };
         let tool_call = |raw: &RawToolCall| ToolCall {
             id: "call-1".to_string(),
@@ -443,7 +467,13 @@ impl RawCall {
         } else if let Some(raw) = &self.call {
             let _ = hook.call_tool(tool_call(raw)).await;
         } else if let Some(raw) = &self.check {
-            let _ = hook.check(tool_call(raw)).await;
+            let request = CheckRequest {
+                call: tool_call(raw),
+                spec: tools.iter().find(|tool| tool.name == raw.name).map(RawTool::spec),
+                origin: None,
+                ext: Vec::new(),
+            };
+            let _ = hook.check(request).await;
         } else if let Some(raw) = &self.ask {
             let question = Question {
                 text: raw.text.clone(),
@@ -456,6 +486,8 @@ impl RawCall {
                     })
                     .collect(),
                 default_key: raw.default.clone(),
+                source: None,
+                ext: Vec::new(),
             };
             let _ = hook.ask(question).await;
         } else if let Some(raw) = &self.render {
@@ -465,34 +497,36 @@ impl RawCall {
                     ModelEvent::Stop(StopReason::EndTurn),
                 ])
                 .await;
-        } else if let Some(raw) = &self.show_tool {
+        } else if let Some(raw) = &self.notify_tool {
             let call = ToolCall {
                 id: "call-1".to_string(),
                 name: raw.name.clone(),
                 arguments: raw.arguments.clone(),
             };
-            let _ = hook.show_tool(ToolActivity::Started(call.clone())).await;
+            let _ = hook.notify(Event::Tool(ToolActivity::Started(call.clone()))).await;
             let result = ToolResult {
                 call_id: call.id.clone(),
-                content: raw.result.clone(),
+                content: vec![ResultPart::Text(raw.result.clone())],
                 is_error: raw.error,
                 status: raw.status.clone(),
+                ext: Vec::new(),
             };
             let _ = hook
-                .show_tool(ToolActivity::Finished(ToolRun {
+                .notify(Event::Tool(ToolActivity::Finished(ToolRun {
                     call,
                     result,
                     duration_ms: 0,
-                }))
+                })))
                 .await;
         } else if let Some(event) = &self.notify {
             let event = match event.as_str() {
-                "session-start" => LifecycleEvent::SessionStart,
-                "turn-end" => LifecycleEvent::TurnEnd,
-                "session-end" => LifecycleEvent::SessionEnd,
+                "session-start" => Event::SessionStart,
+                "session-end" => Event::SessionEnd,
+                "turn-start" => Event::TurnStart,
+                "turn-end" => Event::TurnEnd,
                 other => {
                     return Err(format!(
-                        "unknown lifecycle event `{other}`: use session-start, turn-end or session-end"
+                        "unknown event `{other}`: use session-start, session-end, turn-start or turn-end, or notify-tool for a tool call"
                     ));
                 }
             };
@@ -515,6 +549,8 @@ mod tests {
     fn keys() {
         assert_eq!(parse_key("y"), Some(Key::Char('y')));
         assert_eq!(parse_key("enter"), Some(Key::Enter));
+        assert_eq!(parse_key("down"), Some(Key::Down));
+        assert_eq!(parse_key("backspace"), Some(Key::Named("backspace".into())));
         assert_eq!(parse_key("yes"), None);
     }
 }

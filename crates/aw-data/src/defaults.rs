@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::digest::Digest;
 use crate::env::ProcessEnv;
-use crate::manifest::{HookKind, SourceRef};
+use crate::manifest::SourceRef;
 use crate::oci::{AW_NAMESPACE, AW_REGISTRY, OciReference, Reference};
 use crate::published;
 
@@ -22,14 +22,15 @@ pub enum Components {
     Local(PathBuf),
 }
 
-/// The default hooks, in stack order: name, kind and component.
-const DEFAULT_HOOKS: [(&str, HookKind, &str); 6] = [
-    ("driver", HookKind::Driver, "driver-default"),
-    ("input", HookKind::Input, "input-stdin"),
-    ("context", HookKind::Context, "context-basic"),
-    ("gate", HookKind::Gate, "gate-ask"),
-    ("output", HookKind::Output, "output-cli"),
-    ("prompt", HookKind::Prompt, "output-cli"),
+/// The default hooks, in stack order: name and component. Each joins the
+/// stack of every kind its component exports; `ui` is both the output and
+/// the prompt hook, one instance sharing the terminal.
+const DEFAULT_HOOKS: [(&str, &str); 5] = [
+    ("driver", "driver-default"),
+    ("input", "input-stdin"),
+    ("context", "context-basic"),
+    ("gate", "gate-ask"),
+    ("ui", "output-cli"),
 ];
 
 impl Components {
@@ -78,11 +79,10 @@ impl Components {
         Defaults::new(
             DEFAULT_HOOKS
                 .iter()
-                .map(|(hook, kind, component)| {
+                .map(|(hook, component)| {
                     let (source, sha256) = self.pinned(component);
                     DefaultHook {
                         name: (*hook).to_string(),
-                        kind: *kind,
                         source,
                         sha256,
                     }
@@ -126,7 +126,8 @@ fn release_series() -> String {
     published::VERSION.splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
 }
 
-/// The default hooks, each at the bottom of its kind's main stack.
+/// The default hooks, each at the bottom of the main stack of every kind it
+/// joins.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Defaults {
     hooks: Vec<DefaultHook>,
@@ -137,8 +138,6 @@ pub struct Defaults {
 pub struct DefaultHook {
     /// The hook's name, conventionally its kind.
     pub name: String,
-    /// The hook's kind.
-    pub kind: HookKind,
     /// The component.
     pub source: SourceRef,
     /// The digest the release pins it to; none for local components.
@@ -173,20 +172,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_default_kind_has_one_hook() {
+    fn the_defaults_are_one_hook_per_component() {
         let defaults = Defaults::local(Path::new("/components"));
-        let kinds: Vec<_> = defaults.hooks().iter().map(|hook| hook.kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                HookKind::Driver,
-                HookKind::Input,
-                HookKind::Context,
-                HookKind::Gate,
-                HookKind::Output,
-                HookKind::Prompt
-            ]
-        );
+        let names: Vec<_> = defaults.hooks().iter().map(|hook| hook.name.as_str()).collect();
+        assert_eq!(names, ["driver", "input", "context", "gate", "ui"]);
+        assert_eq!(defaults.hooks()[4].source.written(), "/components/aw_output_cli.wasm");
         assert_eq!(
             defaults.hooks()[0].source.written(),
             "/components/aw_driver_default.wasm"
@@ -258,7 +248,7 @@ mod tests {
         for (name, digest) in published::COMPONENTS {
             assert!(digest.is_none_or(|digest| digest.parse::<Digest>().is_ok()), "{name}");
         }
-        for (_, _, component) in DEFAULT_HOOKS {
+        for (_, component) in DEFAULT_HOOKS {
             assert!(listed.contains(&component), "{component}");
         }
         assert_eq!(published::VERSION, env!("CARGO_PKG_VERSION"));

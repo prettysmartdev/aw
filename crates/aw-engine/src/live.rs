@@ -2,17 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use aw_data::HookKind;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::bindings::types::{
-    CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
-    ToolCall, ToolSpec,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Question, Request, ToolCall, ToolResult, ToolSpec,
 };
 use crate::error::{EngineError, HookFailure};
 use crate::graph::{self, Bridged, HookHandle};
+use crate::sandbox::Services;
 use crate::session::SessionEvent;
 use crate::wit;
 
@@ -23,11 +24,13 @@ pub struct LiveHooks {
     tasks: JoinSet<()>,
     events: mpsc::UnboundedReceiver<SessionEvent>,
     aborts: mpsc::UnboundedReceiver<EngineError>,
-    state_dir: PathBuf,
+    session_dir: PathBuf,
+    services: Arc<Services>,
 }
 
 /// One running hook. Each method calls the hook's export of that name; a
-/// hook of another kind fails the call with a trap. Cheap to clone.
+/// hook that does not export that kind fails the call with a trap. Cheap to
+/// clone.
 #[derive(Clone)]
 pub struct LiveHook {
     handle: HookHandle,
@@ -42,15 +45,27 @@ impl LiveHooks {
         tasks: JoinSet<()>,
         events: mpsc::UnboundedReceiver<SessionEvent>,
         aborts: mpsc::UnboundedReceiver<EngineError>,
-        state_dir: PathBuf,
+        session_dir: PathBuf,
+        services: Arc<Services>,
     ) -> Self {
         Self {
             handles,
             tasks,
             events,
             aborts,
-            state_dir,
+            session_dir,
+            services,
         }
+    }
+
+    /// The conversation as it is now.
+    pub fn conversation(&self) -> Vec<Message> {
+        self.services.conversation.snapshot()
+    }
+
+    /// The status lines `hook` shows now.
+    pub fn status(&self, hook: &str) -> Vec<crate::StatusLine> {
+        self.services.status.lines_of(hook)
     }
 
     /// The hook named `name`.
@@ -68,9 +83,9 @@ impl LiveHooks {
         self.aborts.try_recv().ok()
     }
 
-    /// Where the session's `aw:host/state` values are.
-    pub fn state_dir(&self) -> &Path {
-        &self.state_dir
+    /// The session's directory: hook state and the conversation.
+    pub fn session_dir(&self) -> &Path {
+        &self.session_dir
     }
 
     /// Stops every hook.
@@ -110,12 +125,11 @@ impl LiveHook {
         self.call(HookKind::Context, "prepare", (request,)).await
     }
 
-    /// `model.complete`, with every event of the stream.
-    pub async fn complete(&self, request: Request) -> HookCall<Vec<ModelEvent>> {
-        match graph::complete(&self.handle, wit::interface(HookKind::Model), request).await? {
-            Ok(events) => Ok(Ok(events.collect().await)),
-            Err(error) => Ok(Err(error)),
-        }
+    /// `model.complete`, with every event of the stream; a failed
+    /// completion ends with its error event.
+    pub async fn complete(&self, request: Request) -> Result<Vec<ModelEvent>, HookFailure> {
+        let events = graph::complete(&self.handle, wit::interface(HookKind::Model), request).await?;
+        Ok(events.collect().await)
     }
 
     /// `tools.list`.
@@ -124,13 +138,13 @@ impl LiveHook {
     }
 
     /// `tools.call`.
-    pub async fn call_tool(&self, call: ToolCall) -> HookCall<CallOutcome> {
+    pub async fn call_tool(&self, call: ToolCall) -> HookCall<ToolResult> {
         self.call(HookKind::Tools, "call", (call,)).await
     }
 
     /// `gate.check`.
-    pub async fn check(&self, call: ToolCall) -> HookCall<Decision> {
-        self.call(HookKind::Gate, "check", (call,)).await
+    pub async fn check(&self, request: CheckRequest) -> HookCall<Decision> {
+        self.call(HookKind::Gate, "check", (request,)).await
     }
 
     /// `prompt.ask`.
@@ -139,7 +153,7 @@ impl LiveHook {
     }
 
     /// `output.render`, with `events` as the stream.
-    pub async fn render(&self, events: Vec<ModelEvent>) -> HookCall<Rendered> {
+    pub async fn render(&self, events: Vec<ModelEvent>) -> HookCall<()> {
         graph::render(
             &self.handle,
             wit::interface(HookKind::Output),
@@ -148,13 +162,8 @@ impl LiveHook {
         .await
     }
 
-    /// `output.show-tool`.
-    pub async fn show_tool(&self, activity: ToolActivity) -> HookCall<()> {
-        self.call(HookKind::Output, "show-tool", (activity,)).await
-    }
-
-    /// `lifecycle.notify`.
-    pub async fn notify(&self, event: LifecycleEvent) -> HookCall<()> {
-        self.call(HookKind::Lifecycle, "notify", (event,)).await
+    /// `output.notify`.
+    pub async fn notify(&self, event: Event) -> HookCall<()> {
+        self.call(HookKind::Output, "notify", (event,)).await
     }
 }

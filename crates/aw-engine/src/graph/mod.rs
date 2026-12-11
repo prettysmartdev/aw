@@ -3,7 +3,8 @@
 //! Every hook runs in its own store. Its imports of hook interfaces are host
 //! functions that forward each call to the hook that should answer it:
 //!
-//! - an import of the hook's own kind goes to the next entry of its stack;
+//! - an import of a kind the hook joins goes to the next entry of its stack
+//!   of that kind;
 //! - an import of another kind goes to the head of the stack `uses` binds
 //!   that kind to, else the kind's main stack;
 //! - when there is no such hook, the session's [`StackEnds`] answer.
@@ -23,8 +24,8 @@ use wasmtime::component::{
     ComponentNamedList, ComponentType, HasSelf, Lift, Linker, LinkerInstance, Lower, StreamReader, TypedFunc,
 };
 
-use crate::bindings::types::{HookError, ModelEvent, Rendered, Request};
-use crate::bindings::{log, process, state, terminal};
+use crate::bindings::types::{HookError, ModelEvent, Request};
+use crate::bindings::{conversation, log, process, state, status, terminal};
 use crate::component_store::Prepared;
 use crate::ends::StackEnds;
 use crate::error::{EngineError, HookFailure, HookRef};
@@ -36,7 +37,8 @@ use actor::{Actor, Job, export};
 pub(crate) use bridge::Bridged;
 use bridge::{bridge, into_stream};
 
-/// The linked hooks of one session, ready to run.
+/// The linked hooks of one session, ready to run. A hook that joins several
+/// kinds is one instance in every stack it joins.
 pub(crate) struct Graph {
     actors: Vec<Actor>,
     handles: BTreeMap<String, HookHandle>,
@@ -101,7 +103,7 @@ impl Graph {
 
 /// The hook that answers `hook`'s import of `kind`, if any.
 fn route<'m>(manifest: &'m ResolvedManifest, hook: &'m ResolvedHook, kind: HookKind) -> Option<&'m ResolvedHook> {
-    if kind == hook.kind {
+    if hook.joins(kind) {
         return manifest
             .stack(kind, &hook.stack)
             .skip_while(|entry| entry.name != hook.name)
@@ -119,9 +121,11 @@ fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, HookCtx::config)?;
     state::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
+    conversation::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     log::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     terminal::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     process::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
+    status::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     linker.instance(&format!("aw:hooks/types@{}", wit::HOOKS_VERSION))?;
     Ok(linker)
 }
@@ -143,13 +147,12 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, target: Target) -> wa
             route.forward(&mut instance, "list", |ends, ()| ends.list())?;
             route.forward(&mut instance, "call", |ends, (call,)| ends.call(call))
         }
-        HookKind::Gate => route.forward(&mut instance, "check", |ends, (call,)| ends.check(call)),
+        HookKind::Gate => route.forward(&mut instance, "check", |ends, (request,)| ends.check(request)),
         HookKind::Prompt => route.forward(&mut instance, "ask", |ends, (question,)| ends.ask(question)),
         HookKind::Output => {
             route.render(&mut instance)?;
-            route.forward(&mut instance, "show-tool", |ends, (activity,)| ends.show_tool(activity))
+            route.forward(&mut instance, "notify", |ends, (event,)| ends.notify(event))
         }
-        HookKind::Lifecycle => route.forward(&mut instance, "notify", |ends, (event,)| ends.notify(event)),
     }
 }
 
@@ -211,17 +214,13 @@ impl Route {
         instance.func_wrap_concurrent("complete", move |accessor, (request,): (Request,)| {
             let route = route.clone();
             Box::pin(async move {
-                let completed = match route.target {
-                    Target::End(ends) => ends.complete(request).await.map(Bridged::from_items),
+                let events = match route.target {
+                    Target::End(ends) => Bridged::from_items(ends.complete(request).await),
                     Target::Hook(target) => complete(&target, route.interface, request)
                         .await
-                        .unwrap_or_else(|failure| Err(failed(&failure))),
+                        .unwrap_or_else(|failure| Bridged::from_items(vec![ModelEvent::Error(failed(&failure))])),
                 };
-                let result = match completed {
-                    Ok(events) => Ok(into_stream(accessor, events)?),
-                    Err(error) => Err(error),
-                };
-                Ok((result,))
+                Ok((into_stream(accessor, events)?,))
             })
         })
     }
@@ -234,13 +233,13 @@ impl Route {
             let route = route.clone();
             Box::pin(async move {
                 let events = bridge(accessor, events)?;
-                let rendered = match route.target {
+                let shown = match route.target {
                     Target::End(ends) => ends.render(events.collect().await).await,
                     Target::Hook(target) => render(&target, route.interface, events)
                         .await
                         .unwrap_or_else(|failure| Err(failed(&failure))),
                 };
-                Ok((rendered,))
+                Ok((shown,))
             })
         })
     }
@@ -252,17 +251,14 @@ pub(crate) async fn complete(
     target: &HookHandle,
     interface: String,
     request: Request,
-) -> Result<Result<Bridged<ModelEvent>, HookError>, HookFailure> {
-    type Complete = TypedFunc<(Request,), (Result<StreamReader<ModelEvent>, HookError>,)>;
+) -> Result<Bridged<ModelEvent>, HookFailure> {
+    type Complete = TypedFunc<(Request,), (StreamReader<ModelEvent>,)>;
     target
         .run(move |accessor, instance| {
             Box::pin(async move {
                 let complete: Complete = export(accessor, instance, &interface, "complete")?;
-                let (result,) = complete.call_concurrent(accessor, (request,)).await?;
-                Ok(match result {
-                    Ok(events) => Ok(bridge(accessor, events)?),
-                    Err(error) => Err(error),
-                })
+                let (events,) = complete.call_concurrent(accessor, (request,)).await?;
+                bridge(accessor, events)
             })
         })
         .await
@@ -273,8 +269,8 @@ pub(crate) async fn render(
     target: &HookHandle,
     interface: String,
     events: Bridged<ModelEvent>,
-) -> Result<Result<Rendered, HookError>, HookFailure> {
-    type Render = TypedFunc<(StreamReader<ModelEvent>,), (Result<Rendered, HookError>,)>;
+) -> Result<Result<(), HookError>, HookFailure> {
+    type Render = TypedFunc<(StreamReader<ModelEvent>,), (Result<(), HookError>,)>;
     target
         .run(move |accessor, instance| {
             Box::pin(async move {

@@ -1,6 +1,6 @@
 # Writing a hook
 
-A hook is a WebAssembly component that implements one step of the agent loop: reading input, preparing the request, calling a model, offering tools, deciding on tool calls, asking the user, showing output or reacting to lifecycle events. You write it in Rust with `aw-sdk`, which hides the WIT bindings: one trait per hook kind and an attribute that exports it.
+A hook is a WebAssembly component that implements one step of the agent loop: reading input, preparing the request, calling a model, offering tools, deciding on tool calls, asking the user, or showing the session and reacting to its events. You write it in Rust with `aw-sdk`, which hides the WIT bindings: one trait per hook kind and an attribute that exports it.
 
 The crate's API documentation (`cargo doc -p aw-sdk --open` in `guest/`) has an example on every item. This page walks through the common cases.
 
@@ -79,6 +79,14 @@ config = { line = "Answer in French." }
 
 A config value that fails to parse fails the hook's first call with a message naming the key. Wrap API keys in `aw::Secret<String>`: its `Debug` output is redacted, it cannot be displayed or serialised, and `expose()` gives the value where it is needed. In the manifest, write the key as `{ env = "NAME" }` so it comes from the environment.
 
+## Several kinds in one component
+
+A component may implement several kinds, one `#[aw::hook]` impl each: `aw-output-cli` implements `Output` and `Prompt` on one type. A manifest entry joins every stack its component exports, as one instance sharing the hook's value, so the kinds can share what they know. The entry's `kind` narrows it to some of them.
+
+## The types
+
+The types hooks exchange, such as `Message`, `Request`, `ToolResult` and `ModelEvent`, belong to `aw-sdk`. They are `#[non_exhaustive]`, so a later minor version can add a field or a case without breaking your hook: build them with their constructors and `with_` methods (`Request::new(messages).with_system("Be brief.")`, `ToolSpec::with_schema(name, description, schema)`, `Usage::new(input, output).with_model(model)`), read and change their public fields, and give each `match` on their enums a `_` arm.
+
 ## Middleware and `next`
 
 Hooks of one kind stack in manifest order. Every trait method takes `next: &Next<Self>`, the hooks below this one:
@@ -96,11 +104,11 @@ struct NoDelete;
 
 #[aw::hook]
 impl Gate for NoDelete {
-    async fn check(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<Decision> {
-        if call.name.contains("delete") {
+    async fn check(&self, request: CheckRequest, next: &Next<Self>) -> aw::Result<Decision> {
+        if request.call.name.contains("delete") {
             return Ok(Decision::Deny("deleting is not allowed here".into()));
         }
-        next.check(call).await
+        next.check(request).await
     }
 }
 ```
@@ -140,7 +148,7 @@ impl Maths {
 
 Add `schemars = "1"` to the crate's dependencies. A tools hook sees files only through its `fs` grants; `aw::fs::granted_dirs()` lists them, and `std::fs` works inside them.
 
-A hook that needs more than text back, such as a status for the tool line, implements `aw::Tools` itself: `list` returns `ToolSpec::new::<Args>(name, description)` with the specs of `next.list()`, and `call` answers its own calls with `ToolResult::ok` or `ToolResult::error` and passes the rest to `next.call`. `ToolResult::with_status("exit 101")` sets the few words output hooks show beside the call; models never see them. `guest/components/aw-tools-shell` is one.
+A hook that needs more than text back, such as a status for the tool line, implements `aw::Tools` itself: `list` returns `ToolSpec::new::<Args>(name, description)` with the specs of `next.list()`, and `call` answers its own calls with `ToolResult::ok` or `ToolResult::error` and passes the rest to `next.call`. `ToolResult::with_status("exit 101")` sets the few words output hooks show beside the call; models never see them. `guest/components/aw-tools-shell` is one. A result's content is a list of parts: `ToolResult::new(id, parts)` takes text, blobs (images the model can see, as `aw-mcp` passes on) and `custom` data. A call that reaches the end of the stack fails with `invalid-input`.
 
 ## Starting programs
 
@@ -159,21 +167,36 @@ if !output.status.success() {
 
 ## State, logs and the conversation
 
-- `aw::State<T>` stores a typed value in the session's state, which outlives any one component instance. Prefix keys with the hook's purpose: `const SEEN: aw::State<u32> = aw::State::new("my-hook.seen");`, then `SEEN.get()`, `SEEN.set(&3)` or `SEEN.update(|n| *n += 1)`.
+- `aw::State<T>` stores a typed value in the hook's own state, which outlives any one component instance: `const SEEN: aw::State<u32> = aw::State::new("seen");`, then `SEEN.get()`, `SEEN.set(&3)` or `SEEN.update(|n| *n += 1)`. Keys belong to the hook, so no other hook reads or changes them. Values are JSON.
 - `aw::log!(info, "read {path}")` writes to the session log; fields go before the message: `aw::log!(warn, { "attempt": 2 }, "retrying")`.
-- `aw::Conversation::load()` reads the conversation so far. `Conversation::append` adds a message; usually only the driver does.
+- `aw::Conversation::load()` reads the conversation so far, `Conversation::length()` counts it and `Conversation::tail(n)` reads the last `n` messages. The driver adds messages with `Conversation::append`; `Conversation::replace` swaps them all, as compaction does. Any hook but the driver needs `#[aw::hook(permissions(conversation = "write"))]` and the manifest grant to write.
+
+## The terminal and status lines
+
+- `aw::terminal::read_line(prompt)` returns the line as the user typed it, slash commands included, or `None` at Ctrl-D or the end of a one-shot input. The input hook dispatches slash commands; the default one handles `/help` and `/quit`.
+- `aw::terminal::read_key()` returns an `aw::terminal::Key`: `Char(c)`, `Enter`, `Escape`, `Tab`, `Up`, `Down`, `Left`, `Right`, or `Named(name)` for `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert` and `f1` to `f12` (`key.is_named("page-up")`). `Key` is `#[non_exhaustive]`, so a `match` needs a `_` arm.
+- `aw::status::set(&lines)` keeps a few lines on screen under the input and the spinner, such as usage after each turn; `aw::status::clear()` removes them. A line is spans of text with a `Color` (`Accent`, `Success`, `Warning`, `Error`, `Muted`) and `bold()`. The hook needs `#[aw::hook(permissions(status = 1))]` and the manifest grant, at most 8 lines; setting more lines than granted is refused whole with `aw::Error::Denied`. aw removes control characters, cuts lines to the width and draws nothing without a terminal.
+
+```rust
+use aw::status::{self, Color, Line, Span};
+
+status::set(&[Line::new()
+    .with(Span::new("fable-5-2").color(Color::Accent).bold())
+    .with(Span::new(" · 41k in / 5.2k out · $0.12 · "))
+    .with(Span::new("ctx 18%").color(Color::Muted))])?;
+```
 
 ## Calling other hooks
 
-A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::gate::check(call)`, `aw::prompt::ask(question)`, `aw::output::render(events)` and so on. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
+A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::gate::check(request)`, `aw::prompt::ask(question)`, `aw::output::notify(event)` and so on. A driver shows each completion with `aw::driver::render(events)`, which sends the events to the output stack while it assembles the message and returns a `Completion`: the message, its tool calls, the stop reason and usage, and whether the user interrupted it. Output hooks only observe. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
 
 ## Model providers
 
-`aw::http` sends requests over `wasi:http` and reads Server-Sent Events from the response with `response.into_body().events()`. `aw::anthropic` maps aw's request to the Anthropic Messages API and its stream back to model events, which is all `aw-model-anthropic` does:
+`aw::http` sends requests over `wasi:http` and reads Server-Sent Events from the response with `response.into_body().events()`, and `aw::provider` turns them into model events. The `aw-provider-anthropic` crate maps aw's request to the Anthropic Messages API and its stream back to model events, which is all `aw-model-anthropic` does:
 
 ```rust
-use aw::anthropic::{self, Options};
 use aw::prelude::*;
+use aw_provider_anthropic::{self as anthropic, Options};
 
 #[derive(serde::Deserialize)]
 struct Claude {
@@ -196,19 +219,19 @@ impl Model for Claude {
 
 The hook needs an `http` grant for each host it calls, such as `permissions = { http = ["api.anthropic.com:443"] }`.
 
-`aw::openai` does the same for the Chat Completions API of OpenAI and compatible servers: `openai::complete(base_url, api_key, &req, &Options::new(model))`, with `openai::BASE_URL` or `openai::OLLAMA_URL`; `api_key` is an `Option`, since local servers need none. It absorbs the differences between servers, such as tool calls that arrive whole, and names the fix in its errors: the key's variable, `ollama pull <model>`, `ollama serve`.
+`aw-provider-openai` does the same for the Chat Completions API of OpenAI and compatible servers: `openai::complete(base_url, api_key, &req, &Options::new(model))`, with `openai::BASE_URL` or `openai::OLLAMA_URL`; `api_key` is an `Option`, since local servers need none. It absorbs the differences between servers, such as tool calls that arrive whole, and names the fix in its errors: the key's variable, `ollama pull <model>`, `ollama serve`.
 
-A hook that asks a model something and needs only the answer reads it with `aw::model::complete(req).await?.text().await?`, as `aw-context-compact` does.
+`aw::model::complete(req)` always returns the events: a completion that fails, also before it starts, ends with a `ModelEvent::Error`. A hook that asks a model something and needs only the answer reads it with `aw::model::complete(req).await.text().await?`, which returns that error, as `aw-context-compact` does.
 
 ## Errors
 
-Every trait method returns `aw::Result<T>`. Pick the `aw::Error` variant that says what went wrong, with a message that reads as a sentence: `InvalidInput` for a request the hook cannot handle, `Unavailable` for something worth retrying (`aw-model-retry` retries these), `Backend` for a failure on the other side, `Denied` when a grant is missing. aw shows the message to the user as it is.
+Every trait method returns `aw::Result<T>`; an error from a model hook reaches its caller as the stream's `ModelEvent::Error`. Pick the `aw::Error` variant that says what went wrong, with a message that reads as a sentence: `InvalidInput` for a request the hook cannot handle, `Unavailable` for something worth retrying (`aw-model-retry` retries these), `Backend` for a failure on the other side, `Denied` when a grant is missing. aw shows the message to the user as it is.
 
 ## Testing
 
 Trait methods are ordinary async functions, so a hook's logic can be unit-tested natively: `cargo test --target x86_64-unknown-linux-gnu` (or your host's triple) in the crate.
 
-`aw test` builds the crate and runs each case in `tests/*.toml` against the hook, with scripted neighbours: the hooks it calls with `next`, the model, the tools and the terminal. It writes every call and answer to `tests/<case>.golden` the first time and compares them on every later run; a difference fails the test and shows the changed lines. Delete the golden file to accept a new behaviour.
+`aw test` builds the crate and runs each case in `tests/*.toml` against the hook, with scripted neighbours: the hooks it calls with `next`, the model, the tools and the terminal. It writes every call and answer, and the hook's status lines when they change, to `tests/<case>.golden` the first time and compares them on every later run; a difference fails the test and shows the changed lines. Delete the golden file to accept a new behaviour.
 
 ```toml
 # tests/rm.toml: a gate refusing `rm`.
@@ -218,14 +241,14 @@ check = { name = "run", arguments = '{"command":"rm -rf /"}' }
 
 | Field | Meaning |
 |---|---|
-| `kind` | The kind to test, when the component exports several. |
+| `kind` | The kind to test. A case without `[[call]]` needs one kind, so name it when the component exports several. |
 | `config`, `permissions`, `limits` | The hook's `config`, grants and limits, as in a manifest. |
 | `replies` | Text replies of the scripted model, one per completion. |
 | `input` | Lines of user input, for `input.next` and the terminal. |
-| `keys` | Keys the terminal reads: one character, `enter` or `escape`. |
+| `keys` | Keys the terminal reads: one character, `enter`, `escape`, `tab`, `up`, `down`, `left`, `right`, or a named key such as `page-up` or `f1`. |
 | `files` | Files in the granted directory, by relative path. |
 | `[[tools]]` | Tools the next tools hook offers: `name`, `description`, `schema`, and the `result` it returns. |
-| `[[call]]` | The calls to make, in order; each sets one of `run`, `next`, `prepare`, `complete`, `list`, `call`, `check`, `ask`, `render`, `show-tool`, `notify`. Without any, the kind's main function runs with a short prompt. |
+| `[[call]]` | The calls to make, in order; each sets one of `run`, `next`, `prepare`, `complete`, `list`, `call`, `check`, `ask`, `render`, `notify` (`session-start`, `session-end`, `turn-start`, `turn-end`), `notify-tool` (a tool call starting and finishing). Without any, the kind's main function runs with a short prompt. |
 
 `aw test --record` sends model requests to the model hooks of the selected manifest instead (`-m <path>` or a name), and saves the replies to `tests/<case>.transcript.json` and the calls to the golden file. Later runs replay the transcript offline.
 

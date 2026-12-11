@@ -1,5 +1,5 @@
-//! The chat around a session: where user messages come from, aw's own slash
-//! commands, and what Ctrl-C does.
+//! The chat around a session: where user lines come from, what Ctrl-C does,
+//! and the status lines hooks show.
 //!
 //! The frontend provides the raw [`Console`]; [`ChatTerminal`] decides what
 //! it means and is what hooks reach through `aw:host/terminal`.
@@ -8,7 +8,7 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use aw_engine::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+use aw_engine::{Key, StatusLine, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
 use futures::future::BoxFuture;
 use tokio::sync::watch;
 
@@ -17,8 +17,9 @@ use crate::frontend::{Status, StatusKind};
 /// How soon a second Ctrl-C must follow the first to exit.
 pub const DOUBLE_PRESS: Duration = Duration::from_secs(2);
 
-/// aw's own slash commands, which the line editor completes and `/help`
-/// lists. Hooks never see them.
+/// The slash commands the line editor completes: those of the default
+/// input hook, `aw-input-stdin`, which dispatches them. `read-line` returns
+/// them as typed, like any other line.
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[("/help", "list these commands"), ("/quit", "end the chat")];
 
 /// The user's terminal as the frontend provides it.
@@ -42,6 +43,11 @@ pub trait Console: Send + Sync {
 
     /// Shows a line from aw itself, such as a hint, on stderr.
     fn status(&self, status: Status);
+
+    /// Shows `lines`, the session's status lines, in place of those shown
+    /// before: under the input while a line is read, and under the last
+    /// line written otherwise. None removes them.
+    fn status_lines(&self, lines: Vec<StatusLine>);
 }
 
 /// What a [`Console`] supports.
@@ -160,29 +166,6 @@ impl Drop for ChatTerminal {
     }
 }
 
-/// What a line typed at the prompt asks for.
-enum Line {
-    Message(String),
-    Help,
-    Quit,
-    Unknown(String),
-}
-
-impl Line {
-    fn parse(text: String) -> Self {
-        let trimmed = text.trim();
-        let command = trimmed
-            .strip_prefix('/')
-            .filter(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphabetic()));
-        match command {
-            Some("help") => Line::Help,
-            Some("quit") => Line::Quit,
-            Some(_) => Line::Unknown(trimmed.to_string()),
-            None => Line::Message(text),
-        }
-    }
-}
-
 fn info_line(text: String) -> Status {
     Status {
         kind: StatusKind::Info,
@@ -245,25 +228,7 @@ impl Terminal for ChatTerminal {
                     }
                     Err(error) => return Err(error),
                 };
-                match Line::parse(text) {
-                    Line::Message(text) => return Ok(Some(text)),
-                    Line::Quit => return Ok(None),
-                    Line::Help => {
-                        for (command, summary) in SLASH_COMMANDS {
-                            console.status(Status {
-                                kind: StatusKind::Info,
-                                subject: Some((*command).to_string()),
-                                text: (*summary).to_string(),
-                                detail: None,
-                            });
-                        }
-                    }
-                    Line::Unknown(command) => {
-                        console.status(info_line(format!(
-                            "unknown command {command}; /help lists the commands"
-                        )));
-                    }
-                }
+                return Ok(Some(text));
             }
         })
     }
@@ -290,6 +255,10 @@ impl Terminal for ChatTerminal {
     fn interrupted(&self) -> BoxFuture<'static, ()> {
         Box::pin(self.interrupts.turn_interrupted())
     }
+
+    fn status(&self, lines: Vec<StatusLine>) {
+        self.console.status_lines(lines);
+    }
 }
 
 #[cfg(test)]
@@ -306,6 +275,7 @@ mod tests {
         lines: Mutex<VecDeque<Result<Option<String>, TerminalError>>>,
         stdin: Option<String>,
         shown: Mutex<Vec<String>>,
+        status: Mutex<Vec<String>>,
     }
 
     impl Console for Script {
@@ -348,6 +318,10 @@ mod tests {
                 .collect::<Vec<_>>();
             self.shown.lock().unwrap().push(line.join(" "));
         }
+
+        fn status_lines(&self, lines: Vec<StatusLine>) {
+            *self.status.lock().unwrap() = lines.iter().map(StatusLine::text).collect();
+        }
     }
 
     fn chat(lines: Vec<Result<Option<String>, TerminalError>>) -> (Arc<Script>, ChatTerminal) {
@@ -364,20 +338,30 @@ mod tests {
     }
 
     #[test]
-    fn slash_commands_are_aws_own() {
-        let (script, terminal) = chat(vec![line("/help"), line("/nope"), line("hello"), line("/quit")]);
+    fn lines_are_returned_as_typed() {
+        let (script, terminal) = chat(vec![line("/help"), line("  /quit "), line("hello"), Ok(None)]);
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("/help".into())));
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("  /quit ".into())));
         assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("hello".into())));
         assert_eq!(block_on(terminal.read_line("> ".into())), Ok(None));
-        let shown = script.shown.lock().unwrap().clone();
-        assert_eq!(
-            shown,
-            [
-                "/help list these commands",
-                "/quit end the chat",
-                "unknown command /nope; /help lists the commands"
-            ]
-        );
+        assert!(script.shown.lock().unwrap().is_empty());
         assert!(terminal.info().chat);
+    }
+
+    #[test]
+    fn status_lines_reach_the_console() {
+        let (script, terminal) = chat(vec![]);
+        let line = |text: &str| StatusLine {
+            spans: vec![aw_engine::StatusSpan {
+                text: text.into(),
+                color: aw_engine::StatusColor::Muted,
+                bold: false,
+            }],
+        };
+        terminal.status(vec![line("41k in"), line("2 threads")]);
+        assert_eq!(script.status.lock().unwrap().as_slice(), ["41k in", "2 threads"]);
+        terminal.status(Vec::new());
+        assert!(script.status.lock().unwrap().is_empty());
     }
 
     #[test]

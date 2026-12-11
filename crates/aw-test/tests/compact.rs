@@ -5,6 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use aw_data::session;
 use aw_test::{FakeAnthropic, MANIFEST_HEADER, Reply, ScriptedTerminal, TestHome, component};
 
 fn model(name: &str, stack: &str, fake: &FakeAnthropic) -> String {
@@ -45,6 +46,7 @@ kind = "context"
 path = '{}'
 config = {{ threshold = 20, keep_turns = 1 }}
 uses = {{ model = "summary" }}
+permissions = {{ conversation = "write" }}
 {}{}"#,
         MANIFEST_HEADER.replace("defaults = false\n", ""),
         component("aw-context-compact").display(),
@@ -54,7 +56,26 @@ uses = {{ model = "summary" }}
     let env = home.env().with_var("ANTHROPIC_API_KEY", "sk-test");
     let manifest = home.resolve_with_builtin(&manifest, &env);
     let terminal = ScriptedTerminal::chat(["hi", "thanks", "bye"]);
-    home.run_on(&manifest, &env, &terminal).outcome();
+    let run = home.run_on(&manifest, &env, &terminal);
     insta::assert_snapshot!("compact_requests", requests(&main));
     insta::assert_snapshot!("compact_summaries", requests(&summariser));
+    let texts: Vec<String> = run
+        .outcome()
+        .conversation()
+        .unwrap()
+        .iter()
+        .map(|message| match &message.parts[..] {
+            [session::Part::Text { text }] => format!("{:?}: {text}", message.role),
+            parts => format!("{:?}: {parts:?}", message.role),
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "User: Summary of the earlier conversation:\n\nThe notes say **buy milk**.",
+            "User: bye",
+            "Assistant: Done.",
+        ],
+        "messages appended after the replace follow the summary"
+    );
 }

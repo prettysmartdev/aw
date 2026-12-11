@@ -48,9 +48,9 @@ impl aw::Tools for Hide {
         Ok(tools)
     }
 
-    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<CallOutcome> {
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<ToolResult> {
         if self.hidden.contains(&call.name) {
-            return Ok(CallOutcome::NotMine);
+            return Ok(ToolResult::error(&call.id, format!("there is no tool named `{}`", call.name)));
         }
         next.call(call).await
     }
@@ -64,6 +64,7 @@ impl aw::Tools for Hide {
 - Return failures the model can fix (bad path, missing file) as `Err` text, not `aw::Error`; keep `aw::Error` for failures of the hook itself.
 - Programs: request `process = ["git"]` and start them with `aw::process::Command::new("git").args(["status"]).output().await`. Only exactly granted programs start, with no shell, under the hook's call deadline; an ungranted one is `ProcessError::NotAllowed`. `Child` gives streamed `stdout`, `stderr` and `stdin` instead.
 - For a short outcome next to the call (an exit code), implement `aw::Tools` by hand and return `ToolResult::with_status("exit 1")`.
+- A result's content is a list of parts: `ToolResult::ok(id, text)` makes one text part; `ToolResult::new(id, parts)` takes `ResultPart::Text`, `ResultPart::Blob` (an image the model can see) and `ResultPart::Custom`. Pass calls to tools that are not yours to `next.call(call)`; the end of the stack refuses them.
 - Tools never run unless a gate allows the call; do not ask the user yourself.
 
 ## Build, test and add
@@ -81,5 +82,5 @@ aw add target/wasm32-wasip3/release/my_tools.wasm
 - Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
 - The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
 - Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
-- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. The sixth, `Failed`, is the host's: it reports a hook that trapped or ran out of time, so never return it yourself. Never panic: a panic traps the component.
 - No `unsafe`: hook crates deny `unsafe_code`.

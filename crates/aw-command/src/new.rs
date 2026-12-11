@@ -78,7 +78,7 @@ impl NewCommand {
             std::fs::write(&path, text).map_err(AwError::io("write", &path))?;
         }
         let role = if self.middleware { "middleware" } else { "hook" };
-        let world = format!("aw:hooks/{}-{role}", self.kind);
+        let world = format!("aw:worlds/{}", self.kind);
         frontend.status(Status {
             kind: StatusKind::Done,
             subject: Some(display_path(&self.dir, &self.env)),
@@ -109,7 +109,7 @@ impl NewCommand {
             .join(format!("{}.wasm", self.name.replace('-', "_")));
         NewHook {
             name: self.name.clone(),
-            kind: self.kind,
+            kind: Some(self.kind),
             source: SourceRef::path(wasm.to_string_lossy(), &self.dir),
             config: toml::Table::new(),
             grants: Vec::new(),
@@ -246,7 +246,7 @@ struct __TYPE__ {}
 impl aw::Model for __TYPE__ {
     async fn complete(&self, mut req: Request, next: &Next<Self>) -> aw::Result<Events> {
         req.system.push("Answer in one sentence.".into());
-        next.complete(req).await
+        Ok(next.complete(req).await)
     }
 }
 "#
@@ -297,9 +297,9 @@ impl aw::Tools for __TYPE__ {
         Ok(tools)
     }
 
-    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<CallOutcome> {
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<ToolResult> {
         if self.hidden.contains(&call.name) {
-            return Ok(CallOutcome::NotMine);
+            return Ok(ToolResult::error(&call.id, format!("there is no tool named `{}`", call.name)));
         }
         next.call(call).await
     }
@@ -318,9 +318,9 @@ struct __TYPE__ {}
 
 #[aw::hook]
 impl aw::Gate for __TYPE__ {
-    async fn check(&self, call: ToolCall) -> aw::Result<Decision> {
-        if call.name.starts_with("read") {
-            Ok(Decision::Allow(call))
+    async fn check(&self, request: CheckRequest) -> aw::Result<Decision> {
+        if request.call.name.starts_with("read") {
+            Ok(Decision::Allow(request.call))
         } else {
             Ok(Decision::Deny(format!("{} may only read", "__NAME__")))
         }
@@ -340,11 +340,11 @@ struct __TYPE__ {}
 
 #[aw::hook]
 impl aw::Gate for __TYPE__ {
-    async fn check(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<Decision> {
-        if call.name.starts_with("delete") {
+    async fn check(&self, request: CheckRequest, next: &Next<Self>) -> aw::Result<Decision> {
+        if request.call.name.starts_with("delete") {
             return Ok(Decision::Deny("deleting is not allowed".into()));
         }
-        next.check(call).await
+        next.check(request).await
     }
 }
 "#
@@ -354,23 +354,28 @@ impl aw::Gate for __TYPE__ {
 
 use aw::prelude::*;
 
-/// Writes the reply's text to the terminal and assembles the message.
+/// Writes the reply's text to the terminal, and a line for each tool call.
 /// Its fields are the hook's `config`.
 #[derive(serde::Deserialize)]
 struct __TYPE__ {}
 
 #[aw::hook]
 impl aw::Output for __TYPE__ {
-    async fn render(&self, mut events: Events) -> aw::Result<Rendered> {
-        let mut message = aw::output::Assembler::default();
+    async fn render(&self, mut events: Events) -> aw::Result<()> {
         while let Some(event) = events.next().await {
             if let ModelEvent::TextDelta(text) = &event {
                 aw::terminal::write(text).await?;
             }
-            message.push(event)?;
         }
         aw::terminal::write("\n").await?;
-        Ok(message.finish())
+        Ok(())
+    }
+
+    async fn notify(&self, event: Event) -> aw::Result<()> {
+        if let Event::Tool(ToolActivity::Started(call)) = &event {
+            aw::terminal::write_status(&format!("running {}\n", call.name)).await?;
+        }
+        Ok(())
     }
 }
 "#
@@ -380,17 +385,24 @@ impl aw::Output for __TYPE__ {
 
 use aw::prelude::*;
 
-/// Logs each rendered message, then lets the next output hook show it.
-/// Its fields are the hook's `config`.
+/// Logs each reply and each turn's end, and lets the next output hook show
+/// them. Its fields are the hook's `config`.
 #[derive(serde::Deserialize)]
 struct __TYPE__ {}
 
 #[aw::hook]
 impl aw::Output for __TYPE__ {
-    async fn render(&self, events: Events, next: &Next<Self>) -> aw::Result<Rendered> {
-        let rendered = next.render(events).await?;
-        aw::log!(info, "rendered a message");
-        Ok(rendered)
+    async fn render(&self, events: Events, next: &Next<Self>) -> aw::Result<()> {
+        next.render(events).await?;
+        aw::log!(info, "rendered a reply");
+        Ok(())
+    }
+
+    async fn notify(&self, event: Event, next: &Next<Self>) -> aw::Result<()> {
+        if matches!(event, Event::TurnEnd) {
+            aw::log!(info, "turn ended");
+        }
+        next.notify(event).await
     }
 }
 "#
@@ -446,13 +458,13 @@ struct __TYPE__ {}
 #[aw::hook]
 impl aw::Driver for __TYPE__ {
     async fn run(&self) -> aw::Result<()> {
-        let mut messages = Vec::new();
         while let Some(message) = aw::input::next().await? {
-            messages.push(message);
-            let req = aw::context::prepare(Request::new(messages.clone())).await?;
-            let events = aw::model::complete(req).await?;
-            let rendered = aw::output::render(events).await?;
-            messages.push(rendered.message);
+            aw::Conversation::append(&message)?;
+            let messages = aw::Conversation::load().into_messages();
+            let req = aw::context::prepare(Request::new(messages)).await?;
+            let events = aw::model::complete(req).await;
+            let completion = aw::driver::render(events).await?;
+            aw::Conversation::append(&completion.message)?;
         }
         Ok(())
     }

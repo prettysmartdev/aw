@@ -1,14 +1,19 @@
 //! The `aw:host` interfaces: what only the host can provide.
 
+mod conversation;
 pub(crate) mod log;
 mod process;
 mod state;
+mod status;
 mod terminal;
 
+pub(crate) use conversation::ConversationStore;
 pub use log::LogRecord;
 pub(crate) use log::LogSink;
 pub use process::Child;
 pub(crate) use process::ProcessPolicy;
 pub(crate) use state::StateStore;
+pub(crate) use status::StatusBoard;
+pub use status::{StatusColor, StatusLine, StatusSpan};
 pub(crate) use terminal::NoTerminal;
 pub use terminal::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};

@@ -20,12 +20,11 @@ permissions = { http = ["api.anthropic.com:443"] }
 
 [[hook]]
 name = "fs"
-kind = "tools"
 source = "aw:tools-fs@0.1"
 permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
 ```
 
-`source` names a component in a registry (`aw:<name>@<version>` for aw's own, `oci://<registry>/<repository>:<tag>` for any other); `path` names a local file, relative to the manifest. Unless `[aw] defaults = false`, the release's default driver, input, context, gate, output and prompt hooks sit at the bottom of their stacks, so a working agent needs only a model hook.
+`source` names a component in a registry (`aw:<name>@<version>` for aw's own, `oci://<registry>/<repository>:<tag>` for any other); `path` names a local file, relative to the manifest. A hook joins every kind its component exports, as one instance; `kind` is optional and narrows it to a kind or a list of kinds. Unless `[aw] defaults = false`, the release's default hooks (`driver`, `input`, `context`, `gate`, and `ui` for the terminal's output and prompt) sit at the bottom of their stacks, so a working agent needs only a model hook.
 
 ## Commands
 
@@ -47,8 +46,11 @@ Prefer `aw add` over writing an entry by hand: it pins the digest in the lock fi
 - Never write a secret into a manifest: use `{ env = "NAME" }` in `config`.
 - `fs` grants mount a host directory at an absolute guest path; `{cwd}` is the directory aw runs in. Use `mode = "ro"` unless the hook must write.
 - `http` grants are exact `host:port` pairs, never wildcards.
+- `conversation = "write"` lets a hook other than the driver rewrite what the model is told; grant it only to hooks that need it, such as `aw-context-compact`.
 - After changing a component, run `aw update`; a digest that differs from the lock file is an error, never a warning.
 - A private registry needs `AW_REGISTRY_AUTH=<registry>=<token>` in the environment, never a token in the manifest.
-- Hook names are lowercase letters, digits, `-` and `_`, unique in the manifest. An entry named like a default hook replaces it.
+- `status = N` lets a hook keep N status lines on screen (at most 8); grant only what the component requests.
+- Hook names are lowercase letters, digits, `-` and `_`, unique in the manifest; `:` is reserved for plugin hooks (`<plugin>:<hook>`). To replace a default or plugin hook, use its name with `replace = true` (it keeps its place in the stack); to drop one, `[aw] remove = ["gate"]`. Reusing a lower layer's name without `replace` is an error (AW0118).
+- `[aw] requires = ">=0.2"` says which aw the manifest needs, so an older aw says to update instead of failing on unknown fields.
 
 See [references/fields.md](references/fields.md) for every field, stacks and `uses`.

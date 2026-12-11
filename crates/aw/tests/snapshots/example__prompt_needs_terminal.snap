@@ -1,5 +1,6 @@
 ---
 source: crates/aw/tests/example.rs
+assertion_line: 74
 expression: "transcript(&home, run(&home).args([\"-p\", \"what do my notes say?\"]))"
 ---
 exit: 2
@@ -19,9 +20,9 @@ exit: 2
   context  compiled  [TIME]
   gate  compiling
   gate  compiled  [TIME]
-  output  compiling
-  output  compiled  [TIME]
+  ui  compiling
+  ui  compiled  [TIME]
 Ready  8 compiled  [TIME]
 aw.lock  pinned 3 components
-error[AW0501]: hook `prompt` needs an answer from the user, but aw is not running in a terminal
+error[AW0501]: hook `ui` needs an answer from the user, but aw is not running in a terminal
 help: run aw in a terminal, or give the hook's answers another way, such as a gate that allows the tools you trust

@@ -111,16 +111,28 @@ pub enum EngineError {
         /// What is wrong.
         source: aw_data::MetadataError,
     },
-    /// The component does not export its kind's interface.
+    /// The manifest's `kind` names a kind the component does not export.
     #[error("hook {hook} is a {kind} hook, but its component does not export `{interface}`")]
     MissingExport {
         /// The hook.
         hook: HookRef,
-        /// The hook's kind.
+        /// The kind `kind` names.
         kind: aw_data::HookKind,
         /// The interface it must export.
         interface: String,
     },
+    /// The component exports no hook interface this host knows.
+    #[error("component of hook {hook} exports no aw:hooks@{version} interface, so it is no hook")]
+    NoHookExport {
+        /// The hook.
+        hook: HookRef,
+        /// The `aw:hooks` version this host implements.
+        version: &'static str,
+    },
+    /// The manifest is invalid once its hooks' kinds are known: no driver or
+    /// two, a driver with a `stack`, or `uses` naming an empty stack.
+    #[error(transparent)]
+    Manifest(Box<aw_data::ManifestError>),
     /// The component imports something aw does not provide.
     #[error("component of hook {hook} imports `{import}`, which aw does not provide")]
     UnsupportedImport {
@@ -157,6 +169,16 @@ pub enum EngineError {
         /// The I/O error.
         #[source]
         source: io::Error,
+    },
+    /// The session's conversation log is not what aw writes: a corrupt
+    /// line, a bad header, or a blob that is missing or changed.
+    #[error(transparent)]
+    Conversation(aw_data::session::ConversationError),
+    /// Another aw process is using the session.
+    #[error("another aw is using the session in {}", dir.display())]
+    SessionInUse {
+        /// The session directory.
+        dir: PathBuf,
     },
     /// The driver hook trapped or broke a limit, ending the session.
     #[error(transparent)]
@@ -349,6 +371,16 @@ pub enum DeniedCapability {
         /// The program, as the hook named it.
         program: String,
     },
+    /// Appending to or replacing the conversation without a
+    /// `conversation = "write"` grant.
+    ConversationWrite,
+    /// Showing `lines` status lines with a grant of `granted` (0 for none).
+    Status {
+        /// How many lines the hook tried to show.
+        lines: usize,
+        /// How many it is granted.
+        granted: u8,
+    },
 }
 
 impl fmt::Display for Denial {
@@ -360,6 +392,35 @@ impl fmt::Display for Denial {
             DeniedCapability::Process { program } => {
                 write!(f, "hook {} was denied starting the program `{program}`", self.hook)
             }
+            DeniedCapability::ConversationWrite => {
+                write!(f, "hook {} was denied writing the conversation", self.hook)
+            }
+            DeniedCapability::Status { granted: 0, .. } => {
+                write!(f, "hook {} was denied showing status lines", self.hook)
+            }
+            DeniedCapability::Status { lines, granted } => write!(
+                f,
+                "hook {} was denied showing {lines} status lines; it is granted {granted}",
+                self.hook
+            ),
+        }
+    }
+}
+
+impl From<aw_data::session::ConversationError> for EngineError {
+    fn from(error: aw_data::session::ConversationError) -> Self {
+        match error {
+            aw_data::session::ConversationError::Io { path, source, .. } => Self::Write { path, source },
+            error => Self::Conversation(error),
+        }
+    }
+}
+
+impl From<aw_data::session::SessionLockError> for EngineError {
+    fn from(error: aw_data::session::SessionLockError) -> Self {
+        match error {
+            aw_data::session::SessionLockError::Held { dir } => Self::SessionInUse { dir },
+            aw_data::session::SessionLockError::Io { path, source } => Self::Write { path, source },
         }
     }
 }

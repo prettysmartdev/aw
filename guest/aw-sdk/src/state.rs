@@ -1,7 +1,8 @@
-//! [`State`]: typed values in the session's `aw:host/state` store.
+//! [`State`]: typed values in the hook's own `aw:host/state` store.
 //!
 //! State outlives any one component: a hook that is replaced, or restarted
-//! after a trap, finds its values again. Values are stored as JSON.
+//! after a trap, finds its values again. Values are stored as JSON, the
+//! format a hook written in another language reads.
 
 use std::borrow::Cow;
 use std::marker::PhantomData;
@@ -12,15 +13,16 @@ use serde::de::DeserializeOwned;
 use crate::bindings::aw::host::state as host;
 use crate::{Error, Result};
 
-/// A typed value stored under one key of the session's state.
+/// A typed value stored under one key of the hook's state, as JSON.
 ///
-/// Keys are 1 to 128 characters from `A-Z a-z 0-9 . _ -` and do not start
-/// with `.`; prefix them with the hook's purpose so hooks do not collide.
+/// The host keeps each hook's keys apart, so no other hook can read or
+/// change them, and two hooks may use the same key. Keys are 1 to 128
+/// characters from `A-Z a-z 0-9 . _ -` and do not start with `.`.
 ///
 /// ```no_run
 /// use std::collections::BTreeSet;
 ///
-/// const ALLOWED: aw::State<BTreeSet<String>> = aw::State::new("my-gate.allowed");
+/// const ALLOWED: aw::State<BTreeSet<String>> = aw::State::new("allowed");
 ///
 /// ALLOWED.update(|tools| { tools.insert("read_file".to_string()); })?;
 /// assert!(ALLOWED.get()?.unwrap_or_default().contains("read_file"));
@@ -87,11 +89,6 @@ impl<T: Serialize + DeserializeOwned> State<T> {
         change(&mut value);
         self.set(&value)
     }
-}
-
-/// The keys in the session's state that start with `prefix`, sorted.
-pub(crate) fn keys(prefix: &str) -> Result<Vec<String>> {
-    host::keys(prefix).map_err(|error| storage_error(prefix, error))
 }
 
 fn storage_error(key: &str, error: host::Error) -> Error {

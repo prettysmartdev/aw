@@ -4,38 +4,35 @@ After rendering a reply, run the tool calls it made and ask the model again unti
 
 ```rust
 loop {
-    let mut req = Request::new(messages.clone());
-    req.tools = aw::tools::list().await?;
-    let offered: Vec<String> = req.tools.iter().map(|tool| tool.name.clone()).collect();
+    let offered = aw::tools::list().await?;
+    let req = Request::new(messages.clone()).with_tools(offered.clone());
     let req = aw::context::prepare(req).await?;
-    let rendered = aw::output::render(aw::model::complete(req).await?).await?;
-    messages.push(rendered.message);
-    if rendered.calls.is_empty() {
+    let completion = aw::driver::render(aw::model::complete(req).await).await?;
+    messages.push(completion.message);
+    if completion.calls.is_empty() {
         break;
     }
-    for call in rendered.calls {
-        let result = if !offered.contains(&call.name) {
-            ToolResult::error(&call, "that tool was not offered")
-        } else {
-            match aw::gate::check(call.clone()).await? {
-                Decision::Allow(call) => match aw::tools::call(call.clone()).await? {
-                    CallOutcome::Handled(result) => result,
-                    CallOutcome::NotMine => ToolResult::error(&call, "no hook has that tool"),
+    for call in completion.calls {
+        let result = match offered.iter().find(|tool| tool.name == call.name) {
+            None => ToolResult::error(&call.id, "that tool was not offered"),
+            Some(spec) => match aw::gate::check(CheckRequest::new(call.clone()).with_spec(spec.clone())).await? {
+                Decision::Allow(call) => match aw::tools::call(call.clone()).await {
+                    Ok(result) => result,
+                    Err(error) => ToolResult::error(&call.id, error.to_string()),
                 },
-                Decision::Deny(reason) => ToolResult::error(&call, &format!("refused: {reason}")),
-                Decision::Pass => ToolResult::error(&call, "refused: no gate allowed the call"),
-            }
+                Decision::Deny(reason) => ToolResult::error(&call.id, format!("refused: {reason}")),
+                _ => ToolResult::error(&call.id, "refused: no decision this driver knows"),
+            },
         };
-        messages.push(Message::tool_result(result));
+        messages.push(Message::tool_results([result]));
     }
 }
 ```
-
-The helper names above (`ToolResult::error`, `Message::tool_result`) stand for building those values; check `aw-sdk`'s documentation (`cargo doc -p aw-sdk --open` in `guest/`) and `aw-driver-default` for the exact constructors.
 
 Rules the loop must keep:
 
 - A call runs only after a gate returns `Allow`, and the call that runs is the one the gate returned.
 - A call to a tool that was not offered is refused without asking the gate.
-- `Pass` from the whole stack is a denial.
-- Show each run through `aw::output::show_tool` so the user sees what happened.
+- The gate gets the spec of the tool called, so it can decide on what the tool says it does.
+- A call no tools hook has fails with a `hook-error` from the end of the stack; tell the model, as above.
+- Show each run through `aw::output::notify(Event::Tool(…))` so the user sees what happened: `ToolActivity::Started`, then `Finished` with a `ToolRun`, or `Refused` with a `ToolRefusal`.

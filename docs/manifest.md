@@ -34,8 +34,10 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 
 | Field | Meaning |
 |---|---|
-| `manifest` | Format version. Required; this release reads `1`. |
+| `manifest` | Format version. Required; this release reads `1`. A version aw does not know is an error saying to update aw ([AW0103](errors.md#aw0103)). |
+| `requires` | Optional. The aw versions the manifest needs, as a semver requirement such as `">=0.2"`. An older aw stops with [AW0117](errors.md#aw0117) before it reports any field it does not know. |
 | `defaults` | `false` drops the release's default hooks. Default `true`. |
+| `remove` | Names of hooks from the layers below to drop, such as `remove = ["gate"]` to run without the default gate. See [Layers](#layers). |
 | `log` | `{ level, stderr, file }`: the lowest level written to the session log (default `info`), the lowest level also shown on stderr (default `warn`), and a log file replacing the default one. Levels are `trace`, `debug`, `info`, `warn`, `error`. |
 | `paths` | `{ state, data, cache }`: move these directories for this manifest. See [commands.md](commands.md#files-and-locations). |
 
@@ -43,8 +45,9 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 
 | Field | Meaning |
 |---|---|
-| `name` | Unique name: lowercase letters, digits, `-` and `_`, at most 64 characters. A hook named like a default hook replaces it in place. |
-| `kind` | `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output` or `lifecycle`. A manifest has exactly one driver. |
+| `name` | Unique name: lowercase letters, digits, `-` and `_`, at most 64 characters. `:` is reserved for plugin hooks (`<plugin>:<hook>`). Using the name of a default hook is an error unless `replace = true`. |
+| `replace` | `true` replaces the hook of the same name from a layer below, such as a default hook, in its place. See [Layers](#layers). |
+| `kind` | Optional. A hook joins every kind its component exports (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`) as one instance; `kind` narrows it to one kind or a list, such as `kind = ["output", "prompt"]`. Naming a kind the component does not export is an error. A manifest has exactly one driver. |
 | `source` | The component in a registry: `aw:<name>@<version>` for aw's own, or `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>` for any OCI artifact with one `application/wasm` layer. See [Sources](#sources). |
 | `path` | Instead of `source`, a component file, relative to the manifest's directory. |
 | `sha256` | Optional digest the component must match, as 64 hex digits. |
@@ -70,10 +73,11 @@ Hooks of one kind stack in manifest order. A middleware component imports and ex
 |---|---|
 | `input` | no more input: the session ends |
 | `context` | the request unchanged |
-| `model`, `prompt`, `output` | `unsupported` |
-| `tools` | no tools; every call is not handled |
+| `model` | a stream holding one `unsupported` error |
+| `prompt` | `unsupported` |
+| `output` | nothing is shown |
+| `tools` | no tools; a call fails with `invalid-input`: no tools hook has the tool |
 | `gate` | deny: no gate allowed the call |
-| `lifecycle` | nothing |
 
 A hook's imports of other kinds go to the head of that kind's `main` stack, or to the stack `uses` names. For example, a context hook that summarises with a cheaper model:
 
@@ -103,10 +107,9 @@ Unless `[aw] defaults = false`, every manifest gets these hooks, so a manifest o
 | `input` | input | `aw-input-stdin` | Reads messages at the `›` prompt. |
 | `context` | context | `aw-context-basic` | Adds the system prompt. |
 | `gate` | gate | `aw-gate-ask` | Asks before each tool call. |
-| `output` | output | `aw-output-cli` | Renders the chat: streamed Markdown, the thinking spinner and tool lines. |
-| `prompt` | prompt | `aw-output-cli` | Asks questions with a single keypress. |
+| `ui` | output, prompt | `aw-output-cli` | Renders the chat (streamed Markdown, the thinking spinner and tool lines) and asks questions with a single keypress, as one instance. |
 
-A hook with the same name replaces a default in place, with its own config. Each release of aw pins its defaults by digest, so they are verified against the release, not the lock file, and change only when aw is upgraded. A development build with `AW_DEV_COMPONENTS` set loads them from that directory instead, unpinned.
+A hook with the same name and `replace = true` replaces a default in place, with its own config; `[aw] remove = ["gate"]` drops one. Each release of aw pins its defaults by digest, so they are verified against the release, not the lock file, and change only when aw is upgraded. A development build with `AW_DEV_COMPONENTS` set loads them from that directory instead, unpinned.
 
 ### Settings of aw's components
 
@@ -127,7 +130,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-model-openai` | `model` (required); `api_key`; `base_url`, ending in `/v1`; `max_tokens`; `reasoning_effort` (`minimal` … `high`). Speaks the Chat Completions API of OpenAI and of compatible servers such as Ollama, vLLM and LM Studio. | no key; `https://api.openai.com/v1`; the server's limit; the model's default |
 | `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
-| `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses`. | `100000`; `2` |
+| `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
 
 #### Ollama
 
@@ -150,11 +153,42 @@ Each key becomes one `wasi:config` value. Strings are passed as they are; other 
 What a hook may touch and how much it may use. Nothing is granted by default. [capabilities.md](capabilities.md) has every grant, limit and what a component gets without any.
 
 ```toml
-permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"] }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1 }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
 ```
 
 A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself.
+
+## Layers
+
+A manifest is the top of a stack of layers, each adding hooks to the ones below it. From the bottom:
+
+1. the release's default hooks (unless `defaults = false`);
+2. the bases a manifest `extends`;
+3. plugins;
+4. the manifest;
+5. an agent's overrides;
+6. settings changed while the agent runs.
+
+Each layer changes the ones below in only three ways:
+
+- **Add.** A hook with a new name joins its stacks above the hooks below it.
+- **Replace.** A hook with `replace = true` takes the place of the hook of the same name below it, keeping its position in its stacks, and starts with its own config, permissions and limits. A name already used below without `replace = true` is an error ([AW0118](errors.md#aw0118)); `replace = true` on a name nothing below has is one too ([AW0119](errors.md#aw0119)).
+- **Remove.** `[aw] remove = ["name", …]` drops hooks from the layers below. Naming a hook none of them has is an error ([AW0119](errors.md#aw0119)).
+
+```toml
+[aw]
+manifest = 1
+remove = ["gate"]          # no default gate: tool calls are denied
+
+[[hook]]
+name = "context"
+replace = true             # the default context hook, with another prompt
+source = "aw:context-basic@0.1"
+config = { system = "Answer in one sentence." }
+```
+
+Plugins only add. Their hooks are named `<plugin>:<hook>`, so a plugin never takes the place of a default or of your own hook, and its state stays its own. To change a plugin's hook, replace or remove it by its full name, such as `name = "lint:gate"` with `replace = true`.
 
 ## The lock file
 

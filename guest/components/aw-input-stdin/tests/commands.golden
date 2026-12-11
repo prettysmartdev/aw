@@ -1,0 +1,12 @@
+call next
+ok {"role":"User","parts":[{"Text":"/etc/hosts: what is it?"}]}
+call next
+ok null
+--- screen
+⎋[1m›⎋[0m /help
+⎋[36m/help⎋[0m  list these commands
+⎋[36m/quit⎋[0m  end the chat
+⎋[1m›⎋[0m /nope
+unknown command /nope; /help lists the commands
+⎋[1m›⎋[0m /etc/hosts: what is it?
+⎋[1m›⎋[0m /quit

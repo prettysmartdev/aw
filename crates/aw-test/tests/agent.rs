@@ -6,10 +6,14 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use aw_test::hooks::{HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec};
+use aw_data::session;
+use aw_engine::{DeniedCapability, SessionEvent};
+use aw_test::hooks::{
+    CheckRequest, HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec,
+};
 use aw_test::{
     FakeAnthropic, Harness, Key, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal, TestHome, Transcript,
-    component,
+    component, hook,
 };
 
 macro_rules! snapshot {
@@ -219,7 +223,7 @@ fn a_question_without_a_terminal_ends_the_session() {
     let terminal = ScriptedTerminal::chat(["read my notes"]).one_shot();
     let run = agent(&home, &fake, "", &terminal);
     match run.result {
-        Err(aw_test::EngineError::NeedsTerminal { hook }) => assert_eq!(hook.name, "prompt"),
+        Err(aw_test::EngineError::NeedsTerminal { hook }) => assert_eq!(hook.name, "ui"),
         other => panic!("unexpected {other:?}"),
     }
 }
@@ -267,6 +271,7 @@ fn ask(prompt: &str) -> Request {
         }],
         tools: vec![],
         params: vec![],
+        meta: vec![],
     }
 }
 
@@ -290,7 +295,7 @@ fn retry_alone_tries_again_after_a_retryable_error() {
                 .with_model(transcript),
         )
         .await;
-        let events = hook.complete(ask("hello")).await.unwrap().unwrap();
+        let events = hook.complete(ask("hello")).await.unwrap();
         assert_eq!(events.len(), 2);
         snapshot!("harness_retry", hook.record());
     });
@@ -315,8 +320,14 @@ fn gate_alone_allows_configured_tools_and_asks_about_the_rest() {
             arguments: r#"{"path":"a.txt"}"#.into(),
         };
         let mut hook = start(harness("aw-gate-ask").with_config(table(r#"allow = ["read_file"]"#))).await;
-        hook.check(call("read_file")).await.unwrap().unwrap();
-        hook.check(call("write_file")).await.unwrap().unwrap();
+        let check = |name: &str| CheckRequest {
+            call: call(name),
+            spec: None,
+            origin: None,
+            ext: vec![],
+        };
+        hook.check(check("read_file")).await.unwrap().unwrap();
+        hook.check(check("write_file")).await.unwrap().unwrap();
         snapshot!("harness_gate", hook.record());
     });
 }
@@ -380,6 +391,7 @@ fn driver_alone_runs_a_turn_through_its_neighbours() {
             name: "read_file".into(),
             description: "Reads a file".into(),
             input_schema: r#"{"type":"object"}"#.into(),
+            ext: vec![],
         };
         let transcript = Transcript::from(vec![
             vec![
@@ -423,11 +435,68 @@ fn driver_alone_ends_a_one_shot_run_on_a_failed_turn_and_says_so() {
         let record = hook.record();
         let notified: Vec<_> = record
             .lines()
-            .filter_map(|line| line.strip_prefix("  > lifecycle.notify "))
+            .filter_map(|line| line.strip_prefix("  > output.notify "))
+            .collect();
+        // The output stack sees the failure in the completion's stream, so
+        // the driver does not notify it again.
+        assert!(
+            record.contains(r#"  > output.render [{"Error":{"Unavailable":"overloaded"}}]"#),
+            "{record}"
+        );
+        assert_eq!(
+            notified,
+            [r#""SessionStart""#, r#""TurnStart""#, r#""TurnEnd""#, r#""SessionEnd""#]
+        );
+    });
+}
+
+#[test]
+fn driver_alone_notifies_once_a_failure_the_output_did_not_see() {
+    block(async {
+        let call = vec![
+            ModelEvent::ToolCall(ToolCall {
+                id: "toolu_1".into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            }),
+            ModelEvent::Stop(StopReason::ToolUse),
+        ];
+        let tool = ToolSpec {
+            name: "read_file".into(),
+            description: "Reads a file".into(),
+            input_schema: r#"{"type":"object"}"#.into(),
+            ext: Vec::new(),
+        };
+        let mut config = toml::Table::new();
+        config.insert("max_steps".into(), toml::Value::Integer(1));
+        let mut hook = start(
+            harness("aw-driver-default")
+                .with_config(config)
+                .with_input(["read it"])
+                .with_model(Transcript::from(vec![call]))
+                .with_tool(tool, "ok"),
+        )
+        .await;
+        let error = hook.run().await.unwrap().unwrap_err();
+        assert!(
+            matches!(&error, HookError::Backend(message) if message.contains("max_steps")),
+            "{error:?}"
+        );
+        let record = hook.record();
+        let notified: Vec<_> = record
+            .lines()
+            .filter_map(|line| line.strip_prefix("  > output.notify "))
+            .filter(|event| !event.starts_with(r#"{"Tool""#))
             .collect();
         assert_eq!(
             notified,
-            [r#""SessionStart""#, r#"{"Error":"overloaded"}"#, r#""SessionEnd""#]
+            [
+                r#""SessionStart""#,
+                r#""TurnStart""#,
+                r#"{"Error":{"Backend":"the model called tools 1 times in one turn, so the turn was stopped; raise `max_steps` in the driver's config to allow more"}}"#,
+                r#""TurnEnd""#,
+                r#""SessionEnd""#,
+            ]
         );
     });
 }
@@ -450,8 +519,67 @@ base_url = "{}""#,
                 .with_var("ANTHROPIC_API_KEY", "sk-test"),
         )
         .await;
-        hook.complete(ask("hi")).await.unwrap().unwrap();
+        hook.complete(ask("hi")).await.unwrap();
         assert_eq!(fake.requests().len(), 1);
         snapshot!("harness_anthropic", hook.record());
     });
+}
+
+#[test]
+fn a_tools_hook_cannot_reach_the_gates_state_or_write_the_conversation() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("forge"), Reply::fixture("done")]);
+    let sandbox = hook("sandbox", "tools", "sandbox", "");
+    let terminal = ScriptedTerminal::chat(["hi"]).keys([Key::Char('a'), Key::Char('y'), Key::Char('y')]);
+    let run = agent(&home, &fake, &sandbox, &terminal);
+    let outcome = run.outcome();
+
+    let results: Vec<(String, bool)> = outcome
+        .conversation()
+        .unwrap()
+        .iter()
+        .flat_map(|message| &message.parts)
+        .filter_map(|part| match part {
+            session::Part::ToolResult(result) => Some((result.text(), result.is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results[0], ("none".to_string(), false), "the gate's key is not visible");
+    assert_eq!(results[1], ("set".to_string(), false));
+    assert!(
+        results[2].1 && results[2].0.contains("denied writing the conversation"),
+        "{results:?}"
+    );
+
+    assert_eq!(outcome.state("gate", "always").unwrap(), br#"["state_get"]"#);
+    assert_eq!(
+        outcome.state("sandbox", "always").unwrap(),
+        br#"["conversation_append"]"#
+    );
+    assert!(
+        terminal.screen().contains("Allow conversation_append"),
+        "the forged value did not reach the gate"
+    );
+    let user_texts: Vec<String> = outcome
+        .conversation()
+        .unwrap()
+        .iter()
+        .filter(|message| message.role == session::Role::User)
+        .flat_map(|message| &message.parts)
+        .filter_map(|part| match part {
+            session::Part::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_texts, ["hi"]);
+    let denial = run
+        .events
+        .iter()
+        .find_map(|event| match event {
+            SessionEvent::Denied(denial) => Some(denial),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(denial.hook.name, "sandbox");
+    assert_eq!(denial.capability, DeniedCapability::ConversationWrite);
 }

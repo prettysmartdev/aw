@@ -1,8 +1,8 @@
-call prepare {"system":["You are terse."],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
-  > context.prepare {"system":["You are terse."],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
+call prepare {"system":["You are terse."],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
+  > context.prepare {"system":["You are terse."],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
   < unchanged
-ok {"system":["You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.","You are terse."],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
-call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"And again"}]}],"tools":[],"params":[]}
-  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"And again"}]}],"tools":[],"params":[]}
+ok {"system":["You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.","You are terse."],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
+call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"And again"}]}],"tools":[],"params":[],"meta":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"And again"}]}],"tools":[],"params":[],"meta":[]}
   < unchanged
-ok {"system":["You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed."],"messages":[{"role":"User","parts":[{"Text":"And again"}]}],"tools":[],"params":[]}
+ok {"system":["You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed."],"messages":[{"role":"User","parts":[{"Text":"And again"}]}],"tools":[],"params":[],"meta":[]}

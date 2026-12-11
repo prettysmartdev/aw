@@ -1,9 +1,10 @@
 ---
 source: crates/aw-test/tests/agent.rs
+assertion_line: 361
 expression: "format!(\"{}--- screen\\n{}\", hook.record(), hook.screen().unwrap())"
 ---
 call render [{"TextDelta":"# Notes\nBuy **milk**."},{"Stop":"EndTurn"}]
-ok {"message":{"role":"Assistant","parts":[{"Text":"# Notes\nBuy **milk**."}]},"calls":[]}
+ok null
 --- screen
 # Notes
 Buy **milk**.

@@ -53,6 +53,7 @@ name = "aw-mcp"
 version = "0.1.0"
 dependencies = [
  "aw-sdk",
+ "base64",
  "futures",
  "serde",
  "serde_json",
@@ -62,6 +63,7 @@ dependencies = [
 name = "aw-model-anthropic"
 version = "0.1.0"
 dependencies = [
+ "aw-provider-anthropic",
  "aw-sdk",
  "serde",
 ]
@@ -70,6 +72,7 @@ dependencies = [
 name = "aw-model-openai"
 version = "0.1.0"
 dependencies = [
+ "aw-provider-openai",
  "aw-sdk",
  "serde",
 ]
@@ -89,6 +92,26 @@ dependencies = [
  "aw-sdk",
  "futures",
  "serde",
+]
+
+[[package]]
+name = "aw-provider-anthropic"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "futures",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aw-provider-openai"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "futures",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -133,6 +156,12 @@ dependencies = [
  "schemars",
  "serde",
 ]
+
+[[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "bitflags"

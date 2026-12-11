@@ -2,11 +2,13 @@
 //! streams.
 
 use std::borrow::Cow;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use aw_command::{
-    Console, ConsoleInfo, Key, OutputStyle, SLASH_COMMANDS, Status, StreamInfo, TerminalError, TerminalStream,
+    Console, ConsoleInfo, Key, OutputStyle, SLASH_COMMANDS, Status, StatusLine, StreamInfo, TerminalError,
+    TerminalStream,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use futures::future::BoxFuture;
@@ -22,6 +24,7 @@ use rustyline::{
 };
 
 use crate::render::Painter;
+use crate::statusline::StatusBlock;
 
 /// The process's terminal.
 pub(crate) struct ChatConsole {
@@ -29,17 +32,19 @@ pub(crate) struct ChatConsole {
     out_style: OutputStyle,
     err_style: OutputStyle,
     painter: Painter,
+    block: Arc<StatusBlock>,
 }
 
 impl ChatConsole {
     /// A console writing with `out_style` and `err_style`, keeping line
-    /// history in `history`.
-    pub(crate) fn new(out_style: OutputStyle, err_style: OutputStyle, history: &Path) -> Self {
+    /// history in `history` and drawing status lines with `block`.
+    pub(crate) fn new(out_style: OutputStyle, err_style: OutputStyle, history: &Path, block: Arc<StatusBlock>) -> Self {
         Self {
             history: history.to_path_buf(),
             out_style,
             err_style,
             painter: Painter::new(err_style),
+            block,
         }
     }
 }
@@ -47,14 +52,17 @@ impl ChatConsole {
 /// A new line editor, with the history in `history`. Each line gets its own
 /// editor: while one exists it holds the SIGINT handler, which aw needs back
 /// to stop a turn.
-fn editor(history: &Path) -> Result<Editor<ChatHelper, FileHistory>, ReadlineError> {
+fn editor(history: &Path, block: Arc<StatusBlock>) -> Result<Editor<ChatHelper, FileHistory>, ReadlineError> {
     let config = Config::builder()
         .auto_add_history(true)
         .bracketed_paste(true)
         .max_history_size(1000)?
         .build();
     let mut editor = Editor::with_config(config)?;
-    editor.set_helper(Some(ChatHelper::default()));
+    editor.set_helper(Some(ChatHelper {
+        block: Some(block),
+        ..ChatHelper::default()
+    }));
     editor.bind_sequence(KeyEvent(rustyline::KeyCode::Enter, Modifiers::ALT), Cmd::Newline);
     editor.bind_sequence(KeyEvent::ctrl('J'), Cmd::Newline);
     editor.bind_sequence(
@@ -83,8 +91,8 @@ fn visible(prompt: &str) -> String {
     plain
 }
 
-fn readline(history: &Path, prompt: &str) -> Result<Option<String>, TerminalError> {
-    let mut editor = editor(history).map_err(|error| TerminalError::Io(error.to_string()))?;
+fn readline(history: &Path, prompt: &str, block: &Arc<StatusBlock>) -> Result<Option<String>, TerminalError> {
+    let mut editor = editor(history, Arc::clone(block)).map_err(|error| TerminalError::Io(error.to_string()))?;
     if let Some(helper) = editor.helper_mut() {
         helper.prompt = prompt.to_string();
     }
@@ -119,14 +127,40 @@ fn read_key() -> Result<Key, TerminalError> {
         match key.code {
             KeyCode::Char('c') if control => break Err(TerminalError::Interrupted),
             KeyCode::Char('d') if control => break Ok(Key::Escape),
-            KeyCode::Char(c) if !control => break Ok(Key::Char(c)),
-            KeyCode::Enter => break Ok(Key::Enter),
-            KeyCode::Esc => break Ok(Key::Escape),
-            _ => {}
+            code => {
+                if let Some(key) = key_of(code, control) {
+                    break Ok(key);
+                }
+            }
         }
     };
     crossterm::terminal::disable_raw_mode().map_err(io_error)?;
     key
+}
+
+/// The key a pressed key code is, if hooks can be told about it.
+fn key_of(code: KeyCode, control: bool) -> Option<Key> {
+    let named = |name: &str| Some(Key::Named(name.to_string()));
+    match code {
+        KeyCode::Char(c) if !control => Some(Key::Char(c)),
+        KeyCode::Enter => Some(Key::Enter),
+        KeyCode::Esc => Some(Key::Escape),
+        KeyCode::Tab => Some(Key::Tab),
+        KeyCode::Up => Some(Key::Up),
+        KeyCode::Down => Some(Key::Down),
+        KeyCode::Left => Some(Key::Left),
+        KeyCode::Right => Some(Key::Right),
+        KeyCode::Backspace => named("backspace"),
+        KeyCode::Delete => named("delete"),
+        KeyCode::Home => named("home"),
+        KeyCode::End => named("end"),
+        KeyCode::PageUp => named("page-up"),
+        KeyCode::PageDown => named("page-down"),
+        KeyCode::BackTab => named("back-tab"),
+        KeyCode::Insert => named("insert"),
+        KeyCode::F(number @ 1..=12) => named(&format!("f{number}")),
+        _ => None,
+    }
 }
 
 fn stream_info(style: OutputStyle) -> StreamInfo {
@@ -153,10 +187,15 @@ impl Console for ChatConsole {
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
         let history = self.history.clone();
+        let block = Arc::clone(&self.block);
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || readline(&history, &prompt))
-                .await
-                .map_err(|error| TerminalError::Io(error.to_string()))?
+            block.begin_read();
+            let line = {
+                let block = Arc::clone(&block);
+                tokio::task::spawn_blocking(move || readline(&history, &prompt, &block)).await
+            };
+            block.end_read();
+            line.map_err(|error| TerminalError::Io(error.to_string()))?
         })
     }
 
@@ -181,21 +220,17 @@ impl Console for ChatConsole {
     }
 
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
-        let written = match stream {
-            TerminalStream::Output => {
-                let mut stdout = io::stdout().lock();
-                stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush())
-            }
-            TerminalStream::Status => {
-                let mut stderr = io::stderr().lock();
-                stderr.write_all(text.as_bytes()).and_then(|()| stderr.flush())
-            }
-        };
-        written.map_err(|error| TerminalError::Io(error.to_string()))
+        self.block
+            .write(stream, text)
+            .map_err(|error| TerminalError::Io(error.to_string()))
     }
 
     fn status(&self, status: Status) {
-        let _ = io::stderr().write_all(self.painter.status(&status).as_bytes());
+        let _ = self.block.write(TerminalStream::Status, &self.painter.status(&status));
+    }
+
+    fn status_lines(&self, lines: Vec<StatusLine>) {
+        self.block.set(lines);
     }
 }
 
@@ -208,11 +243,27 @@ impl ConditionalEventHandler for ClearOrInterrupt {
     }
 }
 
-/// Completion of slash commands and file paths, and the styled prompt.
+/// Completion of slash commands and file paths, the styled prompt, and the
+/// status lines under the input.
 #[derive(Default)]
 struct ChatHelper {
     files: FilenameCompleter,
     prompt: String,
+    block: Option<Arc<StatusBlock>>,
+}
+
+/// The status lines, shown as the editor's hint so it redraws them with the
+/// input. They complete nothing.
+struct StatusHint(String);
+
+impl rustyline::hint::Hint for StatusHint {
+    fn display(&self) -> &str {
+        &self.0
+    }
+
+    fn completion(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl Completer for ChatHelper {
@@ -238,7 +289,11 @@ impl Completer for ChatHelper {
 }
 
 impl Hinter for ChatHelper {
-    type Hint = String;
+    type Hint = StatusHint;
+
+    fn hint(&self, _line: &str, _pos: usize, _ctx: &rustyline::Context<'_>) -> Option<StatusHint> {
+        self.block.as_ref()?.hint().map(StatusHint)
+    }
 }
 
 impl Highlighter for ChatHelper {
@@ -265,6 +320,21 @@ mod tests {
     fn prompts_lose_their_escapes_for_width() {
         assert_eq!(visible("\x1b[1m›\x1b[0m "), "› ");
         assert_eq!(visible("> "), "> ");
+    }
+
+    #[test]
+    fn keys_for_pickers() {
+        assert_eq!(key_of(KeyCode::Char('y'), false), Some(Key::Char('y')));
+        assert_eq!(key_of(KeyCode::Char('y'), true), None);
+        assert_eq!(key_of(KeyCode::Tab, false), Some(Key::Tab));
+        assert_eq!(key_of(KeyCode::Down, false), Some(Key::Down));
+        assert_eq!(key_of(KeyCode::Backspace, false), Some(Key::Named("backspace".into())));
+        assert_eq!(key_of(KeyCode::F(5), false), Some(Key::Named("f5".into())));
+        assert_eq!(key_of(KeyCode::F(13), false), None);
+        assert!(
+            key_of(KeyCode::PageUp, false)
+                .is_some_and(|key| matches!(key, Key::Named(name) if Key::NAMED.contains(&name.as_str())))
+        );
     }
 
     #[test]

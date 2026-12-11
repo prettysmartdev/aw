@@ -5,7 +5,7 @@ description: "Writes aw driver hooks in Rust with aw-sdk: the agent loop itself,
 
 # aw driver hooks
 
-The driver runs the session: `run` returns when the session is over. A session has exactly one driver and drivers do not stack, so there is no driver middleware. It reaches every other kind through the heads of their stacks: `aw::input::next`, `aw::context::prepare`, `aw::model::complete`, `aw::output::render`, `aw::gate::check`, `aw::tools::call`, `aw::lifecycle::notify`.
+The driver runs the session: `run` returns when the session is over. A session has exactly one driver and drivers do not stack, so there is no driver middleware. It reaches every other kind through the heads of their stacks: `aw::input::next`, `aw::context::prepare`, `aw::model::complete`, `aw::gate::check`, `aw::tools::call` and `aw::output::notify`. `aw::driver::render` shows a completion with the output stack while it assembles the message: output only observes.
 
 ## A driver hook
 
@@ -21,13 +21,13 @@ struct Chat {}
 #[aw::hook]
 impl aw::Driver for Chat {
     async fn run(&self) -> aw::Result<()> {
-        let mut messages = Vec::new();
         while let Some(message) = aw::input::next().await? {
-            messages.push(message);
-            let req = aw::context::prepare(Request::new(messages.clone())).await?;
-            let events = aw::model::complete(req).await?;
-            let rendered = aw::output::render(events).await?;
-            messages.push(rendered.message);
+            aw::Conversation::append(&message)?;
+            let messages = aw::Conversation::load().into_messages();
+            let req = aw::context::prepare(Request::new(messages)).await?;
+            let events = aw::model::complete(req).await;
+            let completion = aw::driver::render(events).await?;
+            aw::Conversation::append(&completion.message)?;
         }
         Ok(())
     }
@@ -38,8 +38,10 @@ impl aw::Driver for Chat {
 
 - Gate every tool call: run it only after `aw::gate::check` returns `Decision::Allow`, run the call it returns (it may be rewritten), and refuse calls to tools that were not offered in the request. See [references/tool-loop.md](references/tool-loop.md).
 - Offer tools with `req.tools = aw::tools::list().await?` before preparing the request.
-- Persist the conversation with `aw::Conversation` so other hooks and later sessions can read it.
-- Notify `LifecycleEvent::SessionStart`, `TurnEnd` and `SessionEnd`; report errors the session continues after as `LifecycleEvent::Error`.
+- Record every message with `aw::Conversation::append` and build each request from `aw::Conversation::load()`: the conversation is the session's one shared record, which other hooks read and compaction may replace between requests. Only the driver writes it without a grant.
+- Tell the output stack about the session with `aw::output::notify`: `Event::SessionStart`, `TurnStart` and `TurnEnd` around each turn, `Event::Tool` for each tool call, `Event::Error` for a failure that ended a turn, and `SessionEnd`, also when the session fails. A completion's own failure is already in the stream `aw::driver::render` showed; do not repeat it.
+- A `Completion` with `interrupted` set holds what arrived before the user pressed Ctrl-C, without tool calls.
+- Build requests and other values with their constructors and `with_` methods, and give a `match` a `_` arm: the SDK's types are `#[non_exhaustive]`.
 - `guest/components/aw-driver-default` is the complete reference loop.
 
 ## Build, test and add
@@ -57,5 +59,5 @@ aw add target/wasm32-wasip3/release/my_driver.wasm
 - Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
 - The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
 - Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
-- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. The sixth, `Failed`, is the host's: it reports a hook that trapped or ran out of time, so never return it yourself. Never panic: a panic traps the component.
 - No `unsafe`: hook crates deny `unsafe_code`.

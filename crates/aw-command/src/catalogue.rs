@@ -303,7 +303,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
                         FlagId::Kind,
                         "kind",
                         "KIND",
-                        "The hook's kind, when the component exports several",
+                        "Narrow the hook to this kind; without it, it joins every kind its component exports",
                     )
                 },
                 value(
@@ -506,15 +506,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
 
 /// The hook kinds, as manifests name them.
 const HOOK_KINDS: &[&str] = &[
-    "driver",
-    "input",
-    "context",
-    "model",
-    "tools",
-    "gate",
-    "prompt",
-    "output",
-    "lifecycle",
+    "driver", "input", "context", "model", "tools", "gate", "prompt", "output",
 ];
 
 impl CommandCatalogue {

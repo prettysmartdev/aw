@@ -9,8 +9,10 @@ use crate::defaults::{DefaultHook, Defaults};
 use crate::digest::Digest;
 use crate::env::ProcessEnv;
 use crate::home::AwHome;
+use crate::layers::{Layer, LayerHook, LayerKind, merge};
 use crate::manifest::{
-    FsMode, HookEntry, HookKind, HttpGrant, LogSettings, Manifest, ManifestError, SourceRef, StackName,
+    ConversationAccess, FsMode, HookEntry, HookKind, HttpGrant, LogSettings, Manifest, ManifestError, SourceRef,
+    StackName,
 };
 use crate::paths::{PathOverrides, RolePaths};
 use crate::source::Location;
@@ -28,6 +30,8 @@ pub struct ResolvedManifest {
     label: String,
     hooks: Vec<ResolvedHook>,
     driver: Option<usize>,
+    driver_required: bool,
+    bound: bool,
     log: LogSettings,
     paths: RolePaths,
 }
@@ -37,9 +41,14 @@ pub struct ResolvedManifest {
 pub struct ResolvedHook {
     /// Unique name.
     pub name: String,
-    /// The hook's kind.
-    pub kind: HookKind,
-    /// The stack it belongs to within its kind.
+    /// The kinds the manifest's `kind` narrows the hook to, in kind order;
+    /// empty when it joins every kind its component exports.
+    pub declared_kinds: Vec<HookKind>,
+    /// The kinds whose stacks the hook joins, in kind order: what its
+    /// component exports, narrowed by `kind`. Empty until
+    /// [`ResolvedManifest::bind_kinds`] knows the exports.
+    pub kinds: Vec<HookKind>,
+    /// The stack it belongs to within each of its kinds.
     pub stack: StackName,
     /// Where the component comes from.
     pub source: SourceRef,
@@ -56,6 +65,18 @@ pub struct ResolvedHook {
     pub limits: Limits,
     /// Whether the hook comes from the manifest or the defaults.
     pub origin: HookOrigin,
+    /// Where `stack` and `uses` are written, for errors.
+    pub written: WrittenAt,
+}
+
+/// Where fields of a hook's manifest entry are written, for errors found
+/// once the hook's kinds are known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WrittenAt {
+    /// The `stack` field.
+    pub stack: Option<Location>,
+    /// The `uses` field.
+    pub uses: Option<Location>,
 }
 
 impl ResolvedHook {
@@ -65,6 +86,28 @@ impl ResolvedHook {
             HookOrigin::Manifest(location) => Some(location),
             HookOrigin::Default => None,
         }
+    }
+
+    /// Whether the hook may append to and replace the conversation: the
+    /// driver always, any other hook only with a `conversation = "write"`
+    /// grant.
+    pub fn writes_conversation(&self) -> bool {
+        self.joins(HookKind::Driver) || self.grants.conversation == ConversationAccess::Write
+    }
+
+    /// Whether the hook joins the stacks of `kind`.
+    pub fn joins(&self, kind: HookKind) -> bool {
+        self.kinds.contains(&kind)
+    }
+
+    /// The kinds the hook joins, written for the user: `model`, or
+    /// `output, prompt`.
+    pub fn kinds_text(&self) -> String {
+        self.kinds
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -89,6 +132,11 @@ pub struct Grants {
     pub env: Vec<String>,
     /// Programs the hook may start, as written in the manifest.
     pub process: Vec<String>,
+    /// What the hook may do with the conversation, as granted. The driver
+    /// writes it whatever this says; see [`ResolvedHook::writes_conversation`].
+    pub conversation: ConversationAccess,
+    /// The most status lines the hook may show; 0 for none.
+    pub status: u8,
 }
 
 /// A directory preopened for a hook.
@@ -183,18 +231,52 @@ impl ResolvedManifest {
         self.hooks.iter().find(|hook| hook.name == name)
     }
 
-    /// The session's one driver; none only when built
-    /// [`without_driver`](ResolvedManifestBuilder::without_driver).
+    /// The session's one driver, once the kinds are bound; none when built
+    /// [`without_driver`](ResolvedManifestBuilder::without_driver) and no
+    /// hook is one.
     pub fn driver(&self) -> Option<&ResolvedHook> {
         self.driver.and_then(|index| self.hooks.get(index))
     }
 
-    /// The hooks of one stack, outermost first.
+    /// The hooks of one stack, outermost first, once the kinds are bound.
     pub fn stack(&self, kind: HookKind, stack: &StackName) -> impl Iterator<Item = &ResolvedHook> {
         let stack = stack.clone();
         self.hooks
             .iter()
-            .filter(move |hook| hook.kind == kind && hook.stack == stack)
+            .filter(move |hook| hook.joins(kind) && hook.stack == stack)
+    }
+
+    /// Whether [`bind_kinds`](Self::bind_kinds) has run.
+    pub fn is_bound(&self) -> bool {
+        self.bound
+    }
+
+    /// Sets each hook's kinds to those `kinds` gives for its name, which the
+    /// engine reads from its component's exports and narrows by `kind`, and
+    /// checks what depends on them: one driver, no `stack` on the driver,
+    /// and a hook in every stack `uses` names.
+    pub fn bind_kinds(&mut self, kinds: &BTreeMap<String, Vec<HookKind>>) -> Result<(), ManifestError> {
+        for hook in &mut self.hooks {
+            let mut bound = kinds.get(&hook.name).cloned().unwrap_or_default();
+            bound.sort();
+            bound.dedup();
+            hook.kinds = bound;
+            if hook.joins(HookKind::Driver)
+                && let Some(location) = &hook.written.stack
+            {
+                return Err(ManifestError::DriverStack {
+                    hook: hook.name.clone(),
+                    location: location.clone(),
+                });
+            }
+        }
+        self.driver = match check_one_driver(&self.hooks, &self.manifest_path) {
+            Err(ManifestError::NoDriver { .. }) if !self.driver_required => None,
+            driver => Some(driver?),
+        };
+        check_uses(&self.hooks)?;
+        self.bound = true;
+        Ok(())
     }
 
     /// Logging settings.
@@ -234,27 +316,33 @@ impl ResolvedManifestBuilder<'_> {
         self
     }
 
-    /// Merges, resolves and validates.
+    /// Merges the layers, resolves and validates: the defaults, then the
+    /// manifest, as [`crate::layers`] describes.
     pub fn build(self) -> Result<ResolvedManifest, ManifestError> {
         let manifest = &self.manifest;
-        let defaults: &[DefaultHook] = if manifest.defaults { self.defaults.hooks() } else { &[] };
-        let replaces_default = |entry: &HookEntry| defaults.iter().any(|d| d.name == entry.name);
-        let mut hooks = Vec::new();
-        for entry in manifest.hooks.iter().filter(|entry| !replaces_default(entry)) {
-            hooks.push(self.resolve_entry(entry)?);
+        let mut layers = Vec::new();
+        if manifest.defaults {
+            layers.push(Layer::defaults(
+                self.defaults
+                    .hooks()
+                    .iter()
+                    .map(|default| (default.name.clone(), from_default(default))),
+            ));
         }
-        for default in defaults {
-            match manifest.hooks.iter().find(|entry| entry.name == default.name) {
-                Some(entry) => hooks.push(self.resolve_entry(entry)?),
-                None => hooks.push(from_default(default)),
-            }
-        }
-        let driver = match check_one_driver(&hooks, manifest.path()) {
-            Err(ManifestError::NoDriver { .. }) if !self.driver_required => None,
-            driver => Some(driver?),
-        };
-        check_uses(&hooks, manifest)?;
-
+        let entries = manifest
+            .hooks
+            .iter()
+            .map(|entry| {
+                Ok(LayerHook {
+                    name: entry.name.clone(),
+                    replace: entry.replace,
+                    location: Some(entry.location.clone()),
+                    value: self.resolve_entry(entry)?,
+                })
+            })
+            .collect::<Result<_, ManifestError>>()?;
+        layers.push(Layer::user(LayerKind::Manifest, entries, manifest.remove.clone()));
+        let hooks = merge(layers)?.into_iter().map(|merged| merged.value).collect();
         let label = self.name.clone().unwrap_or_else(|| {
             manifest
                 .path()
@@ -266,7 +354,9 @@ impl ResolvedManifestBuilder<'_> {
             manifest_path: manifest.path().to_path_buf(),
             label,
             hooks,
-            driver,
+            driver: None,
+            driver_required: self.driver_required,
+            bound: false,
             log: manifest.log.clone(),
             paths,
         })
@@ -276,7 +366,8 @@ impl ResolvedManifestBuilder<'_> {
         let defaults = Limits::default();
         Ok(ResolvedHook {
             name: entry.name.clone(),
-            kind: entry.kind,
+            declared_kinds: entry.kinds.clone(),
+            kinds: Vec::new(),
             stack: entry.stack.clone(),
             source: entry.source.clone(),
             sha256: entry.sha256,
@@ -288,6 +379,10 @@ impl ResolvedManifestBuilder<'_> {
                 call_timeout_ms: entry.limits.call_timeout_ms.unwrap_or(defaults.call_timeout_ms),
             },
             origin: HookOrigin::Manifest(entry.location.clone()),
+            written: WrittenAt {
+                stack: entry.stack_location.clone(),
+                uses: Some(entry.uses_location.clone().unwrap_or_else(|| entry.location.clone())),
+            },
         })
     }
 
@@ -318,6 +413,8 @@ impl ResolvedManifestBuilder<'_> {
             http: entry.permissions.http.clone(),
             env: entry.permissions.env.clone(),
             process: entry.permissions.process.clone(),
+            conversation: entry.permissions.conversation,
+            status: entry.permissions.status,
         })
     }
 }
@@ -325,7 +422,8 @@ impl ResolvedManifestBuilder<'_> {
 fn from_default(default: &DefaultHook) -> ResolvedHook {
     ResolvedHook {
         name: default.name.clone(),
-        kind: default.kind,
+        declared_kinds: Vec::new(),
+        kinds: Vec::new(),
         stack: StackName::main(),
         source: default.source.clone(),
         sha256: default.sha256,
@@ -334,6 +432,7 @@ fn from_default(default: &DefaultHook) -> ResolvedHook {
         grants: Grants::default(),
         limits: Limits::default(),
         origin: HookOrigin::Default,
+        written: WrittenAt::default(),
     }
 }
 
@@ -342,7 +441,7 @@ fn check_one_driver(hooks: &[ResolvedHook], path: &Path) -> Result<usize, Manife
     let mut drivers = hooks
         .iter()
         .enumerate()
-        .filter(|(_, hook)| hook.kind == HookKind::Driver);
+        .filter(|(_, hook)| hook.joins(HookKind::Driver));
     let (index, first) = drivers.next().ok_or_else(|| ManifestError::NoDriver {
         path: path.to_path_buf(),
     })?;
@@ -356,16 +455,16 @@ fn check_one_driver(hooks: &[ResolvedHook], path: &Path) -> Result<usize, Manife
     }
 }
 
-fn check_uses(hooks: &[ResolvedHook], manifest: &Manifest) -> Result<(), ManifestError> {
-    for entry in &manifest.hooks {
+fn check_uses(hooks: &[ResolvedHook]) -> Result<(), ManifestError> {
+    for entry in hooks {
         for (kind, stack) in &entry.uses {
-            let exists = hooks.iter().any(|hook| hook.kind == *kind && &hook.stack == stack);
-            if !exists {
+            let exists = hooks.iter().any(|hook| hook.joins(*kind) && &hook.stack == stack);
+            if let (false, Some(location)) = (exists, &entry.written.uses) {
                 return Err(ManifestError::UnknownStack {
                     hook: entry.name.clone(),
                     kind: *kind,
                     stack: stack.to_string(),
-                    location: entry.uses_location.clone().unwrap_or_else(|| entry.location.clone()),
+                    location: location.clone(),
                 });
             }
         }
@@ -375,6 +474,8 @@ fn check_uses(hooks: &[ResolvedHook], manifest: &Manifest) -> Result<(), Manifes
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
     use super::*;
     use crate::source::SourceFile;
 
@@ -395,31 +496,46 @@ mod tests {
         fn resolve(&self, hooks: &str, defaults: Defaults) -> Result<ResolvedManifest, ManifestError> {
             let text = format!("[aw]\nmanifest = 1\n{hooks}");
             let manifest = Manifest::parse(SourceFile::new(self.dir.path().join("aw.toml"), text)).unwrap();
-            ResolvedManifest::builder(manifest, &self.env, &self.home)
-                .defaults(defaults)
-                .build()
+            bind(
+                ResolvedManifest::builder(manifest, &self.env, &self.home)
+                    .defaults(defaults)
+                    .build()?,
+            )
         }
+    }
+
+    /// Binds each hook to its declared kinds, or a default to the kind it
+    /// is named after, as if its component exported them.
+    fn bind(mut resolved: ResolvedManifest) -> Result<ResolvedManifest, ManifestError> {
+        let kinds = resolved
+            .hooks()
+            .iter()
+            .map(|hook| {
+                let kinds = match hook.declared_kinds.as_slice() {
+                    [] => hook.name.parse().map(|kind| vec![kind]).unwrap_or_default(),
+                    declared => declared.to_vec(),
+                };
+                (hook.name.clone(), kinds)
+            })
+            .collect();
+        resolved.bind_kinds(&kinds)?;
+        Ok(resolved)
     }
 
     fn hook(name: &str, kind: &str) -> String {
         format!("[[hook]]\nname = \"{name}\"\nkind = \"{kind}\"\npath = \"{name}.wasm\"\n")
     }
 
-    fn default(name: &str, kind: HookKind) -> DefaultHook {
+    fn default(name: &str) -> DefaultHook {
         DefaultHook {
             name: name.into(),
-            kind,
             source: SourceRef::path(format!("/defaults/{name}.wasm"), Path::new("/")),
             sha256: None,
         }
     }
 
     fn defaults() -> Defaults {
-        Defaults::new(vec![
-            default("driver", HookKind::Driver),
-            default("context", HookKind::Context),
-            default("gate", HookKind::Gate),
-        ])
+        Defaults::new(vec![default("driver"), default("context"), default("gate")])
     }
 
     fn names(resolved: &ResolvedManifest) -> Vec<&str> {
@@ -446,18 +562,58 @@ mod tests {
     }
 
     #[test]
-    fn same_name_replaces_a_default_in_place() {
+    fn replace_true_replaces_a_default_in_place() {
         let f = Fixture::new();
+        let replacing = format!("{}replace = true\n", hook("context", "context"));
         let resolved = f
-            .resolve(
-                &format!("{}{}", hook("context", "context"), hook("outer", "context")),
-                defaults(),
-            )
+            .resolve(&format!("{replacing}{}", hook("outer", "context")), defaults())
             .unwrap();
         assert_eq!(names(&resolved), ["outer", "driver", "context", "gate"]);
         let context = resolved.hook("context").unwrap();
         assert!(matches!(context.origin, HookOrigin::Manifest(_)));
         assert_eq!(context.source, SourceRef::path("context.wasm", f.dir.path()));
+    }
+
+    #[test]
+    fn a_default_name_without_replace_is_an_error() {
+        let f = Fixture::new();
+        match f.resolve(&hook("gate", "gate"), defaults()) {
+            Err(ManifestError::NameTaken { name, below, location }) => {
+                assert_eq!((name.as_str(), below.as_str()), ("gate", "a default hook"));
+                assert_eq!(location.unwrap().line, 3);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let replacing_nothing = format!("{}replace = true\n", hook("gaet", "gate"));
+        assert!(matches!(
+            f.resolve(&replacing_nothing, defaults()),
+            Err(ManifestError::NotBelow { field: "replace", .. })
+        ));
+    }
+
+    #[test]
+    fn remove_drops_default_hooks() {
+        let f = Fixture::new();
+        let text = format!("[aw]\nmanifest = 1\nremove = [\"gate\"]\n{}", hook("mine", "context"));
+        let manifest = Manifest::parse(SourceFile::new(f.dir.path().join("aw.toml"), text)).unwrap();
+        let resolved = ResolvedManifest::builder(manifest, &f.env, &f.home)
+            .defaults(defaults())
+            .build()
+            .unwrap();
+        assert_eq!(names(&resolved), ["mine", "driver", "context"]);
+
+        let text = "[aw]\nmanifest = 1\ndefaults = false\nremove = [\"gate\"]\n";
+        let manifest = Manifest::parse(SourceFile::new(f.dir.path().join("aw.toml"), text)).unwrap();
+        match ResolvedManifest::builder(manifest, &f.env, &f.home)
+            .defaults(defaults())
+            .build()
+        {
+            Err(ManifestError::NotBelow { field, location, .. }) => {
+                assert_eq!(field, "remove");
+                assert_eq!(location.unwrap().line, 4);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]
@@ -498,16 +654,67 @@ mod tests {
         let resolve = |hooks: &str| {
             let text = format!("[aw]\nmanifest = 1\n{hooks}");
             let manifest = Manifest::parse(SourceFile::new(f.dir.path().join("aw.toml"), text)).unwrap();
-            ResolvedManifest::builder(manifest, &f.env, &f.home)
-                .defaults(Defaults::default())
-                .without_driver()
-                .build()
+            bind(
+                ResolvedManifest::builder(manifest, &f.env, &f.home)
+                    .defaults(Defaults::default())
+                    .without_driver()
+                    .build()?,
+            )
         };
         assert!(resolve(&hook("model", "model")).unwrap().driver().is_none());
         assert!(matches!(
             resolve(&format!("{}{}", hook("one", "driver"), hook("two", "driver"))),
             Err(ManifestError::MultipleDrivers { .. })
         ));
+    }
+
+    #[test]
+    fn one_hook_joins_every_kind_it_is_bound_to() {
+        let f = Fixture::new();
+        let text = format!(
+            "[aw]\nmanifest = 1\n{}[[hook]]\nname = \"ui\"\npath = \"ui.wasm\"\nstack = \"quiet\"\n",
+            hook("outer", "output")
+        );
+        let manifest = Manifest::parse(SourceFile::new(f.dir.path().join("aw.toml"), text)).unwrap();
+        let mut resolved = ResolvedManifest::builder(manifest, &f.env, &f.home)
+            .defaults(defaults())
+            .build()
+            .unwrap();
+        assert!(!resolved.is_bound());
+        assert!(resolved.driver().is_none());
+        assert_eq!(resolved.hook("ui").unwrap().declared_kinds, []);
+        let kinds = BTreeMap::from([
+            ("outer".to_string(), vec![HookKind::Output]),
+            ("ui".to_string(), vec![HookKind::Prompt, HookKind::Output]),
+            ("driver".to_string(), vec![HookKind::Driver]),
+        ]);
+        resolved.bind_kinds(&kinds).unwrap();
+        let ui = resolved.hook("ui").unwrap();
+        assert_eq!(ui.kinds, [HookKind::Prompt, HookKind::Output]);
+        assert_eq!(ui.kinds_text(), "prompt, output");
+        let quiet = StackName::from_str("quiet").unwrap();
+        let in_stack = |kind| -> Vec<String> { resolved.stack(kind, &quiet).map(|h| h.name.clone()).collect() };
+        assert_eq!(in_stack(HookKind::Output), ["ui"]);
+        assert_eq!(in_stack(HookKind::Prompt), ["ui"]);
+        assert_eq!(resolved.driver().unwrap().name, "driver");
+        assert!(resolved.hook("context").unwrap().kinds.is_empty());
+    }
+
+    #[test]
+    fn a_hook_bound_as_the_driver_has_no_stack() {
+        let f = Fixture::new();
+        let text =
+            "[aw]\nmanifest = 1\ndefaults = false\n[[hook]]\nname = \"loop\"\npath = \"loop.wasm\"\nstack = \"x\"\n";
+        let manifest = Manifest::parse(SourceFile::new(f.dir.path().join("aw.toml"), text)).unwrap();
+        let mut resolved = ResolvedManifest::builder(manifest, &f.env, &f.home).build().unwrap();
+        let kinds = BTreeMap::from([("loop".to_string(), vec![HookKind::Driver, HookKind::Output])]);
+        match resolved.bind_kinds(&kinds) {
+            Err(ManifestError::DriverStack { hook, location }) => {
+                assert_eq!(hook, "loop");
+                assert_eq!(location.line, 7);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]
@@ -596,7 +803,10 @@ mod tests {
         ))
         .unwrap();
         let env = f.env.clone().with_var("KEY", "k");
-        let resolved = ResolvedManifest::builder(manifest, &env, &f.home).build().unwrap();
+        let resolved = ResolvedManifest::builder(manifest, &env, &f.home)
+            .defaults(Defaults::default())
+            .build()
+            .unwrap();
         assert_eq!(resolved.hook("model").unwrap().config.get("key"), Some("k"));
         assert_eq!(resolved.hook("driver").unwrap().config.get("key"), None);
     }

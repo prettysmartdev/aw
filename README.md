@@ -55,8 +55,7 @@ Components get no files, hosts, env vars or processes unless their entry grants 
 | `tools` | lists and runs tools | `aw-tools-fs`, `aw-tools-shell`, `aw-mcp` |
 | `gate` | allows or denies tool calls | `aw-gate-ask` |
 | `prompt` | asks the user yes/no and choice questions | `aw-output-cli` |
-| `output` | renders the stream | `aw-output-cli` |
-| `lifecycle` | reacts to session events | |
+| `output` | shows the stream and the session's events: turns, tool calls, errors | `aw-output-cli` |
 
 Interfaces are WIT, on WASI 0.3. See [`wit/`](wit/) and [docs/wit.md](docs/wit.md).
 

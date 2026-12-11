@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use aw_data::manifest::SourceRef;
 use aw_data::{
-    ComponentMetadata, Digest, HookOrigin, Lockfile, OciReference, RegistryAuth, ResolvedHook, ResolvedManifest,
-    RolePaths,
+    ComponentMetadata, Digest, HookKind, HookOrigin, Lockfile, OciReference, RegistryAuth, ResolvedHook,
+    ResolvedManifest, RolePaths,
 };
 use wasmtime::component::Component;
 use wasmtime::component::types::ComponentItem;
@@ -147,14 +147,19 @@ impl ComponentStore {
     /// checking digests against the manifest, the release and `lock`, and
     /// updating `lock` as `policy` says. Only manifest entries are locked:
     /// default hooks are pinned by the release.
+    ///
+    /// Each hook joins the stacks of every kind its component exports,
+    /// narrowed by the manifest's `kind`; the kinds are bound into
+    /// `manifest` (see [`ResolvedManifest::bind_kinds`]).
     pub async fn prepare(
         &self,
-        manifest: &ResolvedManifest,
+        manifest: &mut ResolvedManifest,
         lock: &mut Lockfile,
         policy: LockPolicy,
         observer: &mut dyn FetchObserver,
     ) -> Result<Prepared, EngineError> {
         let before = lock.clone();
+        let mut kinds = BTreeMap::new();
         let (mut fetched, downloads) = self.fetch_all(manifest, lock, policy, observer).await?;
         let mut by_digest: BTreeMap<Digest, Component> = BTreeMap::new();
         let mut prepared = Prepared {
@@ -198,7 +203,7 @@ impl ComponentStore {
                     component
                 }
             };
-            self.check_contract(hook, &component)?;
+            kinds.insert(hook.name.clone(), self.check_contract(hook, &component)?);
             let metadata = ComponentInfo::metadata_of(&bytes).map_err(|source| EngineError::InvalidMetadata {
                 hook: HookRef::of(hook),
                 source,
@@ -215,6 +220,9 @@ impl ComponentStore {
                 .map(|hook| hook.name.as_str()),
         );
         prepared.lock_changed = *lock != before;
+        manifest
+            .bind_kinds(&kinds)
+            .map_err(|error| EngineError::Manifest(Box::new(error)))?;
         Ok(prepared)
     }
 
@@ -376,8 +384,9 @@ impl ComponentStore {
     }
 
     /// Checks that the component targets WASI 0.3, imports only what aw
-    /// provides and exports its kind's interface.
-    fn check_contract(&self, hook: &ResolvedHook, component: &Component) -> Result<(), EngineError> {
+    /// provides and exports a hook interface, every one `kind` names among
+    /// them. Returns the kinds the hook joins.
+    fn check_contract(&self, hook: &ResolvedHook, component: &Component) -> Result<Vec<HookKind>, EngineError> {
         let engine = self.runtime.engine();
         let ty = component.component_type();
         for (name, _) in ty.imports(engine) {
@@ -396,18 +405,31 @@ impl ComponentStore {
                 });
             }
         }
-        let interface = wit::interface(hook.kind);
-        let exported = ty
-            .exports(engine)
-            .any(|(name, item)| name == interface && matches!(item.ty, ComponentItem::ComponentInstance(_)));
-        if !exported {
+        let exported: Vec<HookKind> = HookKind::ALL
+            .into_iter()
+            .filter(|kind| {
+                let interface = wit::interface(*kind);
+                ty.exports(engine)
+                    .any(|(name, item)| name == interface && matches!(item.ty, ComponentItem::ComponentInstance(_)))
+            })
+            .collect();
+        if let Some(kind) = hook.declared_kinds.iter().find(|kind| !exported.contains(kind)) {
             return Err(EngineError::MissingExport {
                 hook: HookRef::of(hook),
-                kind: hook.kind,
-                interface,
+                kind: *kind,
+                interface: wit::interface(*kind),
             });
         }
-        Ok(())
+        if exported.is_empty() {
+            return Err(EngineError::NoHookExport {
+                hook: HookRef::of(hook),
+                version: wit::HOOKS_VERSION,
+            });
+        }
+        Ok(match hook.declared_kinds.as_slice() {
+            [] => exported,
+            declared => declared.to_vec(),
+        })
     }
 }
 

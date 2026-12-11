@@ -13,8 +13,19 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "aw:hooks/driver-hook",
-        path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+        world: "aw:worlds/driver",
+        path: [
+            "../../../wit/deps/clocks.wit",
+            "../../../wit/deps/random.wit",
+            "../../../wit/deps/filesystem.wit",
+            "../../../wit/deps/sockets.wit",
+            "../../../wit/deps/cli.wit",
+            "../../../wit/deps/http.wit",
+            "../../../wit/deps/config.wit",
+            "../../../wit/aw-hooks",
+            "../../../wit/aw-host",
+            "../../../wit/aw-worlds",
+        ],
         generate_all,
     });
 
@@ -25,9 +36,10 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::types::{
-    CallOutcome, Decision, HookError, LifecycleEvent, Message, Part, Request, Role, ToolCall, ToolResult,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, ToolCall,
+    ToolResult,
 };
-use aw::hooks::{context, gate, input, lifecycle, model, output, tools};
+use aw::hooks::{context, gate, input, model, output, tools};
 use aw::host::state;
 
 struct Driver;
@@ -35,23 +47,23 @@ struct Driver;
 impl exports::aw::hooks::driver::Guest for Driver {
     async fn run() -> Result<(), HookError> {
         let mut trace = Trace::default();
-        lifecycle::notify(LifecycleEvent::SessionStart).await?;
+        output::notify(Event::SessionStart).await?;
         let mut messages = Vec::new();
         while let Some(message) = input::next().await? {
             trace.push(format!("input: {}", text(&message)));
             messages.push(message);
+            output::notify(Event::TurnStart).await?;
             run_turn(&mut messages, &mut trace).await?;
-            lifecycle::notify(LifecycleEvent::TurnEnd).await?;
+            output::notify(Event::TurnEnd).await?;
         }
         for call in scripted_calls() {
             let line = match tools::call(call.clone()).await {
-                Ok(CallOutcome::Handled(result)) => describe(&call, &result),
-                Ok(CallOutcome::NotMine) => format!("call {}: not-mine", call.name),
+                Ok(result) => describe(&call, &result),
                 Err(error) => format!("call {}: hook-error: {}", call.name, describe_error(&error)),
             };
             trace.push(line);
         }
-        lifecycle::notify(LifecycleEvent::SessionEnd).await?;
+        output::notify(Event::SessionEnd).await?;
         Ok(())
     }
 }
@@ -63,24 +75,31 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
             messages: messages.clone(),
             tools: tools::list().await?,
             params: Vec::new(),
+            meta: Vec::new(),
         };
         let request = context::prepare(request).await?;
         trace.push(format!("system: {}", request.system.join(" | ")));
-        let events = model::complete(request).await?;
-        let rendered = output::render(events).await?;
-        trace.push(format!("assistant: {}", text(&rendered.message)));
-        messages.push(rendered.message);
-        if rendered.calls.is_empty() {
+        let tools = request.tools.clone();
+        let events = model::complete(request).await.collect().await;
+        let (message, calls) = render(events).await?;
+        trace.push(format!("assistant: {}", text(&message)));
+        messages.push(message);
+        if calls.is_empty() {
             return Ok(());
         }
-        for call in rendered.calls {
-            let result = match gate::check(call.clone()).await? {
-                Decision::Allow(call) => match tools::call(call.clone()).await? {
-                    CallOutcome::Handled(result) => result,
-                    CallOutcome::NotMine => error_result(&call, "no tool handled the call"),
+        for call in calls {
+            let check = CheckRequest {
+                spec: tools.iter().find(|tool| tool.name == call.name).cloned(),
+                call: call.clone(),
+                origin: None,
+                ext: Vec::new(),
+            };
+            let result = match gate::check(check).await? {
+                Decision::Allow(call) => match tools::call(call.clone()).await {
+                    Ok(result) => result,
+                    Err(error) => error_result(&call, &describe_error(&error)),
                 },
                 Decision::Deny(reason) => error_result(&call, &format!("denied: {reason}")),
-                Decision::Pass => error_result(&call, "denied: no gate decided"),
             };
             trace.push(describe(&call, &result));
             messages.push(Message {
@@ -89,6 +108,34 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
             });
         }
     }
+}
+
+/// Shows `events` with the output stack and assembles the assistant message
+/// and its tool calls from them. A completion's error leaves the message
+/// with the text that arrived.
+async fn render(events: Vec<ModelEvent>) -> Result<(Message, Vec<ToolCall>), HookError> {
+    let (mut writer, reader) = wit_stream::new::<ModelEvent>();
+    let shown = events.clone();
+    wit_bindgen::spawn_local(async move {
+        writer.write_all(shown).await;
+    });
+    output::render(reader).await?;
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    for event in events {
+        match event {
+            ModelEvent::TextDelta(delta) => text.push_str(&delta),
+            ModelEvent::ToolCall(call) => calls.push(call),
+            _ => {}
+        }
+    }
+    let mut parts = vec![Part::Text(text)];
+    parts.extend(calls.iter().cloned().map(Part::ToolCall));
+    let message = Message {
+        role: Role::Assistant,
+        parts,
+    };
+    Ok((message, calls))
 }
 
 fn scripted_calls() -> Vec<ToolCall> {
@@ -121,15 +168,24 @@ fn text(message: &Message) -> String {
 fn error_result(call: &ToolCall, content: &str) -> ToolResult {
     ToolResult {
         call_id: call.id.clone(),
-        content: content.to_string(),
+        content: vec![ResultPart::Text(content.to_string())],
         is_error: true,
         status: None,
+        ext: Vec::new(),
     }
 }
 
 fn describe(call: &ToolCall, result: &ToolResult) -> String {
     let status = if result.is_error { "error" } else { "ok" };
-    format!("call {}: {status}: {}", call.name, result.content)
+    let content: String = result
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            ResultPart::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    format!("call {}: {status}: {content}", call.name)
 }
 
 fn describe_error(error: &HookError) -> String {

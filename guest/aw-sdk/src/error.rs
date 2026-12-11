@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 /// assert_eq!(parse("x").unwrap_err().to_string(), "invalid input: `x` is not a number");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Error {
     /// The hook does not support this call.
     Unsupported,

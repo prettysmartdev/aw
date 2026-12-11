@@ -5,15 +5,23 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use crate::manifest::{FsMode, HttpGrant};
+use crate::manifest::{ConversationAccess, FsMode, HttpGrant, MAX_STATUS_LINES};
 use crate::resolve::Grants;
+use crate::version::{RequiresError, check_requires};
 
 /// The custom section components carry their metadata in.
 pub const METADATA_SECTION: &str = "aw:metadata";
 
+/// The format version of `aw:metadata` this aw reads: the `"aw"` key. A
+/// section without the key is version 1.
+pub const METADATA_VERSION: u64 = 1;
+
 /// A component's metadata, merged from all of its `aw:metadata` sections.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ComponentMetadata {
+    /// The aw versions the component needs (`"requires"`), every one
+    /// already checked against this aw.
+    pub requires: Vec<String>,
     /// The permissions the component asks for, without duplicates. A request
     /// grants nothing; only the manifest does.
     pub permissions: Vec<PermissionRequest>,
@@ -35,15 +43,45 @@ pub enum PermissionRequest {
     },
     /// A program it starts through `aw:host/process`.
     Process(String),
+    /// Writing the conversation through `aw:host/conversation`.
+    ConversationWrite,
+    /// Up to this many status lines through `aw:host/status`.
+    Status(u8),
 }
 
-/// An `aw:metadata` section is not the JSON aw expects.
+/// An `aw:metadata` section is not one this aw can use.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("its `aw:metadata` section is invalid: {0}")]
-pub struct MetadataError(String);
+pub enum MetadataError {
+    /// The section is not the JSON aw expects.
+    #[error("its `aw:metadata` section is invalid: {0}")]
+    Invalid(String),
+    /// The section is in a format version this aw does not know.
+    #[error("its `aw:metadata` section is format version {found}, and this aw reads version {METADATA_VERSION}")]
+    Version {
+        /// The `"aw"` value found.
+        found: u64,
+    },
+    /// The component needs aw versions this aw is not.
+    #[error("{0}")]
+    Requires(RequiresError),
+}
+
+impl MetadataError {
+    /// Whether the component needs a newer aw, rather than being broken.
+    pub fn needs_newer_aw(&self) -> bool {
+        matches!(
+            self,
+            MetadataError::Version { .. } | MetadataError::Requires(RequiresError::Unmet { .. })
+        )
+    }
+}
 
 #[derive(Deserialize)]
 struct RawMetadata {
+    #[serde(default)]
+    aw: Option<u64>,
+    #[serde(default)]
+    requires: Option<String>,
     #[serde(default)]
     permissions: RawPermissions,
 }
@@ -58,6 +96,10 @@ struct RawPermissions {
     fs: Vec<RawFs>,
     #[serde(default)]
     process: Vec<String>,
+    #[serde(default)]
+    conversation: Option<String>,
+    #[serde(default)]
+    status: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -69,12 +111,25 @@ struct RawFs {
 
 impl ComponentMetadata {
     /// Parses and merges the contents of every `aw:metadata` section. Each
-    /// holds one or more JSON objects; keys aw does not know are ignored.
+    /// holds one or more JSON objects. An object in a format version this
+    /// aw does not know, or that `requires` a newer aw, is refused; other
+    /// keys aw does not know are ignored.
     pub fn parse<'a>(sections: impl IntoIterator<Item = &'a [u8]>) -> Result<Self, MetadataError> {
         let mut metadata = Self::default();
         for section in sections {
             for raw in serde_json::Deserializer::from_slice(section).into_iter::<RawMetadata>() {
-                let raw = raw.map_err(|error| MetadataError(error.to_string()))?;
+                let raw = raw.map_err(|error| MetadataError::Invalid(error.to_string()))?;
+                if let Some(found) = raw.aw
+                    && found != METADATA_VERSION
+                {
+                    return Err(MetadataError::Version { found });
+                }
+                if let Some(requires) = raw.requires {
+                    check_requires(&requires).map_err(MetadataError::Requires)?;
+                    if !metadata.requires.contains(&requires) {
+                        metadata.requires.push(requires);
+                    }
+                }
                 metadata.merge(raw.permissions)?;
             }
         }
@@ -82,28 +137,52 @@ impl ComponentMetadata {
     }
 
     fn merge(&mut self, raw: RawPermissions) -> Result<(), MetadataError> {
-        let http = raw
-            .http
-            .iter()
-            .map(|grant| grant.parse().map(PermissionRequest::Http).map_err(MetadataError));
+        let http = raw.http.iter().map(|grant| {
+            grant
+                .parse()
+                .map(PermissionRequest::Http)
+                .map_err(MetadataError::Invalid)
+        });
         let env = raw.env.into_iter().map(|name| Ok(PermissionRequest::Env(name)));
         let fs = raw.fs.into_iter().map(|fs| {
             if !fs.guest.starts_with('/') {
-                return Err(MetadataError(format!("fs path `{}` is not absolute", fs.guest)));
+                return Err(MetadataError::Invalid(format!(
+                    "fs path `{}` is not absolute",
+                    fs.guest
+                )));
             }
             let mode = match fs.mode.as_deref() {
                 None | Some("ro") => FsMode::ReadOnly,
                 Some("rw") => FsMode::ReadWrite,
-                Some(other) => return Err(MetadataError(format!("unknown fs mode `{other}`"))),
+                Some(other) => return Err(MetadataError::Invalid(format!("unknown fs mode `{other}`"))),
             };
             Ok(PermissionRequest::Fs { guest: fs.guest, mode })
         });
         let process = raw.process.into_iter().map(|program| {
             crate::manifest::validate_program(&program)
                 .map(|()| PermissionRequest::Process(program))
-                .map_err(MetadataError)
+                .map_err(MetadataError::Invalid)
         });
-        for request in http.chain(env).chain(fs).chain(process) {
+        let conversation = match raw.conversation.as_deref() {
+            None | Some("read") => None,
+            Some("write") => Some(Ok(PermissionRequest::ConversationWrite)),
+            Some(other) => Some(Err(MetadataError::Invalid(format!(
+                "unknown conversation access `{other}`"
+            )))),
+        };
+        let status = raw.status.map(|lines| match u8::try_from(lines) {
+            Ok(count @ 1..=MAX_STATUS_LINES) => Ok(PermissionRequest::Status(count)),
+            _ => Err(MetadataError::Invalid(format!(
+                "status `{lines}` is not 1 to {MAX_STATUS_LINES} lines"
+            ))),
+        });
+        for request in http
+            .chain(env)
+            .chain(fs)
+            .chain(process)
+            .chain(conversation)
+            .chain(status)
+        {
             let request = request?;
             if !self.permissions.contains(&request) {
                 self.permissions.push(request);
@@ -124,6 +203,8 @@ impl PermissionRequest {
                 preopen.guest == *guest && (preopen.mode == FsMode::ReadWrite || *mode == FsMode::ReadOnly)
             }),
             PermissionRequest::Process(program) => grants.process.contains(program),
+            PermissionRequest::ConversationWrite => grants.conversation == ConversationAccess::Write,
+            PermissionRequest::Status(lines) => grants.status >= *lines,
         }
     }
 }
@@ -141,6 +222,9 @@ impl fmt::Display for PermissionRequest {
                 write!(f, "fs {guest} ({mode})")
             }
             PermissionRequest::Process(program) => write!(f, "process {program}"),
+            PermissionRequest::ConversationWrite => f.write_str("conversation write"),
+            PermissionRequest::Status(1) => f.write_str("status 1 line"),
+            PermissionRequest::Status(lines) => write!(f, "status {lines} lines"),
         }
     }
 }
@@ -157,7 +241,7 @@ mod tests {
     #[test]
     fn sections_merge_without_duplicates() {
         let first = br#"{"permissions":{"http":["API.example.com:443"],"env":["LANG"],"fs":[]}}"#;
-        let second = br#"{"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"]},"settings":{}}"#;
+        let second = br#"{"aw":1,"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"],"conversation":"write","status":2},"settings":{}}"#;
         let metadata = ComponentMetadata::parse([&first[..], &second[..]]).unwrap();
         assert_eq!(
             metadata.permissions,
@@ -169,6 +253,8 @@ mod tests {
                     mode: FsMode::ReadWrite
                 },
                 PermissionRequest::Process("git".into()),
+                PermissionRequest::ConversationWrite,
+                PermissionRequest::Status(2),
             ]
         );
         let shown: Vec<String> = metadata.permissions.iter().map(ToString::to_string).collect();
@@ -178,7 +264,9 @@ mod tests {
                 "http api.example.com:443",
                 "env LANG",
                 "fs /work (read-write)",
-                "process git"
+                "process git",
+                "conversation write",
+                "status 2 lines"
             ]
         );
     }
@@ -191,6 +279,9 @@ mod tests {
         assert!(error(r#"{"permissions":{"fs":[{"guest":"work"}]}}"#).contains("not absolute"));
         assert!(error(r#"{"permissions":{"fs":[{"guest":"/w","mode":"x"}]}}"#).contains("unknown fs mode"));
         assert!(error(r#"{"permissions":{"process":["sh -c"]}}"#).contains("program name"));
+        assert!(error(r#"{"permissions":{"conversation":"own"}}"#).contains("conversation access"));
+        assert!(error(r#"{"permissions":{"status":0}}"#).contains("1 to 8"));
+        assert!(error(r#"{"permissions":{"status":9}}"#).contains("1 to 8"));
         assert_eq!(ComponentMetadata::parse([]), Ok(ComponentMetadata::default()));
     }
 
@@ -205,6 +296,8 @@ mod tests {
             http: vec!["api.example.com:443".parse().unwrap()],
             env: vec![],
             process: vec!["git".into()],
+            conversation: ConversationAccess::Read,
+            status: 1,
         };
         let fs = |mode| PermissionRequest::Fs {
             guest: "/work".into(),
@@ -216,5 +309,29 @@ mod tests {
         assert!(!PermissionRequest::Env("HOME".into()).is_granted(&grants));
         assert!(PermissionRequest::Process("git".into()).is_granted(&grants));
         assert!(!PermissionRequest::Process("/usr/bin/git".into()).is_granted(&grants));
+        assert!(!PermissionRequest::ConversationWrite.is_granted(&grants));
+        let writer = Grants {
+            conversation: ConversationAccess::Write,
+            ..grants
+        };
+        assert!(PermissionRequest::ConversationWrite.is_granted(&writer));
+        assert!(PermissionRequest::Status(1).is_granted(&writer));
+        assert!(!PermissionRequest::Status(2).is_granted(&writer));
+    }
+
+    #[test]
+    fn versions_and_requirements_are_checked() {
+        let parse = |text: &str| ComponentMetadata::parse([text.as_bytes()]);
+        assert_eq!(parse(r#"{"aw":1,"requires":">=0.1"}"#).unwrap().requires, [">=0.1"]);
+        let newer = parse(r#"{"aw":2,"permissions":{"http":["x"]}}"#).unwrap_err();
+        assert_eq!(newer, MetadataError::Version { found: 2 });
+        assert!(newer.needs_newer_aw());
+        assert!(newer.to_string().contains("format version 2"), "{newer}");
+        let requires = parse(r#"{"aw":1,"requires":">=99"}"#).unwrap_err();
+        assert!(requires.needs_newer_aw());
+        assert!(requires.to_string().contains("needs aw >=99"), "{requires}");
+        let invalid = parse(r#"{"requires":"soon"}"#).unwrap_err();
+        assert!(!invalid.needs_newer_aw());
+        assert!(!MetadataError::Invalid("x".into()).needs_newer_aw());
     }
 }

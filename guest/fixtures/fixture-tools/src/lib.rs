@@ -9,8 +9,19 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "aw:hooks/tools-middleware",
-        path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+        world: "aw:worlds/tools",
+        path: [
+            "../../../wit/deps/clocks.wit",
+            "../../../wit/deps/random.wit",
+            "../../../wit/deps/filesystem.wit",
+            "../../../wit/deps/sockets.wit",
+            "../../../wit/deps/cli.wit",
+            "../../../wit/deps/http.wit",
+            "../../../wit/deps/config.wit",
+            "../../../wit/aw-hooks",
+            "../../../wit/aw-host",
+            "../../../wit/aw-worlds",
+        ],
         generate_all,
     });
 
@@ -21,7 +32,7 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::tools;
-use aw::hooks::types::{CallOutcome, HookError, ToolCall, ToolResult, ToolSpec};
+use aw::hooks::types::{HookError, ResultPart, ToolCall, ToolResult, ToolSpec};
 
 struct Tools;
 
@@ -35,22 +46,24 @@ impl exports::aw::hooks::tools::Guest for Tools {
                     name,
                     description: "A fixture tool.".to_string(),
                     input_schema: r#"{"type":"object"}"#.to_string(),
+                    ext: Vec::new(),
                 },
             );
         }
         Ok(specs)
     }
 
-    async fn call(call: ToolCall) -> Result<CallOutcome, HookError> {
+    async fn call(call: ToolCall) -> Result<ToolResult, HookError> {
         if config("tool").as_deref() != Some(call.name.as_str()) {
             return tools::call(call).await;
         }
-        Ok(CallOutcome::Handled(ToolResult {
+        Ok(ToolResult {
             call_id: call.id,
-            content: config("result").unwrap_or_default(),
+            content: vec![ResultPart::Text(config("result").unwrap_or_default())],
             is_error: false,
             status: None,
-        }))
+            ext: Vec::new(),
+        })
     }
 }
 

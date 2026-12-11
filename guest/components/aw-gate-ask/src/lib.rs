@@ -16,8 +16,9 @@ use aw::prelude::*;
 use aw::{State, prompt};
 use serde::Deserialize;
 
-/// The tools the user allowed for the rest of the session.
-const ALWAYS: State<BTreeSet<String>> = State::new("gate-ask.always");
+/// The tools the user allowed for the rest of the session, in this hook's
+/// own state, which no other hook can read or change.
+const ALWAYS: State<BTreeSet<String>> = State::new("always");
 
 /// The gate's config.
 #[derive(Deserialize)]
@@ -30,7 +31,8 @@ struct Ask {
 
 #[aw::hook]
 impl Gate for Ask {
-    async fn check(&self, call: ToolCall) -> aw::Result<Decision> {
+    async fn check(&self, request: CheckRequest) -> aw::Result<Decision> {
+        let call = request.call;
         if self.allow.contains(&call.name) || ALWAYS.get()?.is_some_and(|tools| tools.contains(&call.name)) {
             return Ok(Decision::Allow(call));
         }
@@ -38,14 +40,15 @@ impl Gate for Ask {
             Some(summary) => format!("Allow {} {summary}?", call.name),
             None => format!("Allow {}?", call.name),
         };
-        let answer = prompt::ask(
-            Question::new(question)
-                .choice("y", "yes")
-                .choice("n", "no")
-                .choice("a", "always this session")
-                .default_choice("n"),
-        )
-        .await?;
+        let mut question = Question::new(question)
+            .choice("y", "yes")
+            .choice("n", "no")
+            .choice("a", "always this session")
+            .default_choice("n");
+        if let Some(origin) = request.origin {
+            question = question.source(origin);
+        }
+        let answer = prompt::ask(question).await?;
         match answer.as_str() {
             "y" => Ok(Decision::Allow(call)),
             "a" => {

@@ -1,0 +1,18 @@
+[package]
+name = "aw-provider-openai"
+description = "A client for OpenAI-compatible chat completions APIs, for aw model hooks."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aw-sdk = { path = "../aw-sdk" }
+serde_json.workspace = true
+
+[dev-dependencies]
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

@@ -12,6 +12,7 @@ use aw_command::{
 use crate::console::ChatConsole;
 use crate::live::Live;
 use crate::render::Painter;
+use crate::statusline::StatusBlock;
 
 /// Writes results to stdout and everything else to stderr, each styled for
 /// its own stream.
@@ -24,6 +25,9 @@ pub(crate) struct Terminal<O, E> {
     pub(crate) verbose: bool,
     /// The live block of work in progress, when stderr is a terminal.
     pub(crate) live: Option<Live>,
+    /// The status lines of the session that is running, which what is
+    /// written to stderr must stay above.
+    pub(crate) block: Option<Arc<StatusBlock>>,
 }
 
 impl<O: Write, E: Write> Terminal<O, E> {
@@ -31,7 +35,20 @@ impl<O: Write, E: Write> Terminal<O, E> {
     pub(crate) fn error(&mut self, error: &AwError) {
         self.end_live();
         let text = self.err_painter.report(&error.report(&self.env), self.verbose);
-        let _ = self.stderr.write_all(text.as_bytes());
+        self.err(&text);
+    }
+
+    /// Writes `text` to stderr, above the session's status lines when it
+    /// has any.
+    fn err(&mut self, text: &str) {
+        match &self.block {
+            Some(block) => {
+                let _ = block.write(aw_command::TerminalStream::Status, text);
+            }
+            None => {
+                let _ = self.stderr.write_all(text.as_bytes());
+            }
+        }
     }
 }
 
@@ -62,7 +79,8 @@ impl<O: Write, E: Write> Frontend for Terminal<O, E> {
         } else if matches!(status.kind, StatusKind::Transfer { .. }) {
             return;
         }
-        let _ = self.stderr.write_all(self.err_painter.status(&status).as_bytes());
+        let text = self.err_painter.status(&status);
+        self.err(&text);
     }
 
     fn print(&mut self, text: &str) {
@@ -74,12 +92,12 @@ impl<O: Write, E: Write> Frontend for Terminal<O, E> {
         match notice {
             Notice::Error(error) => self.error(&error),
             Notice::Warning(text) => {
-                let _ = self.stderr.write_all(self.err_painter.warning(&text).as_bytes());
+                let text = self.err_painter.warning(&text);
+                self.err(&text);
             }
             Notice::Log { level, source, message } => {
-                let _ = self
-                    .stderr
-                    .write_all(self.err_painter.log(level, &source, &message).as_bytes());
+                let text = self.err_painter.log(level, &source, &message);
+                self.err(&text);
             }
         }
     }
@@ -121,10 +139,13 @@ impl<O: Write, E: Write> InspectFrontend for Terminal<O, E> {
 impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
     fn console(&mut self, history: &Path) -> Arc<dyn Console> {
         self.end_live();
+        let block = StatusBlock::new(self.err_painter.style(), self.out_painter.style().terminal);
+        self.block = Some(Arc::clone(&block));
         Arc::new(ChatConsole::new(
             self.out_painter.style(),
             self.err_painter.style(),
             history,
+            block,
         ))
     }
 }
