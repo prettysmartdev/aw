@@ -1,0 +1,8 @@
+# The host returns lines as typed; this hook dispatches the slash commands.
+input = ["/help", "/nope", "/etc/hosts: what is it?", "/quit"]
+
+[[call]]
+next = true
+
+[[call]]
+next = true

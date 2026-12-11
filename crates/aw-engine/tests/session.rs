@@ -6,8 +6,8 @@ use std::path::Path;
 
 use aw_data::manifest::SourceRef;
 use aw_data::{DefaultHook, Defaults};
-use aw_engine::{EngineError, SessionEvent};
-use aw_test::{MANIFEST_HEADER, TestHome, fixture, hook};
+use aw_engine::{DeniedCapability, EngineError, SessionEvent};
+use aw_test::{MANIFEST_HEADER, ScriptedTerminal, TestHome, fixture, hook};
 
 fn manifest(hooks: &[String]) -> String {
     format!("{MANIFEST_HEADER}{}", hooks.concat())
@@ -191,7 +191,12 @@ fn a_manifest_entry_replaces_the_default_of_the_same_name_in_place() {
     let home = TestHome::new();
     let manifest = home.resolve_with(
         &with_defaults(&[
-            hook("model", "model", "model", "config = { reply = 'replaced' }"),
+            hook(
+                "model",
+                "model",
+                "model",
+                "replace = true\nconfig = { reply = 'replaced' }",
+            ),
             input(r#"["hi"]"#),
             hook("prefix", "model", "model", "config = { prefix = '[mw] ' }"),
         ]),
@@ -272,4 +277,71 @@ fn a_session_writes_only_inside_the_aw_home_and_the_lock() {
         .collect();
     assert!(unexpected.is_empty(), "unexpected files: {unexpected:?}");
     assert!(files.contains(&"work/aw.lock".to_string()));
+}
+
+/// A session whose context hook shows `status` as `lines` status lines,
+/// with `grant` as its permissions.
+fn status_session(home: &TestHome, lines: usize, grant: &str) -> (aw_test::Run, ScriptedTerminal) {
+    let manifest = home.resolve(&manifest(&[
+        driver(""),
+        input(r#"["hi"]"#),
+        hook(
+            "context",
+            "context",
+            "context",
+            &format!("config = {{ status = 'ctx 12%', status_lines = '{lines}' }}\n{grant}"),
+        ),
+        hook("model", "model", "model", ""),
+        hook("output", "output", "output", ""),
+    ]));
+    let terminal = ScriptedTerminal::chat(Vec::<String>::new());
+    let run = home.run_on(&manifest, &home.env(), &terminal);
+    (run, terminal)
+}
+
+#[test]
+fn a_granted_hook_shows_status_lines_until_the_session_ends() {
+    let home = TestHome::new();
+    let (run, terminal) = status_session(&home, 1, "permissions = { status = 1 }");
+    assert_eq!(run.trace(), ["input: hi", "system: ", "assistant: hi"]);
+    assert!(run.events.is_empty(), "{:?}", run.events);
+    assert_eq!(terminal.status(), [vec!["ctx 12%".to_string()], vec![]]);
+}
+
+#[test]
+fn status_lines_without_a_grant_are_denied() {
+    let home = TestHome::new();
+    let (run, terminal) = status_session(&home, 1, "");
+    match &run.events[..] {
+        [SessionEvent::Denied(denial)] => {
+            assert_eq!(denial.hook.name, "context");
+            assert_eq!(denial.capability, DeniedCapability::Status { lines: 1, granted: 0 });
+            assert_eq!(denial.to_string(), "hook `context` was denied showing status lines");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    match &run.result {
+        Err(EngineError::DriverFailed { message, .. }) => {
+            assert_eq!(message, "hook `context` was denied showing status lines");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(terminal.status().is_empty());
+}
+
+#[test]
+fn more_status_lines_than_granted_are_refused_whole() {
+    let home = TestHome::new();
+    let (run, terminal) = status_session(&home, 2, "permissions = { status = 1 }");
+    match &run.events[..] {
+        [SessionEvent::Denied(denial)] => {
+            assert_eq!(denial.capability, DeniedCapability::Status { lines: 2, granted: 1 });
+            assert_eq!(
+                denial.to_string(),
+                "hook `context` was denied showing 2 status lines; it is granted 1"
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(terminal.status().is_empty(), "no line of the call is shown");
 }

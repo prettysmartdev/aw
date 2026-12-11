@@ -21,7 +21,11 @@ struct Permissions {
     fs: Vec<FsRequest>,
     process: Vec<String>,
     conversation: Option<String>,
+    status: Option<u8>,
 }
+
+/// The most status lines a hook may ask for, as the host grants them.
+const MAX_STATUS_LINES: u8 = 8;
 
 struct FsRequest {
     guest: String,
@@ -72,6 +76,22 @@ impl Parse for Permissions {
                 }
                 continue;
             }
+            if key == "status" {
+                let lines: syn::LitInt = input.parse()?;
+                match lines.base10_parse::<u8>() {
+                    Ok(count @ 1..=MAX_STATUS_LINES) => permissions.status = Some(count),
+                    _ => {
+                        return Err(Error::new(
+                            lines.span(),
+                            "status is the most status lines the hook shows, 1 to 8",
+                        ));
+                    }
+                }
+                if !input.is_empty() {
+                    input.parse::<Token![,]>()?;
+                }
+                continue;
+            }
             let content;
             bracketed!(content in input);
             match key.to_string().as_str() {
@@ -97,7 +117,7 @@ impl Parse for Permissions {
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected `http`, `env`, `fs`, `process` or `conversation`",
+                        "expected `http`, `env`, `fs`, `process`, `conversation` or `status`",
                     ));
                 }
             }
@@ -235,7 +255,8 @@ impl Args {
 }
 
 impl Permissions {
-    /// `{"permissions":{…}}`, as `wit.md` defines the `aw:metadata` section.
+    /// `{"aw":1,"permissions":{…}}`, as `wit.md` defines the `aw:metadata`
+    /// section: format version 1, and the requested permissions.
     fn json(&self) -> String {
         let list = |items: &[String]| {
             let items: Vec<String> = items.iter().map(|item| quote_json(item)).collect();
@@ -257,8 +278,12 @@ impl Permissions {
             .as_deref()
             .map(|access| format!(",\"conversation\":{}", quote_json(access)))
             .unwrap_or_default();
+        let status = self
+            .status
+            .map(|lines| format!(",\"status\":{lines}"))
+            .unwrap_or_default();
         format!(
-            "{{\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}}}}}",
+            "{{\"aw\":1,\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}}}}}",
             list(&self.http),
             list(&self.env),
             fs.join(","),
@@ -299,12 +324,13 @@ mod tests {
                 fs = [{ guest = "/work", mode = "rw" }, { guest = "/docs" }],
                 process = ["git", "/usr/bin/env"],
                 conversation = "write",
+                status = 2,
             )
         })
         .unwrap();
         assert_eq!(
             args.permissions.unwrap().json(),
-            r#"{"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"],"conversation":"write"}}"#
+            r#"{"aw":1,"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"],"conversation":"write","status":2}}"#
         );
         assert!(parse(TokenStream2::new()).unwrap().metadata().is_empty());
     }
@@ -325,8 +351,11 @@ mod tests {
             (quote! { permissions(process = ["./bin/x"]) }, "program name"),
             (
                 quote! { permissions(net = ["x"]) },
-                "expected `http`, `env`, `fs`, `process` or `conversation`",
+                "expected `http`, `env`, `fs`, `process`, `conversation` or `status`",
             ),
+            (quote! { permissions(status = 0) }, "1 to 8"),
+            (quote! { permissions(status = 9) }, "1 to 8"),
+            (quote! { permissions(status = "2") }, "expected integer literal"),
             (quote! { permissions(conversation = "all") }, "\"read\" or \"write\""),
         ] {
             let error = parse(tokens).err().unwrap_or_default();

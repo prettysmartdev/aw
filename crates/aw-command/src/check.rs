@@ -2,7 +2,9 @@
 //! and compare what each component asks for with what it is granted.
 
 use aw_data::manifest::FsMode;
-use aw_data::{ConversationAccess, Defaults, Digest, Lockfile, ProcessEnv, ResolvedHook, ResolvedManifest};
+use aw_data::{
+    ConversationAccess, Defaults, Digest, Lockfile, PermissionRequest, ProcessEnv, ResolvedHook, ResolvedManifest,
+};
 use aw_engine::{LockPolicy, Runtime};
 use serde::Serialize;
 
@@ -150,7 +152,13 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
     let programs = hook.grants.process.iter().map(|program| format!("process {program}"));
     let conversation =
         (hook.grants.conversation == ConversationAccess::Write).then(|| "conversation write".to_string());
-    fs.chain(http).chain(vars).chain(programs).chain(conversation).collect()
+    let status = (hook.grants.status > 0).then(|| PermissionRequest::Status(hook.grants.status).to_string());
+    fs.chain(http)
+        .chain(vars)
+        .chain(programs)
+        .chain(conversation)
+        .chain(status)
+        .collect()
 }
 
 impl CheckCommandBuilder {

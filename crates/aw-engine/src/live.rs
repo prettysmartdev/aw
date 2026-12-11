@@ -63,6 +63,11 @@ impl LiveHooks {
         self.services.conversation.snapshot()
     }
 
+    /// The status lines `hook` shows now.
+    pub fn status(&self, hook: &str) -> Vec<crate::StatusLine> {
+        self.services.status.lines_of(hook)
+    }
+
     /// The hook named `name`.
     pub fn hook(&self, name: &str) -> Option<LiveHook> {
         self.handles.get(name).cloned().map(LiveHook::new)

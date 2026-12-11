@@ -1,0 +1,49 @@
+/// Status lines: a few lines the host keeps on screen, under the input while
+/// the user types and under the spinner during a turn, such as a session's
+/// usage or the threads that are running.
+///
+/// Drawing below text that other hooks write needs the host's terminal, and
+/// the host must keep each hook's lines apart. A hook gets status lines only
+/// by grant: `permissions = { status = N }`, where N is the most lines it
+/// may show. Each granted hook has a slot of its own, and the slots are
+/// ordered as the hooks are in the manifest. The host strips control
+/// characters, cuts each line to the terminal's width and coalesces redraws.
+/// Nothing is drawn when standard error is not a terminal.
+interface status {
+    /// A colour from the user's palette. The host picks the actual style,
+    /// and leaves colour out when the user turned it off.
+    enum color {
+        /// The terminal's own colour.
+        default,
+        /// Names and highlights.
+        accent,
+        /// Something that went well.
+        success,
+        /// Something to look at.
+        warning,
+        /// Something that failed.
+        error,
+        /// Secondary detail.
+        muted,
+    }
+
+    /// A run of text in one style.
+    record span {
+        text: string,
+        color: color,
+        bold: bool,
+    }
+
+    /// One line: its spans, left to right.
+    type status-line = list<span>;
+
+    /// Why `set` failed.
+    variant error {
+        /// This hook was not granted status lines, or not this many. Its
+        /// lines stay as they were.
+        denied(string),
+    }
+
+    /// Replaces this hook's lines with `lines`; an empty list removes them.
+    set: func(lines: list<status-line>) -> result<_, error>;
+}

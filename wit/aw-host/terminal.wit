@@ -37,6 +37,15 @@ interface terminal {
         enter,
         /// Escape, or Ctrl-D.
         escape,
+        tab,
+        up,
+        down,
+        left,
+        right,
+        /// Any other key, by name: `backspace`, `delete`, `home`, `end`,
+        /// `page-up`, `page-down`, `back-tab`, `insert` or `f1` to `f12`.
+        /// Later versions may name more keys here without a new version.
+        named(string),
     }
 
     /// Why a terminal operation failed.
@@ -50,10 +59,11 @@ interface terminal {
     /// Returns what the terminal supports.
     get-info: func() -> info;
 
-    /// Reads one message with the host's line editor, showing `prompt`.
-    /// Returns none at the end of input: Ctrl-D, `/quit`, or the end of a
-    /// one-shot prompt or piped stdin. The host handles its own slash
-    /// commands such as `/help` without returning them.
+    /// Reads one line with the host's line editor, showing `prompt`, and
+    /// returns it as the user typed it: slash commands such as `/help` are
+    /// lines like any other, for the hook to dispatch. Returns none at the
+    /// end of input: Ctrl-D, or the end of a one-shot prompt or piped stdin.
+    /// While the user types, the host shows the status lines under the input.
     read-line: async func(prompt: string) -> result<option<string>, error>;
 
     /// Reads a single keypress. When nobody can answer (see

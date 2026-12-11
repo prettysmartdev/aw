@@ -39,10 +39,10 @@ The manifest is not valid TOML. The pointer marks where parsing stopped.
 A field is unknown, missing or has the wrong type, for example `nmae = "x"` or `limits = 5`. See [manifest.md](manifest.md) for every field.
 
 ## AW0103
-`[aw] manifest` names a format version this aw cannot read. This release reads `manifest = 1`.
+`[aw] manifest` names a format version this aw cannot read. This release reads `manifest = 1`. aw checks the version before any other field, so a manifest written for a newer aw gets this message rather than an unknown-field error; update aw to read it.
 
 ## AW0104
-Two `[[hook]]` entries have the same `name`. Names must be unique; a manifest entry with the name of a default hook replaces it.
+Two `[[hook]]` entries have the same `name`. Names must be unique within a manifest. To replace a default hook, give the entry its name and `replace = true`.
 
 ## AW0105
 `kind` is not one of `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`.
@@ -86,6 +86,15 @@ A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. Se
 ## AW0116
 `uses` or `stack` names the driver kind. A session has one driver, so drivers have no stacks.
 
+## AW0117
+`[aw] requires` says which aw versions the manifest is written for, as a version requirement such as `">=0.2"`, and this aw is not one of them. aw checks it before anything else in the manifest, so a manifest that uses fields a newer aw added gets this message rather than an unknown-field error. Update aw, or change `requires` if the manifest works with this version.
+
+## AW0118
+Hooks come together in layers: the release's defaults, then the manifest (and, later, bases, plugins and agent overrides). A hook named like a hook of a layer below would replace it, so aw asks you to say so: add `replace = true` to the entry to replace that hook in its place. To keep both, give the new hook another name. To drop the hook below, list it in `[aw] remove`. See the layers in [manifest.md](manifest.md#layers).
+
+## AW0119
+`replace = true` replaces a hook of a layer below, and `[aw] remove` drops one, by name. The name given is not the name of any hook below the manifest, for example because of a typo, or because `defaults = false` left the defaults out. The message lists the names there are.
+
 ## AW0120
 No manifest was given and none was found. aw looks, in order, at `-m <path>`, `aw run <name>`, `$AW_MANIFEST`, `./aw.toml` and `manifests/default.toml` in the aw home. Create `aw.toml` or pass `-m <path>`.
 
@@ -112,6 +121,9 @@ A test case file in a hook crate's `tests/` directory is not valid TOML or has a
 
 ## AW0128
 `AW_REGISTRY_AUTH` gives aw tokens for private registries, as comma-separated `<registry>=<token>` or `<registry>=<user>:<token>` entries, for example `ghcr.io=ghp_…`. aw sends each token only to its own registry.
+
+## AW0129
+Hooks a plugin brings are named `<plugin>:<hook>`, so they never share a name with your own hooks and never replace one by accident. A manifest entry may use such a name only to replace that plugin hook, with `replace = true`. Name your own hooks without `:`.
 
 ## Runtime
 
@@ -181,6 +193,9 @@ Every hook may read the conversation, but only the driver may append to it or re
 ## AW0221
 Each session belongs to one aw process at a time, which holds a lock on `sessions/<id>/lock` until it exits, so two processes never interleave writes to the session's conversation or state. aw does not wait for the lock. Close the other aw, or start a new session.
 
+## AW0222
+Hooks show status lines, such as a session's usage, through `aw:host/status`, and only with a grant of the most lines they may show: `permissions = { status = 2 }`, from 1 to 8. The hook asked to show lines without the grant, or more lines than it is granted. The call fails inside the hook, its lines stay as they were, and the session continues. `aw inspect` shows how many lines a component asks for.
+
 ## Integrity
 
 ## AW0301
@@ -227,6 +242,9 @@ The session's `conversation.jsonl` is not what aw writes: its first line is not 
 
 ## AW0315
 Blob parts of the conversation keep their bytes in `sessions/<id>/blobs/`, in a file named by the bytes' SHA-256. The file a message names is gone, or its bytes no longer hash to its name, so the files were changed outside aw. Restore the file, or start a new session.
+
+## AW0316
+A component's `aw:metadata` section says which aw it is for: `"aw"`, the version of the metadata format, and `"requires"`, a version requirement such as `">=0.2"`. This aw does not know that metadata version, or is not a version the requirement allows. aw refuses the component rather than ignore restrictions it does not understand. Update aw, or use a version of the component built for this one.
 
 ## Not found
 

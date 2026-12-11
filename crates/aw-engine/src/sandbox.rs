@@ -14,7 +14,7 @@ use wasmtime_wasi_config::WasiConfigVariables;
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
-use crate::host::{ConversationStore, LogSink, ProcessPolicy, StateStore, Terminal};
+use crate::host::{ConversationStore, LogSink, ProcessPolicy, StateStore, StatusBoard, Terminal};
 use crate::limits::{ComputeBudget, LimitExceeded, MemoryCap};
 use crate::session::SessionEvent;
 
@@ -24,6 +24,7 @@ pub(crate) struct Services {
     pub(crate) _lock: aw_data::session::SessionLock,
     pub(crate) state: StateStore,
     pub(crate) conversation: ConversationStore,
+    pub(crate) status: StatusBoard,
     pub(crate) log: LogSink,
     pub(crate) terminal: Arc<dyn Terminal>,
     pub(crate) events: UnboundedSender<SessionEvent>,
@@ -50,6 +51,8 @@ pub(crate) struct HookCtx {
     pub(crate) process: ProcessPolicy,
     /// Whether the hook may append to and replace the conversation.
     pub(crate) writes_conversation: bool,
+    /// The most status lines the hook may show; 0 for none.
+    pub(crate) status_lines: u8,
     config: WasiConfigVariables,
 }
 
@@ -140,6 +143,7 @@ impl Sandbox {
             },
             process: self.process.clone(),
             writes_conversation: self.writes_conversation,
+            status_lines: self.grants.status,
             config: self.config.iter().cloned().collect(),
             services,
         };

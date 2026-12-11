@@ -12,7 +12,7 @@ use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
 use crate::error::{Denial, EngineError, HookFailure, HookRef};
 use crate::graph::Graph;
-use crate::host::{ConversationStore, LogRecord, LogSink, NoTerminal, StateStore, Terminal};
+use crate::host::{ConversationStore, LogRecord, LogSink, NoTerminal, StateStore, StatusBoard, Terminal};
 use crate::live::{LiveHook, LiveHooks};
 use crate::runtime::Runtime;
 use crate::sandbox::Services;
@@ -145,6 +145,9 @@ impl Session {
             }
         };
         tasks.shutdown().await;
+        if !services.status.lines().is_empty() {
+            services.terminal.status(Vec::new());
+        }
         while let Ok(event) = events.try_recv() {
             dispatch(frontend, &driver, event);
         }
@@ -208,6 +211,7 @@ impl SessionBuilder<'_> {
             _lock: lock,
             state: StateStore::new(session_dir.clone()),
             conversation: ConversationStore::new(&session_dir, self.conversation)?,
+            status: StatusBoard::new(self.manifest),
             log: LogSink::new(
                 paths.log_file(self.manifest.label(), &id),
                 id.clone(),

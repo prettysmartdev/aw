@@ -25,6 +25,11 @@ pub struct Manifest {
     file: SourceFile,
     /// Whether the release's default hooks are merged in (`[aw] defaults`).
     pub defaults: bool,
+    /// The aw versions the manifest needs (`[aw] requires`), already
+    /// checked against this aw.
+    pub requires: Option<String>,
+    /// Hooks of the layers below that the manifest removes (`[aw] remove`).
+    pub remove: Vec<Removal>,
     /// Logging settings (`[aw] log`).
     pub log: LogSettings,
     /// Role directories the manifest moves (`[aw.paths]`).
@@ -65,11 +70,24 @@ impl Manifest {
     }
 }
 
+/// A hook a layer removes from the layers below it, by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removal {
+    /// The hook's name.
+    pub name: String,
+    /// Where the name is written.
+    pub location: Location,
+}
+
 /// One `[[hook]]` entry.
 #[derive(Debug, Clone)]
 pub struct HookEntry {
-    /// Unique name; an entry named like a default hook replaces it in place.
+    /// Unique name. A name the layers below already use is an error unless
+    /// `replace` is set; see [`crate::layers`].
     pub name: String,
+    /// Whether the entry replaces the hook of the same name in a layer
+    /// below, in its place (`replace = true`).
+    pub replace: bool,
     /// The kinds `kind` narrows the hook to, in kind order; empty when the
     /// hook joins every stack whose interface its component exports.
     pub kinds: Vec<HookKind>,
@@ -179,6 +197,18 @@ impl FromStr for StackName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidName;
 
+/// The separator of a namespaced hook name, `<plugin>:<hook>`. Only hooks
+/// from plugins are named with it, and an entry that replaces one.
+pub const NAMESPACE_SEPARATOR: char = ':';
+
+/// Checks a namespaced hook name, `<plugin>:<hook>`: two valid names joined
+/// by [`NAMESPACE_SEPARATOR`].
+pub fn validate_namespaced_name(name: &str) -> Result<(), InvalidName> {
+    let (namespace, hook) = name.split_once(NAMESPACE_SEPARATOR).ok_or(InvalidName)?;
+    validate_name(namespace)?;
+    validate_name(hook)
+}
+
 /// Checks that `name` is 1 to 64 lowercase letters, digits, `-` and `_`,
 /// starting with a letter or digit.
 pub fn validate_name(name: &str) -> Result<(), InvalidName> {
@@ -217,7 +247,13 @@ pub struct Permissions {
     pub process: Vec<String>,
     /// What the hook may do with the conversation.
     pub conversation: ConversationAccess,
+    /// The most status lines the hook may show through `aw:host/status`;
+    /// 0 for none.
+    pub status: u8,
 }
+
+/// The most status lines one hook may be granted.
+pub const MAX_STATUS_LINES: u8 = 8;
 
 /// What a hook may do with the session's conversation. Every hook may read
 /// it; the driver may also write it.

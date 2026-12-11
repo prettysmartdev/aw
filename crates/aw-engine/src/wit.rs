@@ -23,6 +23,7 @@ pub(crate) fn is_provided_import(name: &str) -> bool {
             "log@0.1.",
             "terminal@0.1.",
             "process@0.1.",
+            "status@0.1.",
         ]
         .iter()
         .any(|prefix| rest.starts_with(prefix));
@@ -74,6 +75,7 @@ mod tests {
             "aw:host/log@0.1.0",
             "aw:host/terminal@0.1.0",
             "aw:host/process@0.1.0",
+            "aw:host/status@0.1.0",
             "aw:hooks/types@0.1.0",
             "aw:hooks/model@0.1.0",
         ] {

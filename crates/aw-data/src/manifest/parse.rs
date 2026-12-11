@@ -8,11 +8,13 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use super::{
-    ConversationAccess, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides, LogSettings, Manifest,
-    ManifestError, ManifestPaths, Permissions, SourceRef, StackName, validate_name, validate_program,
+    ConversationAccess, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides, LogSettings,
+    MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions, Removal, SourceRef,
+    StackName, validate_name, validate_namespaced_name, validate_program,
 };
 use crate::oci::InvalidReference;
 use crate::source::SourceFile;
+use crate::version::{RequiresError, check_requires};
 
 /// The manifest format version this aw reads.
 const FORMAT_VERSION: i64 = 1;
@@ -25,11 +27,30 @@ struct RawManifest {
     hook: Vec<Spanned<RawHook>>,
 }
 
+/// The fields that say which aw and which format a manifest is for, read
+/// before anything else so that a newer manifest gets a clear message rather
+/// than an unknown-field error.
+#[derive(Deserialize)]
+struct RawVersions {
+    aw: Option<RawAwVersions>,
+}
+
+#[derive(Deserialize)]
+struct RawAwVersions {
+    requires: Option<Spanned<toml::Value>>,
+    manifest: Option<Spanned<toml::Value>>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAw {
+    #[allow(dead_code, reason = "checked before the shape, by `RawVersions`; required here")]
     manifest: Spanned<i64>,
+    #[allow(dead_code, reason = "checked before the shape, by `RawVersions`")]
+    requires: Option<String>,
     defaults: Option<bool>,
+    #[serde(default)]
+    remove: Vec<Spanned<String>>,
     log: Option<RawLog>,
     paths: Option<RawPaths>,
 }
@@ -54,6 +75,7 @@ struct RawPaths {
 #[serde(deny_unknown_fields)]
 struct RawHook {
     name: Spanned<String>,
+    replace: Option<bool>,
     kind: Option<Spanned<RawKinds>>,
     path: Option<Spanned<String>>,
     source: Option<Spanned<String>>,
@@ -85,6 +107,7 @@ struct RawPermissions {
     #[serde(default)]
     process: Vec<Spanned<String>>,
     conversation: Option<Spanned<String>>,
+    status: Option<Spanned<i64>>,
 }
 
 #[derive(Deserialize)]
@@ -114,20 +137,20 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         let (message, location) = located(error);
         ManifestError::Syntax { message, location }
     })?;
+    let requires = check_versions(&file)?;
     let raw: RawManifest = toml::from_str(file.text()).map_err(|error| {
         let (message, location) = located(error);
         ManifestError::Invalid { message, location }
     })?;
     let parser = Parser { file: &file };
-    let version = raw.aw.manifest;
-    if *version.get_ref() != FORMAT_VERSION {
-        return Err(ManifestError::UnsupportedVersion {
-            found: *version.get_ref(),
-            location: file.location(version.span()),
-        });
-    }
     let log = parser.log(raw.aw.log)?;
     let paths = raw.aw.paths.map(|paths| parser.paths(paths)).unwrap_or_default();
+    let remove = raw
+        .aw
+        .remove
+        .into_iter()
+        .map(|name| parser.removal(name))
+        .collect::<Result<_, _>>()?;
     let mut names = BTreeSet::new();
     let mut hooks = Vec::with_capacity(raw.hook.len());
     for raw_hook in raw.hook {
@@ -142,11 +165,59 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
     }
     Ok(Manifest {
         defaults: raw.aw.defaults.unwrap_or(true),
+        requires,
+        remove,
         log,
         paths,
         hooks,
         file,
     })
+}
+
+/// Checks `[aw] requires` against this aw, then `[aw] manifest` against
+/// the format this aw reads, before the rest of the manifest is read.
+/// Returns `requires`.
+fn check_versions(file: &SourceFile) -> Result<Option<String>, ManifestError> {
+    let invalid = |message: String, span: Range<usize>| ManifestError::Invalid {
+        message,
+        location: file.location(span),
+    };
+    // A manifest this fails on fails the full parse below with a better message.
+    let Ok(RawVersions { aw: Some(aw) }) = toml::from_str::<RawVersions>(file.text()) else {
+        return Ok(None);
+    };
+    let requires = match aw.requires {
+        None => None,
+        Some(value) => {
+            let span = value.span();
+            let toml::Value::String(requires) = value.into_inner() else {
+                return Err(invalid(
+                    "`requires` must be a version requirement such as \">=0.2\"".to_string(),
+                    span,
+                ));
+            };
+            match check_requires(&requires) {
+                Ok(()) => Some(requires),
+                Err(error @ RequiresError::Invalid { .. }) => return Err(invalid(error.to_string(), span)),
+                Err(RequiresError::Unmet { requires }) => {
+                    return Err(ManifestError::NeedsNewerAw {
+                        requires,
+                        location: file.location(span),
+                    });
+                }
+            }
+        }
+    };
+    if let Some(version) = aw.manifest
+        && let toml::Value::Integer(found) = version.get_ref()
+        && *found != FORMAT_VERSION
+    {
+        return Err(ManifestError::UnsupportedVersion {
+            found: *found,
+            location: file.location(version.span()),
+        });
+    }
+    Ok(requires)
 }
 
 struct Parser<'a> {
@@ -192,10 +263,8 @@ impl Parser<'_> {
         let raw = raw.into_inner();
         let location = self.file.location_between(header, raw.name.span());
         let name = raw.name.get_ref().clone();
-        validate_name(&name).map_err(|_| ManifestError::InvalidName {
-            name: name.clone(),
-            location: self.file.location(raw.name.span()),
-        })?;
+        let replace = raw.replace.unwrap_or(false);
+        self.hook_name(&raw.name, replace)?;
         let kinds = raw
             .kind
             .map(|kinds| self.kinds(&kinds))
@@ -265,6 +334,7 @@ impl Parser<'_> {
             .unwrap_or_default();
         Ok(HookEntry {
             name,
+            replace,
             kinds,
             source,
             sha256,
@@ -277,6 +347,40 @@ impl Parser<'_> {
             limits,
             location,
         })
+    }
+
+    /// Checks a hook's name. `:` is reserved for hooks from plugins,
+    /// `<plugin>:<hook>`, which an entry may name only to replace one.
+    fn hook_name(&self, raw: &Spanned<String>, replace: bool) -> Result<(), ManifestError> {
+        let name = raw.get_ref();
+        let location = || self.file.location(raw.span());
+        if !name.contains(NAMESPACE_SEPARATOR) {
+            return validate_name(name).map_err(|_| ManifestError::InvalidName {
+                name: name.clone(),
+                location: location(),
+            });
+        }
+        match (validate_namespaced_name(name), replace) {
+            (Ok(()), true) => Ok(()),
+            (Ok(()), false) => Err(ManifestError::ReservedName {
+                name: name.clone(),
+                location: location(),
+            }),
+            (Err(_), _) => Err(ManifestError::InvalidName {
+                name: name.clone(),
+                location: location(),
+            }),
+        }
+    }
+
+    /// A name in `[aw] remove`: a hook's name, plain or namespaced.
+    fn removal(&self, raw: Spanned<String>) -> Result<Removal, ManifestError> {
+        let location = self.file.location(raw.span());
+        let name = raw.into_inner();
+        if validate_name(&name).is_err() && validate_namespaced_name(&name).is_err() {
+            return Err(ManifestError::InvalidName { name, location });
+        }
+        Ok(Removal { name, location })
     }
 
     /// The kinds `kind` narrows a hook to, in kind order.
@@ -424,12 +528,28 @@ impl Parser<'_> {
                 }
             },
         };
+        let status = match raw.status {
+            None => 0,
+            Some(lines) => match u8::try_from(*lines.get_ref()) {
+                Ok(count @ 1..=MAX_STATUS_LINES) => count,
+                _ => {
+                    return Err(invalid(
+                        format!(
+                            "status `{}` must be the most status lines the hook may show, 1 to {MAX_STATUS_LINES}",
+                            lines.get_ref()
+                        ),
+                        lines.span(),
+                    ));
+                }
+            },
+        };
         Ok(Permissions {
             fs,
             http,
             env,
             process,
             conversation,
+            status,
         })
     }
 
@@ -498,6 +618,7 @@ path = "/abs/compact.wasm"
 uses = { model = "cheap" }
 permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
 permissions.conversation = "write"
+permissions.status = 2
 "#;
 
     #[test]
@@ -537,6 +658,9 @@ permissions.conversation = "write"
         assert_eq!(compact.permissions.fs[0].host, "{cwd}");
         assert_eq!(compact.permissions.fs[0].mode, FsMode::ReadWrite);
         assert_eq!(compact.permissions.conversation, ConversationAccess::Write);
+        assert_eq!(compact.permissions.status, 2);
+        assert_eq!(local.permissions.status, 0);
+        assert!(!local.replace);
     }
 
     #[test]
@@ -674,6 +798,9 @@ permissions.conversation = "write"
             "permissions = { process = [\"/usr/../bin/sh\"] }",
             "permissions = { process = [\"sh -c\"] }",
             "permissions = { conversation = \"all\" }",
+            "permissions = { status = 0 }",
+            "permissions = { status = 9 }",
+            "permissions = { status = -1 }",
         ] {
             let error = hook(&format!("kind = \"tools\"\npath = \"a\"\n{grant}"));
             assert!(
@@ -709,6 +836,72 @@ permissions.conversation = "write"
         .unwrap_err();
         assert!(matches!(error, ManifestError::DuplicateName { .. }));
         assert_eq!(error.location().unwrap().line, 7);
+    }
+
+    #[test]
+    fn requires_is_checked_before_the_rest() {
+        let manifest = parse_text("[aw]\nmanifest = 1\nrequires = \">=0.1\"\n").unwrap();
+        assert_eq!(manifest.requires.as_deref(), Some(">=0.1"));
+
+        let (error, line) = error_line("[aw]\nmanifest = 1\nrequires = \">=99\"\nfuture = true\n[[hook]]\nshiny = 1\n");
+        assert!(
+            matches!(&error, ManifestError::NeedsNewerAw { requires, .. } if requires == ">=99"),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("the manifest needs aw >=99, and this is aw ")
+        );
+        assert_eq!(line, 3);
+
+        let (error, line) = error_line("[aw]\nmanifest = 1\nrequires = \"soon\"\n");
+        assert!(matches!(error, ManifestError::Invalid { .. }), "{error:?}");
+        assert!(error.to_string().contains("is not a version requirement"));
+        assert_eq!(line, 3);
+        let (error, _) = error_line("[aw]\nmanifest = 1\nrequires = 2\n");
+        assert!(matches!(error, ManifestError::Invalid { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn the_format_version_is_checked_before_unknown_fields() {
+        let (error, line) = error_line("[aw]\nmanifest = 2\nfuture = true\n");
+        assert!(
+            matches!(error, ManifestError::UnsupportedVersion { found: 2, .. }),
+            "{error:?}"
+        );
+        assert_eq!(line, 2);
+    }
+
+    #[test]
+    fn colons_are_reserved_for_plugin_hooks() {
+        let entry = |fields: &str| parse_text(&format!("[aw]\nmanifest = 1\n[[hook]]\n{fields}path = \"a.wasm\"\n"));
+        assert!(matches!(
+            entry("name = \"devtools:lint\"\n"),
+            Err(ManifestError::ReservedName { name, .. }) if name == "devtools:lint"
+        ));
+        let replacing = entry("name = \"devtools:lint\"\nreplace = true\n").unwrap();
+        assert_eq!(replacing.hooks[0].name, "devtools:lint");
+        assert!(replacing.hooks[0].replace);
+        for name in ["devtools:", ":lint", "a:b:c", "Dev:lint"] {
+            assert!(
+                matches!(
+                    entry(&format!("name = \"{name}\"\nreplace = true\n")),
+                    Err(ManifestError::InvalidName { .. })
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn remove_names_hooks() {
+        let manifest = parse_text("[aw]\nmanifest = 1\nremove = [\"gate\", \"devtools:lint\"]\n").unwrap();
+        let names: Vec<_> = manifest.remove.iter().map(|removal| removal.name.as_str()).collect();
+        assert_eq!(names, ["gate", "devtools:lint"]);
+        assert_eq!(manifest.remove[0].location.line, 3);
+        let (error, _) = error_line("[aw]\nmanifest = 1\nremove = [\"Bad Name\"]\n");
+        assert!(matches!(error, ManifestError::InvalidName { .. }), "{error:?}");
     }
 
     #[test]

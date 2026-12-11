@@ -105,6 +105,7 @@ dependencies = [
  "futures",
  "rustyline",
  "tokio",
+ "unicode-width",
 ]
 
 [[package]]
@@ -127,6 +128,7 @@ dependencies = [
 name = "aw-data"
 version = "0.1.0"
 dependencies = [
+ "semver",
  "serde",
  "serde_json",
  "sha2",

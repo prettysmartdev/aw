@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+use crate::{Key, StatusLine, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
 use futures::future::BoxFuture;
 
 /// A terminal for in-process sessions. `read_line` returns the scripted lines
@@ -21,6 +21,7 @@ struct State {
     keys: VecDeque<Key>,
     screen: Screen,
     stdout: String,
+    status: Vec<Vec<String>>,
 }
 
 impl ScriptedTerminal {
@@ -87,6 +88,12 @@ impl ScriptedTerminal {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).screen.text()
     }
 
+    /// Every status board the session drew, oldest first, each as the text
+    /// of its lines.
+    pub fn status(&self) -> Vec<Vec<String>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).status.clone()
+    }
+
     /// Everything written to standard output.
     pub fn stdout(&self) -> String {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).stdout.clone()
@@ -124,6 +131,15 @@ impl Terminal for ScriptedTerminal {
         }
         state.screen.write(text);
         Ok(())
+    }
+
+    fn status(&self, lines: Vec<StatusLine>) {
+        let lines = lines.iter().map(StatusLine::text).collect();
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .status
+            .push(lines);
     }
 
     fn interrupted(&self) -> BoxFuture<'static, ()> {

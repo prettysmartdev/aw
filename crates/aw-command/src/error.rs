@@ -303,6 +303,7 @@ impl AwError {
                 DeniedCapability::Http { .. } => "AW0213",
                 DeniedCapability::Process { .. } => "AW0216",
                 DeniedCapability::ConversationWrite => "AW0220",
+                DeniedCapability::Status { .. } => "AW0222",
             },
             AwError::Io { .. } => "AW0205",
             AwError::ManifestExists { .. } => "AW0122",
@@ -368,6 +369,10 @@ impl AwError {
                 DeniedCapability::ConversationWrite => {
                     "grant it in the hook's permissions:\npermissions = { conversation = \"write\" }".to_string()
                 }
+                DeniedCapability::Status { lines, .. } => format!(
+                    "grant it in the hook's permissions, with the most lines it may show:\npermissions = {{ status = {} }}",
+                    (*lines).clamp(1, usize::from(aw_data::manifest::MAX_STATUS_LINES))
+                ),
             },
             AwError::Io { path, .. } => format!("check that {} exists and is writable", dir_of(path)),
             AwError::ManifestExists { .. } => "edit it, or create another:\naw init --global <name>".to_string(),
@@ -497,6 +502,10 @@ fn manifest_code(error: &ManifestError) -> &'static str {
         ManifestError::Syntax { .. } => "AW0101",
         ManifestError::Invalid { .. } => "AW0102",
         ManifestError::UnsupportedVersion { .. } => "AW0103",
+        ManifestError::NeedsNewerAw { .. } => "AW0117",
+        ManifestError::NameTaken { .. } => "AW0118",
+        ManifestError::NotBelow { .. } => "AW0119",
+        ManifestError::ReservedName { .. } => "AW0129",
         ManifestError::DuplicateName { .. } => "AW0104",
         ManifestError::UnknownKind { .. } => "AW0105",
         ManifestError::MissingSource { .. } => "AW0106",
@@ -531,6 +540,7 @@ fn engine_code(error: &EngineError) -> &'static str {
         EngineError::Manifest(error) => manifest_code(error),
         EngineError::UnsupportedImport { .. } => "AW0306",
         EngineError::InvalidComponent { .. } => "AW0307",
+        EngineError::InvalidMetadata { source, .. } if source.needs_newer_aw() => "AW0316",
         EngineError::InvalidMetadata { .. } => "AW0309",
         EngineError::Link { .. } => "AW0208",
         EngineError::Preopen { .. } => "AW0209",
@@ -570,9 +580,13 @@ fn inspect_code(error: &InspectError) -> &'static str {
         InspectError::NotAComponent { .. } => "AW0303",
         InspectError::Wasi02 { .. } => "AW0304",
         InspectError::Invalid { .. } => "AW0307",
+        InspectError::Metadata { source, .. } if source.needs_newer_aw() => "AW0316",
         InspectError::Metadata { .. } => "AW0309",
     }
 }
+
+/// The fix for a component that needs a newer aw.
+const NEWER_AW: &str = "update aw, or use a version of the component built for this aw";
 
 fn inspect_help(error: &InspectError) -> String {
     match error {
@@ -582,6 +596,7 @@ fn inspect_help(error: &InspectError) -> String {
             "build it as a WASI 0.3 component for the wasm32-wasip3 target".to_string()
         }
         InspectError::Invalid { .. } => "rebuild the component: the file may be truncated or corrupt".to_string(),
+        InspectError::Metadata { source, .. } if source.needs_newer_aw() => NEWER_AW.to_string(),
         InspectError::Metadata { .. } => {
             "rebuild the component with aw-sdk, which writes its aw:metadata section".to_string()
         }
@@ -621,7 +636,34 @@ fn manifest_help(error: &ManifestError) -> String {
         ManifestError::Read { path, .. } => format!("check that {} is a readable file", path.display()),
         ManifestError::Syntax { .. } => "fix the TOML syntax at the marked position".to_string(),
         ManifestError::Invalid { .. } => "see docs/manifest.md for the fields a manifest accepts".to_string(),
-        ManifestError::UnsupportedVersion { .. } => "set `manifest = 1` in the [aw] table".to_string(),
+        ManifestError::UnsupportedVersion { .. } => {
+            "a newer aw wrote it: update aw, or set `manifest = 1` in the [aw] table".to_string()
+        }
+        ManifestError::NeedsNewerAw { .. } => {
+            "update aw to a version the manifest allows, or change `requires` in the [aw] table".to_string()
+        }
+        ManifestError::NameTaken { name, .. } => format!(
+            "to replace the hook below, say so in this entry:\nreplace = true\nto keep both, rename this one; to drop the one below, list it in [aw] remove = [\"{name}\"]"
+        ),
+        ManifestError::NotBelow { field, known, .. } => {
+            let names = if known.is_empty() {
+                "none".to_string()
+            } else {
+                known.join(", ")
+            };
+            match *field {
+                "replace" => format!(
+                    "remove `replace = true` to add the hook, or name one of the hooks below: {names}"
+                ),
+                _ => format!("name one of the hooks below: {names}"),
+            }
+        }
+        ManifestError::ReservedName { name, .. } => {
+            let suggestion = name.replace(aw_data::manifest::NAMESPACE_SEPARATOR, "-");
+            format!(
+                "name it without `:`, such as `{suggestion}`; to replace a plugin's hook, add `replace = true`"
+            )
+        }
         ManifestError::DuplicateName { .. } => "give each [[hook]] a unique `name`".to_string(),
         ManifestError::UnknownKind { .. } => format!("use one of: {KINDS}"),
         ManifestError::MissingSource { .. } => SOURCE_FORMS.to_string(),
@@ -737,6 +779,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
         }
         EngineError::Manifest(error) => manifest_help(error),
         EngineError::UnsupportedImport { .. } => "rebuild it against the WIT worlds in aw:hooks@0.1.0".to_string(),
+        EngineError::InvalidMetadata { source, .. } if source.needs_newer_aw() => NEWER_AW.to_string(),
         EngineError::InvalidMetadata { .. } => {
             "rebuild the component with aw-sdk, which writes its aw:metadata section".to_string()
         }
@@ -912,6 +955,56 @@ mod tests {
                 "AW0103",
                 Usage,
                 "manifest = 1",
+            ),
+            (
+                m(ManifestError::NeedsNewerAw {
+                    requires: ">=0.9".into(),
+                    location: location(),
+                }),
+                "AW0117",
+                Usage,
+                "update aw",
+            ),
+            (
+                m(ManifestError::NameTaken {
+                    name: "gate".into(),
+                    below: "a default hook".into(),
+                    location: Some(location()),
+                }),
+                "AW0118",
+                Usage,
+                "replace = true",
+            ),
+            (
+                m(ManifestError::NotBelow {
+                    name: "gaet".into(),
+                    field: "replace",
+                    known: vec!["driver".into(), "gate".into()],
+                    location: Some(Box::new(location())),
+                }),
+                "AW0119",
+                Usage,
+                "driver, gate",
+            ),
+            (
+                m(ManifestError::NotBelow {
+                    name: "shell".into(),
+                    field: "remove",
+                    known: Vec::new(),
+                    location: None,
+                }),
+                "AW0119",
+                Usage,
+                "below: none",
+            ),
+            (
+                m(ManifestError::ReservedName {
+                    name: "devtools:lint".into(),
+                    location: location(),
+                }),
+                "AW0129",
+                Usage,
+                "`devtools-lint`",
             ),
             (
                 m(ManifestError::DuplicateName {
@@ -1211,6 +1304,24 @@ mod tests {
                 "conversation = \"write\"",
             ),
             (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::Status { lines: 1, granted: 0 },
+                }),
+                "AW0222",
+                Runtime,
+                "permissions = { status = 1 }",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::Status { lines: 3, granted: 2 },
+                }),
+                "AW0222",
+                Runtime,
+                "permissions = { status = 3 }",
+            ),
+            (
                 e(EngineError::DigestMismatch {
                     hook: hook(),
                     expected: digest,
@@ -1422,6 +1533,26 @@ mod tests {
                 "AW0309",
                 Integrity,
                 "aw-sdk",
+            ),
+            (
+                e(EngineError::InvalidMetadata {
+                    hook: hook(),
+                    source: aw_data::MetadataError::Version { found: 2 },
+                }),
+                "AW0316",
+                Integrity,
+                "update aw",
+            ),
+            (
+                AwError::Inspect(InspectError::Metadata {
+                    path: path(),
+                    source: aw_data::MetadataError::Requires(aw_data::RequiresError::Unmet {
+                        requires: ">=0.9".into(),
+                    }),
+                }),
+                "AW0316",
+                Integrity,
+                "update aw",
             ),
             (
                 AwError::NoHookExport { path: path() },

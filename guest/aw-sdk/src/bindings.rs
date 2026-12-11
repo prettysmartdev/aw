@@ -79,6 +79,7 @@ macro_rules! exports {
                     "aw:host/log@0.1.0": crate::bindings::aw::host::log,
                     "aw:host/terminal@0.1.0": crate::bindings::aw::host::terminal,
                     "aw:host/process@0.1.0": crate::bindings::aw::host::process,
+                    "aw:host/status@0.1.0": crate::bindings::aw::host::status,
                     "aw:hooks/types@0.1.0": crate::bindings::types,
                     "aw:hooks/input@0.1.0": crate::bindings::aw::hooks::input,
                     "aw:hooks/context@0.1.0": crate::bindings::aw::hooks::context,

@@ -98,7 +98,11 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
         .iter()
         .map(|key| {
             parse_key(key)
-                .ok_or_else(|| invalid(format!("unknown key `{key}`: use one character, `enter` or `escape`")))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "unknown key `{key}`: use one character, `enter`, `escape`, `tab`, an arrow such as `up`, or a key name such as `backspace`"
+                    ))
+                })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let terminal = ScriptedTerminal::chat(raw.input.iter().cloned()).keys(keys);
@@ -171,15 +175,7 @@ fn write(path: &Path, text: &str) -> Result<(), HarnessError> {
 }
 
 fn parse_key(key: &str) -> Option<Key> {
-    let mut chars = key.chars();
-    match (chars.next(), chars.next()) {
-        (Some(char), None) => Some(Key::Char(char)),
-        _ => match key {
-            "enter" => Some(Key::Enter),
-            "escape" => Some(Key::Escape),
-            _ => None,
-        },
-    }
+    Key::from_name(key)
 }
 
 /// The lines that differ, as `-` golden and `+` now, with their line
@@ -553,6 +549,8 @@ mod tests {
     fn keys() {
         assert_eq!(parse_key("y"), Some(Key::Char('y')));
         assert_eq!(parse_key("enter"), Some(Key::Enter));
+        assert_eq!(parse_key("down"), Some(Key::Down));
+        assert_eq!(parse_key("backspace"), Some(Key::Named("backspace".into())));
         assert_eq!(parse_key("yes"), None);
     }
 }

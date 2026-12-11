@@ -190,3 +190,31 @@ fn fetching_draws_a_live_block_that_collapses_to_one_summary_line() {
     );
     assert_eq!(exit_code(&aw), 0);
 }
+
+#[test]
+fn a_granted_hook_draws_status_lines_under_the_input() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    let status = hook(
+        "usage",
+        "context",
+        "context",
+        "config = { status = 'ctx 12%' }\npermissions = { status = 1 }",
+    );
+    example(&home, &fake, &status);
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    let drawn = match aw.expect("ctx 12%") {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => panic!("waiting for the status line: {error}"),
+    };
+    assert!(drawn.contains('\n'), "the line is under the input: {drawn:?}");
+
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+}

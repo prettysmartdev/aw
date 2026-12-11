@@ -46,7 +46,10 @@ pub use ends::{StackEnds, TerminalDefaults};
 pub use error::{
     Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, HookRef, PinnedBy,
 };
-pub use host::{Key, LogRecord, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+pub use host::{
+    Key, LogRecord, StatusColor, StatusLine, StatusSpan, StreamInfo, Terminal, TerminalError, TerminalInfo,
+    TerminalStream,
+};
 pub use inspect::{ComponentInfo, ExportedHook, InspectError};
 pub use live::{HookCall, LiveHook, LiveHooks};
 pub use runtime::Runtime;

@@ -9,6 +9,7 @@ use crate::defaults::{DefaultHook, Defaults};
 use crate::digest::Digest;
 use crate::env::ProcessEnv;
 use crate::home::AwHome;
+use crate::layers::{Layer, LayerHook, LayerKind, merge};
 use crate::manifest::{
     ConversationAccess, FsMode, HookEntry, HookKind, HttpGrant, LogSettings, Manifest, ManifestError, SourceRef,
     StackName,
@@ -134,6 +135,8 @@ pub struct Grants {
     /// What the hook may do with the conversation, as granted. The driver
     /// writes it whatever this says; see [`ResolvedHook::writes_conversation`].
     pub conversation: ConversationAccess,
+    /// The most status lines the hook may show; 0 for none.
+    pub status: u8,
 }
 
 /// A directory preopened for a hook.
@@ -313,21 +316,33 @@ impl ResolvedManifestBuilder<'_> {
         self
     }
 
-    /// Merges, resolves and validates.
+    /// Merges the layers, resolves and validates: the defaults, then the
+    /// manifest, as [`crate::layers`] describes.
     pub fn build(self) -> Result<ResolvedManifest, ManifestError> {
         let manifest = &self.manifest;
-        let defaults: &[DefaultHook] = if manifest.defaults { self.defaults.hooks() } else { &[] };
-        let replaces_default = |entry: &HookEntry| defaults.iter().any(|d| d.name == entry.name);
-        let mut hooks = Vec::new();
-        for entry in manifest.hooks.iter().filter(|entry| !replaces_default(entry)) {
-            hooks.push(self.resolve_entry(entry)?);
+        let mut layers = Vec::new();
+        if manifest.defaults {
+            layers.push(Layer::defaults(
+                self.defaults
+                    .hooks()
+                    .iter()
+                    .map(|default| (default.name.clone(), from_default(default))),
+            ));
         }
-        for default in defaults {
-            match manifest.hooks.iter().find(|entry| entry.name == default.name) {
-                Some(entry) => hooks.push(self.resolve_entry(entry)?),
-                None => hooks.push(from_default(default)),
-            }
-        }
+        let entries = manifest
+            .hooks
+            .iter()
+            .map(|entry| {
+                Ok(LayerHook {
+                    name: entry.name.clone(),
+                    replace: entry.replace,
+                    location: Some(entry.location.clone()),
+                    value: self.resolve_entry(entry)?,
+                })
+            })
+            .collect::<Result<_, ManifestError>>()?;
+        layers.push(Layer::user(LayerKind::Manifest, entries, manifest.remove.clone()));
+        let hooks = merge(layers)?.into_iter().map(|merged| merged.value).collect();
         let label = self.name.clone().unwrap_or_else(|| {
             manifest
                 .path()
@@ -399,6 +414,7 @@ impl ResolvedManifestBuilder<'_> {
             env: entry.permissions.env.clone(),
             process: entry.permissions.process.clone(),
             conversation: entry.permissions.conversation,
+            status: entry.permissions.status,
         })
     }
 }
@@ -546,18 +562,58 @@ mod tests {
     }
 
     #[test]
-    fn same_name_replaces_a_default_in_place() {
+    fn replace_true_replaces_a_default_in_place() {
         let f = Fixture::new();
+        let replacing = format!("{}replace = true\n", hook("context", "context"));
         let resolved = f
-            .resolve(
-                &format!("{}{}", hook("context", "context"), hook("outer", "context")),
-                defaults(),
-            )
+            .resolve(&format!("{replacing}{}", hook("outer", "context")), defaults())
             .unwrap();
         assert_eq!(names(&resolved), ["outer", "driver", "context", "gate"]);
         let context = resolved.hook("context").unwrap();
         assert!(matches!(context.origin, HookOrigin::Manifest(_)));
         assert_eq!(context.source, SourceRef::path("context.wasm", f.dir.path()));
+    }
+
+    #[test]
+    fn a_default_name_without_replace_is_an_error() {
+        let f = Fixture::new();
+        match f.resolve(&hook("gate", "gate"), defaults()) {
+            Err(ManifestError::NameTaken { name, below, location }) => {
+                assert_eq!((name.as_str(), below.as_str()), ("gate", "a default hook"));
+                assert_eq!(location.unwrap().line, 3);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let replacing_nothing = format!("{}replace = true\n", hook("gaet", "gate"));
+        assert!(matches!(
+            f.resolve(&replacing_nothing, defaults()),
+            Err(ManifestError::NotBelow { field: "replace", .. })
+        ));
+    }
+
+    #[test]
+    fn remove_drops_default_hooks() {
+        let f = Fixture::new();
+        let text = format!("[aw]\nmanifest = 1\nremove = [\"gate\"]\n{}", hook("mine", "context"));
+        let manifest = Manifest::parse(SourceFile::new(f.dir.path().join("aw.toml"), text)).unwrap();
+        let resolved = ResolvedManifest::builder(manifest, &f.env, &f.home)
+            .defaults(defaults())
+            .build()
+            .unwrap();
+        assert_eq!(names(&resolved), ["mine", "driver", "context"]);
+
+        let text = "[aw]\nmanifest = 1\ndefaults = false\nremove = [\"gate\"]\n";
+        let manifest = Manifest::parse(SourceFile::new(f.dir.path().join("aw.toml"), text)).unwrap();
+        match ResolvedManifest::builder(manifest, &f.env, &f.home)
+            .defaults(defaults())
+            .build()
+        {
+            Err(ManifestError::NotBelow { field, location, .. }) => {
+                assert_eq!(field, "remove");
+                assert_eq!(location.unwrap().line, 4);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]
@@ -747,7 +803,10 @@ mod tests {
         ))
         .unwrap();
         let env = f.env.clone().with_var("KEY", "k");
-        let resolved = ResolvedManifest::builder(manifest, &env, &f.home).build().unwrap();
+        let resolved = ResolvedManifest::builder(manifest, &env, &f.home)
+            .defaults(Defaults::default())
+            .build()
+            .unwrap();
         assert_eq!(resolved.hook("model").unwrap().config.get("key"), Some("k"));
         assert_eq!(resolved.hook("driver").unwrap().config.get("key"), None);
     }

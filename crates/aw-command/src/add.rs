@@ -82,7 +82,12 @@ impl AddCommand {
         if validate_name(&name).is_err() {
             return Err(AwError::InvalidHookName { name });
         }
-        if manifest.hooks.iter().any(|hook| hook.name == name) {
+        let is_default = manifest.defaults
+            && aw_data::Defaults::builtin(&self.env)
+                .hooks()
+                .iter()
+                .any(|hook| hook.name == name);
+        if is_default || manifest.hooks.iter().any(|hook| hook.name == name) {
             return Err(AwError::HookExists {
                 name,
                 manifest: self.manifest,

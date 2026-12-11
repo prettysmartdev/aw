@@ -374,6 +374,13 @@ pub enum DeniedCapability {
     /// Appending to or replacing the conversation without a
     /// `conversation = "write"` grant.
     ConversationWrite,
+    /// Showing `lines` status lines with a grant of `granted` (0 for none).
+    Status {
+        /// How many lines the hook tried to show.
+        lines: usize,
+        /// How many it is granted.
+        granted: u8,
+    },
 }
 
 impl fmt::Display for Denial {
@@ -388,6 +395,14 @@ impl fmt::Display for Denial {
             DeniedCapability::ConversationWrite => {
                 write!(f, "hook {} was denied writing the conversation", self.hook)
             }
+            DeniedCapability::Status { granted: 0, .. } => {
+                write!(f, "hook {} was denied showing status lines", self.hook)
+            }
+            DeniedCapability::Status { lines, granted } => write!(
+                f,
+                "hook {} was denied showing {lines} status lines; it is granted {granted}",
+                self.hook
+            ),
         }
     }
 }

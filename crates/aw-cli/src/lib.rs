@@ -11,6 +11,7 @@ mod frontend;
 mod live;
 mod parse;
 mod render;
+mod statusline;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
@@ -128,6 +129,7 @@ fn terminal(
         env: env.clone(),
         verbose,
         live: None,
+        block: None,
     }
 }
 

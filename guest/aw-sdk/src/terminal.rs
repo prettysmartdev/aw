@@ -41,8 +41,25 @@ pub struct Info {
     pub chat: bool,
 }
 
-/// A key the user pressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A key the user pressed. Give a `match` on it a `_` arm: later versions
+/// add keys.
+///
+/// ```
+/// use aw::terminal::Key;
+///
+/// /// Moves a picker's selection.
+/// fn step(selected: usize, count: usize, key: &Key) -> usize {
+///     match key {
+///         Key::Down | Key::Tab => (selected + 1) % count,
+///         Key::Up => (selected + count - 1) % count,
+///         key if key.is_named("home") => 0,
+///         _ => selected,
+///     }
+/// }
+/// assert_eq!(step(0, 3, &Key::Up), 2);
+/// assert_eq!(step(2, 3, &Key::named("home")), 0);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Key {
     /// A character.
@@ -51,6 +68,32 @@ pub enum Key {
     Enter,
     /// Escape, or Ctrl-D.
     Escape,
+    /// Tab.
+    Tab,
+    /// The up arrow.
+    Up,
+    /// The down arrow.
+    Down,
+    /// The left arrow.
+    Left,
+    /// The right arrow.
+    Right,
+    /// Any other key, by name: `backspace`, `delete`, `home`, `end`,
+    /// `page-up`, `page-down`, `back-tab`, `insert` or `f1` to `f12`. Later
+    /// versions may name more keys.
+    Named(String),
+}
+
+impl Key {
+    /// The key named `name`, such as `backspace`.
+    pub fn named(name: impl Into<String>) -> Self {
+        Key::Named(name.into())
+    }
+
+    /// Whether this is the key named `name`.
+    pub fn is_named(&self, name: &str) -> bool {
+        matches!(self, Key::Named(named) if named == name)
+    }
 }
 
 impl From<host::StreamInfo> for StreamInfo {
@@ -81,6 +124,12 @@ impl From<host::Key> for Key {
             host::Key::Char(c) => Key::Char(c),
             host::Key::Enter => Key::Enter,
             host::Key::Escape => Key::Escape,
+            host::Key::Tab => Key::Tab,
+            host::Key::Up => Key::Up,
+            host::Key::Down => Key::Down,
+            host::Key::Left => Key::Left,
+            host::Key::Right => Key::Right,
+            host::Key::Named(name) => Key::Named(name),
         }
     }
 }
@@ -118,8 +167,10 @@ pub fn info() -> Info {
     host::get_info().into()
 }
 
-/// Reads one message with the host's line editor, showing `prompt`. `None`
-/// means the input has ended and the session should end.
+/// Reads one line with the host's line editor, showing `prompt`, as the
+/// user typed it: slash commands such as `/help` come back like any other
+/// line, for the hook to dispatch. `None` means the input has ended and the
+/// session should end.
 pub async fn read_line(prompt: &str) -> Result<Option<String>, TerminalError> {
     host::read_line(prompt.to_string()).await
 }

@@ -9,7 +9,7 @@ use crate::hooks::{
 };
 use crate::{
     ComponentInfo, ComponentStore, HookCall, HookFailure, LiveHook, LiveHooks, LockPolicy, Runtime, Session,
-    SessionEvent,
+    SessionEvent, StatusLine,
 };
 use aw_data::{
     AwHome, Defaults, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest, SourceFile, StackName,
@@ -57,8 +57,9 @@ pub struct Harness {
     conversation: Vec<Message>,
 }
 
-/// A started hook. Each call records itself, every neighbour call it made
-/// and the conversation when it changed into the [`record`](Running::record).
+/// A started hook. Each call records itself, every neighbour call it made,
+/// and the conversation and the hook's status lines when they changed, into
+/// the [`record`](Running::record).
 pub struct Running {
     kinds: Vec<HookKind>,
     path: PathBuf,
@@ -68,6 +69,7 @@ pub struct Running {
     record: Arc<Record>,
     terminal: Option<ScriptedTerminal>,
     conversation: Vec<Message>,
+    status: Vec<StatusLine>,
     _temp: TempDir,
 }
 
@@ -262,6 +264,7 @@ impl Harness {
             record,
             terminal: self.terminal,
             conversation: self.conversation,
+            status: Vec::new(),
             _temp: temp,
         })
     }
@@ -390,6 +393,11 @@ impl Running {
         self.live.conversation()
     }
 
+    /// The status lines the hook shows now.
+    pub fn status(&self) -> Vec<StatusLine> {
+        self.live.status(HOOK)
+    }
+
     /// What the scripted terminal shows, when the hook has one.
     pub fn screen(&self) -> Option<String> {
         self.terminal.as_ref().map(ScriptedTerminal::screen)
@@ -421,6 +429,11 @@ impl Running {
         if conversation != self.conversation {
             self.record.push(format!("  conversation {}", json(&conversation)));
             self.conversation = conversation;
+        }
+        let status = self.live.status(HOOK);
+        if status != self.status {
+            self.record.push(format!("  status {}", json(&status)));
+            self.status = status;
         }
         self.record.push(match &result {
             Ok(Ok(value)) => format!("ok {}", json(value)),
