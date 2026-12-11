@@ -1,0 +1,610 @@
+//! TOML to [`Manifest`]: serde does the shape, this module the meaning.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::path::Path;
+
+use serde::Deserialize;
+use toml::Spanned;
+
+use super::{
+    FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides, LogSettings, Manifest, ManifestError,
+    ManifestPaths, Permissions, SourceRef, StackName, validate_name,
+};
+use crate::source::SourceFile;
+
+/// The manifest format version this aw reads.
+const FORMAT_VERSION: i64 = 1;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    aw: RawAw,
+    #[serde(default)]
+    hook: Vec<Spanned<RawHook>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAw {
+    manifest: Spanned<i64>,
+    defaults: Option<bool>,
+    log: Option<RawLog>,
+    paths: Option<RawPaths>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLog {
+    level: Option<Spanned<String>>,
+    stderr: Option<Spanned<String>>,
+    file: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPaths {
+    state: Option<String>,
+    data: Option<String>,
+    cache: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHook {
+    name: Spanned<String>,
+    kind: Spanned<String>,
+    path: Option<Spanned<String>>,
+    source: Option<Spanned<String>>,
+    sha256: Option<Spanned<String>>,
+    stack: Option<Spanned<String>>,
+    uses: Option<Spanned<BTreeMap<String, String>>>,
+    config: Option<Spanned<toml::Table>>,
+    permissions: Option<RawPermissions>,
+    limits: Option<RawLimits>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPermissions {
+    #[serde(default)]
+    fs: Vec<Spanned<RawFsGrant>>,
+    #[serde(default)]
+    http: Vec<Spanned<String>>,
+    #[serde(default)]
+    env: Vec<Spanned<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFsGrant {
+    host: String,
+    guest: String,
+    mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLimits {
+    memory_mb: Option<Spanned<i64>>,
+    call_timeout_ms: Option<Spanned<i64>>,
+}
+
+/// The largest memory cap a hook may ask for, in MiB.
+const MAX_MEMORY_MB: i64 = 4096;
+/// The longest per-call deadline a hook may ask for, in milliseconds.
+const MAX_CALL_TIMEOUT_MS: i64 = 3_600_000;
+
+pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
+    let located = |error: toml::de::Error| (error.message().to_string(), file.location(error.span().unwrap_or(0..0)));
+    // Parse once as plain TOML so syntax errors are told apart from shape errors.
+    toml::from_str::<toml::Table>(file.text()).map_err(|error| {
+        let (message, location) = located(error);
+        ManifestError::Syntax { message, location }
+    })?;
+    let raw: RawManifest = toml::from_str(file.text()).map_err(|error| {
+        let (message, location) = located(error);
+        ManifestError::Invalid { message, location }
+    })?;
+    let parser = Parser { file: &file };
+    let version = raw.aw.manifest;
+    if *version.get_ref() != FORMAT_VERSION {
+        return Err(ManifestError::UnsupportedVersion {
+            found: *version.get_ref(),
+            location: file.location(version.span()),
+        });
+    }
+    let log = parser.log(raw.aw.log)?;
+    let paths = raw.aw.paths.map(|paths| parser.paths(paths)).unwrap_or_default();
+    let mut names = BTreeSet::new();
+    let mut hooks = Vec::with_capacity(raw.hook.len());
+    for raw_hook in raw.hook {
+        let hook = parser.hook(raw_hook)?;
+        if !names.insert(hook.name.clone()) {
+            return Err(ManifestError::DuplicateName {
+                name: hook.name,
+                location: hook.location,
+            });
+        }
+        hooks.push(hook);
+    }
+    Ok(Manifest {
+        defaults: raw.aw.defaults.unwrap_or(true),
+        log,
+        paths,
+        hooks,
+        file,
+    })
+}
+
+struct Parser<'a> {
+    file: &'a SourceFile,
+}
+
+impl Parser<'_> {
+    fn dir(&self) -> &Path {
+        self.file.path().parent().unwrap_or(Path::new("."))
+    }
+
+    fn invalid(&self, message: String, span: Range<usize>) -> ManifestError {
+        ManifestError::Invalid {
+            message,
+            location: self.file.location(span),
+        }
+    }
+
+    fn log(&self, raw: Option<RawLog>) -> Result<LogSettings, ManifestError> {
+        let mut log = LogSettings::default();
+        let Some(raw) = raw else { return Ok(log) };
+        if let Some(level) = raw.level {
+            log.level = level.get_ref().parse().map_err(|e| self.invalid(e, level.span()))?;
+        }
+        if let Some(stderr) = raw.stderr {
+            log.stderr = stderr.get_ref().parse().map_err(|e| self.invalid(e, stderr.span()))?;
+        }
+        log.file = raw.file.map(|file| self.dir().join(file));
+        Ok(log)
+    }
+
+    fn paths(&self, raw: RawPaths) -> ManifestPaths {
+        let resolve = |path: Option<String>| path.map(|path| self.dir().join(path));
+        ManifestPaths {
+            state: resolve(raw.state),
+            data: resolve(raw.data),
+            cache: resolve(raw.cache),
+        }
+    }
+
+    fn hook(&self, raw: Spanned<RawHook>) -> Result<HookEntry, ManifestError> {
+        let header = raw.span();
+        let raw = raw.into_inner();
+        let location = self.file.location_between(header, raw.name.span());
+        let name = raw.name.get_ref().clone();
+        validate_name(&name).map_err(|_| ManifestError::InvalidName {
+            name: name.clone(),
+            location: self.file.location(raw.name.span()),
+        })?;
+        let kind = self.kind(&raw.kind)?;
+        let source = match (raw.path, raw.source) {
+            (Some(path), None) => SourceRef::path(path.into_inner(), self.dir()),
+            (None, Some(source)) => {
+                return Err(ManifestError::UnsupportedSource {
+                    hook: name,
+                    source_ref: source.get_ref().clone(),
+                    location: self.file.location(source.span()),
+                });
+            }
+            (Some(_), Some(source)) => {
+                return Err(self.invalid(
+                    format!("hook `{name}` sets both `path` and `source`; keep one"),
+                    source.span(),
+                ));
+            }
+            (None, None) => return Err(ManifestError::MissingSource { hook: name, location }),
+        };
+        let sha256 = raw
+            .sha256
+            .map(|sha| {
+                sha.get_ref().parse().map_err(|_| ManifestError::InvalidDigest {
+                    hook: name.clone(),
+                    location: self.file.location(sha.span()),
+                })
+            })
+            .transpose()?;
+        let stack = match raw.stack {
+            Some(stack) if kind == HookKind::Driver => {
+                return Err(ManifestError::DriverStack {
+                    hook: name,
+                    location: self.file.location(stack.span()),
+                });
+            }
+            Some(stack) => self.stack_name(&stack)?,
+            None => StackName::main(),
+        };
+        let (uses, uses_location) = match raw.uses {
+            Some(uses) => (self.uses(&name, &uses)?, Some(self.file.location(uses.span()))),
+            None => (BTreeMap::new(), None),
+        };
+        let config = match raw.config {
+            Some(config) => HookConfig {
+                location: self.file.location(config.span()),
+                table: config.into_inner(),
+            },
+            None => HookConfig {
+                table: toml::Table::new(),
+                location: location.clone(),
+            },
+        };
+        let permissions = raw
+            .permissions
+            .map(|permissions| self.permissions(&name, permissions))
+            .transpose()?
+            .unwrap_or_default();
+        let limits = raw
+            .limits
+            .map(|limits| self.limits(&name, limits))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(HookEntry {
+            name,
+            kind,
+            source,
+            sha256,
+            stack,
+            uses,
+            uses_location,
+            config,
+            permissions,
+            limits,
+            location,
+        })
+    }
+
+    fn kind(&self, raw: &Spanned<String>) -> Result<HookKind, ManifestError> {
+        raw.get_ref().parse().map_err(|_| ManifestError::UnknownKind {
+            kind: raw.get_ref().clone(),
+            location: self.file.location(raw.span()),
+        })
+    }
+
+    fn stack_name(&self, raw: &Spanned<String>) -> Result<StackName, ManifestError> {
+        raw.get_ref().parse().map_err(|_| ManifestError::InvalidName {
+            name: raw.get_ref().clone(),
+            location: self.file.location(raw.span()),
+        })
+    }
+
+    fn uses(
+        &self,
+        hook: &str,
+        raw: &Spanned<BTreeMap<String, String>>,
+    ) -> Result<BTreeMap<HookKind, StackName>, ManifestError> {
+        let location = || self.file.location(raw.span());
+        raw.get_ref()
+            .iter()
+            .map(|(kind, stack)| {
+                let kind: HookKind = kind.parse().map_err(|_| ManifestError::UnknownKind {
+                    kind: kind.clone(),
+                    location: location(),
+                })?;
+                if kind == HookKind::Driver {
+                    return Err(ManifestError::DriverStack {
+                        hook: hook.to_string(),
+                        location: location(),
+                    });
+                }
+                let stack = stack.parse().map_err(|_| ManifestError::InvalidName {
+                    name: stack.clone(),
+                    location: location(),
+                })?;
+                Ok((kind, stack))
+            })
+            .collect()
+    }
+
+    fn permissions(&self, hook: &str, raw: RawPermissions) -> Result<Permissions, ManifestError> {
+        let invalid = |message: String, span: Range<usize>| ManifestError::InvalidGrant {
+            hook: hook.to_string(),
+            message,
+            location: self.file.location(span),
+        };
+        let fs = raw
+            .fs
+            .into_iter()
+            .map(|grant| {
+                let span = grant.span();
+                let grant = grant.into_inner();
+                let mode = match grant.mode.as_deref() {
+                    None | Some("ro") => FsMode::ReadOnly,
+                    Some("rw") => FsMode::ReadWrite,
+                    Some(other) => {
+                        return Err(invalid(format!("fs mode `{other}` must be `ro` or `rw`"), span));
+                    }
+                };
+                if !grant.guest.starts_with('/') {
+                    return Err(invalid(
+                        format!("fs guest path `{}` must be absolute, as in `/work`", grant.guest),
+                        span,
+                    ));
+                }
+                if grant.host.is_empty() {
+                    return Err(invalid("fs host path is empty".to_string(), span));
+                }
+                Ok(FsGrant {
+                    host: grant.host,
+                    guest: grant.guest,
+                    mode,
+                    location: self.file.location(span),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let http = raw
+            .http
+            .into_iter()
+            .map(|grant| {
+                grant
+                    .get_ref()
+                    .parse()
+                    .map_err(|message| invalid(message, grant.span()))
+            })
+            .collect::<Result<_, _>>()?;
+        let env = raw
+            .env
+            .into_iter()
+            .map(|var| {
+                let name = var.get_ref();
+                let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if valid {
+                    Ok(name.clone())
+                } else {
+                    Err(invalid(
+                        format!("`{name}` is not an environment variable name"),
+                        var.span(),
+                    ))
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Permissions { fs, http, env })
+    }
+
+    fn limits(&self, hook: &str, raw: RawLimits) -> Result<LimitOverrides, ManifestError> {
+        let check = |value: Spanned<i64>, max: i64, unit: &str| {
+            let number = *value.get_ref();
+            if (1..=max).contains(&number) {
+                Ok(number)
+            } else {
+                Err(ManifestError::InvalidLimit {
+                    hook: hook.to_string(),
+                    message: format!("{number} is out of range; use 1 to {max} {unit}"),
+                    location: self.file.location(value.span()),
+                })
+            }
+        };
+        Ok(LimitOverrides {
+            memory_mb: raw
+                .memory_mb
+                .map(|value| check(value, MAX_MEMORY_MB, "MiB"))
+                .transpose()?
+                .and_then(|mb| u32::try_from(mb).ok()),
+            call_timeout_ms: raw
+                .call_timeout_ms
+                .map(|value| check(value, MAX_CALL_TIMEOUT_MS, "ms"))
+                .transpose()?
+                .and_then(|ms| u64::try_from(ms).ok()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::manifest::HttpGrant;
+
+    fn parse_text(text: &str) -> Result<Manifest, ManifestError> {
+        Manifest::parse(SourceFile::new("/project/aw.toml", text))
+    }
+
+    const FULL: &str = r#"
+[aw]
+manifest = 1
+defaults = false
+log = { level = "debug", stderr = "error", file = "logs/aw.jsonl" }
+
+[aw.paths]
+state = "./.aw/state"
+
+[[hook]]
+name = "local"
+kind = "model"
+path = "hooks/model.wasm"
+sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+stack = "cheap"
+config = { reply = "hi", api_key = { env = "KEY" } }
+permissions = { http = ["LocalHost:11434"], env = ["LANG"] }
+limits = { memory_mb = 64, call_timeout_ms = 500 }
+
+[[hook]]
+name = "compact"
+kind = "context"
+path = "/abs/compact.wasm"
+uses = { model = "cheap" }
+permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
+"#;
+
+    #[test]
+    fn parses_every_field() {
+        let manifest = parse_text(FULL).unwrap();
+        assert!(!manifest.defaults);
+        assert_eq!(manifest.log.level, crate::LogLevel::Debug);
+        assert_eq!(manifest.log.stderr, crate::LogLevel::Error);
+        assert_eq!(manifest.log.file, Some(PathBuf::from("/project/logs/aw.jsonl")));
+        assert_eq!(manifest.paths.state, Some(PathBuf::from("/project/./.aw/state")));
+
+        let local = &manifest.hooks[0];
+        assert_eq!(local.name, "local");
+        assert_eq!(local.kind, HookKind::Model);
+        assert_eq!(local.source, SourceRef::path("hooks/model.wasm", Path::new("/project")));
+        assert!(local.sha256.is_some());
+        assert_eq!(local.stack.as_str(), "cheap");
+        assert_eq!(local.config.table["reply"].as_str(), Some("hi"));
+        assert_eq!(
+            local.permissions.http,
+            vec![HttpGrant {
+                host: "localhost".into(),
+                port: 11434
+            }]
+        );
+        assert_eq!(local.permissions.env, vec!["LANG".to_string()]);
+        assert_eq!(local.limits.memory_mb, Some(64));
+        assert_eq!(local.limits.call_timeout_ms, Some(500));
+        assert_eq!(local.location.line, 10);
+        assert_eq!(local.location.excerpt[1].1, "name = \"local\"");
+
+        let compact = &manifest.hooks[1];
+        assert_eq!(compact.stack, StackName::main());
+        assert_eq!(compact.uses[&HookKind::Model].as_str(), "cheap");
+        assert_eq!(compact.permissions.fs[0].host, "{cwd}");
+        assert_eq!(compact.permissions.fs[0].mode, FsMode::ReadWrite);
+    }
+
+    #[test]
+    fn minimal_manifest_uses_defaults() {
+        let manifest = parse_text("[aw]\nmanifest = 1\n").unwrap();
+        assert!(manifest.defaults);
+        assert!(manifest.hooks.is_empty());
+        assert_eq!(manifest.log, LogSettings::default());
+    }
+
+    fn error_line(text: &str) -> (ManifestError, usize) {
+        let error = parse_text(text).unwrap_err();
+        let line = error.location().map_or(0, |location| location.line);
+        (error, line)
+    }
+
+    #[test]
+    fn syntax_errors_point_at_the_line() {
+        let (error, line) = error_line("[aw]\nmanifest = 1\n[[hook]\n");
+        assert!(matches!(error, ManifestError::Syntax { .. }), "{error:?}");
+        assert_eq!(line, 3);
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected_with_their_line() {
+        let (error, line) =
+            error_line("[aw]\nmanifest = 1\n[[hook]]\nname = \"a\"\nkind = \"model\"\npath = \"a.wasm\"\nbogus = 1\n");
+        assert!(matches!(error, ManifestError::Invalid { .. }), "{error:?}");
+        assert!(error.to_string().contains("unknown field `bogus`"));
+        assert_eq!(line, 7);
+    }
+
+    #[test]
+    fn missing_aw_table_is_invalid() {
+        let (error, _) = error_line("[[hook]]\nname = \"a\"\n");
+        assert!(matches!(error, ManifestError::Invalid { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn unsupported_version() {
+        let (error, line) = error_line("[aw]\nmanifest = 2\n");
+        assert!(matches!(error, ManifestError::UnsupportedVersion { found: 2, .. }));
+        assert_eq!(line, 2);
+    }
+
+    fn hook(fields: &str) -> ManifestError {
+        parse_text(&format!("[aw]\nmanifest = 1\n[[hook]]\nname = \"h\"\n{fields}\n")).unwrap_err()
+    }
+
+    #[test]
+    fn hook_field_errors() {
+        assert!(matches!(
+            hook("kind = \"modle\"\npath = \"a.wasm\""),
+            ManifestError::UnknownKind { .. }
+        ));
+        assert!(matches!(hook("kind = \"model\""), ManifestError::MissingSource { .. }));
+        assert!(matches!(
+            hook("kind = \"model\"\nsource = \"aw:model-anthropic@0.1\""),
+            ManifestError::UnsupportedSource { .. }
+        ));
+        assert!(matches!(
+            hook("kind = \"model\"\npath = \"a\"\nsource = \"oci://x\""),
+            ManifestError::Invalid { .. }
+        ));
+        assert!(matches!(
+            hook("kind = \"model\"\npath = \"a\"\nsha256 = \"abc\""),
+            ManifestError::InvalidDigest { .. }
+        ));
+        assert!(matches!(
+            hook("kind = \"model\"\npath = \"a\"\nstack = \"Bad Name\""),
+            ManifestError::InvalidName { .. }
+        ));
+        assert!(matches!(
+            hook("kind = \"driver\"\npath = \"a\"\nstack = \"x\""),
+            ManifestError::DriverStack { .. }
+        ));
+        assert!(matches!(
+            hook("kind = \"context\"\npath = \"a\"\nuses = { driver = \"x\" }"),
+            ManifestError::DriverStack { .. }
+        ));
+        assert!(matches!(
+            hook("kind = \"context\"\npath = \"a\"\nuses = { modle = \"x\" }"),
+            ManifestError::UnknownKind { .. }
+        ));
+    }
+
+    #[test]
+    fn grant_errors() {
+        for grant in [
+            "permissions = { http = [\"example.com\"] }",
+            "permissions = { http = [\"example.com:https\"] }",
+            "permissions = { http = [\"exa mple.com:443\"] }",
+            "permissions = { env = [\"1BAD\"] }",
+            "permissions.fs = [{ host = \".\", guest = \"work\" }]",
+            "permissions.fs = [{ host = \".\", guest = \"/work\", mode = \"rwx\" }]",
+            "permissions.fs = [{ host = \"\", guest = \"/work\" }]",
+        ] {
+            let error = hook(&format!("kind = \"tools\"\npath = \"a\"\n{grant}"));
+            assert!(
+                matches!(error, ManifestError::InvalidGrant { .. }),
+                "{grant}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn limit_errors() {
+        for limit in ["memory_mb = 0", "memory_mb = 5000", "call_timeout_ms = -1"] {
+            let error = hook(&format!("kind = \"tools\"\npath = \"a\"\nlimits = {{ {limit} }}"));
+            assert!(
+                matches!(error, ManifestError::InvalidLimit { .. }),
+                "{limit}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn log_level_errors() {
+        let (error, line) = error_line("[aw]\nmanifest = 1\nlog = { level = \"loud\" }\n");
+        assert!(matches!(error, ManifestError::Invalid { .. }));
+        assert_eq!(line, 3);
+    }
+
+    #[test]
+    fn duplicate_names_are_rejected() {
+        let error = parse_text(
+            "[aw]\nmanifest = 1\n[[hook]]\nname = \"a\"\nkind = \"model\"\npath = \"a\"\n[[hook]]\nname = \"a\"\nkind = \"tools\"\npath = \"b\"\n",
+        )
+        .unwrap_err();
+        assert!(matches!(error, ManifestError::DuplicateName { .. }));
+        assert_eq!(error.location().unwrap().line, 7);
+    }
+
+    #[test]
+    fn invalid_hook_names_are_rejected() {
+        let error = parse_text("[aw]\nmanifest = 1\n[[hook]]\nname = \"My Hook\"\nkind = \"model\"\npath = \"a\"\n")
+            .unwrap_err();
+        assert!(matches!(error, ManifestError::InvalidName { .. }));
+    }
+}

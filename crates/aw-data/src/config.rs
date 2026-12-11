@@ -1,0 +1,163 @@
+//! Hook config as passed through `wasi:config`: one string per top-level key,
+//! with `{ env = "NAME" }` secrets resolved by the host.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde_json::Value as Json;
+
+use crate::env::ProcessEnv;
+use crate::manifest::{HookConfig, ManifestError};
+
+/// A hook's config, ready for `wasi:config`.
+///
+/// String values pass through as they are; numbers, booleans, arrays and
+/// tables are encoded as JSON. Values that contain a secret never appear in
+/// `Debug` output.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ResolvedConfig {
+    entries: BTreeMap<String, Entry>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Entry {
+    value: String,
+    secret: bool,
+}
+
+impl ResolvedConfig {
+    /// Resolves `config` for `hook`, reading secrets from `env`.
+    pub fn resolve(config: &HookConfig, hook: &str, env: &ProcessEnv) -> Result<Self, ManifestError> {
+        let mut entries = BTreeMap::new();
+        for (key, value) in &config.table {
+            let mut secret = false;
+            let json = to_json(value, env, &mut secret).map_err(|var| ManifestError::MissingSecret {
+                hook: hook.to_string(),
+                var,
+                location: config.location.clone(),
+            })?;
+            let value = match json {
+                Json::String(text) => text,
+                other => other.to_string(),
+            };
+            entries.insert(key.clone(), Entry { value, secret });
+        }
+        Ok(Self { entries })
+    }
+
+    /// The value of `key`.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(|entry| entry.value.as_str())
+    }
+
+    /// Every key and value, in key order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries
+            .iter()
+            .map(|(key, entry)| (key.as_str(), entry.value.as_str()))
+    }
+}
+
+impl fmt::Debug for ResolvedConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.entries.iter().map(|(key, entry)| {
+                let shown = if entry.secret { "<secret>" } else { entry.value.as_str() };
+                (key, shown)
+            }))
+            .finish()
+    }
+}
+
+/// Converts a TOML value to JSON, replacing secrets with their values.
+/// Returns the name of an unset variable as the error.
+fn to_json(value: &toml::Value, env: &ProcessEnv, secret: &mut bool) -> Result<Json, String> {
+    Ok(match value {
+        toml::Value::String(text) => Json::String(text.clone()),
+        toml::Value::Integer(number) => Json::from(*number),
+        toml::Value::Float(number) => Json::from(*number),
+        toml::Value::Boolean(flag) => Json::Bool(*flag),
+        toml::Value::Datetime(datetime) => Json::String(datetime.to_string()),
+        toml::Value::Array(items) => Json::Array(
+            items
+                .iter()
+                .map(|item| to_json(item, env, secret))
+                .collect::<Result<_, _>>()?,
+        ),
+        toml::Value::Table(table) => {
+            if let Some(var) = secret_var(table) {
+                *secret = true;
+                let value = env.var(var).ok_or_else(|| var.to_string())?;
+                return Ok(Json::String(value.to_string()));
+            }
+            Json::Object(
+                table
+                    .iter()
+                    .map(|(key, item)| Ok((key.clone(), to_json(item, env, secret)?)))
+                    .collect::<Result<_, String>>()?,
+            )
+        }
+    })
+}
+
+/// The variable a `{ env = "NAME" }` table reads, if `table` is one.
+fn secret_var(table: &toml::Table) -> Option<&str> {
+    match (table.len(), table.get("env")) {
+        (1, Some(toml::Value::String(var))) => Some(var),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(text: &str) -> HookConfig {
+        HookConfig {
+            table: toml::from_str(text).unwrap(),
+            location: crate::SourceFile::new("aw.toml", text).location(0..1),
+        }
+    }
+
+    #[test]
+    fn strings_pass_through_and_the_rest_is_json() {
+        let config = config("model = \"m\"\nmax = 3\nstream = true\nlist = [1, 2]\nnested = { a = { b = \"c\" } }");
+        let resolved = ResolvedConfig::resolve(&config, "h", &ProcessEnv::new("/")).unwrap();
+        assert_eq!(resolved.get("model"), Some("m"));
+        assert_eq!(resolved.get("max"), Some("3"));
+        assert_eq!(resolved.get("stream"), Some("true"));
+        assert_eq!(resolved.get("list"), Some("[1,2]"));
+        assert_eq!(resolved.get("nested"), Some(r#"{"a":{"b":"c"}}"#));
+    }
+
+    #[test]
+    fn secrets_resolve_anywhere_and_stay_out_of_debug() {
+        let config = config("api_key = { env = \"KEY\" }\nheaders = { auth = { env = \"KEY\" } }\nplain = \"p\"");
+        let env = ProcessEnv::new("/").with_var("KEY", "s3cret");
+        let resolved = ResolvedConfig::resolve(&config, "h", &env).unwrap();
+        assert_eq!(resolved.get("api_key"), Some("s3cret"));
+        assert_eq!(resolved.get("headers"), Some(r#"{"auth":"s3cret"}"#));
+        let debug = format!("{resolved:?}");
+        assert!(!debug.contains("s3cret"), "{debug}");
+        assert!(debug.contains("\"plain\": \"p\""), "{debug}");
+    }
+
+    #[test]
+    fn missing_secret_names_the_variable() {
+        let config = config("api_key = { env = \"MISSING_KEY\" }");
+        let error = ResolvedConfig::resolve(&config, "model", &ProcessEnv::new("/")).unwrap_err();
+        match error {
+            ManifestError::MissingSecret { hook, var, .. } => {
+                assert_eq!((hook.as_str(), var.as_str()), ("model", "MISSING_KEY"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tables_with_more_keys_are_not_secrets() {
+        let config = config("t = { env = \"X\", other = 1 }");
+        let resolved = ResolvedConfig::resolve(&config, "h", &ProcessEnv::new("/")).unwrap();
+        assert_eq!(resolved.get("t"), Some(r#"{"env":"X","other":1}"#));
+    }
+}
