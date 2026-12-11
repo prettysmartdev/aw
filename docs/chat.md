@@ -42,7 +42,7 @@ The notes say **buy milk**.
 - A dim spinner shows while the model has not answered yet.
 - Answers stream as they arrive, with light Markdown: headings and **bold** emphasised, `code` highlighted, code blocks set off with a dim rule.
 - Thinking is hidden and summarised as `thought for 6s`; set `show_thinking = true` in the output hook's config to see it dim.
-- Each tool call is one line with a spinner while it runs, then `✓` and its duration, `✗` with the first lines of the failure, or `✗ refused` with the reason.
+- Each tool call is one line with a spinner while it runs, then `✓` and its duration, `✗` with the first lines of the failure, or `✗ refused` with the reason. A tool that says how it ended shows it before the duration, as the shell does: `● shell cargo test  ✗ exit 101 · 4.2s`. MCP tools show their server: `● github/search_issues is:open  ✓ 0.8s`.
 - An error during a turn, such as the provider rejecting the key, is shown in place and the prompt returns.
 
 ## Approving tool calls

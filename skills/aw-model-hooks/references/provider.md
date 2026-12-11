@@ -39,6 +39,8 @@ config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 ```
 
+For an OpenAI-compatible API (OpenAI, Ollama, vLLM, LM Studio), `aw::openai::complete(base_url, key, &req, &options)` does the same; pass `None` as the key for a local server. `aw-model-openai` is the reference.
+
 For another API:
 
 1. Build the request body from `req.system`, `req.messages` (each with `role` and `parts`) and `req.tools` (`name`, `description`, `input_schema` as JSON text).

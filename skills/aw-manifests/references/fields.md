@@ -20,7 +20,7 @@
 | `stack` | A named stack within the kind; default `main`. Drivers have no stacks. |
 | `uses` | Named stacks this hook's calls of other kinds go to: `uses = { model = "cheap" }`. |
 | `config` | Values passed to the component through `wasi:config`; `{ env = "NAME" }` reads a variable when aw starts. |
-| `permissions` | `fs = [{ host, guest, mode }]`, `http = ["host:port"]`, `env = ["NAME"]`. |
+| `permissions` | `fs = [{ host, guest, mode }]`, `http = ["host:port"]`, `env = ["NAME"]`, `process = ["program"]` (exact names or absolute paths the hook may start, outside the sandbox). |
 | `limits` | `{ memory_mb, call_timeout_ms }`; defaults 256 MB and 30 s. |
 
 ## Stacks

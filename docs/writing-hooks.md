@@ -36,11 +36,11 @@ A hook declares the permissions it needs in its attribute. They are embedded in 
 #[aw::hook(permissions(http = ["api.example.com:443"], env = ["TZ"]))]
 impl Model for Example { /* … */ }
 
-#[aw::tools(permissions(fs = [{ guest = "/work", mode = "rw" }]))]
+#[aw::tools(permissions(fs = [{ guest = "/work", mode = "rw" }], process = ["git"]))]
 impl Files { /* … */ }
 ```
 
-An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`).
+An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`). A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it.
 
 ## The hook's value and its config
 
@@ -138,6 +138,23 @@ impl Maths {
 
 Add `schemars = "1"` to the crate's dependencies. A tools hook sees files only through its `fs` grants; `aw::fs::granted_dirs()` lists them, and `std::fs` works inside them.
 
+A hook that needs more than text back, such as a status for the tool line, implements `aw::Tools` itself: `list` returns `ToolSpec::new::<Args>(name, description)` with the specs of `next.list()`, and `call` answers its own calls with `ToolResult::ok` or `ToolResult::error` and passes the rest to `next.call`. `ToolResult::with_status("exit 101")` sets the few words output hooks show beside the call; models never see them. `guest/components/aw-tools-shell` is one.
+
+## Starting programs
+
+`aw::process::Command` starts a program the hook is granted in `permissions.process`, with arguments passed as they are and no shell:
+
+```rust
+use aw::process::Command;
+
+let output = Command::new("git").args(["status", "--short"]).cwd("/work").output().await?;
+if !output.status.success() {
+    return Err(aw::Error::Backend(String::from_utf8_lossy(&output.stderr).into_owned()));
+}
+```
+
+`spawn()` returns a `Child` whose `stdin`, `stdout` and `stderr` are written and read as the program runs (`stdout.line().await` reads a line), for programs the hook talks to, like an MCP server. The program sees only the variables of the hook's `env` grant and those set with `env(name, value)`. `wait()` waits at most the hook's `call_timeout_ms`, then kills the program and returns `ExitStatus::TimedOut`; a `Child` that is dropped kills its program. Read the output while waiting, as `output()` does, or a program that fills its output pipe never ends.
+
 ## State, logs and the conversation
 
 - `aw::State<T>` stores a typed value in the session's state, which outlives any one component instance. Prefix keys with the hook's purpose: `const SEEN: aw::State<u32> = aw::State::new("my-hook.seen");`, then `SEEN.get()`, `SEEN.set(&3)` or `SEEN.update(|n| *n += 1)`.
@@ -176,6 +193,10 @@ impl Model for Claude {
 ```
 
 The hook needs an `http` grant for each host it calls, such as `permissions = { http = ["api.anthropic.com:443"] }`.
+
+`aw::openai` does the same for the Chat Completions API of OpenAI and compatible servers: `openai::complete(base_url, api_key, &req, &Options::new(model))`, with `openai::BASE_URL` or `openai::OLLAMA_URL`; `api_key` is an `Option`, since local servers need none. It absorbs the differences between servers, such as tool calls that arrive whole, and names the fix in its errors: the key's variable, `ollama pull <model>`, `ollama serve`.
+
+A hook that asks a model something and needs only the answer reads it with `aw::model::complete(req).await?.text().await?`, as `aw-context-compact` does.
 
 ## Errors
 

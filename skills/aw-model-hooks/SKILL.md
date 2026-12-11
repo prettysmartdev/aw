@@ -44,7 +44,7 @@ impl aw::Model for Short {
 
 ## Kind-specific guidance
 
-- Providers: `aw::http` sends requests over `wasi:http`; `response.into_body().events()` reads Server-Sent Events. `aw::anthropic::complete` maps a request to the Anthropic Messages API; see [references/provider.md](references/provider.md).
+- Providers: `aw::http` sends requests over `wasi:http`; `response.into_body().events()` reads Server-Sent Events. `aw::anthropic::complete` maps a request to the Anthropic Messages API and `aw::openai::complete` to any OpenAI-compatible Chat Completions API (OpenAI, Ollama, vLLM); see [references/provider.md](references/provider.md).
 - Stream as you receive: build `Events` from an `aw::EventSender` instead of collecting the whole reply.
 - Always end with exactly one `ModelEvent::Stop`.
 - Report a retryable failure (rate limit, overload) as `aw::Error::Unavailable` so `aw-model-retry` can retry it.

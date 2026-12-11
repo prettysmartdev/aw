@@ -111,6 +111,27 @@ A hook with the same name replaces a default in place, with its own config. In t
 | `aw-model-retry` | `attempts`; `delay_ms`, doubled after each retry. Stack it above a model. | `3`; `1000` |
 | `aw-tools-fs` | `root`: the guest directory paths are relative to. Tools: `read_file`, `write_file`, `list_dir`, `edit_file`. | the first directory granted |
 
+aw also ships components that are not defaults; add them as hooks. [`examples/`](../examples) has a manifest for each.
+
+| Component | `config` | Default |
+|---|---|---|
+| `aw-model-openai` | `model` (required); `api_key`; `base_url`, ending in `/v1`; `max_tokens`; `reasoning_effort` (`minimal` … `high`). Speaks the Chat Completions API of OpenAI and of compatible servers such as Ollama, vLLM and LM Studio. | no key; `https://api.openai.com/v1`; the server's limit; the model's default |
+| `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
+| `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
+| `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses`. | `100000`; `2` |
+
+#### Ollama
+
+`aw-model-openai` reaches Ollama at `base_url = "http://localhost:11434/v1"` with `permissions = { http = ["localhost:11434"] }` and no key. Ollama differs from OpenAI in ways to know:
+
+- It cuts requests longer than its context length, a few thousand tokens by default, without an error. Start it with a larger `OLLAMA_CONTEXT_LENGTH` and add `aw-context-compact` with a `threshold` below it.
+- A model that is not pulled fails with the `ollama pull` command to run; a server that is not running fails with `ollama serve`.
+- Only models trained for tool calls (such as Qwen 3 and Llama 3.1) can use tools.
+
+#### MCP servers
+
+`aw-mcp` reads server entries in the Agent Plugins `mcp.json` format: `{ type = "stdio", command, args, env, cwd }` or `{ type = "streamable-http", url, headers }`. Values may be secrets, such as `headers = { Authorization = { env = "MCP_TOKEN" } }`. A stdio server's `command` must be granted in `permissions.process` and an HTTP server's host in `permissions.http`. An entry with an unknown field or type, or a server that does not start, is skipped with a warning and the others work.
+
 ### `config`
 
 Each key becomes one `wasi:config` value. Strings are passed as they are; other values (numbers, booleans, arrays, tables) are passed as JSON. A value written `{ env = "NAME" }`, at any depth, is replaced by the environment variable `NAME` when aw starts. The hook fails to load if it is unset. Secrets are passed only to the hook whose config names them, never to its environment, the lock file or error messages.
@@ -121,11 +142,14 @@ Each key becomes one `wasi:config` value. Strings are passed as they are; other 
 |---|---|---|
 | `fs` | `[{ host = "<dir>", guest = "/path", mode = "ro" }]` | the host directory, mounted at the absolute guest path; `mode` is `ro` (default) or `rw`. `{cwd}` in `host` is the directory aw was started in. |
 | `http` | `["host:port"]` | outgoing HTTP requests to exactly that host and port. Each request, including a redirect, is checked. |
-| `env` | `["NAME"]` | the named environment variables. |
+| `env` | `["NAME"]` | the named environment variables, also for the programs the hook starts. |
+| `process` | `["git", "/usr/bin/env"]` | starting exactly these programs: a name found on aw's `PATH`, or an absolute path. Arguments are passed as they are, with no shell. A program sees only the `env` grant's variables and those the hook sets, runs in a granted directory or where aw started, and is killed when waiting for it takes longer than `call_timeout_ms` or the hook ends. |
 
 Components built with `aw-sdk` can say which permissions they need. That grants nothing: `aw check` shows each request the manifest leaves ungranted, `aw inspect` lists them and `aw add` asks before granting each one (`--yes` grants them all).
 
-A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Without an `fs` grant a component sees no files, and without an `env` grant no variables.
+A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Without an `fs` grant a component sees no files, and without an `env` grant no variables.
+
+A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself, and keep a gate in front of tools that start them.
 
 ### `limits`
 
@@ -134,7 +158,7 @@ A request to a host that is not granted fails inside the component and aw shows 
 | `memory_mb` | 256 | 1–4096 |
 | `call_timeout_ms` | 30000 | 1–3600000 |
 
-`memory_mb` caps the component's total linear memory. `call_timeout_ms` caps the time the component itself computes during one call; time spent waiting on other hooks, the network or the user does not count. A hook that breaks a limit fails that call ([AW0202](errors.md#aw0202), [AW0203](errors.md#aw0203)) and the next call gets a fresh instance; the session continues unless the hook was the driver.
+`memory_mb` caps the component's total linear memory. `call_timeout_ms` caps the time the component itself computes during one call; time spent waiting on other hooks, the network or the user does not count. A hook that breaks a limit fails that call ([AW0202](errors.md#aw0202), [AW0203](errors.md#aw0203)) and the next call gets a fresh instance; the session continues unless the hook was the driver. It also bounds waiting for a program the hook started, which is then killed.
 
 ## The lock file
 

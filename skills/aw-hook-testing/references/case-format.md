@@ -7,6 +7,7 @@ A case is a TOML file in the hook crate's `tests/` directory. Unknown fields are
 | `kind` | The kind to test, when the component exports several. |
 | `config` | The hook's `config`, as in a manifest. |
 | `permissions` | The hook's grants, as in a manifest; `{cwd}` is a temporary directory holding `files`. |
+| `limits` | The hook's limits, as in a manifest: `limits = { call_timeout_ms = 2000 }`. |
 | `replies` | Text replies of the scripted model, one per completion. Ignored with `--record` or when `tests/<case>.transcript.json` exists. |
 | `input` | Lines of user input, returned by `input.next` and read from the terminal. |
 | `keys` | Keys the terminal reads: one character, `enter` or `escape`. |
@@ -27,7 +28,7 @@ A case is a TOML file in the hook crate's `tests/` directory. Unknown fields are
 | `check` | `{ name, arguments }` | `gate.check` |
 | `ask` | `{ text, choices, default }` | `prompt.ask`; `choices = [["y", "yes"], ["n", "no"]]` |
 | `render` | `{ text }` | `output.render` of a text reply |
-| `show-tool` | `{ name, arguments, result, error }` | `output.show-tool` |
+| `show-tool` | `{ name, arguments, result, error, status }` | `output.show-tool` |
 | `notify` | `"session-start"`, `"turn-end"` or `"session-end"` | `lifecycle.notify` |
 
 ## The record
