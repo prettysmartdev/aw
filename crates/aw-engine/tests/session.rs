@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use aw_data::manifest::SourceRef;
-use aw_data::{DefaultHook, Defaults, HookKind};
+use aw_data::{DefaultHook, Defaults};
 use aw_engine::{EngineError, SessionEvent};
 use aw_test::{MANIFEST_HEADER, TestHome, fixture, hook};
 
@@ -161,17 +161,12 @@ fn uses_binds_an_import_to_a_named_stack() {
 }
 
 fn defaults() -> Defaults {
-    let default = |name: &str, kind: HookKind| DefaultHook {
+    let default = |name: &str| DefaultHook {
         name: name.to_string(),
-        kind,
         source: SourceRef::path(fixture(name).display().to_string(), Path::new("/")),
         sha256: None,
     };
-    Defaults::new(vec![
-        default("driver", HookKind::Driver),
-        default("model", HookKind::Model),
-        default("output", HookKind::Output),
-    ])
+    Defaults::new(vec![default("driver"), default("model"), default("output")])
 }
 
 #[test]

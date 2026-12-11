@@ -9,9 +9,84 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::bindings::aw::host::terminal as host;
-pub use crate::bindings::aw::host::terminal::{Info, Key, StreamInfo};
+
+/// How text written to one stream may be decorated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StreamInfo {
+    /// Whether the stream is a terminal. Spinners, cursor movement and
+    /// redrawing are allowed only then.
+    pub terminal: bool,
+    /// Whether to use colour.
+    pub color: bool,
+    /// The width to wrap text at, when the stream is a terminal.
+    pub columns: Option<u16>,
+}
+
+/// What the user's terminal supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Info {
+    /// Standard output, where [`write`] goes.
+    pub output: StreamInfo,
+    /// Standard error, where [`write_status`] goes.
+    pub status: StreamInfo,
+    /// Whether symbols may use Unicode rather than their ASCII fallbacks.
+    pub unicode: bool,
+    /// Whether a person can answer [`read_key`]. False when input comes from
+    /// a pipe.
+    pub interactive: bool,
+    /// Whether the user chats: [`read_line`] reads from the person at the
+    /// terminal. False for a one-shot run, where a failed turn ends the run.
+    pub chat: bool,
+}
+
+/// A key the user pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Key {
+    /// A character.
+    Char(char),
+    /// Enter.
+    Enter,
+    /// Escape, or Ctrl-D.
+    Escape,
+}
+
+impl From<host::StreamInfo> for StreamInfo {
+    fn from(info: host::StreamInfo) -> Self {
+        Self {
+            terminal: info.terminal,
+            color: info.color,
+            columns: info.columns,
+        }
+    }
+}
+
+impl From<host::Info> for Info {
+    fn from(info: host::Info) -> Self {
+        Self {
+            output: info.output.into(),
+            status: info.status.into(),
+            unicode: info.unicode,
+            interactive: info.interactive,
+            chat: info.chat,
+        }
+    }
+}
+
+impl From<host::Key> for Key {
+    fn from(key: host::Key) -> Self {
+        match key {
+            host::Key::Char(c) => Key::Char(c),
+            host::Key::Enter => Key::Enter,
+            host::Key::Escape => Key::Escape,
+        }
+    }
+}
 
 /// Why a terminal operation failed.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalError {
     /// The user pressed Ctrl-C.
@@ -40,7 +115,7 @@ impl From<TerminalError> for crate::Error {
 /// What the terminal supports: whether each stream is a terminal, its width
 /// and colour, Unicode, and whether a person can answer questions.
 pub fn info() -> Info {
-    host::get_info()
+    host::get_info().into()
 }
 
 /// Reads one message with the host's line editor, showing `prompt`. `None`
@@ -52,7 +127,7 @@ pub async fn read_line(prompt: &str) -> Result<Option<String>, TerminalError> {
 /// Reads a single keypress. If nobody can answer, the host ends the session
 /// with an error telling the user to run in a terminal.
 pub async fn read_key() -> Result<Key, TerminalError> {
-    host::read_key().await
+    host::read_key().await.map(Into::into)
 }
 
 /// Writes `text` to standard output: the answer.

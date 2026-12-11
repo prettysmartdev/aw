@@ -48,10 +48,8 @@ fn add_pins_the_component_and_grants_only_what_is_accepted() {
         transcript(&home, aw(&home).args(["add", fs, "--name", "files", "-y"]))
     );
     let manifest = std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap();
-    assert!(
-        manifest.contains("name = \"aw-tools-fs\"\nkind = \"tools\""),
-        "{manifest}"
-    );
+    // Without `--kind` the entry joins every kind the component exports.
+    assert!(manifest.contains("name = \"aw-tools-fs\"\npath = "), "{manifest}");
     assert!(
         manifest.contains(r#"permissions = { fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }] }"#),
         "{manifest}"

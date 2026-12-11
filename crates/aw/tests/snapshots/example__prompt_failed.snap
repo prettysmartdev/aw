@@ -1,5 +1,6 @@
 ---
 source: crates/aw/tests/example.rs
+assertion_line: 85
 expression: "transcript(&home, run(&home).args([\"-p\", \"hi\"]))"
 ---
 exit: 1
@@ -19,8 +20,8 @@ exit: 1
   context  compiled  [TIME]
   gate  compiling
   gate  compiled  [TIME]
-  output  compiling
-  output  compiled  [TIME]
+  ui  compiling
+  ui  compiled  [TIME]
 Ready  8 compiled  [TIME]
 aw.lock  pinned 3 components
 error[AW0204]: driver `driver` failed: Anthropic rejected the API key: invalid x-api-key; check the variable the hook's `api_key` comes from, usually ANTHROPIC_API_KEY

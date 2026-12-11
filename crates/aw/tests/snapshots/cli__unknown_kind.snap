@@ -1,5 +1,6 @@
 ---
 source: crates/aw/tests/cli.rs
+assertion_line: 186
 expression: "transcript(&home, aw(&home).args(&args))"
 ---
 exit: 2
@@ -10,4 +11,4 @@ error[AW0105]: unknown hook kind `planner`
    |
 13 | kind = "planner"
    |
-help: use one of: driver, input, context, model, tools, gate, prompt, output, lifecycle
+help: use one of: driver, input, context, model, tools, gate, prompt, output

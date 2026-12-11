@@ -63,6 +63,7 @@ dependencies = [
 name = "aw-model-anthropic"
 version = "0.1.0"
 dependencies = [
+ "aw-provider-anthropic",
  "aw-sdk",
  "serde",
 ]
@@ -71,6 +72,7 @@ dependencies = [
 name = "aw-model-openai"
 version = "0.1.0"
 dependencies = [
+ "aw-provider-openai",
  "aw-sdk",
  "serde",
 ]
@@ -90,6 +92,26 @@ dependencies = [
  "aw-sdk",
  "futures",
  "serde",
+]
+
+[[package]]
+name = "aw-provider-anthropic"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "futures",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aw-provider-openai"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "futures",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -203,7 +203,7 @@ interface types {
         reason: string,
     }
 
-    /// What happened to a tool call, for output hooks to show.
+    /// What happened to a tool call.
     variant tool-activity {
         /// A gate allowed the call and it is about to run.
         started(tool-call),
@@ -214,20 +214,24 @@ interface types {
         refused(tool-refusal),
     }
 
-    /// The message an output hook assembled from a completion, and the tool
-    /// calls in it.
-    record rendered {
-        message: message,
-        calls: list<tool-call>,
-    }
-
-    /// Something that happened in the session.
-    variant lifecycle-event {
+    /// Something that happened in the session, for output hooks to show or
+    /// record. Completions are not events: they stream to `output.render`.
+    variant event {
+        /// The session started; no turn has run yet.
         session-start,
-        turn-end,
+        /// The session is ending, also when it ends with an error.
         session-end,
-        /// An error the session continued after, as shown to the user.
-        error(string),
+        /// A turn started: the driver received the user's message.
+        turn-start,
+        /// The turn ended, also when it failed.
+        turn-end,
+        /// What happened to a tool call.
+        tool(tool-activity),
+        /// A failure that ended the turn. A completion's own failure is not
+        /// repeated here: it arrives as the `error` event of the stream
+        /// `output.render` shows.
+        error(hook-error),
+        custom(custom),
     }
 
     /// Why a hook call failed.

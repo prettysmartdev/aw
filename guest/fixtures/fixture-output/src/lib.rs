@@ -1,5 +1,4 @@
-//! Test fixture: an output hook that assembles the streamed events into one
-//! assistant message without rendering anything.
+//! Test fixture: an output hook that reads every event and shows nothing.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
 // imports and exports. Its invariants are wit-bindgen's and the component
@@ -9,8 +8,19 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "aw:worlds/output-hook",
-        path: ["../../../wit/deps/config.wit", "../../../wit/aw-hooks", "../../../wit/aw-host", "../../../wit/aw-worlds"],
+        world: "aw:worlds/output",
+        path: [
+            "../../../wit/deps/clocks.wit",
+            "../../../wit/deps/random.wit",
+            "../../../wit/deps/filesystem.wit",
+            "../../../wit/deps/sockets.wit",
+            "../../../wit/deps/cli.wit",
+            "../../../wit/deps/http.wit",
+            "../../../wit/deps/config.wit",
+            "../../../wit/aw-hooks",
+            "../../../wit/aw-host",
+            "../../../wit/aw-worlds",
+        ],
         generate_all,
     });
 
@@ -20,34 +30,18 @@ mod bindings {
 
 use bindings::*;
 
-use aw::hooks::types::{HookError, Message, ModelEvent, Part, Rendered, Role, ToolActivity};
+use aw::hooks::types::{Event, HookError, ModelEvent};
 use wit_bindgen::StreamReader;
 
 struct Output;
 
 impl exports::aw::hooks::output::Guest for Output {
-    async fn render(mut events: StreamReader<ModelEvent>) -> Result<Rendered, HookError> {
-        let mut text = String::new();
-        let mut calls = Vec::new();
-        while let Some(event) = events.next().await {
-            match event {
-                ModelEvent::TextDelta(delta) => text.push_str(&delta),
-                ModelEvent::ToolCall(call) => calls.push(call),
-                _ => {}
-            }
-        }
-        let mut parts = vec![Part::Text(text)];
-        parts.extend(calls.iter().cloned().map(Part::ToolCall));
-        Ok(Rendered {
-            message: Message {
-                role: Role::Assistant,
-                parts,
-            },
-            calls,
-        })
+    async fn render(mut events: StreamReader<ModelEvent>) -> Result<(), HookError> {
+        while events.next().await.is_some() {}
+        Ok(())
     }
 
-    async fn show_tool(_activity: ToolActivity) -> Result<(), HookError> {
+    async fn notify(_event: Event) -> Result<(), HookError> {
         Ok(())
     }
 }

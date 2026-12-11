@@ -9,8 +9,19 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "aw:worlds/gate-middleware",
-        path: ["../../../wit/deps/config.wit", "../../../wit/aw-hooks", "../../../wit/aw-host", "../../../wit/aw-worlds"],
+        world: "aw:worlds/gate",
+        path: [
+            "../../../wit/deps/clocks.wit",
+            "../../../wit/deps/random.wit",
+            "../../../wit/deps/filesystem.wit",
+            "../../../wit/deps/sockets.wit",
+            "../../../wit/deps/cli.wit",
+            "../../../wit/deps/http.wit",
+            "../../../wit/deps/config.wit",
+            "../../../wit/aw-hooks",
+            "../../../wit/aw-host",
+            "../../../wit/aw-worlds",
+        ],
         generate_all,
     });
 

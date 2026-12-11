@@ -3,7 +3,8 @@
 //! Every hook runs in its own store. Its imports of hook interfaces are host
 //! functions that forward each call to the hook that should answer it:
 //!
-//! - an import of the hook's own kind goes to the next entry of its stack;
+//! - an import of a kind the hook joins goes to the next entry of its stack
+//!   of that kind;
 //! - an import of another kind goes to the head of the stack `uses` binds
 //!   that kind to, else the kind's main stack;
 //! - when there is no such hook, the session's [`StackEnds`] answer.
@@ -23,7 +24,7 @@ use wasmtime::component::{
     ComponentNamedList, ComponentType, HasSelf, Lift, Linker, LinkerInstance, Lower, StreamReader, TypedFunc,
 };
 
-use crate::bindings::types::{HookError, ModelEvent, Rendered, Request};
+use crate::bindings::types::{HookError, ModelEvent, Request};
 use crate::bindings::{conversation, log, process, state, terminal};
 use crate::component_store::Prepared;
 use crate::ends::StackEnds;
@@ -36,7 +37,8 @@ use actor::{Actor, Job, export};
 pub(crate) use bridge::Bridged;
 use bridge::{bridge, into_stream};
 
-/// The linked hooks of one session, ready to run.
+/// The linked hooks of one session, ready to run. A hook that joins several
+/// kinds is one instance in every stack it joins.
 pub(crate) struct Graph {
     actors: Vec<Actor>,
     handles: BTreeMap<String, HookHandle>,
@@ -101,7 +103,7 @@ impl Graph {
 
 /// The hook that answers `hook`'s import of `kind`, if any.
 fn route<'m>(manifest: &'m ResolvedManifest, hook: &'m ResolvedHook, kind: HookKind) -> Option<&'m ResolvedHook> {
-    if kind == hook.kind {
+    if hook.joins(kind) {
         return manifest
             .stack(kind, &hook.stack)
             .skip_while(|entry| entry.name != hook.name)
@@ -148,9 +150,8 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, target: Target) -> wa
         HookKind::Prompt => route.forward(&mut instance, "ask", |ends, (question,)| ends.ask(question)),
         HookKind::Output => {
             route.render(&mut instance)?;
-            route.forward(&mut instance, "show-tool", |ends, (activity,)| ends.show_tool(activity))
+            route.forward(&mut instance, "notify", |ends, (event,)| ends.notify(event))
         }
-        HookKind::Lifecycle => route.forward(&mut instance, "notify", |ends, (event,)| ends.notify(event)),
     }
 }
 
@@ -231,13 +232,13 @@ impl Route {
             let route = route.clone();
             Box::pin(async move {
                 let events = bridge(accessor, events)?;
-                let rendered = match route.target {
+                let shown = match route.target {
                     Target::End(ends) => ends.render(events.collect().await).await,
                     Target::Hook(target) => render(&target, route.interface, events)
                         .await
                         .unwrap_or_else(|failure| Err(failed(&failure))),
                 };
-                Ok((rendered,))
+                Ok((shown,))
             })
         })
     }
@@ -267,8 +268,8 @@ pub(crate) async fn render(
     target: &HookHandle,
     interface: String,
     events: Bridged<ModelEvent>,
-) -> Result<Result<Rendered, HookError>, HookFailure> {
-    type Render = TypedFunc<(StreamReader<ModelEvent>,), (Result<Rendered, HookError>,)>;
+) -> Result<Result<(), HookError>, HookFailure> {
+    type Render = TypedFunc<(StreamReader<ModelEvent>,), (Result<(), HookError>,)>;
     target
         .run(move |accessor, instance| {
             Box::pin(async move {

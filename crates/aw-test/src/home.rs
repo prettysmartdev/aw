@@ -161,8 +161,8 @@ impl TestHome {
     }
 
     /// Prepares the components of `manifest` against its lock, saving the
-    /// lock when it changes, as `aw run` does.
-    pub async fn prepare(&self, runtime: &Runtime, manifest: &ResolvedManifest) -> Result<Prepared, EngineError> {
+    /// lock when it changes, and binds its kinds, as `aw run` does.
+    pub async fn prepare(&self, runtime: &Runtime, manifest: &mut ResolvedManifest) -> Result<Prepared, EngineError> {
         let mut lock = Lockfile::load(&manifest.lock_path()).unwrap();
         let store = ComponentStore::new(runtime, manifest.paths());
         let prepared = store.prepare(manifest, &mut lock, LockPolicy::Verify, &mut ()).await?;
@@ -195,8 +195,9 @@ impl TestHome {
             .build()
             .unwrap()
             .block_on(async {
-                let prepared = self.prepare(&runtime, manifest).await?;
-                let mut builder = Session::builder(&runtime, manifest, &prepared, env);
+                let mut manifest = manifest.clone();
+                let prepared = self.prepare(&runtime, &mut manifest).await?;
+                let mut builder = Session::builder(&runtime, &manifest, &prepared, env);
                 if let Some(terminal) = terminal {
                     builder = builder.terminal(terminal);
                 }

@@ -13,8 +13,19 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "aw:worlds/driver-hook",
-        path: ["../../../wit/deps/config.wit", "../../../wit/aw-hooks", "../../../wit/aw-host", "../../../wit/aw-worlds"],
+        world: "aw:worlds/driver",
+        path: [
+            "../../../wit/deps/clocks.wit",
+            "../../../wit/deps/random.wit",
+            "../../../wit/deps/filesystem.wit",
+            "../../../wit/deps/sockets.wit",
+            "../../../wit/deps/cli.wit",
+            "../../../wit/deps/http.wit",
+            "../../../wit/deps/config.wit",
+            "../../../wit/aw-hooks",
+            "../../../wit/aw-host",
+            "../../../wit/aw-worlds",
+        ],
         generate_all,
     });
 
@@ -25,9 +36,10 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::types::{
-    CheckRequest, Decision, HookError, LifecycleEvent, Message, Part, Request, ResultPart, Role, ToolCall, ToolResult,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, ToolCall,
+    ToolResult,
 };
-use aw::hooks::{context, gate, input, lifecycle, model, output, tools};
+use aw::hooks::{context, gate, input, model, output, tools};
 use aw::host::state;
 
 struct Driver;
@@ -35,13 +47,14 @@ struct Driver;
 impl exports::aw::hooks::driver::Guest for Driver {
     async fn run() -> Result<(), HookError> {
         let mut trace = Trace::default();
-        lifecycle::notify(LifecycleEvent::SessionStart).await?;
+        output::notify(Event::SessionStart).await?;
         let mut messages = Vec::new();
         while let Some(message) = input::next().await? {
             trace.push(format!("input: {}", text(&message)));
             messages.push(message);
+            output::notify(Event::TurnStart).await?;
             run_turn(&mut messages, &mut trace).await?;
-            lifecycle::notify(LifecycleEvent::TurnEnd).await?;
+            output::notify(Event::TurnEnd).await?;
         }
         for call in scripted_calls() {
             let line = match tools::call(call.clone()).await {
@@ -50,7 +63,7 @@ impl exports::aw::hooks::driver::Guest for Driver {
             };
             trace.push(line);
         }
-        lifecycle::notify(LifecycleEvent::SessionEnd).await?;
+        output::notify(Event::SessionEnd).await?;
         Ok(())
     }
 }
@@ -67,14 +80,14 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
         let request = context::prepare(request).await?;
         trace.push(format!("system: {}", request.system.join(" | ")));
         let tools = request.tools.clone();
-        let events = model::complete(request).await;
-        let rendered = output::render(events).await?;
-        trace.push(format!("assistant: {}", text(&rendered.message)));
-        messages.push(rendered.message);
-        if rendered.calls.is_empty() {
+        let events = model::complete(request).await.collect().await;
+        let (message, calls) = render(events).await?;
+        trace.push(format!("assistant: {}", text(&message)));
+        messages.push(message);
+        if calls.is_empty() {
             return Ok(());
         }
-        for call in rendered.calls {
+        for call in calls {
             let check = CheckRequest {
                 spec: tools.iter().find(|tool| tool.name == call.name).cloned(),
                 call: call.clone(),
@@ -95,6 +108,34 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
             });
         }
     }
+}
+
+/// Shows `events` with the output stack and assembles the assistant message
+/// and its tool calls from them. A completion's error leaves the message
+/// with the text that arrived.
+async fn render(events: Vec<ModelEvent>) -> Result<(Message, Vec<ToolCall>), HookError> {
+    let (mut writer, reader) = wit_stream::new::<ModelEvent>();
+    let shown = events.clone();
+    wit_bindgen::spawn_local(async move {
+        writer.write_all(shown).await;
+    });
+    output::render(reader).await?;
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    for event in events {
+        match event {
+            ModelEvent::TextDelta(delta) => text.push_str(&delta),
+            ModelEvent::ToolCall(call) => calls.push(call),
+            _ => {}
+        }
+    }
+    let mut parts = vec![Part::Text(text)];
+    parts.extend(calls.iter().cloned().map(Part::ToolCall));
+    let message = Message {
+        role: Role::Assistant,
+        parts,
+    };
+    Ok((message, calls))
 }
 
 fn scripted_calls() -> Vec<ToolCall> {

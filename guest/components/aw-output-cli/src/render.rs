@@ -2,7 +2,6 @@
 
 use std::time::{Duration, Instant};
 
-use aw::output::Assembler;
 use aw::prelude::*;
 use aw::terminal::{self, Info};
 use futures::channel::mpsc;
@@ -14,11 +13,10 @@ use crate::style::{CLEAR_LINE, Style, error_line};
 /// How often the spinner moves.
 const TICK: Duration = Duration::from_millis(100);
 
-/// Renders `events` and returns the message they make. Stops early, keeping
-/// what arrived and dropping tool calls, when the user interrupts the turn.
-pub async fn render(events: Events, show_thinking: bool) -> aw::Result<Rendered> {
+/// Renders `events`. Stops early when the user interrupts the turn, which
+/// also shows as a stream that ends without a stop or an error.
+pub async fn render(events: Events, show_thinking: bool) -> aw::Result<()> {
     let mut view = View::new(&terminal::info(), show_thinking);
-    let mut message = Assembler::default();
     let (sender, mut received) = mpsc::channel(16);
     aw::spawn(pump(events, sender));
     let interrupted = terminal::interrupted().fuse();
@@ -28,25 +26,23 @@ pub async fn render(events: Events, show_thinking: bool) -> aw::Result<Rendered>
         let tick = aw::sleep(TICK).fuse();
         pin_mut!(tick);
         select_biased! {
-            () = interrupted => {
-                view.interrupted().await?;
-                return Ok(message.interrupted());
-            }
+            () = interrupted => return view.interrupted().await,
             event = received.next() => {
                 let Some(event) = event else { break };
-                view.show(&event).await?;
-                if let Err(error) = message.push(event) {
-                    view.failed(&error).await?;
-                    return Err(error);
+                if let ModelEvent::Error(error) = &event {
+                    return view.failed(error).await;
                 }
+                view.show(&event).await?;
                 view.tick().await?;
             }
             () = tick => view.tick().await?,
         }
     }
-    let rendered = message.finish();
-    view.finish(&rendered).await?;
-    Ok(rendered)
+    if view.stopped {
+        view.finish().await
+    } else {
+        view.interrupted().await
+    }
 }
 
 /// Moves events into a channel, which can be polled again after a select
@@ -77,6 +73,10 @@ struct View {
     thinking: Option<Instant>,
     showing_thinking: bool,
     plain_text: String,
+    /// Whether the model asked for a tool call.
+    called: bool,
+    /// Whether the completion said why it stopped, so it was not cut short.
+    stopped: bool,
 }
 
 impl View {
@@ -102,6 +102,8 @@ impl View {
             thinking: None,
             showing_thinking: false,
             plain_text: String::new(),
+            called: false,
+            stopped: false,
         }
     }
 
@@ -129,15 +131,12 @@ impl View {
                 }
             }
             ModelEvent::ToolCall(_) => {
+                self.called = true;
                 self.end_thinking().await?;
                 self.stop_spinner().await?;
             }
-            ModelEvent::ThinkingSignature(_)
-            | ModelEvent::RedactedThinking(_)
-            | ModelEvent::Custom(_)
-            | ModelEvent::Usage(_)
-            | ModelEvent::Stop(_)
-            | ModelEvent::Error(_) => {}
+            ModelEvent::Stop(_) => self.stopped = true,
+            _ => {}
         }
         Ok(())
     }
@@ -195,9 +194,9 @@ impl View {
         Ok(())
     }
 
-    async fn finish(&mut self, rendered: &Rendered) -> aw::Result<()> {
+    async fn finish(&mut self) -> aw::Result<()> {
         self.end_text().await?;
-        if !self.styled && rendered.calls.is_empty() && !self.plain_text.is_empty() {
+        if !self.styled && !self.called && !self.plain_text.is_empty() {
             let mut text = std::mem::take(&mut self.plain_text);
             if !text.ends_with('\n') {
                 text.push('\n');
@@ -211,11 +210,7 @@ impl View {
     /// aw reports itself, and errors that end a one-shot run, are left to it.
     async fn failed(&mut self, error: &aw::Error) -> aw::Result<()> {
         self.end_text().await?;
-        let reported_by_aw = matches!(error, aw::Error::Failed(_) | aw::Error::Denied(_));
-        if self.chat && !reported_by_aw {
-            terminal::write_status(&error_line(self.status, &error.to_string())).await?;
-        }
-        Ok(())
+        show_error(self.chat, self.status, error).await
     }
 
     async fn interrupted(&mut self) -> aw::Result<()> {
@@ -223,4 +218,14 @@ impl View {
         terminal::write_status(&format!("{}\n", self.status.dim("interrupted"))).await?;
         Ok(())
     }
+}
+
+/// Shows `error`, which ended the turn, inline in a chat. Failures aw
+/// reports itself, and errors that end a one-shot run, are left to it.
+pub async fn show_error(chat: bool, status: Style, error: &aw::Error) -> aw::Result<()> {
+    let reported_by_aw = matches!(error, aw::Error::Failed(_) | aw::Error::Denied(_));
+    if chat && !reported_by_aw {
+        terminal::write_status(&error_line(status, &error.to_string())).await?;
+    }
+    Ok(())
 }

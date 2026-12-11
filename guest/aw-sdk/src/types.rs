@@ -1,16 +1,372 @@
-//! The values hooks exchange, from `aw:hooks/types`, with constructors and
-//! accessors.
+//! The values hooks exchange, as `aw:hooks/types` defines them.
+//!
+//! These are the SDK's own types, not the generated bindings: each record is
+//! `#[non_exhaustive]` and built with a constructor and `with_*` methods,
+//! and each variant is `#[non_exhaustive]`, so hook code keeps compiling when
+//! a later contract adds a field or a case. They convert to and from the
+//! bindings at the boundary (see `convert`).
+//!
+//! ```
+//! use aw::{Message, Request, ToolSpec};
+//!
+//! let req = Request::new(vec![Message::user("hello")])
+//!     .with_system("Answer briefly.")
+//!     .with_tool(ToolSpec::without_args("time", "The current time."))
+//!     .with_param("max-tokens", "512");
+//! assert_eq!(req.param("max-tokens"), Some("512"));
+//! ```
 
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
-pub use crate::bindings::aw::hooks::types::{
-    Blob, CheckRequest, Choice, Custom, Decision, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered,
-    Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun,
-    ToolSpec, Usage,
-};
 use crate::{Error, Result};
 
+/// Extensions: namespaced keys, such as `anthropic.cache` or
+/// `mcp.annotations`, each with a JSON value. Data a record has no field for
+/// goes here.
+pub type Ext = Vec<(String, String)>;
+
+/// The JSON value of extension `key` in `ext`, if any.
+pub fn ext_get<'a>(ext: &'a Ext, key: &str) -> Option<&'a str> {
+    ext.iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
+}
+
+/// Data of a kind the types have no case for, named by a namespaced `type`,
+/// such as `openai.audio`, with a JSON `data`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Custom {
+    /// The namespaced type.
+    pub r#type: String,
+    /// The data, as JSON.
+    pub data: String,
+}
+
+impl Custom {
+    /// Data of type `type` as the JSON `data`.
+    pub fn new(r#type: impl Into<String>, data: impl Into<String>) -> Self {
+        Self {
+            r#type: r#type.into(),
+            data: data.into(),
+        }
+    }
+}
+
+/// Who a message is from. The system prompt is [`Request::system`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Role {
+    /// The person using the agent.
+    User,
+    /// The model.
+    Assistant,
+    /// Tool results.
+    Tool,
+}
+
+/// A tool offered to the model.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    /// The tool's name.
+    pub name: String,
+    /// What the model reads about it.
+    pub description: String,
+    /// JSON Schema of the tool's arguments.
+    pub input_schema: String,
+    /// Extensions, such as `mcp.annotations`.
+    pub ext: Ext,
+}
+
+/// A tool call requested by the model.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCall {
+    /// The call's id, which its result names.
+    pub id: String,
+    /// The tool called.
+    pub name: String,
+    /// The arguments, as a JSON object.
+    pub arguments: String,
+}
+
+/// Binary content such as an image.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blob {
+    /// Its media type, such as `image/png`.
+    pub mime: String,
+    /// The bytes.
+    pub data: Vec<u8>,
+}
+
+/// One piece of a tool result.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResultPart {
+    /// Text.
+    Text(String),
+    /// Binary content such as an image.
+    Blob(Blob),
+    /// Content of another kind.
+    Custom(Custom),
+}
+
+/// The outcome of a tool call.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolResult {
+    /// The call this answers.
+    pub call_id: String,
+    /// What the model is told: text, images and other content.
+    pub content: Vec<ResultPart>,
+    /// Whether the call failed; the model sees the content either way.
+    pub is_error: bool,
+    /// How the call ended, in a few words for the user, such as `exit 101`.
+    /// Output hooks show it beside the call; models never see it.
+    pub status: Option<String>,
+    /// Extensions.
+    pub ext: Ext,
+}
+
+/// The model's reasoning before it answered.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Thinking {
+    /// The reasoning.
+    pub text: String,
+    /// The provider's signature over the text, which some providers need to
+    /// see again in later requests.
+    pub signature: Option<String>,
+}
+
+/// One piece of a message.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Part {
+    /// Text.
+    Text(String),
+    /// A tool call the model asked for.
+    ToolCall(ToolCall),
+    /// The result of a tool call.
+    ToolResult(ToolResult),
+    /// Binary content such as an image.
+    Blob(Blob),
+    /// The model's reasoning.
+    Thinking(Thinking),
+    /// Reasoning the provider encrypted, as it sent it, to send back in
+    /// later requests.
+    RedactedThinking(String),
+    /// Content of another kind.
+    Custom(Custom),
+}
+
+/// One message of the conversation.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    /// Who it is from.
+    pub role: Role,
+    /// Its content, in order.
+    pub parts: Vec<Part>,
+}
+
+/// Everything a model needs for one completion.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    /// The system prompt, one block each.
+    pub system: Vec<String>,
+    /// The conversation.
+    pub messages: Vec<Message>,
+    /// The tools on offer.
+    pub tools: Vec<ToolSpec>,
+    /// Model parameters such as `max-tokens`, as name and value.
+    pub params: Vec<(String, String)>,
+    /// What the request is for, such as `aw.purpose` or `aw.thread`, for
+    /// hooks that route, cache or account for requests.
+    pub meta: Ext,
+}
+
+/// Token and cost accounting for one completion.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    /// Tokens read.
+    pub input_tokens: u64,
+    /// Tokens written, reasoning included.
+    pub output_tokens: u64,
+    /// Input tokens read from the provider's cache.
+    pub cache_read_tokens: Option<u64>,
+    /// Input tokens written to the provider's cache.
+    pub cache_write_tokens: Option<u64>,
+    /// The model that served the request.
+    pub model: Option<String>,
+    /// The cost in US dollars, when the provider reports it.
+    pub cost_usd: Option<f64>,
+    /// Output tokens spent reasoning, when the provider reports them apart.
+    pub reasoning_tokens: Option<u64>,
+    /// Extensions.
+    pub ext: Ext,
+}
+
+/// Why the model stopped.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopReason {
+    /// It finished its answer.
+    EndTurn,
+    /// It called tools and waits for their results.
+    ToolUse,
+    /// It reached the request's token limit.
+    MaxTokens,
+    /// It declined to answer.
+    Refusal,
+    /// Another reason, as the provider named it.
+    Other(String),
+}
+
+/// One event in a streamed completion.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ModelEvent {
+    /// More of the answer's text.
+    TextDelta(String),
+    /// More of the model's reasoning.
+    ThinkingDelta(String),
+    /// A tool call, whole.
+    ToolCall(ToolCall),
+    /// Accounting for the completion.
+    Usage(Usage),
+    /// Why the model stopped.
+    Stop(StopReason),
+    /// The signature that closes the thinking streamed so far.
+    ThinkingSignature(String),
+    /// A block of encrypted reasoning, whole.
+    RedactedThinking(String),
+    /// An event of another kind.
+    Custom(Custom),
+    /// The completion failed; no events follow.
+    Error(Error),
+}
+
+/// A tool call to check, with what a gate needs to judge it.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRequest {
+    /// The call.
+    pub call: ToolCall,
+    /// The spec of the tool called, when it was offered.
+    pub spec: Option<ToolSpec>,
+    /// Who made the call, when not the model directly, such as a code-mode
+    /// script.
+    pub origin: Option<String>,
+    /// Extensions.
+    pub ext: Ext,
+}
+
+/// A gate's verdict on a tool call.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Decision {
+    /// Run the call, possibly rewritten.
+    Allow(ToolCall),
+    /// Refuse the call, with the reason shown to the model.
+    Deny(String),
+}
+
+/// One answer the user can pick.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    /// What the hook gets back, and the key the user presses.
+    pub key: String,
+    /// What the user reads.
+    pub label: String,
+}
+
+/// A question for the user.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    /// The question.
+    pub text: String,
+    /// The answers.
+    pub choices: Vec<Choice>,
+    /// The key taken when the user just presses Enter.
+    pub default_key: Option<String>,
+    /// Who asks, such as the hook or thread, for the prompt to show.
+    pub source: Option<String>,
+    /// Extensions.
+    pub ext: Ext,
+}
+
+/// A tool call that ran, and how long it took.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolRun {
+    /// The call.
+    pub call: ToolCall,
+    /// Its result.
+    pub result: ToolResult,
+    /// How long it ran.
+    pub duration_ms: u64,
+}
+
+/// A tool call that was refused before it ran.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolRefusal {
+    /// The call.
+    pub call: ToolCall,
+    /// Why, as told to the model.
+    pub reason: String,
+}
+
+/// What happened to a tool call.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolActivity {
+    /// A gate allowed the call and it is about to run.
+    Started(ToolCall),
+    /// The call ran, successfully or not.
+    Finished(ToolRun),
+    /// A gate denied the call, or the model asked for a tool it was not
+    /// offered.
+    Refused(ToolRefusal),
+}
+
+/// Something that happened in the session, for output hooks to show or
+/// record. Completions are not events: they stream to
+/// [`Output::render`](crate::Output::render).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    /// The session started; no turn has run yet.
+    SessionStart,
+    /// The session is ending, also when it ends with an error.
+    SessionEnd,
+    /// A turn started: the driver received the user's message.
+    TurnStart,
+    /// The turn ended, also when it failed.
+    TurnEnd,
+    /// What happened to a tool call.
+    Tool(ToolActivity),
+    /// A failure that ended the turn. A completion's own failure is not
+    /// repeated here: it is the error event of the stream `render` shows.
+    Error(Error),
+    /// An event of another kind.
+    Custom(Custom),
+}
+
 impl Message {
+    /// A message from `role` with `parts`.
+    pub fn new(role: Role, parts: Vec<Part>) -> Self {
+        Self { role, parts }
+    }
+
     /// A user message with one text part.
     ///
     /// ```
@@ -18,18 +374,17 @@ impl Message {
     /// assert_eq!(message.text(), "hello");
     /// ```
     pub fn user(text: impl Into<String>) -> Self {
-        Self {
-            role: Role::User,
-            parts: vec![Part::Text(text.into())],
-        }
+        Self::new(Role::User, vec![Part::Text(text.into())])
+    }
+
+    /// An assistant message with one text part.
+    pub fn assistant(text: impl Into<String>) -> Self {
+        Self::new(Role::Assistant, vec![Part::Text(text.into())])
     }
 
     /// A message holding the results of tool calls.
     pub fn tool_results(results: impl IntoIterator<Item = ToolResult>) -> Self {
-        Self {
-            role: Role::Tool,
-            parts: results.into_iter().map(Part::ToolResult).collect(),
-        }
+        Self::new(Role::Tool, results.into_iter().map(Part::ToolResult).collect())
     }
 
     /// The message's text parts, joined.
@@ -75,6 +430,41 @@ impl Request {
         }
     }
 
+    /// The request with `block` added to the system prompt.
+    pub fn with_system(mut self, block: impl Into<String>) -> Self {
+        self.system.push(block.into());
+        self
+    }
+
+    /// The request offering `tool` too.
+    pub fn with_tool(mut self, tool: ToolSpec) -> Self {
+        self.tools.push(tool);
+        self
+    }
+
+    /// The request offering `tools` too.
+    pub fn with_tools(mut self, tools: impl IntoIterator<Item = ToolSpec>) -> Self {
+        self.tools.extend(tools);
+        self
+    }
+
+    /// The request with model parameter `name` set to `value`, replacing
+    /// any earlier value.
+    pub fn with_param(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        let name = name.into();
+        self.params.retain(|(key, _)| *key != name);
+        self.params.push((name, value.into()));
+        self
+    }
+
+    /// The request with metadata `key` set to the JSON `value`.
+    pub fn with_meta(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        let key = key.into();
+        self.meta.retain(|(name, _)| *name != key);
+        self.meta.push((key, value.into()));
+        self
+    }
+
     /// The value of the model parameter `name`, such as `max-tokens`.
     pub fn param(&self, name: &str) -> Option<&str> {
         self.params
@@ -89,19 +479,46 @@ impl Request {
     }
 }
 
-#[expect(clippy::derivable_impls, reason = "the type is generated, so it cannot derive")]
-impl Default for Usage {
-    fn default() -> Self {
+impl Usage {
+    /// `input_tokens` read and `output_tokens` written, with nothing else
+    /// known.
+    pub fn new(input_tokens: u64, output_tokens: u64) -> Self {
         Self {
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            model: None,
-            cost_usd: None,
-            reasoning_tokens: None,
-            ext: Vec::new(),
+            input_tokens,
+            output_tokens,
+            ..Self::default()
         }
+    }
+
+    /// With input tokens read from and written to the provider's cache.
+    pub fn with_cache(mut self, read: Option<u64>, write: Option<u64>) -> Self {
+        self.cache_read_tokens = read;
+        self.cache_write_tokens = write;
+        self
+    }
+
+    /// With the model that served the request.
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
+    }
+
+    /// With the cost in US dollars.
+    pub fn with_cost_usd(mut self, cost: f64) -> Self {
+        self.cost_usd = Some(cost);
+        self
+    }
+
+    /// With the output tokens spent reasoning.
+    pub fn with_reasoning_tokens(mut self, tokens: u64) -> Self {
+        self.reasoning_tokens = Some(tokens);
+        self
+    }
+
+    /// With extension `key` set to the JSON `value`.
+    pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.ext.push((key.into(), value.into()));
+        self
     }
 }
 
@@ -127,16 +544,36 @@ impl CheckRequest {
         self.origin = Some(origin.into());
         self
     }
+
+    /// The request with extension `key` set to the JSON `value`.
+    pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.ext.push((key.into(), value.into()));
+        self
+    }
 }
 
 impl ToolCall {
+    /// A call `id` of tool `name` with the JSON object `arguments`.
+    ///
+    /// ```
+    /// let call = aw::ToolCall::new("1", "read_file", r#"{"path":"a.txt"}"#);
+    /// assert_eq!(call.name, "read_file");
+    /// ```
+    pub fn new(id: impl Into<String>, name: impl Into<String>, arguments: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            arguments: arguments.into(),
+        }
+    }
+
     /// The arguments, decoded.
     ///
     /// ```
     /// #[derive(serde::Deserialize)]
     /// struct Args { path: String }
     ///
-    /// let call = aw::ToolCall { id: "1".into(), name: "read_file".into(), arguments: r#"{"path":"a.txt"}"#.into() };
+    /// let call = aw::ToolCall::new("1", "read_file", r#"{"path":"a.txt"}"#);
     /// assert_eq!(call.args::<Args>().unwrap().path, "a.txt");
     /// ```
     pub fn args<T: DeserializeOwned>(&self) -> Result<T> {
@@ -153,7 +590,7 @@ impl ToolCall {
     /// its first string argument, such as a path or a command.
     ///
     /// ```
-    /// let call = aw::ToolCall { id: "1".into(), name: "read_file".into(), arguments: r#"{"path":"src/main.rs"}"#.into() };
+    /// let call = aw::ToolCall::new("1", "read_file", r#"{"path":"src/main.rs"}"#);
     /// assert_eq!(call.summary().as_deref(), Some("src/main.rs"));
     /// ```
     pub fn summary(&self) -> Option<String> {
@@ -161,6 +598,32 @@ impl ToolCall {
         let first = arguments.as_object()?.values().find_map(serde_json::Value::as_str)?;
         let line = first.lines().next().unwrap_or_default().trim();
         (!line.is_empty()).then(|| line.to_string())
+    }
+}
+
+impl Blob {
+    /// `data` of media type `mime`.
+    pub fn new(mime: impl Into<String>, data: Vec<u8>) -> Self {
+        Self {
+            mime: mime.into(),
+            data,
+        }
+    }
+}
+
+impl Thinking {
+    /// Reasoning with no signature.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            signature: None,
+        }
+    }
+
+    /// The reasoning with the provider's signature over it.
+    pub fn with_signature(mut self, signature: impl Into<String>) -> Self {
+        self.signature = Some(signature.into());
+        self
     }
 }
 
@@ -185,10 +648,13 @@ impl ToolResult {
     /// A failed result of the call `call_id`, with one text part, which the
     /// model sees and can recover from.
     pub fn error(call_id: impl Into<String>, text: impl Into<String>) -> Self {
-        Self {
-            is_error: true,
-            ..Self::ok(call_id, text)
-        }
+        Self::ok(call_id, text).failed()
+    }
+
+    /// The result marked as failed.
+    pub fn failed(mut self) -> Self {
+        self.is_error = true;
+        self
     }
 
     /// The text parts of the result, one per line.
@@ -218,6 +684,12 @@ impl ToolResult {
         self.status = Some(status.into());
         self
     }
+
+    /// The result with extension `key` set to the JSON `value`.
+    pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.ext.push((key.into(), value.into()));
+        self
+    }
 }
 
 impl ToolSpec {
@@ -237,21 +709,41 @@ impl ToolSpec {
         let mut schema = schemars::schema_for!(T);
         schema.remove("$schema");
         schema.remove("title");
-        Self {
-            name: name.into(),
-            description: description.into(),
-            input_schema: schema.as_value().to_string(),
-            ext: Vec::new(),
-        }
+        Self::with_schema(name, description, schema.as_value().to_string())
     }
 
     /// A tool that takes no arguments.
     pub fn without_args(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self::with_schema(name, description, r#"{"type":"object","properties":{}}"#)
+    }
+
+    /// A tool whose arguments are described by the JSON Schema `schema`.
+    pub fn with_schema(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        input_schema: impl Into<String>,
+    ) -> Self {
         Self {
             name: name.into(),
             description: description.into(),
-            input_schema: r#"{"type":"object","properties":{}}"#.to_string(),
+            input_schema: input_schema.into(),
             ext: Vec::new(),
+        }
+    }
+
+    /// The spec with extension `key` set to the JSON `value`.
+    pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.ext.push((key.into(), value.into()));
+        self
+    }
+}
+
+impl Choice {
+    /// An answer picked by pressing `key`, shown as `label`.
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
         }
     }
 }
@@ -285,10 +777,7 @@ impl Question {
 
     /// Adds a choice the user picks by pressing `key`.
     pub fn choice(mut self, key: impl Into<String>, label: impl Into<String>) -> Self {
-        self.choices.push(Choice {
-            key: key.into(),
-            label: label.into(),
-        });
+        self.choices.push(Choice::new(key, label));
         self
     }
 
@@ -296,6 +785,33 @@ impl Question {
     pub fn default_choice(mut self, key: impl Into<String>) -> Self {
         self.default_key = Some(key.into());
         self
+    }
+
+    /// The question with extension `key` set to the JSON `value`.
+    pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.ext.push((key.into(), value.into()));
+        self
+    }
+}
+
+impl ToolRun {
+    /// `call` ran for `duration_ms` and gave `result`.
+    pub fn new(call: ToolCall, result: ToolResult, duration_ms: u64) -> Self {
+        Self {
+            call,
+            result,
+            duration_ms,
+        }
+    }
+}
+
+impl ToolRefusal {
+    /// `call` was refused for `reason`.
+    pub fn new(call: ToolCall, reason: impl Into<String>) -> Self {
+        Self {
+            call,
+            reason: reason.into(),
+        }
     }
 }
 
@@ -305,11 +821,7 @@ mod tests {
 
     #[test]
     fn summaries_take_the_first_line_of_the_first_string() {
-        let call = |arguments: &str| ToolCall {
-            id: "1".into(),
-            name: "t".into(),
-            arguments: arguments.into(),
-        };
+        let call = |arguments: &str| ToolCall::new("1", "t", arguments);
         assert_eq!(
             call(r#"{"n":3,"command":"cargo test\nmore"}"#).summary().as_deref(),
             Some("cargo test")
@@ -322,16 +834,9 @@ mod tests {
     fn empty_arguments_decode_as_an_empty_object() {
         #[derive(serde::Deserialize)]
         struct None {}
-        let call = ToolCall {
-            id: "1".into(),
-            name: "t".into(),
-            arguments: String::new(),
-        };
+        let call = ToolCall::new("1", "t", "");
         assert!(call.args::<None>().is_ok());
-        let bad = ToolCall {
-            arguments: "[1]".into(),
-            ..call
-        };
+        let bad = ToolCall::new("1", "t", "[1]");
         assert!(
             matches!(bad.args::<None>(), Err(Error::InvalidInput(message)) if message.starts_with("arguments of `t`"))
         );
@@ -354,13 +859,18 @@ mod tests {
 
     #[test]
     fn empty_messages() {
-        assert!(
-            Message {
-                role: Role::Assistant,
-                parts: vec![Part::Text(String::new())]
-            }
-            .is_empty()
-        );
+        assert!(Message::new(Role::Assistant, vec![Part::Text(String::new())]).is_empty());
         assert!(!Message::user("x").is_empty());
+    }
+
+    #[test]
+    fn builders_replace_params_and_meta() {
+        let req = Request::new(Vec::new())
+            .with_param("max-tokens", "1")
+            .with_param("max-tokens", "2")
+            .with_meta("aw.purpose", "\"title\"");
+        assert_eq!(req.params, [("max-tokens".to_string(), "2".to_string())]);
+        assert_eq!(ext_get(&req.meta, "aw.purpose"), Some("\"title\""));
+        assert_eq!(ext_get(&req.meta, "aw.thread"), None);
     }
 }

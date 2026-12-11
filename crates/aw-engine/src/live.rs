@@ -9,8 +9,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::bindings::types::{
-    CheckRequest, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
-    ToolCall, ToolResult, ToolSpec,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Question, Request, ToolCall, ToolResult, ToolSpec,
 };
 use crate::error::{EngineError, HookFailure};
 use crate::graph::{self, Bridged, HookHandle};
@@ -30,7 +29,8 @@ pub struct LiveHooks {
 }
 
 /// One running hook. Each method calls the hook's export of that name; a
-/// hook of another kind fails the call with a trap. Cheap to clone.
+/// hook that does not export that kind fails the call with a trap. Cheap to
+/// clone.
 #[derive(Clone)]
 pub struct LiveHook {
     handle: HookHandle,
@@ -148,7 +148,7 @@ impl LiveHook {
     }
 
     /// `output.render`, with `events` as the stream.
-    pub async fn render(&self, events: Vec<ModelEvent>) -> HookCall<Rendered> {
+    pub async fn render(&self, events: Vec<ModelEvent>) -> HookCall<()> {
         graph::render(
             &self.handle,
             wit::interface(HookKind::Output),
@@ -157,13 +157,8 @@ impl LiveHook {
         .await
     }
 
-    /// `output.show-tool`.
-    pub async fn show_tool(&self, activity: ToolActivity) -> HookCall<()> {
-        self.call(HookKind::Output, "show-tool", (activity,)).await
-    }
-
-    /// `lifecycle.notify`.
-    pub async fn notify(&self, event: LifecycleEvent) -> HookCall<()> {
-        self.call(HookKind::Lifecycle, "notify", (event,)).await
+    /// `output.notify`.
+    pub async fn notify(&self, event: Event) -> HookCall<()> {
+        self.call(HookKind::Output, "notify", (event,)).await
     }
 }

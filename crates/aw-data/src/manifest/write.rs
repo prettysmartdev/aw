@@ -15,8 +15,9 @@ pub const REQUESTED_FS_HOST: &str = "{cwd}";
 pub struct NewHook {
     /// The hook's name.
     pub name: String,
-    /// Its kind.
-    pub kind: HookKind,
+    /// The kind it is narrowed to; none for every kind its component
+    /// exports.
+    pub kind: Option<HookKind>,
     /// The component, written as `path` for a file and `source` for a
     /// registry reference.
     pub source: SourceRef,
@@ -34,12 +35,11 @@ impl NewHook {
             SourceRef::Path { .. } => "path",
             SourceRef::Oci { .. } => "source",
         };
-        let mut text = format!(
-            "\n[[hook]]\nname = {}\nkind = {}\n{key} = {}\n",
-            toml::Value::from(self.name.as_str()),
-            toml::Value::from(self.kind.as_str()),
-            toml::Value::from(self.source.written()),
-        );
+        let mut text = format!("\n[[hook]]\nname = {}\n", toml::Value::from(self.name.as_str()));
+        if let Some(kind) = self.kind {
+            text.push_str(&format!("kind = {}\n", toml::Value::from(kind.as_str())));
+        }
+        text.push_str(&format!("{key} = {}\n", toml::Value::from(self.source.written())));
         if !self.config.is_empty() {
             text.push_str(&format!("config = {}\n", toml::Value::Table(self.config.clone())));
         }
@@ -101,7 +101,7 @@ mod tests {
         config.insert("model".into(), "claude-opus-5-5".into());
         let hook = NewHook {
             name: "fs".into(),
-            kind: HookKind::Tools,
+            kind: Some(HookKind::Tools),
             source: SourceRef::path("C:\\components\\it's.wasm", Path::new("/")),
             config,
             grants: vec![
@@ -140,22 +140,19 @@ mod tests {
     fn entries_without_config_or_grants_are_short() {
         let hook = NewHook {
             name: "gate".into(),
-            kind: HookKind::Gate,
+            kind: None,
             source: SourceRef::path("gate.wasm", Path::new("/")),
             config: toml::Table::new(),
             grants: Vec::new(),
         };
-        assert_eq!(
-            hook.to_toml(),
-            "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\npath = \"gate.wasm\"\n"
-        );
+        assert_eq!(hook.to_toml(), "\n[[hook]]\nname = \"gate\"\npath = \"gate.wasm\"\n");
         let published = NewHook {
             source: SourceRef::oci("aw:gate-ask@0.1").unwrap(),
             ..hook
         };
         assert_eq!(
             published.to_toml(),
-            "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\nsource = \"aw:gate-ask@0.1\"\n"
+            "\n[[hook]]\nname = \"gate\"\nsource = \"aw:gate-ask@0.1\"\n"
         );
     }
 }

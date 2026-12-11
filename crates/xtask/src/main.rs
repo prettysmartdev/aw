@@ -170,15 +170,7 @@ fn guest_components(root: &Path) -> Result<Vec<String>> {
 
 /// The hook kinds of `aw-sdk`; each has an authoring skill `aw-<kind>-hooks`.
 const HOOK_KINDS: &[&str] = &[
-    "driver",
-    "input",
-    "context",
-    "model",
-    "tools",
-    "gate",
-    "prompt",
-    "output",
-    "lifecycle",
+    "driver", "input", "context", "model", "tools", "gate", "prompt", "output",
 ];
 
 /// The longest a skill's `SKILL.md` may be, in lines.

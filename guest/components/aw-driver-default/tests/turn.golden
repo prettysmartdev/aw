@@ -1,8 +1,10 @@
 call run
-  > lifecycle.notify "SessionStart"
+  > output.notify "SessionStart"
   < {"Ok":null}
   > input.next
   < {"Ok":{"role":"User","parts":[{"Text":"hello"}]}}
+  > output.notify "TurnStart"
+  < {"Ok":null}
   > tools.list
   < []
   > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
@@ -10,12 +12,12 @@ call run
   > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
   < [{"TextDelta":"Hi there!"},{"Stop":"EndTurn"}]
   > output.render [{"TextDelta":"Hi there!"},{"Stop":"EndTurn"}]
-  < {"Ok":{"message":{"role":"Assistant","parts":[{"Text":"Hi there!"}]},"calls":[]}}
-  > lifecycle.notify "TurnEnd"
+  < {"Ok":null}
+  > output.notify "TurnEnd"
   < {"Ok":null}
   > input.next
   < {"Ok":null}
-  > lifecycle.notify "SessionEnd"
+  > output.notify "SessionEnd"
   < {"Ok":null}
   conversation [{"role":"User","parts":[{"Text":"hello"}]},{"role":"Assistant","parts":[{"Text":"Hi there!"}]}]
 ok null

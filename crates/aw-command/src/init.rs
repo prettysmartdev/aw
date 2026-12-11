@@ -302,7 +302,7 @@ impl InitCommand {
         }
         let mut hooks = vec![NewHook {
             name: "model".into(),
-            kind: HookKind::Model,
+            kind: Some(HookKind::Model),
             source: self.components.starter(provider.component),
             config,
             grants: http(&choices.offer.address).into_iter().collect(),
@@ -310,7 +310,7 @@ impl InitCommand {
         if choices.files {
             hooks.push(NewHook {
                 name: "fs".into(),
-                kind: HookKind::Tools,
+                kind: Some(HookKind::Tools),
                 source: self.components.starter(FS_COMPONENT),
                 config: toml::Table::new(),
                 grants: vec![PermissionRequest::Fs {

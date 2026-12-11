@@ -9,7 +9,7 @@ use aw_test::{MANIFEST_HEADER, TestHome, fixture, hook};
 fn prepare(manifest: &ResolvedManifest, lock: &mut Lockfile, policy: LockPolicy) -> Result<Prepared, EngineError> {
     let runtime = Runtime::new().unwrap();
     let store = ComponentStore::new(&runtime, manifest.paths());
-    futures::executor::block_on(store.prepare(manifest, lock, policy, &mut ()))
+    futures::executor::block_on(store.prepare(&mut manifest.clone(), lock, policy, &mut ()))
 }
 
 fn driver_only(home: &TestHome, extra: &str) -> ResolvedManifest {

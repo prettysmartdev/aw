@@ -13,15 +13,19 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "fixture",
-        inline: "
-            package fixture:context;
-            world fixture {
-                include aw:worlds/context-middleware@0.1.0;
-                import aw:hooks/model@0.1.0;
-            }
-        ",
-        path: ["../../../wit/deps/config.wit", "../../../wit/aw-hooks", "../../../wit/aw-host", "../../../wit/aw-worlds"],
+        world: "aw:worlds/context",
+        path: [
+            "../../../wit/deps/clocks.wit",
+            "../../../wit/deps/random.wit",
+            "../../../wit/deps/filesystem.wit",
+            "../../../wit/deps/sockets.wit",
+            "../../../wit/deps/cli.wit",
+            "../../../wit/deps/http.wit",
+            "../../../wit/deps/config.wit",
+            "../../../wit/aw-hooks",
+            "../../../wit/aw-host",
+            "../../../wit/aw-worlds",
+        ],
         generate_all,
     });
 

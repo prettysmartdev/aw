@@ -74,7 +74,7 @@ impl AddCommand {
             ))
         };
         let info = self.source.load(&self.env, paths, frontend).await?.info;
-        let kind = pick_kind(&info, self.kind)?;
+        let kinds = joined_kinds(&info, self.kind)?;
         let name = match self.name {
             Some(name) => name,
             None => self.source.default_name(),
@@ -107,7 +107,7 @@ impl AddCommand {
         }
         let hook = NewHook {
             name,
-            kind,
+            kind: self.kind,
             source,
             config: toml::Table::new(),
             grants,
@@ -135,7 +135,11 @@ impl AddCommand {
         frontend.status(Status {
             kind: StatusKind::Done,
             subject: Some(hook.name.clone()),
-            text: format!("added as a {kind} hook to {}", display_path(&self.manifest, &self.env)),
+            text: format!(
+                "added as {} hook to {}",
+                kinds_phrase(&kinds),
+                display_path(&self.manifest, &self.env)
+            ),
             detail: Some(format!("sha256:{}, granted {granted}", info.digest.short())),
         });
         Ok(Added {
@@ -155,24 +159,37 @@ fn ask_grant(frontend: &mut dyn Ask, hook: &str, request: &PermissionRequest) ->
     Ok(frontend.ask(&question)? == 0)
 }
 
-/// The kind `kind` picks, else the only kind the component exports.
-fn pick_kind(info: &ComponentInfo, kind: Option<HookKind>) -> Result<HookKind, AwError> {
+/// The kinds the hook will join: the one `kind` narrows it to, else every
+/// kind the component exports.
+fn joined_kinds(info: &ComponentInfo, kind: Option<HookKind>) -> Result<Vec<HookKind>, AwError> {
     let exported: Vec<HookKind> = info.hooks.iter().map(|hook| hook.kind).collect();
-    match (kind, exported.as_slice()) {
-        (Some(kind), _) if exported.contains(&kind) => Ok(kind),
-        (Some(kind), _) => Err(AwError::KindNotExported {
+    match kind {
+        Some(kind) if exported.contains(&kind) => Ok(vec![kind]),
+        Some(kind) => Err(AwError::KindNotExported {
             path: info.path.clone(),
             kind,
         }),
-        (None, [kind]) => Ok(*kind),
-        (None, []) => Err(AwError::NoHookExport {
+        None if exported.is_empty() => Err(AwError::NoHookExport {
             path: info.path.clone(),
         }),
-        (None, kinds) => Err(AwError::SeveralKinds {
-            path: info.path.clone(),
-            kinds: kinds.to_vec(),
-        }),
+        None => Ok(exported),
     }
+}
+
+/// `a gate`, `an output and prompt`, `a model, tools and gate`.
+fn kinds_phrase(kinds: &[HookKind]) -> String {
+    let names: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
+    let listed = match names.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let article = if listed.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {listed}")
 }
 
 /// `source` as the manifest should name it: relative when it is under the
@@ -193,7 +210,8 @@ impl AddCommandBuilder {
         self
     }
 
-    /// Adds the component's hook of `kind`.
+    /// Narrows the hook to `kind`; by default it joins every kind its
+    /// component exports.
     pub fn kind(mut self, kind: Option<HookKind>) -> Self {
         self.kind = kind;
         self
@@ -235,6 +253,19 @@ impl AddCommandBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kinds_read_as_a_phrase() {
+        assert_eq!(kinds_phrase(&[HookKind::Gate]), "a gate");
+        assert_eq!(
+            kinds_phrase(&[HookKind::Output, HookKind::Prompt]),
+            "an output and prompt"
+        );
+        assert_eq!(
+            kinds_phrase(&[HookKind::Model, HookKind::Tools, HookKind::Gate]),
+            "a model, tools and gate"
+        );
+    }
 
     #[test]
     fn paths_under_the_manifest_stay_relative() {

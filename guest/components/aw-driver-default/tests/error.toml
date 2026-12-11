@@ -1,3 +1,3 @@
-# A failed completion is shown, reported to the lifecycle stack, and the
-# chat goes on to the end of the input.
+# A failed completion is shown in the stream the output stack sees, and
+# the chat goes on to the end of the input.
 input = ["hello"]

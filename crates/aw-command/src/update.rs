@@ -45,14 +45,14 @@ impl UpdateCommand {
 
     /// Loads and checks every component and rewrites the lock file when a
     /// pin changed. Components must still pass every other check.
-    pub async fn run_with_frontend(self, frontend: &mut dyn UpdateFrontend) -> Result<UpdateOutcome, AwError> {
+    pub async fn run_with_frontend(mut self, frontend: &mut dyn UpdateFrontend) -> Result<UpdateOutcome, AwError> {
         let runtime = Runtime::new()?;
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;
         let before = lock.clone();
         let prepared = prepare(
             &runtime,
-            &self.manifest,
+            &mut self.manifest,
             &self.env,
             &mut lock,
             LockPolicy::Repin,

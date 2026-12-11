@@ -15,15 +15,7 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "fixture",
-        inline: "
-            package fixture:sandbox;
-            world fixture {
-                include aw:worlds/tools-hook@0.1.0;
-                import wasi:http/client@0.3.0;
-                import aw:host/process@0.1.0;
-            }
-        ",
+        world: "aw:worlds/tools",
         path: [
             "../../../wit/deps/clocks.wit",
             "../../../wit/deps/random.wit",

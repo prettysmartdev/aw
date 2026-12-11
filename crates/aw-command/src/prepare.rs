@@ -11,10 +11,10 @@ use crate::frontend::{Frontend, Status, StatusKind, seconds};
 
 /// Loads every component of `manifest`, fetching registry components with
 /// the credentials in `env`, checking and updating `lock` as `policy` says,
-/// and reports fetching and compilation.
+/// binds the kinds each hook joins, and reports fetching and compilation.
 pub(crate) async fn prepare(
     runtime: &Runtime,
-    manifest: &ResolvedManifest,
+    manifest: &mut ResolvedManifest,
     env: &ProcessEnv,
     lock: &mut Lockfile,
     policy: LockPolicy,

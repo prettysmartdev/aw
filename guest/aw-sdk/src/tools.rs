@@ -42,12 +42,12 @@ pub trait Tools {
 
 /// Every tool the tools stack offers.
 pub async fn list() -> Result<Vec<ToolSpec>> {
-    host::list().await
+    Ok(host::list().await?.into_iter().map(Into::into).collect())
 }
 
 /// Runs `call` on the tools stack.
 pub async fn call(call: ToolCall) -> Result<ToolResult> {
-    host::call(call).await
+    Ok(host::call(call.into()).await?.into())
 }
 
 impl<H: Tools + ?Sized> Next<H> {
@@ -67,14 +67,19 @@ pub mod export {
     use std::fmt::Display;
 
     use super::Tools;
-    use crate::{Init, Next, Result, ToolCall, ToolResult, ToolSpec};
+    use crate::bindings::types as wit;
+    use crate::{Init, Next, Result, ToolCall, ToolResult};
 
-    pub async fn list<H: Tools + Init + 'static>() -> Result<Vec<ToolSpec>> {
-        crate::init::instance::<H>()?.list(&Next::new()).await
+    pub async fn list<H: Tools + Init + 'static>() -> Result<Vec<wit::ToolSpec>> {
+        let tools = crate::init::instance::<H>()?.list(&Next::new()).await?;
+        Ok(tools.into_iter().map(Into::into).collect())
     }
 
-    pub async fn call<H: Tools + Init + 'static>(call: ToolCall) -> Result<ToolResult> {
-        crate::init::instance::<H>()?.call(call, &Next::new()).await
+    pub async fn call<H: Tools + Init + 'static>(call: wit::ToolCall) -> Result<wit::ToolResult> {
+        Ok(crate::init::instance::<H>()?
+            .call(call.into(), &Next::new())
+            .await?
+            .into())
     }
 
     /// The result for a call whose arguments do not fit the tool.
@@ -137,11 +142,7 @@ mod tests {
         let greeter = Greeter {
             greeting: "Hello".into(),
         };
-        let call = ToolCall {
-            id: "1".into(),
-            name: name.into(),
-            arguments: arguments.into(),
-        };
+        let call = ToolCall::new("1", name, arguments);
         block_on(greeter.call(call, &Next::new())).expect("the call is handled")
     }
 

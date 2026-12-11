@@ -51,12 +51,24 @@
 //! | `tools` | [`Tools`], usually through [`macro@tools`] | [`tools::list`], [`tools::call`] |
 //! | `gate` | [`Gate`] | [`gate::check`] |
 //! | `prompt` | [`Prompt`] | [`prompt::ask`] |
-//! | `output` | [`Output`] | [`output::render`], [`output::show_tool`] |
-//! | `lifecycle` | [`Lifecycle`] | [`lifecycle::notify`] |
+//! | `output` | [`Output`] | [`output::render`], [`output::notify`] |
 //!
 //! [`macro@hook`] on the trait impl exports it. A hook whose methods take
 //! `next: &Next<Self>` and call it is middleware; one that leaves `next` out
 //! is the end of its stack.
+//!
+//! One component may implement several kinds, such as [`Output`] and
+//! [`Prompt`]: each `#[aw::hook]` impl exports one. A manifest entry joins
+//! every stack its component exports, as one instance, unless its `kind`
+//! narrows it.
+//!
+//! # Types
+//!
+//! The types hooks exchange, such as [`Message`] and [`Request`], belong to
+//! this crate rather than to the generated WIT bindings. They are
+//! `#[non_exhaustive]`: build them with their constructors and `with_`
+//! methods, and give a `match` on their enums a `_` arm, so a later minor
+//! version can add to them without breaking your hook.
 //!
 //! # The hook's value
 //!
@@ -76,29 +88,27 @@ extern crate self as aw;
 mod bindings;
 mod config;
 mod conversation;
+mod convert;
 mod error;
 mod events;
 mod init;
 mod next;
-mod provider;
 mod state;
 mod time;
 mod types;
 
-pub mod anthropic;
 pub mod context;
 pub mod driver;
 pub mod fs;
 pub mod gate;
 pub mod http;
 pub mod input;
-pub mod lifecycle;
 pub mod log;
 pub mod model;
-pub mod openai;
 pub mod output;
 pub mod process;
 pub mod prompt;
+pub mod provider;
 pub mod sse;
 pub mod terminal;
 pub mod tools;
@@ -107,13 +117,12 @@ pub use aw_sdk_macros::{hook, tools};
 pub use config::{Secret, config};
 pub use context::Context;
 pub use conversation::Conversation;
-pub use driver::Driver;
+pub use driver::{Completion, Driver};
 pub use error::{Error, Result};
 pub use events::{Closed, EventSender, Events};
 pub use gate::Gate;
 pub use init::Init;
 pub use input::Input;
-pub use lifecycle::Lifecycle;
 pub use model::Model;
 pub use next::Next;
 pub use output::Output;
@@ -122,9 +131,8 @@ pub use state::State;
 pub use time::sleep;
 pub use tools::Tools;
 pub use types::{
-    Blob, CheckRequest, Choice, Custom, Decision, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered,
-    Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun,
-    ToolSpec, Usage,
+    Blob, CheckRequest, Choice, Custom, Decision, Event, Ext, Message, ModelEvent, Part, Question, Request, ResultPart,
+    Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun, ToolSpec, Usage, ext_get,
 };
 
 /// Runs `future` as a separate task of the component, for work that outlives
@@ -137,9 +145,9 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
 /// types they exchange.
 pub mod prelude {
     pub use crate::{
-        CheckRequest, Context, Decision, Driver, Events, Gate, Input, Lifecycle, LifecycleEvent, Message, Model,
-        ModelEvent, Next, Output, Part, Prompt, Question, Rendered, Request, ResultPart, Role, StopReason,
-        ToolActivity, ToolCall, ToolResult, ToolSpec, Tools,
+        CheckRequest, Completion, Context, Decision, Driver, Event, Events, Gate, Input, Message, Model, ModelEvent,
+        Next, Output, Part, Prompt, Question, Request, ResultPart, Role, StopReason, ToolActivity, ToolCall,
+        ToolResult, ToolSpec, Tools,
     };
 }
 
@@ -155,6 +163,7 @@ pub mod __private {
     pub use wit_bindgen::StreamReader;
 
     pub use crate::bindings::exports;
+    pub use crate::bindings::types as wit;
 }
 
 /// Exports `$hook` as a hook of kind `$kind`. `#[aw::hook]` and
@@ -177,7 +186,7 @@ macro_rules! __export {
         const _: () = {
             struct Export;
             impl $crate::__private::exports::input::exports::aw::hooks::input::Guest for Export {
-                async fn next() -> $crate::Result<::core::option::Option<$crate::Message>> {
+                async fn next() -> $crate::Result<::core::option::Option<$crate::__private::wit::Message>> {
                     $crate::input::export::next::<$hook>().await
                 }
             }
@@ -188,7 +197,7 @@ macro_rules! __export {
         const _: () = {
             struct Export;
             impl $crate::__private::exports::context::exports::aw::hooks::context::Guest for Export {
-                async fn prepare(req: $crate::Request) -> $crate::Result<$crate::Request> {
+                async fn prepare(req: $crate::__private::wit::Request) -> $crate::Result<$crate::__private::wit::Request> {
                     $crate::context::export::prepare::<$hook>(req).await
                 }
             }
@@ -199,7 +208,9 @@ macro_rules! __export {
         const _: () = {
             struct Export;
             impl $crate::__private::exports::model::exports::aw::hooks::model::Guest for Export {
-                async fn complete(req: $crate::Request) -> $crate::__private::StreamReader<$crate::ModelEvent> {
+                async fn complete(
+                    req: $crate::__private::wit::Request,
+                ) -> $crate::__private::StreamReader<$crate::__private::wit::ModelEvent> {
                     $crate::model::export::complete::<$hook>(req).await
                 }
             }
@@ -210,10 +221,10 @@ macro_rules! __export {
         const _: () = {
             struct Export;
             impl $crate::__private::exports::tools::exports::aw::hooks::tools::Guest for Export {
-                async fn list() -> $crate::Result<::std::vec::Vec<$crate::ToolSpec>> {
+                async fn list() -> $crate::Result<::std::vec::Vec<$crate::__private::wit::ToolSpec>> {
                     $crate::tools::export::list::<$hook>().await
                 }
-                async fn call(call: $crate::ToolCall) -> $crate::Result<$crate::ToolResult> {
+                async fn call(call: $crate::__private::wit::ToolCall) -> $crate::Result<$crate::__private::wit::ToolResult> {
                     $crate::tools::export::call::<$hook>(call).await
                 }
             }
@@ -224,7 +235,7 @@ macro_rules! __export {
         const _: () = {
             struct Export;
             impl $crate::__private::exports::gate::exports::aw::hooks::gate::Guest for Export {
-                async fn check(request: $crate::CheckRequest) -> $crate::Result<$crate::Decision> {
+                async fn check(request: $crate::__private::wit::CheckRequest) -> $crate::Result<$crate::__private::wit::Decision> {
                     $crate::gate::export::check::<$hook>(request).await
                 }
             }
@@ -235,7 +246,7 @@ macro_rules! __export {
         const _: () = {
             struct Export;
             impl $crate::__private::exports::prompt::exports::aw::hooks::prompt::Guest for Export {
-                async fn ask(question: $crate::Question) -> $crate::Result<::std::string::String> {
+                async fn ask(question: $crate::__private::wit::Question) -> $crate::Result<::std::string::String> {
                     $crate::prompt::export::ask::<$hook>(question).await
                 }
             }
@@ -247,26 +258,15 @@ macro_rules! __export {
             struct Export;
             impl $crate::__private::exports::output::exports::aw::hooks::output::Guest for Export {
                 async fn render(
-                    events: $crate::__private::StreamReader<$crate::ModelEvent>,
-                ) -> $crate::Result<$crate::Rendered> {
+                    events: $crate::__private::StreamReader<$crate::__private::wit::ModelEvent>,
+                ) -> $crate::Result<()> {
                     $crate::output::export::render::<$hook>(events).await
                 }
-                async fn show_tool(activity: $crate::ToolActivity) -> $crate::Result<()> {
-                    $crate::output::export::show_tool::<$hook>(activity).await
+                async fn notify(event: $crate::__private::wit::Event) -> $crate::Result<()> {
+                    $crate::output::export::notify::<$hook>(event).await
                 }
             }
             $crate::__private::exports::output::export_output!(Export with_types_in $crate::__private::exports::output);
-        };
-    };
-    (Lifecycle, $hook:ty) => {
-        const _: () = {
-            struct Export;
-            impl $crate::__private::exports::lifecycle::exports::aw::hooks::lifecycle::Guest for Export {
-                async fn notify(event: $crate::LifecycleEvent) -> $crate::Result<()> {
-                    $crate::lifecycle::export::notify::<$hook>(event).await
-                }
-            }
-            $crate::__private::exports::lifecycle::export_lifecycle!(Export with_types_in $crate::__private::exports::lifecycle);
         };
     };
 }

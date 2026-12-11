@@ -4,17 +4,19 @@
 //!
 //! A tool call is offered to the gates, then run; a call the gates deny, or
 //! to a tool that was not offered, goes back to the model as a failed result
-//! and the loop goes on. A failed completion ends the turn; in a one-shot run
-//! it ends the run with the error.
+//! and the loop goes on. A failed turn ends; in a one-shot run it ends the
+//! run with the error.
 //!
-//! The lifecycle stack hears `session-start`, `turn-end` after each turn,
-//! `error` for each failure, and `session-end`, also when the session ends
-//! with an error.
+//! The output stack sees each completion as it streams and hears
+//! `session-start`, `turn-start` and `turn-end` around each turn, each tool
+//! call's activity, `error` for a failure that ended a turn other than the
+//! completion's own (which it saw in the stream), and `session-end`, also
+//! when the session ends with an error.
 
 use std::time::Instant;
 
 use aw::prelude::*;
-use aw::{Conversation, ToolRefusal, ToolRun, context, gate, input, lifecycle, model, output, terminal, tools};
+use aw::{Conversation, ToolRefusal, ToolRun, context, driver, gate, input, model, output, terminal, tools};
 use serde::Deserialize;
 
 /// The driver's config.
@@ -31,64 +33,95 @@ fn default_max_steps() -> u32 {
     100
 }
 
+/// Why a turn or the session failed, and whether the output stack has seen
+/// it.
+struct Failure {
+    error: aw::Error,
+    shown: bool,
+}
+
+impl Failure {
+    /// A failure the output stack has not seen.
+    fn new(error: aw::Error) -> Self {
+        Self { error, shown: false }
+    }
+
+    /// Tells the output stack about the failure unless it has seen it.
+    async fn show(mut self) -> Self {
+        if !self.shown {
+            // The failure itself is the one to report.
+            let _ = output::notify(Event::Error(self.error.clone())).await;
+            self.shown = true;
+        }
+        self
+    }
+}
+
+impl From<aw::Error> for Failure {
+    fn from(error: aw::Error) -> Self {
+        Self::new(error)
+    }
+}
+
 #[aw::hook]
 impl Driver for Loop {
     async fn run(&self) -> aw::Result<()> {
-        lifecycle::notify(LifecycleEvent::SessionStart).await?;
-        let session = self.turns().await;
-        if let Err(error) = &session {
-            // The session's own error is the one to report.
-            let _ = lifecycle::notify(LifecycleEvent::Error(error.to_string())).await;
-        }
-        let ended = lifecycle::notify(LifecycleEvent::SessionEnd).await;
+        output::notify(Event::SessionStart).await?;
+        let session = match self.turns().await {
+            Ok(()) => Ok(()),
+            Err(failure) => Err(failure.show().await.error),
+        };
+        let ended = output::notify(Event::SessionEnd).await;
         session.and(ended)
     }
 }
 
 impl Loop {
-    /// Runs turns until the input ends. In a chat a failed turn is reported
-    /// and the chat goes on; otherwise it ends the session.
-    async fn turns(&self) -> aw::Result<()> {
+    /// Runs turns until the input ends. In a chat a failed turn is shown and
+    /// the chat goes on; otherwise it ends the session.
+    async fn turns(&self) -> Result<(), Failure> {
         while let Some(message) = input::next().await? {
             Conversation::append(&message)?;
-            match self.turn().await {
-                Err(error) if terminal::info().chat => {
-                    lifecycle::notify(LifecycleEvent::Error(error.to_string())).await?;
-                }
-                Err(error) => return Err(error),
-                Ok(()) => {}
+            output::notify(Event::TurnStart).await?;
+            let turn = match self.turn().await {
+                Ok(()) => None,
+                Err(failure) => Some(failure.show().await),
+            };
+            output::notify(Event::TurnEnd).await?;
+            if let Some(failure) = turn
+                && !terminal::info().chat
+            {
+                return Err(failure);
             }
-            lifecycle::notify(LifecycleEvent::TurnEnd).await?;
         }
         Ok(())
     }
 
     /// Completes and runs tools until the model answers without tool calls.
-    /// A failure is shown to the user before it is returned.
-    async fn turn(&self) -> aw::Result<()> {
+    async fn turn(&self) -> Result<(), Failure> {
         for _ in 0..self.max_steps {
-            let req = match request().await {
-                Ok(req) => req,
-                Err(error) => return Err(show(error).await),
-            };
-            let rendered = output::render(complete(req.clone())).await?;
-            if !rendered.message.is_empty() {
-                Conversation::append(&rendered.message)?;
+            let req = request().await?;
+            let completion = driver::render(complete(req.clone())).await.map_err(|error| Failure {
+                // The output stack saw the completion fail in its stream.
+                error,
+                shown: true,
+            })?;
+            if !completion.message.is_empty() {
+                Conversation::append(&completion.message)?;
             }
-            if rendered.calls.is_empty() {
+            if completion.calls.is_empty() {
                 return Ok(());
             }
-            let mut results = Vec::with_capacity(rendered.calls.len());
-            for call in rendered.calls {
+            let mut results = Vec::with_capacity(completion.calls.len());
+            for call in completion.calls {
                 results.push(run_tool(call, &req).await?);
             }
             Conversation::append(&Message::tool_results(results))?;
         }
-        Err(show(aw::Error::Backend(format!(
+        Err(Failure::new(aw::Error::Backend(format!(
             "the model called tools {} times in one turn, so the turn was stopped; raise `max_steps` in the driver's config to allow more",
             self.max_steps
-        )))
-        .await)
+        ))))
     }
 }
 
@@ -96,23 +129,7 @@ impl Loop {
 /// offer, as the context stack prepares it.
 async fn request() -> aw::Result<Request> {
     let tools = tools::list().await?;
-    context::prepare(Request {
-        system: Vec::new(),
-        messages: Conversation::load().into_messages(),
-        tools,
-        params: Vec::new(),
-        meta: Vec::new(),
-    })
-    .await
-}
-
-/// Shows `error` the way the output stack shows a failed completion, and
-/// returns it.
-async fn show(error: aw::Error) -> aw::Error {
-    match output::render(Events::failed(error.clone())).await {
-        Err(shown) => shown,
-        Ok(_) => error,
-    }
+    context::prepare(Request::new(Conversation::load().into_messages()).with_tools(tools)).await
 }
 
 /// The model's events for `req`, starting at once so the output hook shows
@@ -140,25 +157,22 @@ async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<ToolResult> {
     let call = match gate::check(CheckRequest::new(call.clone()).with_spec(spec)).await? {
         Decision::Allow(allowed) => allowed,
         Decision::Deny(reason) => return refuse(call, reason).await,
+        _ => return refuse(call, "the gates gave no decision this driver knows".into()).await,
     };
-    output::show_tool(ToolActivity::Started(call.clone())).await?;
+    output::notify(Event::Tool(ToolActivity::Started(call.clone()))).await?;
     let started = Instant::now();
     let result = match tools::call(call.clone()).await {
         Ok(result) => result,
         Err(error) => ToolResult::error(&call.id, error.to_string()),
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    output::show_tool(ToolActivity::Finished(ToolRun {
-        call,
-        result: result.clone(),
-        duration_ms,
-    }))
-    .await?;
+    let run = ToolRun::new(call, result.clone(), duration_ms);
+    output::notify(Event::Tool(ToolActivity::Finished(run))).await?;
     Ok(result)
 }
 
 async fn refuse(call: ToolCall, reason: String) -> aw::Result<ToolResult> {
     let result = ToolResult::error(&call.id, format!("the call was refused: {reason}"));
-    output::show_tool(ToolActivity::Refused(ToolRefusal { call, reason })).await?;
+    output::notify(Event::Tool(ToolActivity::Refused(ToolRefusal::new(call, reason)))).await?;
     Ok(result)
 }

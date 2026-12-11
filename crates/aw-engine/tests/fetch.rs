@@ -57,7 +57,7 @@ async fn prepare_with(
     let runtime = Runtime::new().unwrap();
     let store = ComponentStore::new(&runtime, manifest.paths()).registry_auth(auth);
     let mut events = Events::default();
-    let result = store.prepare(manifest, lock, policy, &mut events).await;
+    let result = store.prepare(&mut manifest.clone(), lock, policy, &mut events).await;
     Fetch {
         result,
         events: events.0,
@@ -445,7 +445,6 @@ async fn a_registry_default_must_be_pinned_by_the_release() {
     let default = |sha256| {
         aw_data::Defaults::new(vec![aw_data::DefaultHook {
             name: "driver".into(),
-            kind: aw_data::HookKind::Driver,
             source: source.clone(),
             sha256,
         }])

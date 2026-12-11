@@ -54,7 +54,7 @@ struct RawPaths {
 #[serde(deny_unknown_fields)]
 struct RawHook {
     name: Spanned<String>,
-    kind: Spanned<String>,
+    kind: Option<Spanned<RawKinds>>,
     path: Option<Spanned<String>>,
     source: Option<Spanned<String>>,
     sha256: Option<Spanned<String>>,
@@ -63,6 +63,14 @@ struct RawHook {
     config: Option<Spanned<toml::Table>>,
     permissions: Option<RawPermissions>,
     limits: Option<RawLimits>,
+}
+
+/// `kind = "output"` or `kind = ["output", "prompt"]`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawKinds {
+    One(String),
+    Many(Vec<String>),
 }
 
 #[derive(Deserialize)]
@@ -188,7 +196,11 @@ impl Parser<'_> {
             name: name.clone(),
             location: self.file.location(raw.name.span()),
         })?;
-        let kind = self.kind(&raw.kind)?;
+        let kinds = raw
+            .kind
+            .map(|kinds| self.kinds(&kinds))
+            .transpose()?
+            .unwrap_or_default();
         let source = match (raw.path, raw.source) {
             (Some(path), None) => SourceRef::path(path.into_inner(), self.dir()),
             (None, Some(source)) => {
@@ -217,15 +229,15 @@ impl Parser<'_> {
                 })
             })
             .transpose()?;
-        let stack = match raw.stack {
-            Some(stack) if kind == HookKind::Driver => {
+        let (stack, stack_location) = match raw.stack {
+            Some(stack) if kinds.contains(&HookKind::Driver) => {
                 return Err(ManifestError::DriverStack {
                     hook: name,
                     location: self.file.location(stack.span()),
                 });
             }
-            Some(stack) => self.stack_name(&stack)?,
-            None => StackName::main(),
+            Some(stack) => (self.stack_name(&stack)?, Some(self.file.location(stack.span()))),
+            None => (StackName::main(), None),
         };
         let (uses, uses_location) = match raw.uses {
             Some(uses) => (self.uses(&name, &uses)?, Some(self.file.location(uses.span()))),
@@ -253,10 +265,11 @@ impl Parser<'_> {
             .unwrap_or_default();
         Ok(HookEntry {
             name,
-            kind,
+            kinds,
             source,
             sha256,
             stack,
+            stack_location,
             uses,
             uses_location,
             config,
@@ -266,11 +279,29 @@ impl Parser<'_> {
         })
     }
 
-    fn kind(&self, raw: &Spanned<String>) -> Result<HookKind, ManifestError> {
-        raw.get_ref().parse().map_err(|_| ManifestError::UnknownKind {
-            kind: raw.get_ref().clone(),
+    /// The kinds `kind` narrows a hook to, in kind order.
+    fn kinds(&self, raw: &Spanned<RawKinds>) -> Result<Vec<HookKind>, ManifestError> {
+        let written = match raw.get_ref() {
+            RawKinds::One(kind) => std::slice::from_ref(kind),
+            RawKinds::Many(kinds) => kinds.as_slice(),
+        };
+        let unknown = |kind: &str| ManifestError::UnknownKind {
+            kind: kind.to_string(),
             location: self.file.location(raw.span()),
-        })
+        };
+        if written.is_empty() {
+            return Err(self.invalid(
+                "`kind` is empty: name the kinds to narrow the hook to, or leave `kind` out to use every kind its component exports".to_string(),
+                raw.span(),
+            ));
+        }
+        let mut kinds = written
+            .iter()
+            .map(|kind| kind.parse().map_err(|_| unknown(kind)))
+            .collect::<Result<Vec<HookKind>, _>>()?;
+        kinds.sort();
+        kinds.dedup();
+        Ok(kinds)
     }
 
     fn stack_name(&self, raw: &Spanned<String>) -> Result<StackName, ManifestError> {
@@ -480,7 +511,7 @@ permissions.conversation = "write"
 
         let local = &manifest.hooks[0];
         assert_eq!(local.name, "local");
-        assert_eq!(local.kind, HookKind::Model);
+        assert_eq!(local.kinds, [HookKind::Model]);
         assert_eq!(local.source, SourceRef::path("hooks/model.wasm", Path::new("/project")));
         assert!(local.sha256.is_some());
         assert_eq!(local.stack.as_str(), "cheap");
@@ -553,6 +584,30 @@ permissions.conversation = "write"
 
     fn hook(fields: &str) -> ManifestError {
         parse_text(&format!("[aw]\nmanifest = 1\n[[hook]]\nname = \"h\"\n{fields}\n")).unwrap_err()
+    }
+
+    #[test]
+    fn kind_is_optional_and_may_list_several() {
+        let entry = |kind: &str| {
+            parse_text(&format!(
+                "[aw]\nmanifest = 1\n[[hook]]\nname = \"ui\"\n{kind}path = \"ui.wasm\"\n"
+            ))
+            .map(|manifest| manifest.hooks[0].kinds.clone())
+        };
+        assert_eq!(entry("").unwrap(), []);
+        assert_eq!(entry("kind = \"output\"\n").unwrap(), [HookKind::Output]);
+        assert_eq!(
+            entry("kind = [\"prompt\", \"output\", \"prompt\"]\n").unwrap(),
+            [HookKind::Prompt, HookKind::Output]
+        );
+        assert!(matches!(
+            entry("kind = [\"output\", \"lifecycle\"]\n"),
+            Err(ManifestError::UnknownKind { kind, .. }) if kind == "lifecycle"
+        ));
+        assert!(matches!(
+            entry("kind = []\n"),
+            Err(ManifestError::Invalid { message, .. }) if message.starts_with("`kind` is empty")
+        ));
     }
 
     #[test]

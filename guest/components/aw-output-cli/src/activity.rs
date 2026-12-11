@@ -79,6 +79,7 @@ pub fn ended(style: Style, width: Option<usize>, activity: &ToolActivity) -> Str
             format!("refused: {}", refusal.reason),
             None,
         ),
+        _ => return String::new(),
     };
     let mut out = format!(
         "{CLEAR_LINE}{}  {mark} {}\n",
@@ -112,6 +113,7 @@ pub fn plain(activity: &ToolActivity) -> Option<String> {
             line
         }
         ToolActivity::Refused(refusal) => format!("{}: refused: {}\n", describe(&refusal.call), refusal.reason),
+        _ => return None,
     };
     Some(line)
 }
@@ -160,22 +162,13 @@ mod tests {
     };
 
     fn call() -> ToolCall {
-        ToolCall {
-            id: "1".into(),
-            name: "read_file".into(),
-            arguments: r#"{"path":"src/main.rs"}"#.into(),
-        }
+        ToolCall::new("1", "read_file", r#"{"path":"src/main.rs"}"#)
     }
 
     fn finished(content: &str, is_error: bool) -> ToolActivity {
-        ToolActivity::Finished(ToolRun {
-            call: call(),
-            result: ToolResult {
-                is_error,
-                ..ToolResult::ok("1", content)
-            },
-            duration_ms: 120,
-        })
+        let result = ToolResult::ok("1", content);
+        let result = if is_error { result.failed() } else { result };
+        ToolActivity::Finished(ToolRun::new(call(), result, 120))
     }
 
     #[test]
@@ -189,10 +182,7 @@ mod tests {
             ended(PLAIN, None, &finished("could not read\n\nsecond\nthird\nfourth", true)),
             "\r\x1b[2K● read_file src/main.rs  ✗ 0.1s\n  could not read\n  second\n  third\n"
         );
-        let refused = ToolActivity::Refused(ToolRefusal {
-            call: call(),
-            reason: "the user said no".into(),
-        });
+        let refused = ToolActivity::Refused(ToolRefusal::new(call(), "the user said no"));
         assert_eq!(
             ended(PLAIN, None, &refused),
             "\r\x1b[2K● read_file src/main.rs  ✗ refused: the user said no\n"

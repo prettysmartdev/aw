@@ -37,7 +37,7 @@ pub trait Prompt {
 /// # }
 /// ```
 pub async fn ask(question: Question) -> Result<String> {
-    host::ask(question).await
+    host::ask(question.into()).await
 }
 
 impl<H: Prompt + ?Sized> Next<H> {
@@ -50,9 +50,10 @@ impl<H: Prompt + ?Sized> Next<H> {
 #[doc(hidden)]
 pub mod export {
     use super::Prompt;
-    use crate::{Init, Next, Question, Result};
+    use crate::bindings::types as wit;
+    use crate::{Init, Next, Result};
 
-    pub async fn ask<H: Prompt + Init + 'static>(question: Question) -> Result<String> {
-        crate::init::instance::<H>()?.ask(question, &Next::new()).await
+    pub async fn ask<H: Prompt + Init + 'static>(question: wit::Question) -> Result<String> {
+        crate::init::instance::<H>()?.ask(question.into(), &Next::new()).await
     }
 }

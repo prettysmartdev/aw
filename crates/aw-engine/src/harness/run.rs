@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::hooks::{
-    CheckRequest, Decision, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity, ToolCall,
-    ToolResult, ToolSpec,
+    CheckRequest, Decision, Event, Message, ModelEvent, Question, Request, ToolCall, ToolResult, ToolSpec,
 };
 use crate::{
     ComponentInfo, ComponentStore, HookCall, HookFailure, LiveHook, LiveHooks, LockPolicy, Runtime, Session,
@@ -61,7 +60,8 @@ pub struct Harness {
 /// A started hook. Each call records itself, every neighbour call it made
 /// and the conversation when it changed into the [`record`](Running::record).
 pub struct Running {
-    kind: HookKind,
+    kinds: Vec<HookKind>,
+    path: PathBuf,
     hook: LiveHook,
     live: LiveHooks,
     neighbours: Arc<Neighbours>,
@@ -104,7 +104,8 @@ impl Harness {
         &self.info
     }
 
-    /// Tests the hook of `kind`, for components that export several.
+    /// Narrows the hook to `kind`, as a manifest's `kind` does; by default
+    /// it joins every kind its component exports.
     pub fn kind(mut self, kind: HookKind) -> Self {
         self.kind = Some(kind);
         self
@@ -189,25 +190,20 @@ impl Harness {
         self
     }
 
-    /// The kind under test: the one picked, else the only one exported.
-    fn hook_kind(&self) -> Result<HookKind, HarnessError> {
+    /// Checks that the component exports a hook, and the kind picked.
+    fn check_kind(&self) -> Result<(), HarnessError> {
         let path = || self.info.path.clone();
         let exported: Vec<HookKind> = self.info.hooks.iter().map(|hook| hook.kind).collect();
-        match (self.kind, exported.as_slice()) {
-            (Some(kind), _) if exported.contains(&kind) => Ok(kind),
-            (Some(kind), _) => Err(HarnessError::KindNotExported { path: path(), kind }),
-            (None, [kind]) => Ok(*kind),
-            (None, []) => Err(HarnessError::NoHook { path: path() }),
-            (None, kinds) => Err(HarnessError::SeveralKinds {
-                path: path(),
-                kinds: kinds.to_vec(),
-            }),
+        match self.kind {
+            Some(kind) if !exported.contains(&kind) => Err(HarnessError::KindNotExported { path: path(), kind }),
+            _ if exported.is_empty() => Err(HarnessError::NoHook { path: path() }),
+            _ => Ok(()),
         }
     }
 
     /// Loads, links and starts the hook.
     pub async fn start(self) -> Result<Running, HarnessError> {
-        let kind = self.hook_kind()?;
+        self.check_kind()?;
         let temp = tempfile::tempdir().map_err(HarnessError::io("create", std::env::temp_dir()))?;
         let work_dir = match &self.work_dir {
             Some(dir) => dir.clone(),
@@ -218,9 +214,12 @@ impl Harness {
             env = env.with_var(name, value);
         }
         let mut entry = format!(
-            "[aw]\nmanifest = 1\ndefaults = false\nlog = {{ stderr = \"info\" }}\n\n[[hook]]\nname = \"{HOOK}\"\nkind = \"{kind}\"\npath = {}\n",
+            "[aw]\nmanifest = 1\ndefaults = false\nlog = {{ stderr = \"info\" }}\n\n[[hook]]\nname = \"{HOOK}\"\npath = {}\n",
             toml::Value::from(self.info.path.to_string_lossy().as_ref()),
         );
+        if let Some(kind) = self.kind {
+            entry.push_str(&format!("kind = \"{kind}\"\n"));
+        }
         for (key, table) in [
             ("config", &self.config),
             ("permissions", &self.permissions),
@@ -232,7 +231,7 @@ impl Harness {
         }
         let manifest = Manifest::parse(SourceFile::new(temp.path().join("aw.toml"), entry))?;
         let cache_dir = self.cache_dir.clone().unwrap_or_else(|| temp.path().join("cache"));
-        let resolved = resolve(manifest, &env, &cache_dir)?;
+        let mut resolved = resolve(manifest, &env, &cache_dir)?;
         let record = Arc::new(Record::default());
         let neighbours = Arc::new(Neighbours::new(
             Script {
@@ -243,7 +242,7 @@ impl Harness {
             Arc::clone(&record),
         ));
         let live = start(
-            &resolved,
+            &mut resolved,
             &env,
             self.terminal.clone(),
             Some(Arc::clone(&neighbours) as _),
@@ -253,8 +252,10 @@ impl Harness {
         let hook = live.hook(HOOK).ok_or_else(|| HarnessError::NoHook {
             path: self.info.path.clone(),
         })?;
+        let kinds = resolved.hook(HOOK).map(|hook| hook.kinds.clone()).unwrap_or_default();
         Ok(Running {
-            kind,
+            kinds,
+            path: self.info.path.clone(),
             hook,
             live,
             neighbours,
@@ -284,9 +285,9 @@ fn resolve(manifest: Manifest, env: &ProcessEnv, cache_dir: &Path) -> Result<Res
         .build()?)
 }
 
-/// Prepares and starts every hook of `manifest`.
+/// Prepares and starts every hook of `manifest`, binding its kinds.
 async fn start(
-    manifest: &ResolvedManifest,
+    manifest: &mut ResolvedManifest,
     env: &ProcessEnv,
     terminal: Option<ScriptedTerminal>,
     ends: Option<Arc<dyn crate::StackEnds>>,
@@ -297,7 +298,7 @@ async fn start(
     let prepared = store
         .prepare(manifest, &mut Lockfile::default(), LockPolicy::Verify, &mut ())
         .await?;
-    let mut session = Session::builder(&runtime, manifest, &prepared, env).conversation(conversation);
+    let mut session = Session::builder(&runtime, &*manifest, &prepared, env).conversation(conversation);
     if let Some(terminal) = terminal {
         session = session.terminal(Arc::new(terminal));
     }
@@ -309,20 +310,24 @@ async fn start(
 
 impl LiveModel {
     /// Starts the main model stack of `manifest`, as it would run in
-    /// `env`, caching compiled code in `cache_dir`.
+    /// `env`, caching compiled code in `cache_dir`. The manifest's entries
+    /// that may be model hooks are loaded: those `kind` narrows to `model`,
+    /// and those it does not narrow.
     pub async fn start(mut manifest: Manifest, env: &ProcessEnv, cache_dir: &Path) -> Result<Self, HarnessError> {
         manifest.defaults = false;
-        manifest
-            .hooks
-            .retain(|hook| hook.kind == HookKind::Model && hook.stack == StackName::main());
+        manifest.hooks.retain(|hook| {
+            (hook.kinds.is_empty() || hook.kinds.contains(&HookKind::Model)) && hook.stack == StackName::main()
+        });
+        for hook in &mut manifest.hooks {
+            hook.uses.clear();
+        }
         let path = manifest.path().to_path_buf();
-        let head = manifest.hooks.first().map(|hook| hook.name.clone());
-        let Some(head) = head else {
+        if manifest.hooks.is_empty() {
             return Err(HarnessError::NoModel { path });
-        };
+        }
         let temp = tempfile::tempdir().map_err(HarnessError::io("create", std::env::temp_dir()))?;
         let home = AwHome::resolve(env)?;
-        let resolved = ResolvedManifest::builder(manifest, env, &home)
+        let mut resolved = ResolvedManifest::builder(manifest, env, &home)
             .defaults(Defaults::default())
             .overrides(PathOverrides {
                 cache_dir: Some(cache_dir.to_path_buf()),
@@ -331,8 +336,12 @@ impl LiveModel {
             })
             .without_driver()
             .build()?;
-        let live = start(&resolved, env, None, None, Vec::new()).await?;
-        let head = live.hook(&head).ok_or(HarnessError::NoModel { path })?;
+        let live = start(&mut resolved, env, None, None, Vec::new()).await?;
+        let head = resolved
+            .stack(HookKind::Model, &StackName::main())
+            .next()
+            .and_then(|head| live.hook(&head.name))
+            .ok_or(HarnessError::NoModel { path })?;
         Ok(Self {
             head,
             live,
@@ -347,9 +356,21 @@ impl LiveModel {
 }
 
 impl Running {
-    /// The kind under test.
-    pub fn kind(&self) -> HookKind {
-        self.kind
+    /// The kinds the hook joins: every kind its component exports, or the
+    /// one [`Harness::kind`] picked.
+    pub fn kinds(&self) -> &[HookKind] {
+        &self.kinds
+    }
+
+    /// The one kind the hook joins, for a call that depends on it.
+    pub fn kind(&self) -> Result<HookKind, HarnessError> {
+        match self.kinds.as_slice() {
+            [kind] => Ok(*kind),
+            kinds => Err(HarnessError::SeveralKinds {
+                path: self.path.clone(),
+                kinds: kinds.to_vec(),
+            }),
+        }
     }
 
     /// The record of every call so far: the hook's calls, each followed by
@@ -462,25 +483,15 @@ impl Running {
     }
 
     /// `output.render`.
-    pub async fn render(&mut self, events: Vec<ModelEvent>) -> HookCall<Rendered> {
+    pub async fn render(&mut self, events: Vec<ModelEvent>) -> HookCall<()> {
         let hook = self.hook.clone();
         self.traced("render", Some(json(&events)), hook.render(events)).await
     }
 
-    /// `output.show-tool`.
-    pub async fn show_tool(&mut self, activity: ToolActivity) -> HookCall<()> {
+    /// `output.notify`.
+    pub async fn notify(&mut self, event: Event) -> HookCall<()> {
         let hook = self.hook.clone();
-        self.traced(
-            "show-tool",
-            Some(json(&steady(activity.clone()))),
-            hook.show_tool(activity),
-        )
-        .await
-    }
-
-    /// `lifecycle.notify`.
-    pub async fn notify(&mut self, event: LifecycleEvent) -> HookCall<()> {
-        let hook = self.hook.clone();
-        self.traced("notify", Some(json(&event)), hook.notify(event)).await
+        self.traced("notify", Some(json(&steady(event.clone()))), hook.notify(event))
+            .await
     }
 }

@@ -5,13 +5,13 @@
 //! a session's driver.
 //!
 //! ```no_run
-//! # async fn run(manifest: aw_data::ResolvedManifest, env: aw_data::ProcessEnv) -> Result<(), aw_engine::EngineError> {
+//! # async fn run(mut manifest: aw_data::ResolvedManifest, env: aw_data::ProcessEnv) -> Result<(), aw_engine::EngineError> {
 //! use aw_engine::{ComponentStore, LockPolicy, Runtime, Session};
 //!
 //! let runtime = Runtime::new()?;
 //! let mut lock = aw_data::Lockfile::default();
 //! let store = ComponentStore::new(&runtime, manifest.paths());
-//! let prepared = store.prepare(&manifest, &mut lock, LockPolicy::Verify, &mut ()).await?;
+//! let prepared = store.prepare(&mut manifest, &mut lock, LockPolicy::Verify, &mut ()).await?;
 //! let outcome = Session::builder(&runtime, &manifest, &prepared, &env)
 //!     .build()?
 //!     .run_with_frontend(&mut ())

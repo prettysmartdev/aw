@@ -111,16 +111,28 @@ pub enum EngineError {
         /// What is wrong.
         source: aw_data::MetadataError,
     },
-    /// The component does not export its kind's interface.
+    /// The manifest's `kind` names a kind the component does not export.
     #[error("hook {hook} is a {kind} hook, but its component does not export `{interface}`")]
     MissingExport {
         /// The hook.
         hook: HookRef,
-        /// The hook's kind.
+        /// The kind `kind` names.
         kind: aw_data::HookKind,
         /// The interface it must export.
         interface: String,
     },
+    /// The component exports no hook interface this host knows.
+    #[error("component of hook {hook} exports no aw:hooks@{version} interface, so it is no hook")]
+    NoHookExport {
+        /// The hook.
+        hook: HookRef,
+        /// The `aw:hooks` version this host implements.
+        version: &'static str,
+    },
+    /// The manifest is invalid once its hooks' kinds are known: no driver or
+    /// two, a driver with a `stack`, or `uses` naming an empty stack.
+    #[error(transparent)]
+    Manifest(Box<aw_data::ManifestError>),
     /// The component imports something aw does not provide.
     #[error("component of hook {hook} imports `{import}`, which aw does not provide")]
     UnsupportedImport {

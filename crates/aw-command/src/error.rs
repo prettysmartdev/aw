@@ -10,6 +10,15 @@ use aw_engine::{
     Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, InspectError, PinnedBy,
 };
 
+impl From<EngineError> for AwError {
+    fn from(error: EngineError) -> Self {
+        match error {
+            EngineError::Manifest(error) => AwError::Manifest(*error),
+            error => AwError::Engine(error),
+        }
+    }
+}
+
 /// How a failure maps to the process exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExitClass {
@@ -53,9 +62,10 @@ pub enum AwError {
     /// No manifest could be selected.
     #[error(transparent)]
     Locate(#[from] LocateError),
-    /// Loading or running components failed.
+    /// Loading or running components failed. A manifest found invalid once
+    /// its hooks' kinds were known is [`AwError::Manifest`].
     #[error(transparent)]
-    Engine(#[from] EngineError),
+    Engine(EngineError),
     /// A component could not be inspected.
     #[error(transparent)]
     Inspect(#[from] InspectError),
@@ -115,14 +125,6 @@ pub enum AwError {
     NoHookExport {
         /// The component.
         path: PathBuf,
-    },
-    /// The component exports several hook kinds and none was picked.
-    #[error("{} exports several hook kinds: {}", path.display(), kinds.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
-    SeveralKinds {
-        /// The component.
-        path: PathBuf,
-        /// The kinds.
-        kinds: Vec<HookKind>,
     },
     /// The picked kind is not one the component exports.
     #[error("{} does not export the {kind} interface", path.display())]
@@ -308,7 +310,6 @@ impl AwError {
             AwError::InvalidHookName { .. } => "AW0109",
             AwError::InvalidManifestName { .. } => "AW0127",
             AwError::NoHookExport { .. } => "AW0310",
-            AwError::SeveralKinds { .. } => "AW0503",
             AwError::KindNotExported { .. } => "AW0305",
             AwError::CrateExists { .. } => "AW0504",
             AwError::NotACrate { .. } => "AW0405",
@@ -378,10 +379,6 @@ impl AwError {
                 "name it with lowercase letters, digits, `-` and `_`:\naw init --global work".to_string()
             }
             AwError::NoHookExport { .. } => "build it with aw-sdk and #[aw::hook] or #[aw::tools]".to_string(),
-            AwError::SeveralKinds { kinds, .. } => {
-                let kind = kinds.first().map_or("model", |kind| kind.as_str());
-                format!("pick one:\naw add <source> --kind {kind}")
-            }
             AwError::KindNotExported { path, .. } => {
                 format!("see the kinds it exports:\naw inspect {}", path.display())
             }
@@ -428,12 +425,12 @@ impl AwError {
             AwError::Harness(error) => match error.as_ref() {
                 HarnessError::Manifest(error) => error.location(),
                 HarnessError::InvalidCase { location, .. } => Some(location),
-                HarnessError::Engine(error) => engine_hook(error).and_then(|hook| hook.location.as_deref()),
+                HarnessError::Engine(error) => engine_location(error),
                 _ => None,
             },
             AwError::Manifest(error) => error.location(),
             AwError::Lock(LockError::Invalid { location, .. }) => Some(location),
-            AwError::Engine(error) => engine_hook(error).and_then(|hook| hook.location.as_deref()),
+            AwError::Engine(error) => engine_location(error),
             AwError::Denied(denial) => denial.hook.location.as_deref(),
             _ => None,
         }
@@ -529,6 +526,8 @@ fn engine_code(error: &EngineError) -> &'static str {
         EngineError::NotAComponent { .. } => "AW0303",
         EngineError::Wasi02 { .. } => "AW0304",
         EngineError::MissingExport { .. } => "AW0305",
+        EngineError::NoHookExport { .. } => "AW0310",
+        EngineError::Manifest(error) => manifest_code(error),
         EngineError::UnsupportedImport { .. } => "AW0306",
         EngineError::InvalidComponent { .. } => "AW0307",
         EngineError::InvalidMetadata { .. } => "AW0309",
@@ -586,7 +585,9 @@ fn harness_help(error: &HarnessError) -> Option<String> {
         HarnessError::NoHook { .. } => "build it with aw-sdk and #[aw::hook] or #[aw::tools]".to_string(),
         HarnessError::SeveralKinds { kinds, .. } => {
             let kind = kinds.first().map_or("model", |kind| kind.as_str());
-            format!("pick one in the test case:\nkind = \"{kind}\"")
+            format!(
+                "a case without [[call]] makes one kind's default call; pick the kind in the test case:\nkind = \"{kind}\""
+            )
         }
         HarnessError::KindNotExported { .. } => "fix `kind` in the test case".to_string(),
         HarnessError::NoModel { .. } => {
@@ -604,7 +605,7 @@ fn harness_help(error: &HarnessError) -> Option<String> {
 /// The ways to name a hook's component.
 const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a local file:\nsource = \"aw:tools-fs@0.1\"\nsource = \"oci://ghcr.io/<owner>/<repository>:<tag>\"\npath = \"hook.wasm\"";
 
-const KINDS: &str = "driver, input, context, model, tools, gate, prompt, output, lifecycle";
+const KINDS: &str = "driver, input, context, model, tools, gate, prompt, output";
 
 fn manifest_help(error: &ManifestError) -> String {
     match error {
@@ -625,12 +626,17 @@ fn manifest_help(error: &ManifestError) -> String {
             "use `memory_mb` from 1 to 4096 and `call_timeout_ms` from 1 to 3600000".to_string()
         }
         ManifestError::NoDriver { .. } => "add a hook that runs the agent loop:\nkind = \"driver\"".to_string(),
-        ManifestError::MultipleDrivers { second, .. } => format!("remove `{second}` or change its kind"),
+        ManifestError::MultipleDrivers { second, .. } => {
+            format!("remove `{second}`, or narrow its `kind` to kinds other than `driver`")
+        }
         ManifestError::MissingSecret { var, .. } => format!("set it before running aw:\nexport {var}=…"),
         ManifestError::InvalidDigest { .. } => {
             "use the component's SHA-256 as 64 lowercase hex digits, as `sha256sum` prints it".to_string()
         }
-        ManifestError::DriverStack { .. } => "remove `driver` from `uses`".to_string(),
+        ManifestError::DriverStack { .. } => {
+            "a session has one driver and no driver stacks: remove `driver` from `uses`, or `stack` from the driver"
+                .to_string()
+        }
         ManifestError::GrantPathMissing { .. } => "create the directory, or fix `host` in the grant".to_string(),
     }
 }
@@ -660,6 +666,7 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::Wasi02 { hook, .. }
         | EngineError::InvalidComponent { hook, .. }
         | EngineError::MissingExport { hook, .. }
+        | EngineError::NoHookExport { hook, .. }
         | EngineError::UnsupportedImport { hook, .. }
         | EngineError::Link { hook, .. }
         | EngineError::Preopen { hook, .. }
@@ -669,7 +676,16 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::UnpinnedDefault { hook } => Some(hook),
         EngineError::HookFailed(failure) => Some(&failure.hook),
         EngineError::Fetch(error) => error.hook.as_ref(),
-        EngineError::Runtime(_) | EngineError::Write { .. } | EngineError::NoDriver => None,
+        EngineError::Runtime(_) | EngineError::Write { .. } | EngineError::NoDriver | EngineError::Manifest(_) => None,
+    }
+}
+
+/// Where in the manifest an engine error is: its hook's entry, or the
+/// manifest error's own location.
+fn engine_location(error: &EngineError) -> Option<&Location> {
+    match error {
+        EngineError::Manifest(error) => error.location(),
+        error => engine_hook(error).and_then(|hook| hook.location.as_deref()),
     }
 }
 
@@ -700,8 +716,12 @@ fn engine_help(error: &EngineError) -> Option<String> {
         }
         EngineError::Wasi02 { .. } => "rebuild it for the wasm32-wasip3 target".to_string(),
         EngineError::MissingExport { .. } => {
-            "check the hook's `kind`, or rebuild the component for that kind".to_string()
+            "narrow `kind` to kinds the component exports, as `aw inspect` lists them, or leave `kind` out".to_string()
         }
+        EngineError::NoHookExport { .. } => {
+            "build it with aw-sdk and #[aw::hook] or #[aw::tools], against aw:hooks@0.1.0".to_string()
+        }
+        EngineError::Manifest(error) => manifest_help(error),
         EngineError::UnsupportedImport { .. } => "rebuild it against the WIT worlds in aw:hooks@0.1.0".to_string(),
         EngineError::InvalidMetadata { .. } => {
             "rebuild the component with aw-sdk, which writes its aw:metadata section".to_string()
@@ -1165,6 +1185,23 @@ mod tests {
                 "`kind`",
             ),
             (
+                e(EngineError::NoHookExport {
+                    hook: hook(),
+                    version: "0.1.0",
+                }),
+                "AW0310",
+                Integrity,
+                "aw:hooks@0.1.0",
+            ),
+            (
+                e(EngineError::Manifest(Box::new(ManifestError::NoDriver {
+                    path: path(),
+                }))),
+                "AW0112",
+                Usage,
+                "kind = \"driver\"",
+            ),
+            (
                 e(EngineError::UnsupportedImport {
                     hook: hook(),
                     import: "x:y/z".into(),
@@ -1325,13 +1362,13 @@ mod tests {
             ),
             (AwError::FirstRunNeedsTerminal, "AW0502", Usage, "aw init"),
             (
-                AwError::SeveralKinds {
+                AwError::from(HarnessError::SeveralKinds {
                     path: path(),
                     kinds: vec![HookKind::Gate, HookKind::Tools],
-                },
+                }),
                 "AW0503",
                 Usage,
-                "--kind gate",
+                "kind = \"gate\"",
             ),
             (
                 AwError::KindNotExported {

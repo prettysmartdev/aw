@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::hooks::{
-    CheckRequest, Decision, HookError, LifecycleEvent, Message, ModelEvent, Part, Question, Rendered, Request,
-    ResultPart, Role, ToolActivity, ToolCall, ToolResult, ToolSpec,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Part, Question, Request, ResultPart, Role,
+    ToolActivity, ToolCall, ToolResult, ToolSpec,
 };
 use crate::{LiveHook, StackEnds};
 use futures::future::BoxFuture;
@@ -194,73 +194,29 @@ impl StackEnds for Neighbours {
         })
     }
 
-    fn render(self: Arc<Self>, events: Vec<ModelEvent>) -> BoxFuture<'static, Result<Rendered, HookError>> {
+    fn render(self: Arc<Self>, events: Vec<ModelEvent>) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async move {
-            let params = json(&events);
-            // Like every output hook, a completion that failed fails the
-            // message with its error.
-            let failed = events.iter().find_map(|event| match event {
-                ModelEvent::Error(error) => Some(error.clone()),
-                _ => None,
-            });
-            let answer = match failed {
-                Some(error) => Err(error),
-                None => Ok(rendered(events)),
-            };
-            self.record.neighbour("output.render", Some(params), &answer);
-            answer
+            self.record.neighbour("output.render", Some(json(&events)), &Ok(()));
+            Ok(())
         })
     }
 
-    fn show_tool(self: Arc<Self>, activity: ToolActivity) -> BoxFuture<'static, Result<(), HookError>> {
+    fn notify(self: Arc<Self>, event: Event) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async move {
             self.record
-                .neighbour("output.show-tool", Some(json(&steady(activity))), &Ok(()));
-            Ok(())
-        })
-    }
-
-    fn notify(self: Arc<Self>, event: LifecycleEvent) -> BoxFuture<'static, Result<(), HookError>> {
-        Box::pin(async move {
-            self.record.neighbour("lifecycle.notify", Some(json(&event)), &Ok(()));
+                .neighbour("output.notify", Some(json(&steady(event))), &Ok(()));
             Ok(())
         })
     }
 }
 
-/// `activity` without its duration, which differs from run to run.
-pub(crate) fn steady(activity: ToolActivity) -> ToolActivity {
-    match activity {
-        ToolActivity::Finished(mut run) => {
+/// `event` without a tool call's duration, which differs from run to run.
+pub(crate) fn steady(event: Event) -> Event {
+    match event {
+        Event::Tool(ToolActivity::Finished(mut run)) => {
             run.duration_ms = 0;
-            ToolActivity::Finished(run)
+            Event::Tool(ToolActivity::Finished(run))
         }
         other => other,
-    }
-}
-
-/// The assistant message a stream of events makes, as an output hook
-/// renders it.
-fn rendered(events: Vec<ModelEvent>) -> Rendered {
-    let mut text = String::new();
-    let mut calls = Vec::new();
-    for event in events {
-        match event {
-            ModelEvent::TextDelta(delta) => text.push_str(&delta),
-            ModelEvent::ToolCall(call) => calls.push(call),
-            _ => {}
-        }
-    }
-    let mut parts = Vec::new();
-    if !text.is_empty() {
-        parts.push(Part::Text(text));
-    }
-    parts.extend(calls.iter().cloned().map(Part::ToolCall));
-    Rendered {
-        message: Message {
-            role: Role::Assistant,
-            parts,
-        },
-        calls,
     }
 }

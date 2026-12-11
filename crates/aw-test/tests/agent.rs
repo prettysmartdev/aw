@@ -223,7 +223,7 @@ fn a_question_without_a_terminal_ends_the_session() {
     let terminal = ScriptedTerminal::chat(["read my notes"]).one_shot();
     let run = agent(&home, &fake, "", &terminal);
     match run.result {
-        Err(aw_test::EngineError::NeedsTerminal { hook }) => assert_eq!(hook.name, "prompt"),
+        Err(aw_test::EngineError::NeedsTerminal { hook }) => assert_eq!(hook.name, "ui"),
         other => panic!("unexpected {other:?}"),
     }
 }
@@ -435,11 +435,68 @@ fn driver_alone_ends_a_one_shot_run_on_a_failed_turn_and_says_so() {
         let record = hook.record();
         let notified: Vec<_> = record
             .lines()
-            .filter_map(|line| line.strip_prefix("  > lifecycle.notify "))
+            .filter_map(|line| line.strip_prefix("  > output.notify "))
+            .collect();
+        // The output stack sees the failure in the completion's stream, so
+        // the driver does not notify it again.
+        assert!(
+            record.contains(r#"  > output.render [{"Error":{"Unavailable":"overloaded"}}]"#),
+            "{record}"
+        );
+        assert_eq!(
+            notified,
+            [r#""SessionStart""#, r#""TurnStart""#, r#""TurnEnd""#, r#""SessionEnd""#]
+        );
+    });
+}
+
+#[test]
+fn driver_alone_notifies_once_a_failure_the_output_did_not_see() {
+    block(async {
+        let call = vec![
+            ModelEvent::ToolCall(ToolCall {
+                id: "toolu_1".into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            }),
+            ModelEvent::Stop(StopReason::ToolUse),
+        ];
+        let tool = ToolSpec {
+            name: "read_file".into(),
+            description: "Reads a file".into(),
+            input_schema: r#"{"type":"object"}"#.into(),
+            ext: Vec::new(),
+        };
+        let mut config = toml::Table::new();
+        config.insert("max_steps".into(), toml::Value::Integer(1));
+        let mut hook = start(
+            harness("aw-driver-default")
+                .with_config(config)
+                .with_input(["read it"])
+                .with_model(Transcript::from(vec![call]))
+                .with_tool(tool, "ok"),
+        )
+        .await;
+        let error = hook.run().await.unwrap().unwrap_err();
+        assert!(
+            matches!(&error, HookError::Backend(message) if message.contains("max_steps")),
+            "{error:?}"
+        );
+        let record = hook.record();
+        let notified: Vec<_> = record
+            .lines()
+            .filter_map(|line| line.strip_prefix("  > output.notify "))
+            .filter(|event| !event.starts_with(r#"{"Tool""#))
             .collect();
         assert_eq!(
             notified,
-            [r#""SessionStart""#, r#"{"Error":"overloaded"}"#, r#""SessionEnd""#]
+            [
+                r#""SessionStart""#,
+                r#""TurnStart""#,
+                r#"{"Error":{"Backend":"the model called tools 1 times in one turn, so the turn was stopped; raise `max_steps` in the driver's config to allow more"}}"#,
+                r#""TurnEnd""#,
+                r#""SessionEnd""#,
+            ]
         );
     });
 }

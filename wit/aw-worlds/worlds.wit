@@ -1,110 +1,69 @@
 package aw:worlds@0.1.0;
 
-/// What the host offers every hook beyond its kind's interfaces.
-world imports {
+/// Everything a hook may import: WASI 0.3, `wasi:config`, the `aw:host`
+/// interfaces and the hook interfaces of every kind it may call. A
+/// component's imports are only those it uses; what it needs beyond its
+/// manifest grants is refused at run time, not at link time.
+world hook {
+    include wasi:cli/imports@0.3.0;
+    import wasi:http/client@0.3.0;
+    import wasi:config/store@0.2.0-rc.1;
+
     import aw:host/state@0.1.0;
     import aw:host/conversation@0.1.0;
     import aw:host/log@0.1.0;
-    import wasi:config/store@0.2.0-rc.1;
-}
+    import aw:host/terminal@0.1.0;
+    import aw:host/process@0.1.0;
 
-/// A loop driver.
-world driver-hook {
-    include imports;
     import aw:hooks/input@0.1.0;
     import aw:hooks/context@0.1.0;
     import aw:hooks/model@0.1.0;
     import aw:hooks/tools@0.1.0;
     import aw:hooks/gate@0.1.0;
+    import aw:hooks/prompt@0.1.0;
     import aw:hooks/output@0.1.0;
-    import aw:hooks/lifecycle@0.1.0;
+}
+
+/// A hook of one kind. A component may target several of these worlds: one
+/// instance joins every stack whose interface it exports. A hook that calls
+/// its own kind's interface is middleware, linked to the next hook of its
+/// stack.
+world driver {
+    include hook;
     export aw:hooks/driver@0.1.0;
 }
 
-world input-hook {
-    include imports;
+world input {
+    include hook;
     export aw:hooks/input@0.1.0;
 }
 
-world input-middleware {
-    include imports;
-    import aw:hooks/input@0.1.0;
-    export aw:hooks/input@0.1.0;
-}
-
-world context-hook {
-    include imports;
+world context {
+    include hook;
     export aw:hooks/context@0.1.0;
 }
 
-world context-middleware {
-    include imports;
-    import aw:hooks/context@0.1.0;
-    export aw:hooks/context@0.1.0;
-}
-
-world model-hook {
-    include imports;
+world model {
+    include hook;
     export aw:hooks/model@0.1.0;
 }
 
-world model-middleware {
-    include imports;
-    import aw:hooks/model@0.1.0;
-    export aw:hooks/model@0.1.0;
-}
-
-world tools-hook {
-    include imports;
+world tools {
+    include hook;
     export aw:hooks/tools@0.1.0;
 }
 
-world tools-middleware {
-    include imports;
-    import aw:hooks/tools@0.1.0;
-    export aw:hooks/tools@0.1.0;
-}
-
-world gate-hook {
-    include imports;
+world gate {
+    include hook;
     export aw:hooks/gate@0.1.0;
 }
 
-world gate-middleware {
-    include imports;
-    import aw:hooks/gate@0.1.0;
-    export aw:hooks/gate@0.1.0;
-}
-
-world prompt-hook {
-    include imports;
+world prompt {
+    include hook;
     export aw:hooks/prompt@0.1.0;
 }
 
-world prompt-middleware {
-    include imports;
-    import aw:hooks/prompt@0.1.0;
-    export aw:hooks/prompt@0.1.0;
-}
-
-world output-hook {
-    include imports;
+world output {
+    include hook;
     export aw:hooks/output@0.1.0;
-}
-
-world output-middleware {
-    include imports;
-    import aw:hooks/output@0.1.0;
-    export aw:hooks/output@0.1.0;
-}
-
-world lifecycle-hook {
-    include imports;
-    export aw:hooks/lifecycle@0.1.0;
-}
-
-world lifecycle-middleware {
-    include imports;
-    import aw:hooks/lifecycle@0.1.0;
-    export aw:hooks/lifecycle@0.1.0;
 }

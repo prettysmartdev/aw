@@ -90,10 +90,8 @@ impl Tools for Mcp {
             Err(error) => return Ok(ToolResult::error(&call.id, error.to_string())),
         };
         Ok(match client.lock().await.call(&name, arguments).await {
-            Ok(answer) => ToolResult {
-                is_error: answer.is_error,
-                ..ToolResult::new(&call.id, answer.content)
-            },
+            Ok(answer) if answer.is_error => ToolResult::new(&call.id, answer.content).failed(),
+            Ok(answer) => ToolResult::new(&call.id, answer.content),
             Err(error) => ToolResult::error(&call.id, error),
         })
     }
@@ -146,15 +144,11 @@ impl Mcp {
                     );
                     continue;
                 }
-                connected.specs.push(ToolSpec {
-                    name: offered.clone(),
-                    description: tool.description,
-                    input_schema: tool.input_schema.to_string(),
-                    ext: tool
-                        .annotations
-                        .map(|annotations| vec![("mcp.annotations".to_string(), annotations.to_string())])
-                        .unwrap_or_default(),
-                });
+                let mut spec = ToolSpec::with_schema(offered.clone(), tool.description, tool.input_schema.to_string());
+                if let Some(annotations) = tool.annotations {
+                    spec = spec.with_ext("mcp.annotations", annotations.to_string());
+                }
+                connected.specs.push(spec);
                 connected.tools.insert(offered, (index, tool.name));
             }
         }

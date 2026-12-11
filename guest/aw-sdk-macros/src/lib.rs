@@ -15,23 +15,18 @@ use syn::{
 use crate::permissions::Args;
 
 /// The hook kinds, by the name of their trait.
-const KINDS: [&str; 9] = [
-    "Driver",
-    "Input",
-    "Context",
-    "Model",
-    "Tools",
-    "Gate",
-    "Prompt",
-    "Output",
-    "Lifecycle",
+const KINDS: [&str; 8] = [
+    "Driver", "Input", "Context", "Model", "Tools", "Gate", "Prompt", "Output",
 ];
 
-/// Exports an implementation of a hook trait as the component's hook.
+/// Exports an implementation of a hook trait as one of the component's hook
+/// kinds.
 ///
 /// Put it on the `impl` of one of the hook traits. Methods may leave out the
 /// trait's last parameter, `next: &Next<Self>`: a hook that does is the end
-/// of its stack. A component exports one hook.
+/// of its stack. A component may export several kinds, one `impl` each, but
+/// each kind once; a manifest entry joins every stack its component exports
+/// as one instance, unless its `kind` narrows it.
 ///
 /// `permissions(…)` names the capabilities the hook asks for, in the shape
 /// of a manifest's `permissions`, with `fs` requests naming only the path

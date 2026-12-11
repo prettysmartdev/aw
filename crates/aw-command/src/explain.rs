@@ -45,7 +45,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: "AW0105",
         summary: "unknown hook kind",
-        explanation: r#"`kind` is not one of `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`."#,
+        explanation: r#"`kind` is not one of `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`."#,
     },
     ErrorDoc {
         code: "AW0106",
@@ -86,12 +86,12 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
     ErrorDoc {
         code: "AW0112",
         summary: "no driver hook",
-        explanation: r#"No hook has `kind = "driver"`. A session needs exactly one driver to run its loop."#,
+        explanation: r#"No hook is a driver: none has a component that exports `aw:hooks/driver@0.1.0` without a `kind` that leaves `driver` out. A session needs exactly one driver to run its loop."#,
     },
     ErrorDoc {
         code: "AW0113",
         summary: "more than one driver hook",
-        explanation: r#"More than one hook is a driver. Remove one, or give it another kind."#,
+        explanation: r#"More than one hook is a driver. A hook joins every kind its component exports, so a component that exports `driver` is a driver unless its `kind` leaves `driver` out. Remove one, or narrow its `kind` to other kinds."#,
     },
     ErrorDoc {
         code: "AW0114",
@@ -281,7 +281,7 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
     ErrorDoc {
         code: "AW0305",
         summary: "a component does not export its hook kind",
-        explanation: r#"The component does not export the interface of its hook's `kind`, for example a model hook without `aw:hooks/model@0.1.0`. `aw inspect` lists the kinds a component exports."#,
+        explanation: r#"The hook's `kind` names a kind its component does not export, for example `kind = "model"` for a component without `aw:hooks/model@0.1.0`. `kind` only narrows the kinds a component exports; `aw inspect` lists them. Leave `kind` out to use them all."#,
     },
     ErrorDoc {
         code: "AW0306",
@@ -376,7 +376,7 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
     ErrorDoc {
         code: "AW0503",
         summary: "the component exports several hook kinds",
-        explanation: r#"`aw add` adds one hook, and the component exports the interfaces of several kinds. Pick one with `--kind`; add the component again for each other kind."#,
+        explanation: r#"A test case without `[[call]]` makes the default call of one kind, and the component exports several. Name the kind in the case with `kind = "<kind>"`, or list the calls to make."#,
     },
     ErrorDoc {
         code: "AW0504",

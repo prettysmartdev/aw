@@ -32,7 +32,7 @@ pub trait Model {
 /// Starts a completion on the model stack. A failure, also one before the
 /// completion starts, is its error event; [`Events::text`] returns it.
 pub async fn complete(req: Request) -> Events {
-    Events::from_reader(host::complete(req).await)
+    Events::from_reader(host::complete(req.into()).await)
 }
 
 impl<H: Model + ?Sized> Next<H> {
@@ -48,15 +48,16 @@ pub mod export {
 
     use super::Model;
     use crate::bindings::exports::model::wit_stream;
-    use crate::{Events, Init, ModelEvent, Next, Request};
+    use crate::bindings::types as wit;
+    use crate::{Events, Init, Next};
 
-    pub async fn complete<H: Model + Init + 'static>(req: Request) -> StreamReader<ModelEvent> {
+    pub async fn complete<H: Model + Init + 'static>(req: wit::Request) -> StreamReader<wit::ModelEvent> {
         let events = match crate::init::instance::<H>() {
-            Ok(hook) => hook.complete(req, &Next::new()).await,
+            Ok(hook) => hook.complete(req.into(), &Next::new()).await,
             Err(error) => Err(error),
         };
         events
             .unwrap_or_else(Events::failed)
-            .into_reader(wit_stream::new::<ModelEvent>)
+            .into_reader(wit_stream::new::<wit::ModelEvent>)
     }
 }

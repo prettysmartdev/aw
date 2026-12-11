@@ -5,8 +5,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 
 use crate::bindings::types::{
-    CheckRequest, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
-    ToolCall, ToolResult, ToolSpec,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Question, Request, ToolCall, ToolResult, ToolSpec,
 };
 
 /// Answers calls that reach the end of a stack: a middleware hook calls the
@@ -53,19 +52,14 @@ pub trait StackEnds: Send + Sync + 'static {
         Box::pin(async { Err(HookError::Unsupported) })
     }
 
-    /// `output.render`: unsupported. The caller's stream is read to its end
-    /// first.
-    fn render(self: Arc<Self>, _events: Vec<ModelEvent>) -> BoxFuture<'static, Result<Rendered, HookError>> {
-        Box::pin(async { Err(HookError::Unsupported) })
-    }
-
-    /// `output.show-tool`: nothing shown.
-    fn show_tool(self: Arc<Self>, _activity: ToolActivity) -> BoxFuture<'static, Result<(), HookError>> {
+    /// `output.render`: nothing shown. The caller's stream is read to its
+    /// end first.
+    fn render(self: Arc<Self>, _events: Vec<ModelEvent>) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async { Ok(()) })
     }
 
-    /// `lifecycle.notify`: ignored.
-    fn notify(self: Arc<Self>, _event: LifecycleEvent) -> BoxFuture<'static, Result<(), HookError>> {
+    /// `output.notify`: nothing shown.
+    fn notify(self: Arc<Self>, _event: Event) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async { Ok(()) })
     }
 }

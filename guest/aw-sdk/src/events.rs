@@ -8,6 +8,7 @@ use futures::{SinkExt, StreamExt};
 use wit_bindgen::{StreamReader, StreamWriter};
 
 use crate::Error;
+use crate::bindings::types as wit;
 use crate::types::ModelEvent;
 
 /// How many events a channel holds before [`EventSender::send`] waits.
@@ -15,7 +16,9 @@ const CHANNEL_BUFFER: usize = 16;
 
 /// The events of one completion, in order.
 ///
-/// A model hook returns them; an output hook reads them with [`Events::next`].
+/// A model hook returns them; a driver assembles them with
+/// [`driver::render`](crate::driver::render), and an output hook reads them
+/// with [`Events::next`].
 /// Dropping `Events` tells the producer to stop, which ends the provider's
 /// response.
 ///
@@ -33,7 +36,7 @@ pub struct Events {
 }
 
 enum Source {
-    Stream(StreamReader<ModelEvent>),
+    Stream(StreamReader<wit::ModelEvent>),
     Channel(mpsc::Receiver<ModelEvent>),
     Done,
 }
@@ -91,7 +94,7 @@ impl Events {
             return Some(event);
         }
         let event = match &mut self.source {
-            Source::Stream(reader) => reader.next().await,
+            Source::Stream(reader) => reader.next().await.map(Into::into),
             Source::Channel(receiver) => receiver.next().await,
             Source::Done => None,
         };
@@ -138,7 +141,7 @@ impl Events {
         self.buffered.front()
     }
 
-    pub(crate) fn from_reader(reader: StreamReader<ModelEvent>) -> Self {
+    pub(crate) fn from_reader(reader: StreamReader<wit::ModelEvent>) -> Self {
         Self {
             buffered: VecDeque::new(),
             source: Source::Stream(reader),
@@ -149,8 +152,8 @@ impl Events {
     /// stream type of the function they are passed to or returned from.
     pub(crate) fn into_reader(
         self,
-        new_stream: fn() -> (StreamWriter<ModelEvent>, StreamReader<ModelEvent>),
-    ) -> StreamReader<ModelEvent> {
+        new_stream: fn() -> (StreamWriter<wit::ModelEvent>, StreamReader<wit::ModelEvent>),
+    ) -> StreamReader<wit::ModelEvent> {
         let Events { buffered, source } = self;
         if buffered.is_empty()
             && let Source::Stream(reader) = source
@@ -161,7 +164,7 @@ impl Events {
         crate::spawn(async move {
             let mut rest = Events { buffered, source };
             while let Some(event) = rest.next().await {
-                if writer.write_one(event).await.is_some() {
+                if writer.write_one(event.into()).await.is_some() {
                     return;
                 }
             }

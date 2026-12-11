@@ -70,14 +70,17 @@ impl Manifest {
 pub struct HookEntry {
     /// Unique name; an entry named like a default hook replaces it in place.
     pub name: String,
-    /// The hook's kind.
-    pub kind: HookKind,
+    /// The kinds `kind` narrows the hook to, in kind order; empty when the
+    /// hook joins every stack whose interface its component exports.
+    pub kinds: Vec<HookKind>,
     /// Where the component comes from.
     pub source: SourceRef,
     /// A digest the component must match; wins over the lock.
     pub sha256: Option<Digest>,
-    /// The stack the hook belongs to within its kind.
+    /// The stack the hook belongs to within each of its kinds.
     pub stack: StackName,
+    /// Where `stack` is written, for errors.
+    pub stack_location: Option<Location>,
     /// Named stacks the hook's imports bind to, by kind.
     pub uses: BTreeMap<HookKind, StackName>,
     /// Where `uses` is written, for errors.

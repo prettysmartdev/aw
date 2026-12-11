@@ -33,7 +33,7 @@ pub trait Gate {
 
 /// Asks the gate stack about a call.
 pub async fn check(request: CheckRequest) -> Result<Decision> {
-    host::check(request).await
+    Ok(host::check(request.into()).await?.into())
 }
 
 impl<H: Gate + ?Sized> Next<H> {
@@ -46,9 +46,13 @@ impl<H: Gate + ?Sized> Next<H> {
 #[doc(hidden)]
 pub mod export {
     use super::Gate;
-    use crate::{CheckRequest, Decision, Init, Next, Result};
+    use crate::bindings::types as wit;
+    use crate::{Init, Next, Result};
 
-    pub async fn check<H: Gate + Init + 'static>(request: CheckRequest) -> Result<Decision> {
-        crate::init::instance::<H>()?.check(request, &Next::new()).await
+    pub async fn check<H: Gate + Init + 'static>(request: wit::CheckRequest) -> Result<wit::Decision> {
+        Ok(crate::init::instance::<H>()?
+            .check(request.into(), &Next::new())
+            .await?
+            .into())
     }
 }

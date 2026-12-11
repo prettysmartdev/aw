@@ -7,7 +7,7 @@
 //!
 //! ```
 //! use aw::prelude::*;
-//! use aw::openai::{self, Options};
+//! use aw_provider_openai::{self as openai, Options};
 //!
 //! #[derive(serde::Deserialize)]
 //! struct Gpt {
@@ -33,10 +33,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::http::{self, HttpError};
-use crate::provider::{self, Mapper, base64};
-use crate::sse::Event;
-use crate::{Error, Events, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, Usage};
+use aw::http::{self, HttpError};
+use aw::provider::{self, Mapper, base64};
+use aw::sse::Event;
+use aw::{Error, Events, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, Usage};
 
 /// Where the OpenAI API is.
 pub const BASE_URL: &str = "https://api.openai.com/v1";
@@ -74,12 +74,7 @@ impl Options {
 ///
 /// Fails before streaming when the server refuses the request or cannot be
 /// reached; a stream that fails later ends with a [`ModelEvent::Error`].
-pub async fn complete(
-    base_url: &str,
-    api_key: Option<&str>,
-    req: &Request,
-    options: &Options,
-) -> crate::Result<Events> {
+pub async fn complete(base_url: &str, api_key: Option<&str>, req: &Request, options: &Options) -> aw::Result<Events> {
     let server = Server::of(base_url);
     let body = serde_json::to_vec(&request_body(base_url, req, options))?;
     let mut request = http::Request::post(format!("{}/chat/completions", base_url.trim_end_matches('/')))
@@ -110,10 +105,10 @@ pub async fn complete(
 /// `tool` message; thinking is dropped, since the API takes none back.
 ///
 /// ```
-/// use aw::openai::{Options, request_body};
+/// use aw_provider_openai::{Options, request_body};
 ///
 /// let req = aw::Request::new(vec![aw::Message::user("hi")]);
-/// let body = request_body(aw::openai::BASE_URL, &req, &Options::new("gpt-x"));
+/// let body = request_body(aw_provider_openai::BASE_URL, &req, &Options::new("gpt-x"));
 /// assert_eq!(body["model"], "gpt-x");
 /// assert_eq!(body["messages"][0]["content"], "hi");
 /// assert_eq!(body["stream"], true);
@@ -234,6 +229,8 @@ fn push_message(messages: &mut Vec<Value>, message: &Message) {
                 messages.push(json!({"role": "user", "content": content}));
             }
         }
+        // A role this client does not know has nothing it can send.
+        _ => {}
     }
 }
 
@@ -310,7 +307,7 @@ impl Server {
 ///
 /// ```
 /// let body = r#"{"error":{"message":"model \"qwen3:8b\" not found, try pulling it first","type":"api_error"}}"#;
-/// let error = aw::openai::error_for_status(aw::openai::OLLAMA_URL, "qwen3:8b", 404, body);
+/// let error = aw_provider_openai::error_for_status(aw_provider_openai::OLLAMA_URL, "qwen3:8b", 404, body);
 /// assert_eq!(error.to_string(), "invalid input: Ollama has no model `qwen3:8b`; download it with `ollama pull qwen3:8b`");
 /// ```
 pub fn error_for_status(base_url: &str, model: &str, status: u16, body: &str) -> Error {
@@ -367,7 +364,7 @@ fn api_error(body: &str) -> Option<(String, String)> {
 /// sent, whole, when the response finishes.
 ///
 /// ```
-/// use aw::openai::StreamMapper;
+/// use aw_provider_openai::StreamMapper;
 /// use aw::sse::Event;
 ///
 /// let mut mapper = StreamMapper::default();
@@ -515,19 +512,17 @@ impl StreamMapper {
             .into_values()
             .enumerate()
             .map(|(position, call)| {
-                ModelEvent::ToolCall(ToolCall {
-                    id: if call.id.is_empty() {
-                        format!("call_{position}")
-                    } else {
-                        call.id
-                    },
-                    name: call.name,
-                    arguments: if call.arguments.trim().is_empty() {
-                        "{}".to_string()
-                    } else {
-                        call.arguments
-                    },
-                })
+                let id = if call.id.is_empty() {
+                    format!("call_{position}")
+                } else {
+                    call.id
+                };
+                let arguments = if call.arguments.trim().is_empty() {
+                    "{}".to_string()
+                } else {
+                    call.arguments
+                };
+                ModelEvent::ToolCall(ToolCall::new(id, call.name, arguments))
             })
             .collect();
         let stop = match self.finish.as_deref() {
@@ -570,14 +565,10 @@ impl Mapper for StreamMapper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Blob, Thinking, ToolResult, ToolSpec};
+    use aw::{Blob, Thinking, ToolResult, ToolSpec};
 
     fn call() -> ToolCall {
-        ToolCall {
-            id: "call_1".into(),
-            name: "read_file".into(),
-            arguments: r#"{"path":"a.txt"}"#.into(),
-        }
+        ToolCall::new("call_1", "read_file", r#"{"path":"a.txt"}"#)
     }
 
     fn chunk(data: &str) -> Event {
@@ -591,27 +582,18 @@ mod tests {
     fn requests_follow_chat_completions() {
         let mut req = Request::new(vec![
             Message::user("read a.txt"),
-            Message {
-                role: Role::Assistant,
-                parts: vec![
-                    Part::Thinking(Thinking {
-                        text: "hmm".into(),
-                        signature: None,
-                    }),
-                    Part::ToolCall(call()),
-                ],
-            },
+            Message::new(
+                Role::Assistant,
+                vec![Part::Thinking(Thinking::new("hmm")), Part::ToolCall(call())],
+            ),
             Message::tool_results([ToolResult::ok("call_1", "contents")]),
-            Message {
-                role: Role::User,
-                parts: vec![
+            Message::new(
+                Role::User,
+                vec![
                     Part::Text("and this".into()),
-                    Part::Blob(Blob {
-                        mime: "image/png".into(),
-                        data: b"hello".to_vec(),
-                    }),
+                    Part::Blob(Blob::new("image/png", b"hello".to_vec())),
                 ],
-            },
+            ),
         ]);
         req.system = vec!["Be brief.".into(), "Be kind.".into()];
         req.tools = vec![ToolSpec::without_args("read_file", "Reads.")];
@@ -666,16 +648,12 @@ mod tests {
                 ModelEvent::TextDelta("Reading.".into()),
                 ModelEvent::ThinkingDelta("Let me".into()),
                 ModelEvent::ToolCall(call()),
-                ModelEvent::Usage(Usage {
-                    input_tokens: 12,
-                    output_tokens: 40,
-                    cache_read_tokens: Some(3),
-                    cache_write_tokens: None,
-                    model: Some("gpt-test-1".into()),
-                    cost_usd: None,
-                    reasoning_tokens: Some(8),
-                    ext: vec![],
-                }),
+                ModelEvent::Usage(
+                    Usage::new(12, 40)
+                        .with_cache(Some(3), None)
+                        .with_model("gpt-test-1")
+                        .with_reasoning_tokens(8)
+                ),
                 ModelEvent::Stop(StopReason::ToolUse),
             ]
         );

@@ -64,14 +64,14 @@ impl RunCommand {
 
     /// Loads the components, pins new ones in the lock file and runs the
     /// driver to completion.
-    pub async fn run_with_frontend(self, frontend: &mut dyn RunFrontend) -> Result<RunOutcome, AwError> {
+    pub async fn run_with_frontend(mut self, frontend: &mut dyn RunFrontend) -> Result<RunOutcome, AwError> {
         let runtime = Runtime::new()?;
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;
         let pinned = lock.pins().len();
         let prepared = prepare(
             &runtime,
-            &self.manifest,
+            &mut self.manifest,
             &self.env,
             &mut lock,
             LockPolicy::Verify,

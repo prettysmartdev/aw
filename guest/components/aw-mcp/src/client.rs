@@ -254,10 +254,7 @@ fn part(item: &Value) -> Option<ResultPart> {
 fn blob(mime: &Value, data: &Value, kind: &str) -> ResultPart {
     let decoded = data.as_str().and_then(|data| STANDARD.decode(data).ok());
     match (mime.as_str(), decoded) {
-        (Some(mime), Some(data)) => ResultPart::Blob(Blob {
-            mime: mime.to_string(),
-            data,
-        }),
+        (Some(mime), Some(data)) => ResultPart::Blob(Blob::new(mime, data)),
         _ => ResultPart::Text(format!("[{kind} with invalid data]")),
     }
 }
@@ -351,10 +348,7 @@ mod tests {
             answer.content,
             vec![
                 ResultPart::Text("a chart".into()),
-                ResultPart::Blob(Blob {
-                    mime: "image/png".into(),
-                    data: vec![1, 2],
-                }),
+                ResultPart::Blob(Blob::new("image/png", vec![1, 2])),
                 ResultPart::Text("[image with invalid data]".into()),
                 ResultPart::Text("[resource_link]".into()),
             ]

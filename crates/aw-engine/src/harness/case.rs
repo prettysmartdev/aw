@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::Key;
 use crate::hooks::{
-    CheckRequest, LifecycleEvent, Message, ModelEvent, Part, Question, Request, ResultPart, Role, StopReason,
-    ToolActivity, ToolCall, ToolResult, ToolRun, ToolSpec,
+    CheckRequest, Event, Message, ModelEvent, Part, Question, Request, ResultPart, Role, StopReason, ToolActivity,
+    ToolCall, ToolResult, ToolRun, ToolSpec,
 };
 use aw_data::{HookKind, SourceFile};
 use serde::Deserialize;
@@ -131,7 +131,7 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
     };
     let mut running = harness.start().await?;
     let calls = if raw.call.is_empty() {
-        vec![RawCall::default_for(running.kind())]
+        vec![RawCall::default_for(running.kind()?)]
     } else {
         raw.call.clone()
     };
@@ -306,8 +306,8 @@ struct RawCall {
     check: Option<RawToolCall>,
     ask: Option<RawQuestion>,
     render: Option<RawRender>,
-    show_tool: Option<RawToolRun>,
     notify: Option<String>,
+    notify_tool: Option<RawToolRun>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -417,10 +417,6 @@ impl RawCall {
                 }),
                 ..Self::default()
             },
-            HookKind::Lifecycle => Self {
-                notify: Some("session-start".to_string()),
-                ..Self::default()
-            },
         }
     }
 
@@ -437,11 +433,11 @@ impl RawCall {
             self.check.is_some(),
             self.ask.is_some(),
             self.render.is_some(),
-            self.show_tool.is_some(),
             self.notify.is_some(),
+            self.notify_tool.is_some(),
         ];
         if given.iter().filter(|given| **given).count() != 1 {
-            return Err("each [[call]] sets exactly one of run, next, prepare, complete, list, call, check, ask, render, show-tool, notify".to_string());
+            return Err("each [[call]] sets exactly one of run, next, prepare, complete, list, call, check, ask, render, notify, notify-tool".to_string());
         }
         let request = |raw: &RawRequest| Request {
             system: raw.system.clone(),
@@ -505,13 +501,13 @@ impl RawCall {
                     ModelEvent::Stop(StopReason::EndTurn),
                 ])
                 .await;
-        } else if let Some(raw) = &self.show_tool {
+        } else if let Some(raw) = &self.notify_tool {
             let call = ToolCall {
                 id: "call-1".to_string(),
                 name: raw.name.clone(),
                 arguments: raw.arguments.clone(),
             };
-            let _ = hook.show_tool(ToolActivity::Started(call.clone())).await;
+            let _ = hook.notify(Event::Tool(ToolActivity::Started(call.clone()))).await;
             let result = ToolResult {
                 call_id: call.id.clone(),
                 content: vec![ResultPart::Text(raw.result.clone())],
@@ -520,20 +516,21 @@ impl RawCall {
                 ext: Vec::new(),
             };
             let _ = hook
-                .show_tool(ToolActivity::Finished(ToolRun {
+                .notify(Event::Tool(ToolActivity::Finished(ToolRun {
                     call,
                     result,
                     duration_ms: 0,
-                }))
+                })))
                 .await;
         } else if let Some(event) = &self.notify {
             let event = match event.as_str() {
-                "session-start" => LifecycleEvent::SessionStart,
-                "turn-end" => LifecycleEvent::TurnEnd,
-                "session-end" => LifecycleEvent::SessionEnd,
+                "session-start" => Event::SessionStart,
+                "session-end" => Event::SessionEnd,
+                "turn-start" => Event::TurnStart,
+                "turn-end" => Event::TurnEnd,
                 other => {
                     return Err(format!(
-                        "unknown lifecycle event `{other}`: use session-start, turn-end or session-end"
+                        "unknown event `{other}`: use session-start, session-end, turn-start or turn-end, or notify-tool for a tool call"
                     ));
                 }
             };

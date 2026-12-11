@@ -28,7 +28,7 @@ impl Conversation {
     /// Reads the whole conversation.
     pub fn load() -> Self {
         Self {
-            messages: host::messages(),
+            messages: host::messages().into_iter().map(Into::into).collect(),
         }
     }
 
@@ -40,18 +40,20 @@ impl Conversation {
     /// The last `count` messages, oldest first: all of them when there are
     /// fewer.
     pub fn tail(count: usize) -> Vec<Message> {
-        host::tail(u32::try_from(count).unwrap_or(u32::MAX))
+        let tail = host::tail(u32::try_from(count).unwrap_or(u32::MAX));
+        tail.into_iter().map(Into::into).collect()
     }
 
     /// Adds `message` after the last message.
     pub fn append(message: &Message) -> Result<()> {
-        host::append(message).map_err(write_error)
+        host::append(&message.clone().into()).map_err(write_error)
     }
 
     /// Replaces every message with `messages`, for compaction or undo.
     /// Messages appended later follow them.
     pub fn replace(messages: &[Message]) -> Result<()> {
-        host::replace(messages).map_err(write_error)
+        let messages: Vec<_> = messages.iter().cloned().map(Into::into).collect();
+        host::replace(&messages).map_err(write_error)
     }
 
     /// The messages, oldest first.

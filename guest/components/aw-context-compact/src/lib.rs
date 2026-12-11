@@ -151,6 +151,7 @@ fn transcript(message: &Message) -> String {
         Role::User => "User",
         Role::Assistant => "Assistant",
         Role::Tool => "Tool",
+        _ => "Other",
     };
     message
         .parts
@@ -166,7 +167,7 @@ fn transcript(message: &Message) -> String {
                 }
                 Some(format!("Result of the call: {content}"))
             }
-            Part::Thinking(_) | Part::RedactedThinking(_) | Part::Blob(_) | Part::Custom(_) => None,
+            _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -179,19 +180,12 @@ mod tests {
     fn turn(prompt: &str) -> Vec<Message> {
         vec![
             Message::user(prompt),
-            Message {
-                role: Role::Assistant,
-                parts: vec![Part::ToolCall(ToolCall {
-                    id: "1".into(),
-                    name: "read_file".into(),
-                    arguments: "{}".into(),
-                })],
-            },
+            Message::new(
+                Role::Assistant,
+                vec![Part::ToolCall(ToolCall::new("1", "read_file", "{}"))],
+            ),
             Message::tool_results([ToolResult::ok("1", "x")]),
-            Message {
-                role: Role::Assistant,
-                parts: vec![Part::Text("done".into())],
-            },
+            Message::assistant("done"),
         ]
     }
 

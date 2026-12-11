@@ -1,8 +1,10 @@
 call run
-  > lifecycle.notify "SessionStart"
+  > output.notify "SessionStart"
   < {"Ok":null}
   > input.next
   < {"Ok":{"role":"User","parts":[{"Text":"hello"}]}}
+  > output.notify "TurnStart"
+  < {"Ok":null}
   > tools.list
   < []
   > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
@@ -10,14 +12,12 @@ call run
   > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
   < [{"Error":{"Unavailable":"the transcript has no more completions"}}]
   > output.render [{"Error":{"Unavailable":"the transcript has no more completions"}}]
-  < {"Err":{"Unavailable":"the transcript has no more completions"}}
-  > lifecycle.notify {"Error":"the transcript has no more completions"}
   < {"Ok":null}
-  > lifecycle.notify "TurnEnd"
+  > output.notify "TurnEnd"
   < {"Ok":null}
   > input.next
   < {"Ok":null}
-  > lifecycle.notify "SessionEnd"
+  > output.notify "SessionEnd"
   < {"Ok":null}
   conversation [{"role":"User","parts":[{"Text":"hello"}]}]
 ok null

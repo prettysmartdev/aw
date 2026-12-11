@@ -55,29 +55,18 @@ interface prompt {
     ask: async func(question: question) -> result<string, hook-error>;
 }
 
-/// Shows the session to the user: completions as they stream, and tool calls.
+/// Shows the session to the user. Output hooks observe: the driver
+/// assembles and records each message, and a session runs without any
+/// output hook, the end of the stack taking every call.
 interface output {
-    use types.{model-event, rendered, tool-activity, hook-error};
+    use types.{model-event, event, hook-error};
 
-    /// Renders a completion as it streams and returns the message it
-    /// assembled. Stops early, keeping what arrived, when the user interrupts
-    /// the turn.
-    render: async func(events: stream<model-event>) -> result<rendered, hook-error>;
+    /// Shows a completion as it streams, while the driver assembles the
+    /// message from the same events: output only observes. A stream that
+    /// ends without a `stop` or `error` event was cut short, because the
+    /// user interrupted the turn.
+    render: async func(events: stream<model-event>) -> result<_, hook-error>;
 
-    /// Shows what happened to a tool call.
-    show-tool: async func(activity: tool-activity) -> result<_, hook-error>;
+    /// Shows something that happened in the session.
+    notify: async func(event: event) -> result<_, hook-error>;
 }
-
-/// Observes the session.
-interface lifecycle {
-    use types.{lifecycle-event, hook-error};
-
-    notify: async func(event: lifecycle-event) -> result<_, hook-error>;
-}
-
-/// Reserved: slash commands a hook implements in code (#17).
-interface commands {}
-
-/// Reserved: typed settings a hook declares, exposed as flags and slash
-/// commands (#17).
-interface settings {}

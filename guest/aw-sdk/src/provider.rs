@@ -1,12 +1,15 @@
-//! What the model provider modules share: streaming a response's
-//! server-sent events as model events, and encoding images.
+//! Helpers for model hooks that call an HTTP provider: streaming a
+//! response's server-sent events as model events, and encoding images.
+//!
+//! The `aw-provider-anthropic` and `aw-provider-openai` crates build their
+//! clients on these.
 
 use crate::http::{EventStream, HttpError};
 use crate::sse::Event;
 use crate::{Error, Events, ModelEvent};
 
 /// Turns one provider's server-sent events into model events.
-pub(crate) trait Mapper: 'static {
+pub trait Mapper: 'static {
     /// The model events `event` produces, in order.
     fn map(&mut self, event: &Event) -> Vec<ModelEvent>;
 
@@ -17,8 +20,9 @@ pub(crate) trait Mapper: 'static {
     fn cut_off(&mut self) -> Vec<ModelEvent>;
 }
 
-/// The events of `stream`, mapped by `mapper` as they arrive.
-pub(crate) fn stream(mut stream: EventStream, mut mapper: impl Mapper) -> Events {
+/// The events of `stream`, mapped by `mapper` as they arrive. Stops after
+/// the first error, or when `mapper` says the response is complete.
+pub fn stream(mut stream: EventStream, mut mapper: impl Mapper) -> Events {
     let (mut sender, events) = Events::channel();
     crate::spawn(async move {
         while !mapper.is_finished() {
@@ -50,7 +54,7 @@ fn cut_off(error: HttpError) -> Error {
 }
 
 /// `bytes` in standard base64, padded.
-pub(crate) fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
