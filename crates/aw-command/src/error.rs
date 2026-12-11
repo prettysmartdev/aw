@@ -4,6 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use aw_data::session::ConversationError;
 use aw_data::{HomeError, HookKind, LocateError, Location, LockError, ManifestError, ProcessEnv};
 use aw_engine::harness::HarnessError;
 use aw_engine::{
@@ -534,6 +535,14 @@ fn engine_code(error: &EngineError) -> &'static str {
         EngineError::Link { .. } => "AW0208",
         EngineError::Preopen { .. } => "AW0209",
         EngineError::Write { .. } => "AW0205",
+        EngineError::SessionInUse { .. } => "AW0221",
+        EngineError::Conversation(error) => match error {
+            ConversationError::Io { .. } => "AW0205",
+            ConversationError::MissingHeader { .. }
+            | ConversationError::UnknownVersion { .. }
+            | ConversationError::CorruptLine { .. } => "AW0314",
+            ConversationError::MissingBlob { .. } | ConversationError::BlobMismatch { .. } => "AW0315",
+        },
         EngineError::HookFailed(failure) => match failure.reason {
             FailureReason::Trap { .. } => "AW0201",
             FailureReason::MemoryLimit { .. } => "AW0202",
@@ -676,7 +685,12 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::UnpinnedDefault { hook } => Some(hook),
         EngineError::HookFailed(failure) => Some(&failure.hook),
         EngineError::Fetch(error) => error.hook.as_ref(),
-        EngineError::Runtime(_) | EngineError::Write { .. } | EngineError::NoDriver | EngineError::Manifest(_) => None,
+        EngineError::Runtime(_)
+        | EngineError::Write { .. }
+        | EngineError::NoDriver
+        | EngineError::SessionInUse { .. }
+        | EngineError::Conversation(_)
+        | EngineError::Manifest(_) => None,
     }
 }
 
@@ -735,6 +749,29 @@ fn engine_help(error: &EngineError) -> Option<String> {
         EngineError::Write { path, .. } => {
             format!("check that {} is writable, or move it with a path flag", dir_of(path))
         }
+        EngineError::SessionInUse { .. } => {
+            "another aw is using this session: close it, or start a new session".to_string()
+        }
+        EngineError::Conversation(error) => match error {
+            ConversationError::Io { path, .. } => {
+                format!("check that {} is writable, or move it with a path flag", dir_of(path))
+            }
+            ConversationError::MissingHeader { path } => format!(
+                "the log was changed outside aw: restore its first line, {{\"version\":1}}, in {}, or start a new session",
+                path.display()
+            ),
+            ConversationError::UnknownVersion { .. } => {
+                "a newer aw wrote this session: use that aw, or start a new session".to_string()
+            }
+            ConversationError::CorruptLine { path, line, .. } => format!(
+                "the log was changed outside aw: restore line {line} of {}, or start a new session",
+                path.display()
+            ),
+            ConversationError::MissingBlob { path, .. } | ConversationError::BlobMismatch { path, .. } => format!(
+                "the session's files were changed outside aw: restore {}, or start a new session",
+                path.display()
+            ),
+        },
         EngineError::HookFailed(failure) => match failure.reason {
             FailureReason::MemoryLimit { limit_mb } => format!(
                 "raise the hook's memory cap:\nlimits = {{ memory_mb = {} }}",
@@ -1054,6 +1091,56 @@ mod tests {
                 "AW0205",
                 Runtime,
                 "writable",
+            ),
+            (
+                e(EngineError::SessionInUse { dir: path() }),
+                "AW0221",
+                Runtime,
+                "another aw is using this session: close it, or start a new session",
+            ),
+            (
+                e(EngineError::Conversation(ConversationError::CorruptLine {
+                    path: path(),
+                    line: 3,
+                    reason: "expected value".into(),
+                })),
+                "AW0314",
+                Integrity,
+                "restore line 3 of",
+            ),
+            (
+                e(EngineError::Conversation(ConversationError::MissingHeader {
+                    path: path(),
+                })),
+                "AW0314",
+                Integrity,
+                "{\"version\":1}",
+            ),
+            (
+                e(EngineError::Conversation(ConversationError::UnknownVersion {
+                    path: path(),
+                    version: 2,
+                })),
+                "AW0314",
+                Integrity,
+                "a newer aw",
+            ),
+            (
+                e(EngineError::Conversation(ConversationError::MissingBlob {
+                    hash: "ab".into(),
+                    path: path(),
+                })),
+                "AW0315",
+                Integrity,
+                "restore",
+            ),
+            (
+                e(EngineError::Conversation(ConversationError::BlobMismatch {
+                    path: path(),
+                })),
+                "AW0315",
+                Integrity,
+                "restore",
             ),
             (
                 AwError::Lock(LockError::Io {

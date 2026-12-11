@@ -178,6 +178,9 @@ The registry answered with an HTTP status aw cannot act on, such as a server err
 ## AW0220
 Every hook may read the conversation, but only the driver may append to it or replace it, because it is the one record of the session the model sees. Any other hook needs `conversation = "write"` in its permissions, as a compaction hook does. The write fails inside the hook and the session continues. Grant it only to hooks you trust to rewrite what the model is told.
 
+## AW0221
+Each session belongs to one aw process at a time, which holds a lock on `sessions/<id>/lock` until it exits, so two processes never interleave writes to the session's conversation or state. aw does not wait for the lock. Close the other aw, or start a new session.
+
 ## Integrity
 
 ## AW0301
@@ -218,6 +221,12 @@ The artifact the source names is not a WebAssembly component: it has no single `
 
 ## AW0313
 aw's default hooks come from the registry, pinned by digests built into each release. This build was not made by the release workflow and has no digests, so it will not fetch them. Install a release, or build the components with `make guest` and point `AW_DEV_COMPONENTS` at `target/wasm32-wasip3/release`, which `cargo run` in the repository does for you.
+
+## AW0314
+The session's `conversation.jsonl` is not what aw writes: its first line is not the `{"version":1}` header, a newer aw wrote it, or a complete line in it is not a message. aw only appends whole lines and replaces the file by renaming, so this means the file was changed outside aw. (A last line that a crash cut short is not an error: aw ignores it.) The message names the line; restore it, or start a new session. See the session files in docs/wit.md.
+
+## AW0315
+Blob parts of the conversation keep their bytes in `sessions/<id>/blobs/`, in a file named by the bytes' SHA-256. The file a message names is gone, or its bytes no longer hash to its name, so the files were changed outside aw. Restore the file, or start a new session.
 
 ## Not found
 

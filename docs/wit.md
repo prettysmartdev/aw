@@ -68,20 +68,26 @@ A component may carry `aw:metadata` custom sections holding JSON. `permissions` 
 Each session keeps its data under `sessions/<id>/` in the state directory, in formats any language reads:
 
 - `hooks/<hook>/<key>`: one file per `aw:host/state` key, holding the bytes the hook stored. `aw-sdk` stores JSON. Hook names and keys are written with every byte other than `a-z 0-9 . _ -`, a leading `.` and the first letter of a Windows device name (`con`, `nul`, `com1` …) as `%XX`, so `plugin:gate` is `plugin%3Agate` and `Trace` is `%54race`.
-- `conversation.json`: the conversation, replaced whole through a temporary file on every write, so it is never half written:
+- `conversation.jsonl`: the conversation, as an append-only log. The first line is the header `{"version":1}`; each line after it is one message, oldest first:
 
 ```json
-{"version": 1, "messages": [
-  {"role": "user", "parts": [{"type": "text", "text": "what do my notes say?"}]},
-  {"role": "assistant", "parts": [
-    {"type": "thinking", "text": "…", "signature": null},
-    {"type": "tool-call", "id": "toolu_1", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}
-  ]},
-  {"role": "tool", "parts": [{"type": "tool-result", "call-id": "toolu_1", "content": [{"type": "text", "text": "buy milk"}], "is-error": false, "status": null}]}
-]}
+{"version":1}
+{"role": "user", "parts": [{"type": "text", "text": "what is in this picture?"}, {"type": "blob", "mime": "image/png", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}
+{"role": "assistant", "parts": [{"type": "thinking", "text": "…", "signature": null}, {"type": "tool-call", "id": "toolu_1", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}]}
+{"role": "tool", "parts": [{"type": "tool-result", "call-id": "toolu_1", "content": [{"type": "text", "text": "buy milk"}], "is-error": false, "status": null}]}
 ```
 
-`role` is `user`, `assistant` or `tool`. Each part has a `type` and the fields of that case of `aw:hooks/types.part`, named as in WIT: `text` (`text`), `tool-call` (`id`, `name`, `arguments` as JSON text), `tool-result` (`call-id`, `content`, `is-error`, `status`, and `ext` when not empty), `blob` (`mime`, `data` in base64), `thinking` (`text`, `signature`), `redacted-thinking` (`data`) and `custom` (`custom-type`, `data` as JSON text). A tool result's `content` is a list of parts of type `text`, `blob` or `custom`; `ext` is a list of `[key, value]` pairs. A reader refuses a `version` it does not know.
+- `blobs/<sha256>`: the bytes of each blob part, in a file named by their SHA-256 as 64 lowercase hex digits. A blob is written once, through a temporary file, and shared by every message that holds the same bytes.
+- `lock`: locked by the aw process that runs the session for as long as it runs.
+
+`role` is `user`, `assistant` or `tool`. Each part has a `type` and the fields of that case of `aw:hooks/types.part`, named as in WIT: `text` (`text`), `tool-call` (`id`, `name`, `arguments` as JSON text), `tool-result` (`call-id`, `content`, `is-error`, `status`, and `ext` when not empty), `blob` (`mime`, and `sha256`, which names the file in `blobs/` holding its bytes), `thinking` (`text`, `signature`), `redacted-thinking` (`data`) and `custom` (`custom-type`, `data` as JSON text). A tool result's `content` is a list of parts of type `text`, `blob` or `custom`; `ext` is a list of `[key, value]` pairs.
+
+How aw writes the log, and what a reader can rely on:
+
+- An append writes its lines, each ending in a newline, in one write and syncs the file before it returns. A message's blobs are written before its line.
+- A replace (such as compaction) writes the whole log to `conversation.jsonl.tmp`, syncs it and renames it over the log, so a reader sees the log before or after it, never part of it.
+- A last line with no newline that does not parse is an append a crash cut short: readers ignore it, and aw truncates it away before its next append. A bad or missing header, a header with a `version` the reader does not know, a complete line that is not a message, or a blob whose file is missing or does not hash to its name is an error ([AW0314](errors.md#aw0314), [AW0315](errors.md#aw0315)).
+- One aw process at a time uses a session: it takes an exclusive lock on `lock` and holds it until it exits, and a second aw on the same session fails with [AW0221](errors.md#aw0221) instead of waiting. Within the process every read and write of the conversation goes through one lock, so the order of the messages in memory is the order of the lines on disk.
 
 ## Versions
 

@@ -3,7 +3,9 @@
 //!
 //! ```text
 //! sessions/<id>/
-//! ├── conversation.json      the conversation, see `Conversation`
+//! ├── lock                   held by the aw process using the session
+//! ├── conversation.jsonl     the conversation, see `ConversationLog`
+//! ├── blobs/<sha256>         the bytes of each blob part, named by their hash
 //! └── hooks/<hook>/<key>     one file per state key, the bytes as written
 //! ```
 //!
@@ -11,12 +13,22 @@
 //! name that holds `:` or differs from another only in case is safe on every
 //! file system.
 
+use std::fs::{File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// The conversation's file in a session directory.
-pub const CONVERSATION_FILE: &str = "conversation.json";
+use crate::Digest;
+
+/// The conversation's log in a session directory.
+pub const CONVERSATION_FILE: &str = "conversation.jsonl";
+
+/// The directory of the conversation's blobs in a session directory.
+pub const BLOBS_DIR: &str = "blobs";
+
+/// The file an aw process locks while it uses a session.
+pub const LOCK_FILE: &str = "lock";
 
 /// The version of the conversation format this build writes and reads.
 pub const CONVERSATION_VERSION: u32 = 1;
@@ -52,55 +64,412 @@ pub fn path_segment(name: &str) -> String {
     out
 }
 
-/// The conversation file: `{"version": 1, "messages": [...]}`. Field and
-/// case names are those of `aw:hooks/types`; `docs/wit.md` documents the
-/// schema for readers in other languages.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Conversation {
-    /// The format version, [`CONVERSATION_VERSION`].
-    pub version: u32,
-    /// Every message, oldest first.
-    pub messages: Vec<Message>,
+/// An exclusive lock on a session, held by the one aw process that uses it
+/// and released when dropped, so two processes never interleave writes to
+/// its conversation or state.
+#[derive(Debug)]
+pub struct SessionLock {
+    _file: File,
 }
 
-/// The conversation file could not be read.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// A session could not be locked.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionLockError {
+    /// Another process holds the lock.
+    #[error("another aw is using the session in {}", dir.display())]
+    Held {
+        /// The session directory.
+        dir: PathBuf,
+    },
+    /// The lock file could not be created or locked.
+    #[error("could not lock {}", path.display())]
+    Io {
+        /// The lock file.
+        path: PathBuf,
+        /// The I/O error.
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl SessionLock {
+    /// Locks the session in `session_dir`, creating the directory, without
+    /// waiting: a lock another process holds is [`SessionLockError::Held`].
+    pub fn acquire(session_dir: &Path) -> Result<Self, SessionLockError> {
+        let path = session_dir.join(LOCK_FILE);
+        let io = |source| SessionLockError::Io {
+            path: path.clone(),
+            source,
+        };
+        std::fs::create_dir_all(session_dir).map_err(io)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(io)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(SessionLockError::Held {
+                dir: session_dir.to_path_buf(),
+            }),
+            Err(std::fs::TryLockError::Error(source)) => Err(io(source)),
+        }
+    }
+}
+
+/// The conversation log could not be read or written.
+#[derive(Debug, thiserror::Error)]
 pub enum ConversationError {
-    /// It is not the JSON this format defines.
-    #[error("the conversation is not valid: {0}")]
-    Invalid(String),
-    /// A later aw wrote it.
-    #[error("the conversation has format version {0}, which this aw does not read")]
-    UnknownVersion(u32),
+    /// A file of the log could not be read or written.
+    #[error("could not {action} {}", path.display())]
+    Io {
+        /// What aw was doing: `read`, `write`.
+        action: &'static str,
+        /// The file or directory.
+        path: PathBuf,
+        /// The I/O error.
+        #[source]
+        source: io::Error,
+    },
+    /// The first line is not a `{"version":1}` header.
+    #[error("the conversation log {} does not start with a version header", path.display())]
+    MissingHeader {
+        /// The log.
+        path: PathBuf,
+    },
+    /// A later aw wrote the log.
+    #[error("the conversation log {} has format version {version}, which this aw does not read", path.display())]
+    UnknownVersion {
+        /// The log.
+        path: PathBuf,
+        /// The version in its header.
+        version: u64,
+    },
+    /// A complete line that is not a message.
+    #[error("line {line} of the conversation log {} is not a valid message: {reason}", path.display())]
+    CorruptLine {
+        /// The log.
+        path: PathBuf,
+        /// The line's number, from 1.
+        line: usize,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// A message names a blob whose file is gone.
+    #[error("the conversation's blob {hash} is missing from {}", path.display())]
+    MissingBlob {
+        /// The blob's hash.
+        hash: String,
+        /// Where its file should be.
+        path: PathBuf,
+    },
+    /// A blob file's bytes do not hash to its name.
+    #[error("the conversation's blob {} does not match its hash", path.display())]
+    BlobMismatch {
+        /// The blob's file.
+        path: PathBuf,
+    },
 }
 
-impl Conversation {
-    /// A conversation of `messages` in the current format.
-    pub fn new(messages: Vec<Message>) -> Self {
-        Self {
-            version: CONVERSATION_VERSION,
-            messages,
+/// The conversation as an append-only log, `conversation.jsonl`: a
+/// `{"version":1}` header line, then one [`Message`] per line, oldest
+/// first. Blob bytes live in `blobs/<sha256>` and a blob part carries their
+/// hash. `docs/wit.md` documents the format for readers in other languages.
+///
+/// An append writes its lines in one write and syncs them; a replace writes
+/// the whole log to `conversation.jsonl.tmp`, syncs it and renames it over
+/// the log, so a reader sees the log before or after it. A last line with no
+/// newline that does not parse is an append a crash cut short: loading
+/// ignores it and the next append truncates it away.
+///
+/// The log has one owner, which serializes every operation (`&mut self`);
+/// [`SessionLock`] keeps other processes out.
+#[derive(Debug)]
+pub struct ConversationLog {
+    dir: PathBuf,
+    file: PathBuf,
+    blobs: PathBuf,
+    /// The length of the log's valid bytes; 0 when it has no header yet.
+    len: u64,
+    /// The valid bytes end in a complete line with no newline.
+    needs_newline: bool,
+    /// The file may hold bytes past `len`: a torn or failed append.
+    dirty: bool,
+}
+
+impl ConversationLog {
+    /// Opens the log of the session in `session_dir` and reads its
+    /// messages, with each blob's bytes; a session with no log has none.
+    pub fn open(session_dir: &Path) -> Result<(Self, Vec<Message>), ConversationError> {
+        let mut log = Self {
+            dir: session_dir.to_path_buf(),
+            file: session_dir.join(CONVERSATION_FILE),
+            blobs: session_dir.join(BLOBS_DIR),
+            len: 0,
+            needs_newline: false,
+            dirty: false,
+        };
+        let bytes = match std::fs::read(&log.file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((log, Vec::new())),
+            Err(source) => return Err(log.io("read", &log.file, source)),
+        };
+        let mut messages = log.parse(&bytes)?;
+        for message in &mut messages {
+            for blob in blobs_mut(message) {
+                log.resolve(blob)?;
+            }
         }
+        Ok((log, messages))
     }
 
-    /// The file's bytes.
-    pub fn to_json(&self) -> Vec<u8> {
-        serde_json::to_vec(self).unwrap_or_default()
+    /// The messages of the session in `session_dir`, as [`open`](Self::open)
+    /// reads them.
+    pub fn read(session_dir: &Path) -> Result<Vec<Message>, ConversationError> {
+        Self::open(session_dir).map(|(_, messages)| messages)
     }
 
-    /// Reads a conversation file.
-    pub fn parse(bytes: &[u8]) -> Result<Self, ConversationError> {
+    /// Reads the log's lines, setting how much of it is valid.
+    fn parse(&mut self, bytes: &[u8]) -> Result<Vec<Message>, ConversationError> {
+        let mut messages = Vec::new();
+        let mut header = false;
+        let mut start = 0;
+        let mut number = 0;
+        while start < bytes.len() {
+            number += 1;
+            let (end, next, complete) = match bytes[start..].iter().position(|&byte| byte == b'\n') {
+                Some(offset) => (start + offset, start + offset + 1, true),
+                None => (bytes.len(), bytes.len(), false),
+            };
+            let line = &bytes[start..end];
+            let parsed = if header {
+                serde_json::from_slice::<Message>(line).map(Some)
+            } else {
+                serde_json::from_slice::<serde_json::Value>(line).map(|_| None)
+            };
+            match parsed {
+                // A torn append from a crash: ignore it.
+                Err(_) if !complete => break,
+                Err(error) if header => {
+                    return Err(ConversationError::CorruptLine {
+                        path: self.file.clone(),
+                        line: number,
+                        reason: error.to_string(),
+                    });
+                }
+                Err(_) => {
+                    return Err(ConversationError::MissingHeader {
+                        path: self.file.clone(),
+                    });
+                }
+                Ok(Some(message)) => messages.push(message),
+                Ok(None) => {
+                    self.check_header(line)?;
+                    header = true;
+                }
+            }
+            self.len = next as u64;
+            self.needs_newline = !complete;
+            start = next;
+        }
+        self.dirty = self.len < bytes.len() as u64;
+        Ok(messages)
+    }
+
+    fn check_header(&self, line: &[u8]) -> Result<(), ConversationError> {
         #[derive(Deserialize)]
-        struct Version {
-            version: u32,
+        struct Header {
+            version: u64,
         }
-        let Version { version } =
-            serde_json::from_slice(bytes).map_err(|error| ConversationError::Invalid(error.to_string()))?;
-        if version != CONVERSATION_VERSION {
-            return Err(ConversationError::UnknownVersion(version));
+        let Header { version } = serde_json::from_slice(line).map_err(|_| ConversationError::MissingHeader {
+            path: self.file.clone(),
+        })?;
+        if version != u64::from(CONVERSATION_VERSION) {
+            return Err(ConversationError::UnknownVersion {
+                path: self.file.clone(),
+                version,
+            });
         }
-        serde_json::from_slice(bytes).map_err(|error| ConversationError::Invalid(error.to_string()))
+        Ok(())
     }
+
+    /// Appends `messages`: their blobs first, then their lines in one write,
+    /// synced before it returns. On failure the log is as it was; the bytes
+    /// of a partial write are truncated away by the next append.
+    pub fn append(&mut self, messages: &[Message]) -> Result<(), ConversationError> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        self.store_blobs(messages)?;
+        let mut out = Vec::new();
+        if self.len == 0 {
+            out.extend_from_slice(&header_line());
+        } else if self.needs_newline {
+            out.push(b'\n');
+        }
+        for message in messages {
+            out.extend(self.line(message)?);
+        }
+        let created = self.len == 0;
+        let file = self.file.clone();
+        let result = (|| {
+            std::fs::create_dir_all(&self.dir)?;
+            let mut log = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&file)?;
+            if self.dirty || created {
+                log.set_len(self.len)?;
+            }
+            log.seek(SeekFrom::Start(self.len))?;
+            self.dirty = true;
+            log.write_all(&out)?;
+            log.sync_all()?;
+            if created {
+                sync_dir(&self.dir)?;
+            }
+            Ok(())
+        })();
+        result.map_err(|source| self.io("write", &file, source))?;
+        self.len += out.len() as u64;
+        self.needs_newline = false;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Replaces the log with `messages`: their blobs first, then the whole
+    /// log through `conversation.jsonl.tmp`, synced and renamed over it.
+    pub fn replace(&mut self, messages: &[Message]) -> Result<(), ConversationError> {
+        self.store_blobs(messages)?;
+        let mut out = header_line();
+        for message in messages {
+            out.extend(self.line(message)?);
+        }
+        let temp = self.dir.join(format!("{CONVERSATION_FILE}.tmp"));
+        let result = (|| {
+            std::fs::create_dir_all(&self.dir)?;
+            let mut file = File::create(&temp)?;
+            file.write_all(&out)?;
+            file.sync_all()?;
+            std::fs::rename(&temp, &self.file)?;
+            sync_dir(&self.dir)
+        })();
+        if let Err(source) = result {
+            let _ = std::fs::remove_file(&temp);
+            return Err(self.io("write", &self.file, source));
+        }
+        self.len = out.len() as u64;
+        self.needs_newline = false;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// `message` as one line of the log.
+    fn line(&self, message: &Message) -> Result<Vec<u8>, ConversationError> {
+        let mut line = serde_json::to_vec(message).map_err(|error| self.io("write", &self.file, error.into()))?;
+        line.push(b'\n');
+        Ok(line)
+    }
+
+    /// Writes each blob of `messages` that is not stored yet.
+    fn store_blobs(&self, messages: &[Message]) -> Result<(), ConversationError> {
+        let mut stored = false;
+        for blob in messages.iter().flat_map(blobs) {
+            let path = self.blob_path(blob.sha256);
+            if path.exists() {
+                continue;
+            }
+            crate::write_atomic(&path, &blob.data).map_err(|source| self.io("write", &path, source))?;
+            stored = true;
+        }
+        if stored {
+            sync_dir(&self.blobs).map_err(|source| self.io("write", &self.blobs, source))?;
+        }
+        Ok(())
+    }
+
+    /// Reads `blob`'s bytes from its file.
+    fn resolve(&self, blob: &mut Blob) -> Result<(), ConversationError> {
+        let path = self.blob_path(blob.sha256);
+        let data = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(ConversationError::MissingBlob {
+                    hash: blob.sha256.to_string(),
+                    path,
+                });
+            }
+            Err(source) => return Err(self.io("read", &path, source)),
+        };
+        if Digest::of(&data) != blob.sha256 {
+            return Err(ConversationError::BlobMismatch { path });
+        }
+        blob.data = data;
+        Ok(())
+    }
+
+    fn blob_path(&self, hash: Digest) -> PathBuf {
+        self.blobs.join(hash.to_string())
+    }
+
+    fn io(&self, action: &'static str, path: &Path, source: io::Error) -> ConversationError {
+        ConversationError::Io {
+            action,
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
+/// The log's first line.
+fn header_line() -> Vec<u8> {
+    format!("{{\"version\":{CONVERSATION_VERSION}}}\n").into_bytes()
+}
+
+/// Makes the entries of `dir` durable where the platform allows it.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+/// The blobs of `message`, in its parts and its tool results.
+fn blobs(message: &Message) -> impl Iterator<Item = &Blob> {
+    message.parts.iter().flat_map(|part| match part {
+        Part::Blob(blob) => vec![blob],
+        Part::ToolResult(result) => result
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                ResultPart::Blob(blob) => Some(blob),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+fn blobs_mut(message: &mut Message) -> impl Iterator<Item = &mut Blob> {
+    message.parts.iter_mut().flat_map(|part| match part {
+        Part::Blob(blob) => vec![blob],
+        Part::ToolResult(result) => result
+            .content
+            .iter_mut()
+            .filter_map(|part| match part {
+                ResultPart::Blob(blob) => Some(blob),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    })
 }
 
 /// Extensions: namespaced keys with JSON values, as `[key, value]` pairs.
@@ -221,14 +590,39 @@ impl ToolResult {
     }
 }
 
-/// Binary content; `data` is base64 in the file.
+/// Binary content. In the log a blob part holds `mime` and the bytes'
+/// `sha256`; the bytes are in `blobs/<sha256>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Blob {
     /// The media type.
     pub mime: String,
+    /// The SHA-256 of `data`, as 64 lowercase hex digits in the log.
+    #[serde(with = "hex_digest")]
+    sha256: Digest,
+    /// The bytes, read from the blob's file.
+    #[serde(skip)]
+    data: Vec<u8>,
+}
+
+impl Blob {
+    /// A blob of `data`.
+    pub fn new(mime: String, data: Vec<u8>) -> Self {
+        Self {
+            mime,
+            sha256: Digest::of(&data),
+            data,
+        }
+    }
+
     /// The bytes.
-    #[serde(with = "base64_bytes")]
-    pub data: Vec<u8>,
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// The SHA-256 of the bytes, which names the blob's file.
+    pub fn sha256(&self) -> Digest {
+        self.sha256
+    }
 }
 
 /// The model's reasoning.
@@ -240,19 +634,23 @@ pub struct Thinking {
     pub signature: Option<String>,
 }
 
-/// Bytes as standard base64 with padding.
-mod base64_bytes {
-    use base64::Engine;
-    use base64::engine::general_purpose::STANDARD;
+/// A digest as 64 lowercase hex digits.
+mod hex_digest {
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(bytes))
+    use crate::Digest;
+
+    pub(super) fn serialize<S: Serializer>(digest: &Digest, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(digest)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Digest, D::Error> {
         let text = String::deserialize(deserializer)?;
-        STANDARD.decode(text).map_err(serde::de::Error::custom)
+        if text.starts_with("sha256:") {
+            return Err(serde::de::Error::custom("expected 64 lowercase hex digits"));
+        }
+        text.parse()
+            .map_err(|_| serde::de::Error::custom("expected 64 lowercase hex digits"))
     }
 }
 
@@ -275,63 +673,279 @@ mod tests {
         assert_eq!(state_file(&dir, "k"), Path::new("/s/hooks/p%3Ah/k"));
     }
 
-    #[test]
-    fn the_conversation_round_trips_as_documented() {
-        let conversation = Conversation::new(vec![
-            Message {
-                role: Role::User,
-                parts: vec![
-                    Part::Text { text: "hi".into() },
-                    Part::Blob(Blob {
-                        mime: "image/png".into(),
-                        data: vec![1, 2, 3],
-                    }),
-                    Part::RedactedThinking { data: "x".into() },
-                    Part::Custom(Custom {
-                        kind: "a.b".into(),
-                        data: "1".into(),
-                    }),
-                ],
-            },
-            Message {
-                role: Role::Tool,
-                parts: vec![Part::ToolResult(ToolResult {
-                    call_id: "c1".into(),
-                    content: vec![ResultPart::Text { text: "ok".into() }],
-                    is_error: false,
-                    status: None,
-                    ext: vec![("mcp.meta".into(), "{}".into())],
-                })],
-            },
-        ]);
-        let json: serde_json::Value = serde_json::from_slice(&conversation.to_json()).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({
-                "version": 1,
-                "messages": [
-                    {"role": "user", "parts": [
-                        {"type": "text", "text": "hi"},
-                        {"type": "blob", "mime": "image/png", "data": "AQID"},
-                        {"type": "redacted-thinking", "data": "x"},
-                        {"type": "custom", "custom-type": "a.b", "data": "1"}
-                    ]},
-                    {"role": "tool", "parts": [
-                        {"type": "tool-result", "call-id": "c1", "content": [{"type": "text", "text": "ok"}],
-                         "is-error": false, "status": null, "ext": [["mcp.meta", "{}"]]}
-                    ]}
-                ]
+    fn text(text: &str) -> Message {
+        Message {
+            role: Role::User,
+            parts: vec![Part::Text { text: text.into() }],
+        }
+    }
+
+    fn image(data: &[u8]) -> Message {
+        Message {
+            role: Role::User,
+            parts: vec![Part::Blob(Blob::new("image/png".into(), data.to_vec()))],
+        }
+    }
+
+    fn texts(messages: &[Message]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| match &message.parts[0] {
+                Part::Text { text } => text.clone(),
+                other => format!("{other:?}"),
             })
-        );
-        assert_eq!(Conversation::parse(&conversation.to_json()), Ok(conversation));
+            .collect()
+    }
+
+    fn file(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join(CONVERSATION_FILE)).unwrap()
     }
 
     #[test]
-    fn other_versions_are_refused() {
+    fn the_log_is_written_as_documented() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut log, _) = ConversationLog::open(dir.path()).unwrap();
+        let tool = Message {
+            role: Role::Tool,
+            parts: vec![Part::ToolResult(ToolResult {
+                call_id: "c1".into(),
+                content: vec![
+                    ResultPart::Text { text: "ok".into() },
+                    ResultPart::Blob(Blob::new("image/png".into(), vec![9])),
+                ],
+                is_error: false,
+                status: None,
+                ext: vec![("mcp.meta".into(), "{}".into())],
+            })],
+        };
+        let user = Message {
+            role: Role::User,
+            parts: vec![
+                Part::Text { text: "hi".into() },
+                Part::Blob(Blob::new("image/png".into(), b"abc".to_vec())),
+                Part::RedactedThinking { data: "x".into() },
+                Part::Custom(Custom {
+                    kind: "a.b".into(),
+                    data: "1".into(),
+                }),
+            ],
+        };
+        log.append(std::slice::from_ref(&user)).unwrap();
+        log.append(std::slice::from_ref(&tool)).unwrap();
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let lines: Vec<serde_json::Value> = file(dir.path())
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
         assert_eq!(
-            Conversation::parse(br#"{"version": 2, "messages": []}"#),
-            Err(ConversationError::UnknownVersion(2))
+            lines[..2],
+            [
+                serde_json::json!({"version": 1}),
+                serde_json::json!({"role": "user", "parts": [
+                    {"type": "text", "text": "hi"},
+                    {"type": "blob", "mime": "image/png", "sha256": abc},
+                    {"type": "redacted-thinking", "data": "x"},
+                    {"type": "custom", "custom-type": "a.b", "data": "1"}
+                ]}),
+            ]
         );
-        assert!(matches!(Conversation::parse(b"[]"), Err(ConversationError::Invalid(_))));
+        assert_eq!(lines[2]["parts"][0]["call-id"], "c1");
+        assert_eq!(lines[2]["parts"][0]["ext"], serde_json::json!([["mcp.meta", "{}"]]));
+        assert_eq!(std::fs::read(dir.path().join("blobs").join(abc)).unwrap(), b"abc");
+        assert_eq!(ConversationLog::read(dir.path()).unwrap(), [user, tool]);
+    }
+
+    #[test]
+    fn appends_survive_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut log, messages) = ConversationLog::open(dir.path()).unwrap();
+        assert!(messages.is_empty());
+        log.append(&[text("one"), text("two")]).unwrap();
+        log.append(&[text("three")]).unwrap();
+        let (mut log, messages) = ConversationLog::open(dir.path()).unwrap();
+        assert_eq!(texts(&messages), ["one", "two", "three"]);
+        log.append(&[text("four")]).unwrap();
+        assert_eq!(
+            texts(&ConversationLog::read(dir.path()).unwrap()),
+            ["one", "two", "three", "four"]
+        );
+    }
+
+    #[test]
+    fn appends_after_a_replace_follow_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut log, _) = ConversationLog::open(dir.path()).unwrap();
+        log.append(&[text("one"), text("two"), text("three")]).unwrap();
+        log.replace(&[text("summary")]).unwrap();
+        log.append(&[text("four")]).unwrap();
+        log.append(&[text("five")]).unwrap();
+        assert_eq!(
+            texts(&ConversationLog::read(dir.path()).unwrap()),
+            ["summary", "four", "five"]
+        );
+        assert!(!dir.path().join("conversation.jsonl.tmp").exists());
+    }
+
+    #[test]
+    fn a_torn_last_line_is_dropped_and_the_next_append_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut log, _) = ConversationLog::open(dir.path()).unwrap();
+        log.append(&[text("one"), text("two")]).unwrap();
+        let mut torn = OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(CONVERSATION_FILE))
+            .unwrap();
+        torn.write_all(br#"{"role":"user","parts":[{"type":"te"#).unwrap();
+        let (mut log, messages) = ConversationLog::open(dir.path()).unwrap();
+        assert_eq!(texts(&messages), ["one", "two"]);
+        log.append(&[text("three")]).unwrap();
+        assert_eq!(
+            texts(&ConversationLog::read(dir.path()).unwrap()),
+            ["one", "two", "three"]
+        );
+        assert_eq!(file(dir.path()).lines().count(), 4);
+    }
+
+    #[test]
+    fn a_torn_header_is_an_empty_log() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CONVERSATION_FILE), b"{\"vers").unwrap();
+        let (mut log, messages) = ConversationLog::open(dir.path()).unwrap();
+        assert!(messages.is_empty());
+        log.append(&[text("one")]).unwrap();
+        assert_eq!(texts(&ConversationLog::read(dir.path()).unwrap()), ["one"]);
+    }
+
+    #[test]
+    fn a_complete_last_line_without_a_newline_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = String::from_utf8(serde_json::to_vec(&text("one")).unwrap()).unwrap();
+        std::fs::write(dir.path().join(CONVERSATION_FILE), format!("{{\"version\":1}}\n{line}")).unwrap();
+        let (mut log, messages) = ConversationLog::open(dir.path()).unwrap();
+        assert_eq!(texts(&messages), ["one"]);
+        log.append(&[text("two")]).unwrap();
+        assert_eq!(texts(&ConversationLog::read(dir.path()).unwrap()), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_corrupt_line_in_the_middle_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut log, _) = ConversationLog::open(dir.path()).unwrap();
+        log.append(&[text("one"), text("two"), text("three")]).unwrap();
+        let path = dir.path().join(CONVERSATION_FILE);
+        let content =
+            file(dir.path()).replacen(r#""role":"user","parts":[{"type":"text","text":"two"}]"#, "garbage", 1);
+        std::fs::write(&path, content).unwrap();
+        let error = ConversationLog::read(dir.path()).unwrap_err();
+        assert!(
+            matches!(error, ConversationError::CorruptLine { line: 3, .. }),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().starts_with(&format!(
+                "line 3 of the conversation log {} is not a valid message: ",
+                path.display()
+            )),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_bad_or_missing_header_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONVERSATION_FILE);
+        let line = String::from_utf8(serde_json::to_vec(&text("one")).unwrap()).unwrap();
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let error = ConversationLog::read(dir.path()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the conversation log {} does not start with a version header",
+                path.display()
+            )
+        );
+        std::fs::write(&path, "not json\n").unwrap();
+        assert!(matches!(
+            ConversationLog::read(dir.path()),
+            Err(ConversationError::MissingHeader { .. })
+        ));
+        std::fs::write(&path, "{\"version\":2}\n").unwrap();
+        assert!(matches!(
+            ConversationLog::read(dir.path()),
+            Err(ConversationError::UnknownVersion { version: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn a_missing_or_changed_blob_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut log, _) = ConversationLog::open(dir.path()).unwrap();
+        log.append(&[image(b"abc")]).unwrap();
+        let hash = Digest::of(b"abc").to_string();
+        let blob = dir.path().join(BLOBS_DIR).join(&hash);
+        std::fs::write(&blob, b"abd").unwrap();
+        let error = ConversationLog::read(dir.path()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("the conversation's blob {} does not match its hash", blob.display())
+        );
+        std::fs::remove_file(&blob).unwrap();
+        let error = ConversationLog::read(dir.path()).unwrap_err();
+        assert!(matches!(&error, ConversationError::MissingBlob { hash: missing, .. } if *missing == hash));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the conversation's blob {hash} is missing from {}",
+                dir.path().join(BLOBS_DIR).join(&hash).display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_blob_in_two_messages_is_stored_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut log, _) = ConversationLog::open(dir.path()).unwrap();
+        log.append(&[image(b"same")]).unwrap();
+        log.append(&[image(b"same"), image(b"other")]).unwrap();
+        log.replace(&[image(b"same")]).unwrap();
+        let mut stored: Vec<_> = std::fs::read_dir(dir.path().join(BLOBS_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        stored.sort();
+        let mut expected = vec![Digest::of(b"same").to_string(), Digest::of(b"other").to_string()];
+        expected.sort();
+        assert_eq!(stored, expected);
+        assert_eq!(ConversationLog::read(dir.path()).unwrap(), [image(b"same")]);
+    }
+
+    #[test]
+    fn a_failed_append_is_truncated_by_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut log, _) = ConversationLog::open(dir.path()).unwrap();
+        log.append(&[text("one")]).unwrap();
+        log.dirty = true;
+        let mut junk = OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(CONVERSATION_FILE))
+            .unwrap();
+        junk.write_all(b"{\"half\n").unwrap();
+        log.append(&[text("two")]).unwrap();
+        assert_eq!(texts(&ConversationLog::read(dir.path()).unwrap()), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_session_has_one_lock_holder_until_it_drops_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = dir.path().join("s");
+        let lock = SessionLock::acquire(&session).unwrap();
+        let error = SessionLock::acquire(&session).unwrap_err();
+        assert!(matches!(error, SessionLockError::Held { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!("another aw is using the session in {}", session.display())
+        );
+        drop(lock);
+        SessionLock::acquire(&session).unwrap();
     }
 }
