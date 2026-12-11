@@ -140,11 +140,13 @@ dependencies = [
  "http",
  "http-body-util",
  "humantime",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "uuid",
+ "wasmparser 0.264.0",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-config",
@@ -160,9 +162,12 @@ dependencies = [
  "aw-engine",
  "futures",
  "insta",
+ "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
  "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -2229,8 +2234,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
 dependencies = [
  "bitflags 2.13.2",
+ "hashbrown 0.17.2",
  "indexmap",
  "semver",
+ "serde",
 ]
 
 [[package]]

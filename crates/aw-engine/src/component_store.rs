@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aw_data::manifest::SourceRef;
-use aw_data::{Digest, HookOrigin, Lockfile, ResolvedHook, ResolvedManifest};
+use aw_data::{ComponentMetadata, Digest, HookOrigin, Lockfile, ResolvedHook, ResolvedManifest};
 use wasmtime::component::Component;
 use wasmtime::component::types::ComponentItem;
 
 use crate::error::{EngineError, HookRef, PinnedBy};
+use crate::inspect::ComponentInfo;
 use crate::runtime::Runtime;
 use crate::wit;
 
@@ -48,6 +49,7 @@ pub struct ComponentStore {
 /// The components of a manifest, ready to link.
 pub struct Prepared {
     components: BTreeMap<String, Component>,
+    metadata: BTreeMap<String, ComponentMetadata>,
     lock_changed: bool,
     compiled: usize,
 }
@@ -56,6 +58,11 @@ impl Prepared {
     /// The component of hook `name`.
     pub(crate) fn component(&self, name: &str) -> Option<&Component> {
         self.components.get(name)
+    }
+
+    /// The `aw:metadata` of hook `name`'s component.
+    pub fn metadata(&self, name: &str) -> Option<&ComponentMetadata> {
+        self.metadata.get(name)
     }
 
     /// Whether the lock file gained, lost or changed a pin.
@@ -91,6 +98,7 @@ impl ComponentStore {
         let mut by_digest: BTreeMap<Digest, Component> = BTreeMap::new();
         let mut prepared = Prepared {
             components: BTreeMap::new(),
+            metadata: BTreeMap::new(),
             lock_changed: false,
             compiled: 0,
         };
@@ -116,6 +124,11 @@ impl ComponentStore {
                 }
             };
             self.check_contract(hook, &component)?;
+            let metadata = ComponentInfo::metadata_of(&bytes).map_err(|source| EngineError::InvalidMetadata {
+                hook: HookRef::of(hook),
+                source,
+            })?;
+            prepared.metadata.insert(hook.name.clone(), metadata);
             prepared.components.insert(hook.name.clone(), component);
         }
         lock.retain(manifest.hooks().iter().map(|hook| hook.name.as_str()));
@@ -249,7 +262,7 @@ fn check_pins(
 
 /// Whether `bytes` start with the component binary header rather than a core
 /// module's or something else entirely.
-fn is_component(bytes: &[u8]) -> bool {
+pub(crate) fn is_component(bytes: &[u8]) -> bool {
     const MAGIC: &[u8] = b"\0asm";
     const COMPONENT_VERSION: &[u8] = &[0x0d, 0x00, 0x01, 0x00];
     bytes.len() >= 8 && &bytes[..4] == MAGIC && &bytes[4..8] == COMPONENT_VERSION

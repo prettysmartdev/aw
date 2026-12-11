@@ -3,18 +3,19 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aw_data::{HookKind, ProcessEnv, ResolvedManifest};
+use aw_data::{ProcessEnv, ResolvedManifest};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::bindings::types::HookError;
 use crate::component_store::Prepared;
+use crate::ends::{StackEnds, TerminalDefaults};
+use crate::live::{LiveHook, LiveHooks};
 use crate::error::{Denial, EngineError, HookFailure, HookRef};
 use crate::graph::Graph;
 use crate::host::{LogRecord, LogSink, NoTerminal, StateStore, Terminal};
 use crate::runtime::Runtime;
 use crate::sandbox::Services;
-use crate::wit;
 
 /// Something that happened while a session ran, for the frontend to show.
 #[derive(Debug, Clone)]
@@ -43,7 +44,7 @@ impl SessionFrontend for () {
 /// A session, linked and ready to run.
 pub struct Session {
     id: String,
-    driver: HookRef,
+    driver: Option<HookRef>,
     graph: Graph,
     services: Arc<Services>,
     events: mpsc::UnboundedReceiver<SessionEvent>,
@@ -69,6 +70,7 @@ pub struct SessionBuilder<'a> {
     prepared: &'a Prepared,
     env: &'a ProcessEnv,
     terminal: Arc<dyn Terminal>,
+    ends: Arc<dyn StackEnds>,
 }
 
 impl Session {
@@ -86,12 +88,21 @@ impl Session {
             prepared,
             env,
             terminal: Arc::new(NoTerminal),
+            ends: Arc::new(TerminalDefaults),
         }
     }
 
     /// The session's id, a UUIDv7.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Starts every hook without running the driver, so the caller can call
+    /// hooks directly, as the hook test harness does.
+    pub fn start(self) -> LiveHooks {
+        let mut tasks = JoinSet::new();
+        let handles = self.graph.spawn(&mut tasks);
+        LiveHooks::new(handles, tasks, self.events, self.aborts, self.state_dir)
     }
 
     /// Runs the driver to completion, passing events to `frontend` as they
@@ -106,10 +117,11 @@ impl Session {
             mut aborts,
             state_dir,
         } = self;
+        let driver = driver.ok_or(EngineError::NoDriver)?;
         let mut tasks = JoinSet::new();
-        let handle = graph.spawn(&mut tasks);
-        let interface = wit::interface(HookKind::Driver);
-        let run = handle.call::<(), (Result<(), HookError>,)>(&interface, "run", ());
+        let mut handles = graph.spawn(&mut tasks);
+        let handle = handles.remove(&driver.name).map(LiveHook::new).ok_or(EngineError::NoDriver)?;
+        let run = handle.run();
         tokio::pin!(run);
         let result = loop {
             tokio::select! {
@@ -124,12 +136,12 @@ impl Session {
             dispatch(frontend, &driver, event);
         }
         match result? {
-            Ok((Ok(()),)) => Ok(SessionOutcome {
+            Ok(Ok(())) => Ok(SessionOutcome {
                 id,
                 state_dir,
                 log_file: services.log.path().clone(),
             }),
-            Ok((Err(error),)) => Err(EngineError::DriverFailed {
+            Ok(Err(error)) => Err(EngineError::DriverFailed {
                 hook: driver,
                 message: describe(&error),
             }),
@@ -157,6 +169,13 @@ impl SessionBuilder<'_> {
         self
     }
 
+    /// Answers calls that reach the end of a stack with `ends` instead of
+    /// the terminal defaults.
+    pub fn ends(mut self, ends: Arc<dyn StackEnds>) -> Self {
+        self.ends = ends;
+        self
+    }
+
     /// Creates the session's state and log, and links its hooks.
     pub fn build(self) -> Result<Session, EngineError> {
         let id = uuid::Uuid::now_v7().to_string();
@@ -178,10 +197,17 @@ impl SessionBuilder<'_> {
             events: sender,
             aborts: abort_sender,
         });
-        let graph = Graph::link(self.runtime.engine(), self.manifest, self.prepared, self.env, &services)?;
+        let graph = Graph::link(
+            self.runtime.engine(),
+            self.manifest,
+            self.prepared,
+            self.env,
+            &services,
+            &self.ends,
+        )?;
         Ok(Session {
             id,
-            driver: HookRef::of(self.manifest.driver()),
+            driver: self.manifest.driver().map(HookRef::of),
             graph,
             services,
             events,

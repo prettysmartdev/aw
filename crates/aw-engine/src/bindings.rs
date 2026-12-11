@@ -12,7 +12,8 @@ wasmtime::component::bindgen!({
         }
     ",
     path: ["../../wit/deps/config.wit", "../../wit/aw-host", "../../wit/aw-hooks"],
+    additional_derives: [serde::Serialize, serde::Deserialize, PartialEq],
 });
 
-pub(crate) use aw::hooks::types;
+pub use aw::hooks::types;
 pub(crate) use aw::host::{log, state, terminal};

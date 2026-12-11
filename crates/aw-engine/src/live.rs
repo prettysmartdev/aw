@@ -1,0 +1,155 @@
+//! Calling hooks directly, outside a driver's loop.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use aw_data::HookKind;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+use crate::bindings::types::{
+    CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
+    ToolCall, ToolSpec,
+};
+use crate::error::{EngineError, HookFailure};
+use crate::graph::{self, Bridged, HookHandle};
+use crate::session::SessionEvent;
+use crate::wit;
+
+/// A started session whose hooks are called directly; see
+/// [`Session::start`](crate::Session::start). Dropping it stops the hooks.
+pub struct LiveHooks {
+    handles: BTreeMap<String, HookHandle>,
+    tasks: JoinSet<()>,
+    events: mpsc::UnboundedReceiver<SessionEvent>,
+    aborts: mpsc::UnboundedReceiver<EngineError>,
+    state_dir: PathBuf,
+}
+
+/// One running hook. Each method calls the hook's export of that name; a
+/// hook of another kind fails the call with a trap. Cheap to clone.
+#[derive(Clone)]
+pub struct LiveHook {
+    handle: HookHandle,
+}
+
+/// The result of a direct call: the hook's own answer, or how it failed.
+pub type HookCall<T> = Result<Result<T, HookError>, HookFailure>;
+
+impl LiveHooks {
+    pub(crate) fn new(
+        handles: BTreeMap<String, HookHandle>,
+        tasks: JoinSet<()>,
+        events: mpsc::UnboundedReceiver<SessionEvent>,
+        aborts: mpsc::UnboundedReceiver<EngineError>,
+        state_dir: PathBuf,
+    ) -> Self {
+        Self {
+            handles,
+            tasks,
+            events,
+            aborts,
+            state_dir,
+        }
+    }
+
+    /// The hook named `name`.
+    pub fn hook(&self, name: &str) -> Option<LiveHook> {
+        self.handles.get(name).cloned().map(LiveHook::new)
+    }
+
+    /// The events that happened since the last call.
+    pub fn take_events(&mut self) -> Vec<SessionEvent> {
+        std::iter::from_fn(|| self.events.try_recv().ok()).collect()
+    }
+
+    /// An error that would have ended a running session, if one happened.
+    pub fn take_abort(&mut self) -> Option<EngineError> {
+        self.aborts.try_recv().ok()
+    }
+
+    /// Where the session's `aw:host/state` values are.
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
+    /// Stops every hook.
+    pub async fn stop(mut self) {
+        self.tasks.shutdown().await;
+    }
+}
+
+impl LiveHook {
+    pub(crate) fn new(handle: HookHandle) -> Self {
+        Self { handle }
+    }
+
+    async fn call<P, T>(&self, kind: HookKind, function: &'static str, params: P) -> HookCall<T>
+    where
+        P: wasmtime::component::ComponentNamedList + wasmtime::component::Lower + Send + Sync + 'static,
+        T: wasmtime::component::ComponentType + wasmtime::component::Lift + Send + Sync + 'static,
+    {
+        self.handle
+            .call::<P, (Result<T, HookError>,)>(&wit::interface(kind), function, params)
+            .await
+            .map(|(result,)| result)
+    }
+
+    /// `driver.run`.
+    pub async fn run(&self) -> HookCall<()> {
+        self.call(HookKind::Driver, "run", ()).await
+    }
+
+    /// `input.next`.
+    pub async fn next(&self) -> HookCall<Option<Message>> {
+        self.call(HookKind::Input, "next", ()).await
+    }
+
+    /// `context.prepare`.
+    pub async fn prepare(&self, request: Request) -> HookCall<Request> {
+        self.call(HookKind::Context, "prepare", (request,)).await
+    }
+
+    /// `model.complete`, with every event of the stream.
+    pub async fn complete(&self, request: Request) -> HookCall<Vec<ModelEvent>> {
+        match graph::complete(&self.handle, wit::interface(HookKind::Model), request).await? {
+            Ok(events) => Ok(Ok(events.collect().await)),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    /// `tools.list`.
+    pub async fn list(&self) -> HookCall<Vec<ToolSpec>> {
+        self.call(HookKind::Tools, "list", ()).await
+    }
+
+    /// `tools.call`.
+    pub async fn call_tool(&self, call: ToolCall) -> HookCall<CallOutcome> {
+        self.call(HookKind::Tools, "call", (call,)).await
+    }
+
+    /// `gate.check`.
+    pub async fn check(&self, call: ToolCall) -> HookCall<Decision> {
+        self.call(HookKind::Gate, "check", (call,)).await
+    }
+
+    /// `prompt.ask`.
+    pub async fn ask(&self, question: Question) -> HookCall<String> {
+        self.call(HookKind::Prompt, "ask", (question,)).await
+    }
+
+    /// `output.render`, with `events` as the stream.
+    pub async fn render(&self, events: Vec<ModelEvent>) -> HookCall<Rendered> {
+        graph::render(&self.handle, wit::interface(HookKind::Output), Bridged::from_items(events)).await
+    }
+
+    /// `output.show-tool`.
+    pub async fn show_tool(&self, activity: ToolActivity) -> HookCall<()> {
+        self.call(HookKind::Output, "show-tool", (activity,)).await
+    }
+
+    /// `lifecycle.notify`.
+    pub async fn notify(&self, event: LifecycleEvent) -> HookCall<()> {
+        self.call(HookKind::Lifecycle, "notify", (event,)).await
+    }
+}

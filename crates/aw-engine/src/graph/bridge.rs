@@ -9,7 +9,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures::channel::mpsc;
-use futures::{Sink, Stream};
+use futures::stream::{self, BoxStream};
+use futures::{Sink, StreamExt};
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
     Accessor, Destination, Lift, Lower, Source, StreamConsumer, StreamProducer, StreamReader, StreamResult,
@@ -20,9 +21,21 @@ use crate::sandbox::HookCtx;
 /// Items in flight between two hooks' stores.
 const BUFFER: usize = 16;
 
-/// The receiving half of a bridged stream, to be turned into a stream in
-/// another store with [`into_stream`].
-pub(crate) struct Bridged<T>(mpsc::Receiver<T>);
+/// Items on their way into a store, to be turned into a stream there with
+/// [`into_stream`].
+pub(crate) struct Bridged<T>(BoxStream<'static, T>);
+
+impl<T: Send + 'static> Bridged<T> {
+    /// Items that are all known up front.
+    pub(crate) fn from_items(items: Vec<T>) -> Self {
+        Self(stream::iter(items).boxed())
+    }
+
+    /// Waits for every item.
+    pub(crate) async fn collect(self) -> Vec<T> {
+        self.0.collect().await
+    }
+}
 
 /// Pipes `reader`, a stream in `accessor`'s store, into a channel.
 pub(crate) fn bridge<T>(accessor: &Accessor<HookCtx>, reader: StreamReader<T>) -> wasmtime::Result<Bridged<T>>
@@ -31,7 +44,7 @@ where
 {
     let (sender, receiver) = mpsc::channel(BUFFER);
     accessor.with(|store| reader.pipe(store, ChannelConsumer(sender)))?;
-    Ok(Bridged(receiver))
+    Ok(Bridged(receiver.boxed()))
 }
 
 /// A stream in `accessor`'s store that yields what was bridged.
@@ -39,7 +52,7 @@ pub(crate) fn into_stream<T>(accessor: &Accessor<HookCtx>, bridged: Bridged<T>) 
 where
     T: Lift + Lower + Send + Sync + 'static,
 {
-    accessor.with(|store| StreamReader::new(store, ChannelProducer(bridged.0)))
+    accessor.with(|store| StreamReader::new(store, ItemProducer(bridged.0)))
 }
 
 struct ChannelConsumer<T>(mpsc::Sender<T>);
@@ -74,9 +87,9 @@ where
     }
 }
 
-struct ChannelProducer<T>(mpsc::Receiver<T>);
+struct ItemProducer<T>(BoxStream<'static, T>);
 
-impl<T, D> StreamProducer<D> for ChannelProducer<T>
+impl<T, D> StreamProducer<D> for ItemProducer<T>
 where
     T: Lower + Send + Sync + 'static,
 {
@@ -90,7 +103,7 @@ where
         mut destination: Destination<'a, T, Self::Buffer>,
         finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
-        match Pin::new(&mut self.0).poll_next(cx) {
+        match self.0.poll_next_unpin(cx) {
             Poll::Ready(Some(item)) => {
                 destination.set_buffer(Some(item));
                 Poll::Ready(Ok(StreamResult::Completed))

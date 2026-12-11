@@ -103,6 +103,14 @@ pub enum EngineError {
         #[source]
         source: wasmtime::Error,
     },
+    /// The component's `aw:metadata` is malformed.
+    #[error("component of hook {hook}: {source}")]
+    InvalidMetadata {
+        /// The hook.
+        hook: HookRef,
+        /// What is wrong.
+        source: aw_data::MetadataError,
+    },
     /// The component does not export its kind's interface.
     #[error("hook {hook} is a {kind} hook, but its component does not export `{interface}`")]
     MissingExport {
@@ -160,6 +168,10 @@ pub enum EngineError {
         /// The hook that asked.
         hook: HookRef,
     },
+    /// The session was started with [`run_with_frontend`](crate::Session::run_with_frontend)
+    /// but its manifest has no driver.
+    #[error("the session has no driver hook to run")]
+    NoDriver,
     /// The driver returned an error.
     #[error("driver {hook} failed: {message}")]
     DriverFailed {

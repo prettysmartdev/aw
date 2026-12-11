@@ -21,19 +21,29 @@
 //! # }
 //! ```
 
+// Generated from the WIT packages; their documentation is the WIT's.
+#[allow(missing_docs)]
 mod bindings;
 mod component_store;
+mod ends;
 mod error;
 mod graph;
 mod host;
+mod inspect;
 mod limits;
+mod live;
 mod runtime;
 mod sandbox;
 mod session;
 mod wit;
 
+/// The values of the `aw:hooks` contracts, as hooks send and receive them.
+pub use bindings::types as hooks;
 pub use component_store::{ComponentStore, FetchObserver, LockPolicy, Prepared};
+pub use ends::{StackEnds, TerminalDefaults};
 pub use error::{Denial, DeniedCapability, EngineError, FailureReason, HookFailure, HookRef, PinnedBy};
+pub use inspect::{ComponentInfo, ExportedHook, InspectError};
 pub use host::{Key, LogRecord, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+pub use live::{HookCall, LiveHook, LiveHooks};
 pub use runtime::Runtime;
 pub use session::{Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome};
