@@ -6,7 +6,11 @@ The WIT packages in `wit/` are the only interface between the host and component
 
 - **`aw:hooks`**: shared types and one interface per hook kind (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`, `decide`), the `commands` and `settings` interfaces any hook may also export, and the worlds components target: a terminal world (export only) and a middleware world (import and export the same interface) per stackable kind.
 - **`aw:host`**: what only the host can provide: `state`, `log`, `process`, `terminal`, `commands`, `model-stacks`.
-- **WASI 0.3**: `wasi:http`, `wasi:filesystem`, `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:config`, vendored in `wit/deps/`.
+- **WASI 0.3**: `wasi:http`, `wasi:filesystem`, `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:sockets`, vendored in `wit/deps/`. `wasi:config` has no 0.3 release yet; `wasi:config/store@0.2.0-rc.1` (synchronous functions only) is vendored beside them and is the one non-0.3 interface components may import.
+
+## Component metadata
+
+A component may carry a custom section named `aw:metadata` holding JSON with its requested permissions and its declared settings. The name is reserved; its contents are defined together with the SDK (#4), and until then the host ignores the section.
 
 ## Rules
 

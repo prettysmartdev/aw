@@ -1,0 +1,42 @@
+# Targets are described in aspec/devops/localdev.md.
+
+GUEST_TOOLCHAIN := nightly-2026-12-10
+NEXTEST := $(shell command -v cargo-nextest 2>/dev/null)
+
+.PHONY: setup build guest test lint check install release
+
+setup:
+	rustup toolchain install
+	cd guest && rustup toolchain install
+	cargo install --locked wasm-tools cargo-nextest
+
+build:
+	cargo build -p aw
+
+guest:
+	cd guest && cargo build --release
+
+test: guest
+ifdef NEXTEST
+	cargo nextest run --workspace --no-fail-fast
+	cargo test --workspace --doc
+else
+	cargo test --workspace
+endif
+
+lint:
+	cargo fmt --all --check
+	cd guest && cargo fmt --all --check
+	cargo clippy --workspace --all-targets -- -D warnings
+	cd guest && cargo clippy --release --all-targets -- -D warnings
+	cargo run --quiet -p xtask -- wit-check
+	cargo run --quiet -p xtask -- layers
+
+check: lint test
+
+install:
+	cargo install --locked --path crates/aw --root $(HOME)/.local
+
+release:
+	@echo "make release arrives with OCI distribution in v0 phase 5 (#6); see aspec/devops/cicd.md." >&2
+	@exit 1

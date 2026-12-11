@@ -129,7 +129,8 @@ aw/
 ├── guest/
 │   ├── Cargo.toml  rust-toolchain.toml
 │   ├── aw-sdk/  aw-sdk-macros/
-│   └── components/aw-*/
+│   ├── components/aw-*/
+│   └── fixtures/           # test-only components for host tests
 ├── wit/
 │   ├── aw-hooks/  aw-host/
 │   └── deps/
