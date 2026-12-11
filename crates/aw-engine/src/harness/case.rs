@@ -25,6 +25,9 @@ pub struct CaseOptions<'a> {
     /// A live model to record transcripts and goldens with, instead of
     /// replaying them.
     pub live_model: Option<&'a LiveModel>,
+    /// The `PATH` that programs a case grants are found on. Without one, only
+    /// programs granted by absolute path start.
+    pub path: Option<String>,
 }
 
 /// How a test case went.
@@ -102,6 +105,7 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
     let mut harness = Harness::load(component)?
         .with_config(raw.config.clone())
         .with_permissions(raw.permissions.clone())
+        .with_limits(raw.limits.clone())
         .with_input(raw.input.iter().cloned())
         .with_terminal(terminal)
         .work_dir(work_dir.path());
@@ -113,6 +117,9 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
     }
     if let Some(dir) = &options.cache_dir {
         harness = harness.cache_dir(dir);
+    }
+    if let Some(path) = &options.path {
+        harness = harness.with_var("PATH", path);
     }
     for tool in &raw.tools {
         harness = harness.with_tool(tool.spec(), tool.result.clone());
@@ -209,6 +216,8 @@ struct RawCase {
     config: toml::Table,
     #[serde(default)]
     permissions: toml::Table,
+    #[serde(default)]
+    limits: toml::Table,
     #[serde(default)]
     input: Vec<String>,
     #[serde(default)]

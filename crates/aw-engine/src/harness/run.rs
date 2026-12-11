@@ -44,6 +44,7 @@ pub struct Harness {
     kind: Option<HookKind>,
     config: toml::Table,
     permissions: toml::Table,
+    limits: toml::Table,
     model: ModelSource,
     tools: Vec<ScriptedTool>,
     input: VecDeque<String>,
@@ -81,6 +82,7 @@ impl Harness {
             kind: None,
             config: toml::Table::new(),
             permissions: toml::Table::new(),
+            limits: toml::Table::new(),
             model: ModelSource::Transcript(VecDeque::new()),
             tools: Vec::new(),
             input: VecDeque::new(),
@@ -125,6 +127,12 @@ impl Harness {
     /// table. `{cwd}` is the working directory.
     pub fn with_permissions(mut self, permissions: toml::Table) -> Self {
         self.permissions = permissions;
+        self
+    }
+
+    /// Limits the hook, as its manifest entry's `limits` table.
+    pub fn with_limits(mut self, limits: toml::Table) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -201,7 +209,11 @@ impl Harness {
             "[aw]\nmanifest = 1\ndefaults = false\nlog = {{ stderr = \"info\" }}\n\n[[hook]]\nname = \"{HOOK}\"\nkind = \"{kind}\"\npath = {}\n",
             toml::Value::from(self.info.path.to_string_lossy().as_ref()),
         );
-        for (key, table) in [("config", &self.config), ("permissions", &self.permissions)] {
+        for (key, table) in [
+            ("config", &self.config),
+            ("permissions", &self.permissions),
+            ("limits", &self.limits),
+        ] {
             if !table.is_empty() {
                 entry.push_str(&format!("{key} = {}\n", toml::Value::Table(table.clone())));
             }

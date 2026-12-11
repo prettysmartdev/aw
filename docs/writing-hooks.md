@@ -196,7 +196,7 @@ check = { name = "run", arguments = '{"command":"rm -rf /"}' }
 | Field | Meaning |
 |---|---|
 | `kind` | The kind to test, when the component exports several. |
-| `config`, `permissions` | The hook's `config` and grants, as in a manifest. |
+| `config`, `permissions`, `limits` | The hook's `config`, grants and limits, as in a manifest. |
 | `replies` | Text replies of the scripted model, one per completion. |
 | `input` | Lines of user input, for `input.next` and the terminal. |
 | `keys` | Keys the terminal reads: one character, `enter` or `escape`. |

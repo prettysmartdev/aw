@@ -63,6 +63,7 @@ impl TestCommand {
         let options = CaseOptions {
             cache_dir: Some(self.cache_dir.clone()),
             live_model: live.as_ref(),
+            path: self.env.var("PATH").map(str::to_string),
         };
         let (mut passed, mut recorded, mut failed) = (0, 0, 0);
         for case in &cases {
