@@ -57,7 +57,7 @@ macro_rules! snapshot {
                 (r"\b[0-9a-f]{64}\b", "[DIGEST]"),
                 (r#""digest": "[0-9a-f]{12}""#, r#""digest": "[DIGEST]""#),
                 (r"\d+ bytes", "[SIZE] bytes"),
-                (r"\d+\.\ds", "[TIME]"),
+                (r"\d+m \d+s|\d+\.\ds", "[TIME]"),
                 (r"127\.0\.0\.1:\d+", "[REGISTRY]"),
                 (r"\b\d+(\.\d)? (B|kB|MB)\b", "[SIZE]"),
             ],

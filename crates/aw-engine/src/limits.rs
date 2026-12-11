@@ -123,14 +123,15 @@ mod tests {
 
     #[test]
     fn budget_counts_only_guest_time() {
-        let mut budget = ComputeBudget::new(20);
+        // Wide margins: sleeps overshoot on loaded CI runners.
+        let mut budget = ComputeBudget::new(200);
         budget.observe(CallHook::CallingWasm);
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(10));
         budget.observe(CallHook::CallingHost);
-        std::thread::sleep(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(300));
         assert!(!budget.exceeded());
         budget.observe(CallHook::ReturningFromHost);
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(250));
         assert!(budget.exceeded());
         budget.observe(CallHook::ReturningFromWasm);
         budget.start_call();
