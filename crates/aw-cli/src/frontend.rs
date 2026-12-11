@@ -154,6 +154,7 @@ impl<O: Write, E: Write> UpdateFrontend for Terminal<O, E> {}
 
 impl<O: Write, E: Write> CheckFrontend for Terminal<O, E> {
     fn report(&mut self, report: &CheckReport) {
-        let _ = self.stdout.write_all(self.out_painter.check(report).as_bytes());
+        let text = self.out_painter.check(report);
+        self.out(&text);
     }
 }

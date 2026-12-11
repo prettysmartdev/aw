@@ -81,7 +81,10 @@ impl<'de> Deserializer<'de> for Entries {
     type Error = DeError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-        let entries = self.0.into_iter().map(|(key, value)| (key, Value(value)));
+        let entries = self.0.into_iter().map(|(key, text)| {
+            let value = Value { key: key.clone(), text };
+            (key, value)
+        });
         visitor.visit_map(MapDeserializer::new(entries))
     }
 
@@ -102,11 +105,22 @@ impl<'de> Deserializer<'de> for Entries {
 
 /// One entry's value: a plain string, or JSON for anything that is not a
 /// string. Which it is depends on the type it is decoded into.
-struct Value(String);
+///
+/// A value may be a secret, so no error names it: an error names the key
+/// and the type it must have.
+struct Value {
+    key: String,
+    text: String,
+}
 
 impl Value {
-    fn json(&self) -> Result<serde_json::Value, DeError> {
-        serde_json::from_str(&self.0).map_err(|_| de::Error::custom(format!("`{}` is not a valid value here", self.0)))
+    /// The error for this entry when it is not `expected`.
+    fn invalid(&self, expected: &dyn de::Expected) -> DeError {
+        de::Error::custom(format!("`{}` must be {expected}", self.key))
+    }
+
+    fn json(&self, expected: &dyn de::Expected) -> Result<serde_json::Value, DeError> {
+        serde_json::from_str(&self.text).map_err(|_| self.invalid(expected))
     }
 }
 
@@ -122,7 +136,8 @@ macro_rules! from_json {
     ($($method:ident)*) => {
         $(
             fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-                self.json()?.$method(visitor).map_err(de::Error::custom)
+                let invalid = self.invalid(&visitor);
+                self.json(&visitor)?.$method(visitor).map_err(|_| invalid)
             }
         )*
     };
@@ -132,26 +147,28 @@ impl<'de> Deserializer<'de> for Value {
     type Error = DeError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-        match serde_json::from_str::<serde_json::Value>(&self.0) {
-            Ok(json) => json.deserialize_any(visitor).map_err(de::Error::custom),
-            Err(_) => visitor.visit_string(self.0),
+        let invalid = self.invalid(&visitor);
+        match serde_json::from_str::<serde_json::Value>(&self.text) {
+            Ok(json) => json.deserialize_any(visitor).map_err(|_| invalid),
+            Err(_) => visitor.visit_string::<DeError>(self.text).map_err(|_| invalid),
         }
     }
 
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-        visitor.visit_string(self.0)
+        self.deserialize_string(visitor)
     }
 
     fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-        visitor.visit_string(self.0)
+        let invalid = self.invalid(&visitor);
+        visitor.visit_string::<DeError>(self.text).map_err(|_| invalid)
     }
 
     fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-        visitor.visit_string(self.0)
+        self.deserialize_string(visitor)
     }
 
     fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-        visitor.visit_string(self.0)
+        self.deserialize_string(visitor)
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
@@ -168,11 +185,14 @@ impl<'de> Deserializer<'de> for Value {
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, DeError> {
-        match self.json() {
+        let invalid = self.invalid(&visitor);
+        match serde_json::from_str::<serde_json::Value>(&self.text) {
             Ok(serde_json::Value::Object(object)) => serde_json::Value::Object(object)
                 .deserialize_enum(name, variants, visitor)
-                .map_err(de::Error::custom),
-            _ => self.0.into_deserializer().deserialize_enum(name, variants, visitor),
+                .map_err(|_| invalid),
+            _ => de::value::StringDeserializer::<DeError>::new(self.text)
+                .deserialize_enum(name, variants, visitor)
+                .map_err(|_| invalid),
         }
     }
 
@@ -293,10 +313,31 @@ mod tests {
             "{missing}"
         );
         let wrong = decode::<BTreeMap<String, u32>>(entries(&[("max_tokens", "many")])).unwrap_err();
-        assert!(
-            wrong.to_string().contains("`many` is not a valid value here"),
-            "{wrong}"
-        );
+        assert_eq!(wrong.to_string(), "invalid input: config: `max_tokens` must be u32");
+    }
+
+    #[test]
+    fn errors_never_show_the_value() {
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        struct Keys {
+            api_key: Secret<u64>,
+            mode: Option<Mode>,
+            flags: Vec<bool>,
+        }
+        for (key, value) in [
+            ("api_key", "sk-secret-1"),
+            ("mode", "sk-secret-2"),
+            ("flags", r#"["sk-secret-3"]"#),
+            ("flags", "sk-secret-4"),
+        ] {
+            let mut config = vec![("api_key", "1"), ("mode", "fast"), ("flags", "[]")];
+            config.retain(|(name, _)| *name != key);
+            config.push((key, value));
+            let error = decode::<Keys>(entries(&config)).unwrap_err().to_string();
+            assert!(!error.contains("sk-secret"), "{error}");
+            assert!(error.contains(&format!("`{key}` must be")), "{error}");
+        }
     }
 
     #[test]

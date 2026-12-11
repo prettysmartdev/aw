@@ -237,8 +237,9 @@ impl InitCommand {
     }
 
     /// Asks the questions, saves the manifest and checks that the chosen
-    /// provider's key is set. Without a terminal, `aw init` takes every
-    /// default; first run fails instead.
+    /// provider's key is set. Without a terminal, `aw init` takes the
+    /// default provider and model and grants no file access, since nobody
+    /// agreed to it; first run fails instead.
     pub fn run_with_frontend(self, frontend: &mut dyn Ask) -> Result<Initialised, AwError> {
         if self.path.exists() {
             return Err(AwError::ManifestExists { path: self.path });
@@ -259,11 +260,13 @@ impl InitCommand {
         let choices = if interactive {
             ask(frontend, offers)?
         } else {
+            // Without a terminal nobody answered the question, so the agent
+            // gets no access to the files here: deny by default.
             let offer = offers.into_iter().next().unwrap_or_else(Offer::fallback);
             Choices {
                 model: offer.models.first().cloned().unwrap_or_default(),
                 offer,
-                files: true,
+                files: false,
             }
         };
         let text = self.manifest(&choices);

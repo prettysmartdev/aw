@@ -57,6 +57,7 @@ Welcome to aw. Let's set up your first agent.
 - If the chosen provider's key is missing, setup says which variable to set and how, and exits with code 2 instead of asking for the secret.
 - The result is a normal named manifest in the aw home; `aw init` runs the same flow on demand, and `aw init --global <name>` creates further named manifests.
 - Without a terminal, first run does not prompt: it fails with exit code 2 and tells the user to run `aw init`.
+- `aw init` without a terminal takes the first provider and its default model, and grants no file access: nobody answered the question, so the default of deny applies.
 
 ## Fetching and preparing components
 
