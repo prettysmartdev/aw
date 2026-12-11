@@ -42,6 +42,7 @@ fn command(catalogue: &CommandCatalogue) -> clap::Command {
         .version(catalogue.version)
         .about(catalogue.about)
         .disable_colored_help(true)
+        .disable_help_flag(true)
         .disable_help_subcommand(true)
         .subcommand_required(false);
     for flag in catalogue.global_flags {
@@ -53,16 +54,16 @@ fn command(catalogue: &CommandCatalogue) -> clap::Command {
         }
     }
     for spec in catalogue.commands {
-        let mut command = clap::Command::new(spec.name)
-            .about(spec.about)
-            .after_help(examples(spec.examples));
+        let mut command = clap::Command::new(spec.name).about(spec.about).disable_help_flag(true);
         for positional in spec.args {
-            command = command.arg(
-                Arg::new(positional.name)
-                    .value_name(positional.name)
-                    .help(positional.help)
-                    .required(false),
-            );
+            let mut arg = Arg::new(positional.name)
+                .value_name(positional.name)
+                .help(positional.help)
+                .required(false);
+            if let Some(choices) = positional.choices {
+                arg = arg.value_parser(clap::builder::PossibleValuesParser::new(choices.iter().copied()));
+            }
+            command = command.arg(arg);
         }
         for flag in spec.flags {
             command = command.arg(arg(flag));
@@ -70,15 +71,6 @@ fn command(catalogue: &CommandCatalogue) -> clap::Command {
         root = root.subcommand(command);
     }
     root
-}
-
-fn examples(examples: &[(&str, &str)]) -> String {
-    let width = examples.iter().map(|(line, _)| line.len()).max().unwrap_or(0);
-    let lines: Vec<String> = examples
-        .iter()
-        .map(|(line, what)| format!("  {line:width$}  {what}"))
-        .collect();
-    format!("Examples:\n{}", lines.join("\n"))
 }
 
 fn arg(flag: &FlagSpec) -> Arg {
@@ -101,6 +93,7 @@ fn arg(flag: &FlagSpec) -> Arg {
             }
             arg
         }
+        FlagKind::Switch => arg.action(ArgAction::SetTrue),
         FlagKind::Count => arg.action(ArgAction::Count),
     }
 }
@@ -113,7 +106,10 @@ fn invocation(catalogue: &CommandCatalogue, matches: &ArgMatches) -> Invocation 
         },
         None => (catalogue.default_command, None),
     };
-    let mut invocation = Invocation::new(id);
+    let mut invocation = match sub {
+        Some(_) => Invocation::new(id),
+        None => Invocation::bare(),
+    };
     if let (Some(sub), Some(spec)) = (sub, catalogue.command(id)) {
         for positional in spec.args {
             if let Some(value) = sub.get_one::<String>(positional.name) {
@@ -129,6 +125,7 @@ fn invocation(catalogue: &CommandCatalogue, matches: &ArgMatches) -> Invocation 
                 matched.get_one::<String>(flag.long).cloned().map(FlagValue::Text)
             }
             FlagKind::Value { .. } => None,
+            FlagKind::Switch => matched.get_flag(flag.long).then_some(FlagValue::On),
             FlagKind::Count => {
                 Some(FlagValue::Count(matched.get_count(flag.long))).filter(|count| *count != FlagValue::Count(0))
             }
@@ -161,7 +158,8 @@ mod tests {
 
     #[test]
     fn bare_aw_runs() {
-        assert_eq!(parse_ok(&["aw"]), Invocation::new(CommandId::Run));
+        assert_eq!(parse_ok(&["aw"]), Invocation::bare());
+        assert!(parse_ok(&["aw", "run"]).named);
     }
 
     #[test]
@@ -183,9 +181,15 @@ mod tests {
 
     #[test]
     fn run_takes_a_prompt_bare_or_named() {
-        let prompt = Invocation::new(CommandId::Run).with_flag(FlagId::Prompt, FlagValue::Text("hi".into()));
-        assert_eq!(parse_ok(&["aw", "-p", "hi"]), prompt);
-        assert_eq!(parse_ok(&["aw", "run", "--prompt", "hi"]), prompt);
+        let prompt = FlagValue::Text("hi".into());
+        assert_eq!(
+            parse_ok(&["aw", "-p", "hi"]),
+            Invocation::bare().with_flag(FlagId::Prompt, prompt.clone())
+        );
+        assert_eq!(
+            parse_ok(&["aw", "run", "--prompt", "hi"]),
+            Invocation::new(CommandId::Run).with_flag(FlagId::Prompt, prompt)
+        );
         assert!(matches!(
             parse(vec!["aw".into(), "check".into(), "-p".into(), "x".into()]),
             Parsed::Error(_)
@@ -201,12 +205,24 @@ mod tests {
             parse(vec!["aw".into(), "--color".into(), "sometimes".into()]),
             Parsed::Error(_)
         ));
-        match parse(vec!["aw".into(), "--help".into()]) {
-            Parsed::Print(help) => {
-                assert!(help.contains("check"));
-                assert!(help.contains("[env: AW_MANIFEST]"));
-            }
-            _ => panic!("expected help"),
-        }
+        assert_eq!(
+            parse_ok(&["aw", "--help"]),
+            Invocation::bare().with_flag(FlagId::Help, FlagValue::On)
+        );
+        assert_eq!(
+            parse_ok(&["aw", "add", "-h"]),
+            Invocation::new(CommandId::Add).with_flag(FlagId::Help, FlagValue::On)
+        );
+        assert!(matches!(
+            parse(vec!["aw".into(), "cache".into(), "sweep".into()]),
+            Parsed::Error(_)
+        ));
+        assert_eq!(
+            parse_ok(&["aw", "new", "--kind", "gate", "--middleware", "no-rm"]),
+            Invocation::new(CommandId::New)
+                .with_arg(ArgId::CrateName, "no-rm")
+                .with_flag(FlagId::Kind, FlagValue::Text("gate".into()))
+                .with_flag(FlagId::Middleware, FlagValue::On)
+        );
     }
 }

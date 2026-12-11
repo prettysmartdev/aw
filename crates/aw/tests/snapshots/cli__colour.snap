@@ -5,5 +5,5 @@ expression: "transcript(&home, aw(&home).args([\"--color\", \"always\"]))"
 exit: 2
 --- stdout
 --- stderr
-[1;31merror[AW0120][0m[1m:[0m no manifest found
-[1mhelp:[0m create aw.toml in this directory, or pass one with -m <path>
+[1;31merror[AW0502][0m[1m:[0m no manifest exists yet, and aw cannot ask how to set one up without a terminal
+[1mhelp:[0m run `[36maw init[0m` in a terminal, or pass a manifest with -m <path>

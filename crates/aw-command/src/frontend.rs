@@ -30,8 +30,12 @@ pub enum StatusKind {
     Progress,
     /// Work finished, marked as success.
     Done,
+    /// Work finished, marked as failure.
+    Failed,
     /// Secondary information, shown dim.
     Info,
+    /// A plain line, such as a greeting.
+    Plain,
 }
 
 /// Something that happened that the command continued after.
@@ -39,6 +43,9 @@ pub enum StatusKind {
 pub enum Notice {
     /// An error inside a session that did not end it.
     Error(AwError),
+    /// Something the user should know about, such as a permission left
+    /// ungranted.
+    Warning(String),
     /// A log record from a hook, at or above the stderr level.
     Log {
         /// Its severity.
@@ -56,6 +63,53 @@ pub trait Frontend {
     fn status(&mut self, status: Status);
     /// Shows something the command continued after.
     fn notice(&mut self, notice: Notice);
+    /// Writes a result to stdout as it is, such as JSON or an explanation.
+    fn print(&mut self, text: &str);
+}
+
+/// A question with a fixed set of answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// What is asked, without the `?`.
+    pub text: String,
+    /// The answers.
+    pub options: Vec<Answer>,
+    /// The index of the preselected answer.
+    pub default: usize,
+}
+
+/// One answer to a [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// The answer.
+    pub label: String,
+    /// Why it is notable, such as a key being found, shown dim.
+    pub note: Option<String>,
+}
+
+impl Question {
+    /// A yes/no question.
+    pub(crate) fn yes_no(text: impl Into<String>, yes: bool) -> Self {
+        Self {
+            text: text.into(),
+            options: ["Yes", "No"]
+                .into_iter()
+                .map(|label| Answer {
+                    label: label.to_string(),
+                    note: None,
+                })
+                .collect(),
+            default: usize::from(!yes),
+        }
+    }
+}
+
+/// A frontend that can ask the person at the terminal.
+pub trait Ask: Frontend {
+    /// Whether a person can answer: stdin and stderr are terminals.
+    fn interactive(&self) -> bool;
+    /// Asks `question` and returns the index of the answer.
+    fn ask(&mut self, question: &Question) -> Result<usize, AwError>;
 }
 
 /// A duration as a user reads it: `0.4s`, `2.4s`, `1m 3s`.

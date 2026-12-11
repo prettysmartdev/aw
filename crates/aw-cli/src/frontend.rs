@@ -1,12 +1,12 @@
 //! The terminal frontend every command runs with.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 
 use aw_command::{
-    AwError, CheckFrontend, CheckReport, Console, Frontend, Notice, ProcessEnv, RunFrontend, Status, StatusKind,
-    UpdateFrontend,
+    Ask, AwError, CheckFrontend, CheckReport, Console, Frontend, InspectFrontend, Inspection, LsFrontend, ManifestList,
+    Notice, ProcessEnv, Question, RunFrontend, Status, StatusKind, UpdateFrontend,
 };
 
 use crate::console::ChatConsole;
@@ -63,16 +63,56 @@ impl<O: Write, E: Write> Frontend for Terminal<O, E> {
         let _ = self.stderr.write_all(self.err_painter.status(&status).as_bytes());
     }
 
+    fn print(&mut self, text: &str) {
+        self.out(text);
+    }
+
     fn notice(&mut self, notice: Notice) {
         self.end_live();
         match notice {
             Notice::Error(error) => self.error(&error),
+            Notice::Warning(text) => {
+                let _ = self.stderr.write_all(self.err_painter.warning(&text).as_bytes());
+            }
             Notice::Log { level, source, message } => {
                 let _ = self
                     .stderr
                     .write_all(self.err_painter.log(level, &source, &message).as_bytes());
             }
         }
+    }
+}
+
+impl<O: Write, E: Write> Terminal<O, E> {
+    fn out(&mut self, text: &str) {
+        self.end_live();
+        let _ = self.stdout.write_all(text.as_bytes());
+        let _ = self.stdout.flush();
+    }
+}
+
+impl<O: Write, E: Write> Ask for Terminal<O, E> {
+    fn interactive(&self) -> bool {
+        self.err_painter.style().terminal && std::io::stdin().is_terminal()
+    }
+
+    fn ask(&mut self, question: &Question) -> Result<usize, AwError> {
+        self.end_live();
+        crate::ask::ask(self.err_painter, question, &mut self.stderr)
+    }
+}
+
+impl<O: Write, E: Write> LsFrontend for Terminal<O, E> {
+    fn manifests(&mut self, list: &ManifestList) {
+        let text = self.out_painter.manifests(list);
+        self.out(&text);
+    }
+}
+
+impl<O: Write, E: Write> InspectFrontend for Terminal<O, E> {
+    fn inspection(&mut self, report: &Inspection) {
+        let text = self.out_painter.inspection(report);
+        self.out(&text);
     }
 }
 

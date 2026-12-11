@@ -112,9 +112,14 @@ version = "0.1.0"
 dependencies = [
  "aw-data",
  "aw-engine",
+ "aw-test",
  "futures",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "wasmtime",
 ]
 

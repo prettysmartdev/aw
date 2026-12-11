@@ -1,0 +1,376 @@
+//! What every error code means, at length: the source of `aw explain` and
+//! `docs/errors.md`.
+
+use crate::error::AwError;
+use crate::frontend::Frontend;
+
+/// One error code and its explanation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorDoc {
+    /// The code, e.g. `AW0213`.
+    pub code: &'static str,
+    /// What went wrong, as a phrase.
+    pub summary: &'static str,
+    /// The longer explanation, in Markdown.
+    pub explanation: &'static str,
+}
+
+/// Every error code, in order.
+pub const ERRORS: &[ErrorDoc] = &[
+    ErrorDoc {
+        code: "AW0100",
+        summary: "the manifest could not be read",
+        explanation: r#"The manifest exists but could not be read. Check that it is a readable file."#,
+    },
+    ErrorDoc {
+        code: "AW0101",
+        summary: "the manifest is not valid TOML",
+        explanation: r#"The manifest is not valid TOML. The pointer marks where parsing stopped."#,
+    },
+    ErrorDoc {
+        code: "AW0102",
+        summary: "a manifest field is unknown, missing or of the wrong type",
+        explanation: r#"A field is unknown, missing or has the wrong type, for example `nmae = "x"` or `limits = 5`. See [manifest.md](manifest.md) for every field."#,
+    },
+    ErrorDoc {
+        code: "AW0103",
+        summary: "unsupported manifest format version",
+        explanation: r#"`[aw] manifest` names a format version this aw cannot read. This release reads `manifest = 1`."#,
+    },
+    ErrorDoc {
+        code: "AW0104",
+        summary: "two hooks share a name",
+        explanation: r#"Two `[[hook]]` entries have the same `name`. Names must be unique; a manifest entry with the name of a default hook replaces it."#,
+    },
+    ErrorDoc {
+        code: "AW0105",
+        summary: "unknown hook kind",
+        explanation: r#"`kind` is not one of `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`."#,
+    },
+    ErrorDoc {
+        code: "AW0106",
+        summary: "a hook has no component",
+        explanation: r#"A hook has no component. Add `path = "<file>.wasm"`."#,
+    },
+    ErrorDoc {
+        code: "AW0107",
+        summary: "a hook's source cannot be fetched by this version",
+        explanation: r#"A hook uses `source = "…"`. This release loads local files only: build the component and point `path` at it."#,
+    },
+    ErrorDoc {
+        code: "AW0108",
+        summary: "`uses` names a stack with no hooks",
+        explanation: r#"`uses` binds a kind to a named stack that has no hooks of that kind. Add a hook with that `stack`, or remove the entry from `uses`."#,
+    },
+    ErrorDoc {
+        code: "AW0109",
+        summary: "invalid hook or stack name",
+        explanation: r#"A hook or stack name has characters aw does not allow. Use lowercase letters, digits, `-` and `_`, starting with a letter or digit."#,
+    },
+    ErrorDoc {
+        code: "AW0110",
+        summary: "invalid permission grant",
+        explanation: r#"A permission grant is malformed. Grants look like:
+
+```toml
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = ["api.example.com:443"], env = ["NAME"] }
+```
+
+`guest` must be an absolute path, `mode` is `ro` (default) or `rw`, HTTP grants are `host:port`."#,
+    },
+    ErrorDoc {
+        code: "AW0111",
+        summary: "invalid limit",
+        explanation: r#"A limit is out of range. `memory_mb` is 1 to 4096, `call_timeout_ms` is 1 to 3600000."#,
+    },
+    ErrorDoc {
+        code: "AW0112",
+        summary: "no driver hook",
+        explanation: r#"No hook has `kind = "driver"`. A session needs exactly one driver to run its loop."#,
+    },
+    ErrorDoc {
+        code: "AW0113",
+        summary: "more than one driver hook",
+        explanation: r#"More than one hook is a driver. Remove one, or give it another kind."#,
+    },
+    ErrorDoc {
+        code: "AW0114",
+        summary: "a config secret names an unset variable",
+        explanation: r#"A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. Set it before running aw. The value is passed only to that hook."#,
+    },
+    ErrorDoc {
+        code: "AW0115",
+        summary: "invalid sha256",
+        explanation: r#"`sha256` is not a SHA-256 digest. Use 64 lowercase hex digits, as `sha256sum` prints them."#,
+    },
+    ErrorDoc {
+        code: "AW0116",
+        summary: "a driver stack was named",
+        explanation: r#"`uses` or `stack` names the driver kind. A session has one driver, so drivers have no stacks."#,
+    },
+    ErrorDoc {
+        code: "AW0120",
+        summary: "no manifest found",
+        explanation: r#"No manifest was given and none was found. aw looks, in order, at `-m <path>`, `aw run <name>`, `$AW_MANIFEST`, `./aw.toml` and `manifests/default.toml` in the aw home. Create `aw.toml` or pass `-m <path>`."#,
+    },
+    ErrorDoc {
+        code: "AW0121",
+        summary: "no aw home",
+        explanation: r#"aw cannot find a home directory: `AW_HOME` is not set and the user has none. Set `AW_HOME`."#,
+    },
+    ErrorDoc {
+        code: "AW0122",
+        summary: "a manifest with that name already exists",
+        explanation: r#"`aw init` would overwrite a manifest that already exists. Edit it, delete it, or create another with `aw init --global <name>`."#,
+    },
+    ErrorDoc {
+        code: "AW0123",
+        summary: "the model provider's API key is not set",
+        explanation: r#"The provider chosen during setup reads its API key from an environment variable that is not set. Set it, for example in your shell profile, and run `aw` again. aw never asks for the key itself or writes it to a manifest: the manifest reads it with `{ env = "NAME" }` when the agent runs."#,
+    },
+    ErrorDoc {
+        code: "AW0124",
+        summary: "the manifest already has a hook with that name",
+        explanation: r#"`aw add` names the new hook after the component file, and the manifest already has a hook with that name. Pick another with `--name`."#,
+    },
+    ErrorDoc {
+        code: "AW0125",
+        summary: "a hook test case is invalid",
+        explanation: r#"A test case file in a hook crate's `tests/` directory is not valid TOML or has a field `aw test` does not know. The pointer marks the field. See [writing-hooks.md](writing-hooks.md#testing) for the format."#,
+    },
+    ErrorDoc {
+        code: "AW0126",
+        summary: "the manifest has no model hook to record with",
+        explanation: r#"`aw test --record` sends the test's model requests to the model hooks of the selected manifest, and that manifest has none. Select one that has, with `-m <path>` or a name."#,
+    },
+    ErrorDoc {
+        code: "AW0127",
+        summary: "invalid manifest name",
+        explanation: r#"`aw init --global` names a manifest in the aw home's `manifests/` directory. Names are 1 to 64 lowercase letters, digits, `-` and `_`, starting with a letter or digit."#,
+    },
+    ErrorDoc {
+        code: "AW0200",
+        summary: "the WebAssembly engine could not start",
+        explanation: r#"The WebAssembly engine could not start. This is a bug in aw; please report it."#,
+    },
+    ErrorDoc {
+        code: "AW0201",
+        summary: "a hook trapped",
+        explanation: r#"A hook trapped. Inside a session, the call fails, the error is shown and the session continues with a fresh instance of the hook; if the driver traps, the session ends. Run with `-v` to see the trap."#,
+    },
+    ErrorDoc {
+        code: "AW0202",
+        summary: "a hook exceeded its memory limit",
+        explanation: r#"A hook tried to grow its memory past its cap (`limits.memory_mb`, default 256). Raise the cap in the hook's `limits`."#,
+    },
+    ErrorDoc {
+        code: "AW0203",
+        summary: "a hook exceeded its call deadline",
+        explanation: r#"A hook computed for longer than its per-call deadline (`limits.call_timeout_ms`, default 30000). Time spent waiting on other hooks, the network or the user does not count. Raise the deadline in the hook's `limits`."#,
+    },
+    ErrorDoc {
+        code: "AW0204",
+        summary: "the driver returned an error",
+        explanation: r#"The driver returned an error, ending the session. Check the hooks it calls and the session log."#,
+    },
+    ErrorDoc {
+        code: "AW0205",
+        summary: "a file aw writes could not be written",
+        explanation: r#"A file in the aw home, such as the compile cache, session state or a named manifest, or a file of a new hook crate could not be written or removed. Check that the directory is writable, or move the aw home's directories with `--cache-dir` or `--state-dir`."#,
+    },
+    ErrorDoc {
+        code: "AW0206",
+        summary: "the lock file could not be read or written",
+        explanation: r#"The lock file could not be read or written. Check that its directory is writable."#,
+    },
+    ErrorDoc {
+        code: "AW0207",
+        summary: "a component file could not be read",
+        explanation: r#"A component file exists but could not be read."#,
+    },
+    ErrorDoc {
+        code: "AW0208",
+        summary: "a hook could not be linked",
+        explanation: r#"A hook could not be linked to its neighbours. Rebuild the component against `aw:hooks@0.1.0`."#,
+    },
+    ErrorDoc {
+        code: "AW0209",
+        summary: "a granted directory could not be opened",
+        explanation: r#"A directory granted with `permissions.fs` could not be opened."#,
+    },
+    ErrorDoc {
+        code: "AW0210",
+        summary: "the working directory could not be read",
+        explanation: r#"The working directory could not be read, for example because it was deleted. Run aw from a directory that exists."#,
+    },
+    ErrorDoc {
+        code: "AW0211",
+        summary: "aw could not start",
+        explanation: r#"aw could not set up its runtime, usually because the process hit a resource limit such as the number of threads or open files. Run with `-v` to see the cause."#,
+    },
+    ErrorDoc {
+        code: "AW0212",
+        summary: "a hook crate did not build",
+        explanation: r#"`aw test` builds the hook crate with `cargo build --release --target wasm32-wasip3` before testing it, and the build failed. Cargo's errors are shown above. Check that the `wasm32-wasip3` target is installed for the crate's toolchain."#,
+    },
+    ErrorDoc {
+        code: "AW0213",
+        summary: "a hook was denied network access",
+        explanation: r#"A hook made an HTTP request to a host it was not granted. The request fails inside the hook and the session continues. Grant the host in the hook's `permissions.http` if it should be allowed."#,
+    },
+    ErrorDoc {
+        code: "AW0214",
+        summary: "a hook test failed",
+        explanation: r#"A test case's calls did not produce what its golden file records, or a call failed. The difference is shown. If the new behaviour is right, delete the golden file and run `aw test` again to record it."#,
+    },
+    ErrorDoc {
+        code: "AW0215",
+        summary: "cargo could not be run",
+        explanation: r#"`aw test` builds the hook crate with `cargo`, and it could not be started. Install Rust with rustup (https://rustup.rs) and check that `cargo` is on `PATH`."#,
+    },
+    ErrorDoc {
+        code: "AW0301",
+        summary: "a component does not match the lock file",
+        explanation: r#"A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest."#,
+    },
+    ErrorDoc {
+        code: "AW0302",
+        summary: "a component does not match its sha256",
+        explanation: r#"A component's bytes do not match the `sha256` in its manifest entry (or, for a default hook, the digest the release pins). Update `sha256` if the change is expected."#,
+    },
+    ErrorDoc {
+        code: "AW0303",
+        summary: "not a WebAssembly component",
+        explanation: r#"The file is a core WebAssembly module or not WebAssembly at all. Build it as a WASI 0.3 component for the `wasm32-wasip3` target."#,
+    },
+    ErrorDoc {
+        code: "AW0304",
+        summary: "a WASI 0.2 component",
+        explanation: r#"The component targets WASI 0.2. aw runs WASI 0.3 components only; rebuild it for `wasm32-wasip3`."#,
+    },
+    ErrorDoc {
+        code: "AW0305",
+        summary: "a component does not export its hook kind",
+        explanation: r#"The component does not export the interface of its hook's `kind`, for example a model hook without `aw:hooks/model@0.1.0`. `aw inspect` lists the kinds a component exports."#,
+    },
+    ErrorDoc {
+        code: "AW0306",
+        summary: "a component imports something aw does not provide",
+        explanation: r#"The component imports an interface aw does not provide. aw provides WASI 0.3, `wasi:config/store`, `aw:host/state`, `aw:host/log` and the `aw:hooks` interfaces."#,
+    },
+    ErrorDoc {
+        code: "AW0307",
+        summary: "an invalid component",
+        explanation: r#"The component failed validation or compilation; the file may be truncated or corrupt."#,
+    },
+    ErrorDoc {
+        code: "AW0308",
+        summary: "the lock file is invalid",
+        explanation: r#"The lock file is not valid. Delete it and run `aw update` to pin the current components."#,
+    },
+    ErrorDoc {
+        code: "AW0309",
+        summary: "a component's `aw:metadata` section is invalid",
+        explanation: r#"The component carries an `aw:metadata` custom section that is not the JSON aw expects, so the permissions it asks for cannot be read. Components built with `aw-sdk` write it with `#[aw::hook(permissions(...))]`; rebuild the component."#,
+    },
+    ErrorDoc {
+        code: "AW0310",
+        summary: "a component exports no hook interface",
+        explanation: r#"The component is a valid WASI 0.3 component, but it exports none of the `aw:hooks` interfaces, so it cannot be a hook. Build it with `aw-sdk` and `#[aw::hook]` or `#[aw::tools]`."#,
+    },
+    ErrorDoc {
+        code: "AW0401",
+        summary: "the manifest path does not exist",
+        explanation: r#"The manifest given with `-m` or `$AW_MANIFEST` does not exist."#,
+    },
+    ErrorDoc {
+        code: "AW0402",
+        summary: "no manifest with that name",
+        explanation: r#"No manifest with that name is in the aw home's `manifests/` directory. The fix lists the names that exist."#,
+    },
+    ErrorDoc {
+        code: "AW0403",
+        summary: "a component file does not exist",
+        explanation: r#"A hook's component file does not exist. Build it, or fix `path`."#,
+    },
+    ErrorDoc {
+        code: "AW0404",
+        summary: "a granted directory does not exist",
+        explanation: r#"A directory granted with `permissions.fs` does not exist."#,
+    },
+    ErrorDoc {
+        code: "AW0405",
+        summary: "no hook crate at that path",
+        explanation: r#"`aw test` needs the directory of a hook crate, with a `Cargo.toml`. Run it in the crate, or pass its path."#,
+    },
+    ErrorDoc {
+        code: "AW0406",
+        summary: "unknown error code",
+        explanation: r#"`aw explain` was given a code that is not one of aw's. Codes look like `AW0213`; the full list is in this file."#,
+    },
+    ErrorDoc {
+        code: "AW0500",
+        summary: "invalid command line",
+        explanation: r#"The command line is invalid. Run `aw --help`."#,
+    },
+    ErrorDoc {
+        code: "AW0501",
+        summary: "a hook needs a terminal",
+        explanation: r#"A hook asked the user something, such as whether a tool call may run, but aw is not running in a terminal: its input or output is piped. Run aw in a terminal, or use hooks that do not ask, such as a gate that allows the tools you trust."#,
+    },
+    ErrorDoc {
+        code: "AW0502",
+        summary: "first run needs a terminal",
+        explanation: r#"No manifest exists yet and aw is not running in a terminal, so it cannot ask the setup questions. Run `aw init` in a terminal, or write a manifest and pass it with `-m <path>`."#,
+    },
+    ErrorDoc {
+        code: "AW0503",
+        summary: "the component exports several hook kinds",
+        explanation: r#"`aw add` adds one hook, and the component exports the interfaces of several kinds. Pick one with `--kind`; add the component again for each other kind."#,
+    },
+    ErrorDoc {
+        code: "AW0504",
+        summary: "the new crate's directory already exists",
+        explanation: r#"`aw new` creates a directory named after the crate and will not write into one that exists. Pick another name, or move the directory away."#,
+    },
+    ErrorDoc {
+        code: "AW0505",
+        summary: "invalid crate name",
+        explanation: r#"`aw new` names the crate, its directory and the hook after its argument. Names are 1 to 64 lowercase letters, digits, `-` and `_`, starting with a letter."#,
+    },
+    ErrorDoc {
+        code: "AW0506",
+        summary: "aw new cannot create that kind of hook",
+        explanation: r#"`aw new` creates `model`, `tools`, `gate`, `output`, `context` and `driver` hooks, and middleware of each kind but `driver`: a session has one driver, so there is no next driver to wrap."#,
+    },
+    ErrorDoc {
+        code: "AW0600",
+        summary: "interrupted",
+        explanation: r#"aw was interrupted with Ctrl-C."#,
+    },
+];
+
+/// The documentation of `code`, in any case.
+pub fn error_doc(code: &str) -> Option<&'static ErrorDoc> {
+    ERRORS.iter().find(|doc| doc.code.eq_ignore_ascii_case(code))
+}
+
+/// `aw explain <code>`.
+#[derive(Debug)]
+pub struct ExplainCommand {
+    code: String,
+}
+
+impl ExplainCommand {
+    /// Explains `code`.
+    pub fn new(code: &str) -> Self {
+        Self { code: code.to_string() }
+    }
+
+    /// Prints the explanation.
+    pub fn run_with_frontend(self, frontend: &mut dyn Frontend) -> Result<&'static ErrorDoc, AwError> {
+        let doc = error_doc(&self.code).ok_or(AwError::UnknownCode { code: self.code })?;
+        frontend.print(&format!("{}: {}\n\n{}\n", doc.code, doc.summary, doc.explanation));
+        Ok(doc)
+    }
+}

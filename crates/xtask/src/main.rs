@@ -24,7 +24,7 @@ const WIT_PACKAGES: &[&str] = &[
 const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ("aw-data", &[]),
     ("aw-engine", &["aw-data"]),
-    ("aw-command", &["aw-data", "aw-engine"]),
+    ("aw-command", &["aw-data", "aw-engine", "aw-test"]),
     ("aw-cli", &["aw-command"]),
     ("aw", &["aw-cli"]),
     ("aw-test", &["aw-data", "aw-engine"]),

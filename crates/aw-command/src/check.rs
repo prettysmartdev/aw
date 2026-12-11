@@ -1,8 +1,10 @@
-//! `aw check`: validate a manifest and its components without running them.
+//! `aw check`: validate a manifest and its components without running them,
+//! and compare what each component asks for with what it is granted.
 
 use aw_data::manifest::FsMode;
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedHook, ResolvedManifest};
 use aw_engine::{LockPolicy, Runtime};
+use serde::Serialize;
 
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Status, StatusKind, count};
@@ -20,6 +22,7 @@ pub trait CheckFrontend: Frontend {
 pub struct CheckCommand {
     env: ProcessEnv,
     manifest: ResolvedManifest,
+    json: bool,
 }
 
 /// Builds a [`CheckCommand`].
@@ -28,10 +31,11 @@ pub struct CheckCommandBuilder {
     env: ProcessEnv,
     target: ManifestTarget,
     defaults: Defaults,
+    json: bool,
 }
 
 /// A manifest that passed every check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CheckReport {
     /// The manifest, as the user knows its path.
     pub manifest: String,
@@ -40,7 +44,7 @@ pub struct CheckReport {
 }
 
 /// One hook of a [`CheckReport`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CheckedHook {
     /// The hook's name.
     pub name: String,
@@ -50,6 +54,8 @@ pub struct CheckedHook {
     pub digest: String,
     /// What it is granted, one capability each; empty when nothing.
     pub grants: Vec<String>,
+    /// What its component asks for and the manifest does not grant.
+    pub ungranted: Vec<String>,
 }
 
 impl CheckCommand {
@@ -59,6 +65,7 @@ impl CheckCommand {
             env,
             target: ManifestTarget::default(),
             defaults: Defaults::builtin(),
+            json: false,
         }
     }
 
@@ -67,7 +74,7 @@ impl CheckCommand {
     pub async fn run_with_frontend(self, frontend: &mut dyn CheckFrontend) -> Result<CheckReport, AwError> {
         let runtime = Runtime::new()?;
         let mut lock = Lockfile::load(&self.manifest.lock_path())?;
-        prepare(&runtime, &self.manifest, &mut lock, LockPolicy::Verify, frontend)?;
+        let prepared = prepare(&runtime, &self.manifest, &mut lock, LockPolicy::Verify, frontend)?;
         let hooks = self
             .manifest
             .hooks()
@@ -84,12 +91,27 @@ impl CheckCommand {
                     .map(|pin| pin.digest.short())
                     .unwrap_or_default(),
                 grants: grants(hook, &self.env),
+                ungranted: prepared
+                    .metadata(&hook.name)
+                    .map(|metadata| {
+                        metadata
+                            .permissions
+                            .iter()
+                            .filter(|request| !request.is_granted(&hook.grants))
+                            .map(ToString::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             })
             .collect();
         let report = CheckReport {
             manifest: display_path(self.manifest.manifest_path(), &self.env),
             hooks,
         };
+        if self.json {
+            frontend.print(&crate::json(&report));
+            return Ok(report);
+        }
         frontend.report(&report);
         frontend.status(Status {
             kind: StatusKind::Done,
@@ -125,6 +147,12 @@ impl CheckCommandBuilder {
         self
     }
 
+    /// Prints the report as JSON.
+    pub fn json(mut self, json: bool) -> Self {
+        self.json = json;
+        self
+    }
+
     /// Uses `defaults` instead of the release's default hooks.
     pub fn defaults(mut self, defaults: Defaults) -> Self {
         self.defaults = defaults;
@@ -137,6 +165,7 @@ impl CheckCommandBuilder {
         Ok(CheckCommand {
             env: self.env,
             manifest,
+            json: self.json,
         })
     }
 }

@@ -29,7 +29,7 @@ pub struct RunCommand {
 }
 
 /// Builds a [`RunCommand`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RunCommandBuilder {
     env: ProcessEnv,
     target: ManifestTarget,

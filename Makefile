@@ -5,7 +5,7 @@ NEXTEST := $(shell command -v cargo-nextest 2>/dev/null)
 # Guest crates' unit tests and doctests run natively, on the guest toolchain.
 GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
 
-.PHONY: setup build guest test lint check install release
+.PHONY: setup build guest test lint check docs install release
 
 setup:
 	rustup toolchain install
@@ -36,6 +36,10 @@ lint:
 	cargo run --quiet -p xtask -- layers
 
 check: lint test
+
+# Regenerates docs/commands.md and docs/errors.md; `make test` fails while they are stale.
+docs:
+	AW_UPDATE_DOCS=1 cargo test --quiet -p aw-command docs
 
 install:
 	cargo install --locked --path crates/aw --root $(HOME)/.local

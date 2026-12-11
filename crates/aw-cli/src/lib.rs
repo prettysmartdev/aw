@@ -5,6 +5,7 @@
 //! names and renders progress, results and errors for a terminal or, when a
 //! stream is not one, as plain text.
 
+mod ask;
 mod console;
 mod frontend;
 mod live;
@@ -17,7 +18,7 @@ use std::pin::pin;
 
 use futures::future::{self, Either};
 
-use aw_command::{AwError, ColorChoice, Command, GlobalOptions, Interrupts, OutputStyle, ProcessEnv};
+use aw_command::{AwError, ColorChoice, Command, Frontend, GlobalOptions, Interrupts, OutputStyle, ProcessEnv};
 
 use crate::frontend::Terminal;
 use crate::parse::{Parsed, parse};
@@ -82,9 +83,22 @@ async fn run(args: Vec<OsString>, env: ProcessEnv, interrupts: Interrupts) -> u8
         Ok(command) => {
             let work = async {
                 match command {
+                    Command::Help(text) => {
+                        terminal.print(&text);
+                        Ok(())
+                    }
                     Command::Run(command) => command.run_with_frontend(&mut terminal).await.map(drop),
+                    Command::FirstRun(command) => command.run_with_frontend(&mut terminal).await.map(drop),
+                    Command::Init(command) => command.run_with_frontend(&mut terminal).map(drop),
+                    Command::Add(command) => command.run_with_frontend(&mut terminal).map(drop),
                     Command::Check(command) => command.run_with_frontend(&mut terminal).await.map(drop),
+                    Command::Ls(command) => command.run_with_frontend(&mut terminal).map(drop),
+                    Command::New(command) => command.run_with_frontend(&mut terminal).map(drop),
+                    Command::Test(command) => command.run_with_frontend(&mut terminal).await.map(drop),
+                    Command::Inspect(command) => command.run_with_frontend(&mut terminal).await.map(drop),
                     Command::Update(command) => command.run_with_frontend(&mut terminal).await.map(drop),
+                    Command::Cache(command) => command.run_with_frontend(&mut terminal).map(drop),
+                    Command::Explain(command) => command.run_with_frontend(&mut terminal).map(drop),
                 }
             };
             interruptible(work, interrupts.forced()).await

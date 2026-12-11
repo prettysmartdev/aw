@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use aw_command::{CheckReport, LogLevel, OutputStyle, Report, Status, StatusKind};
+use aw_command::{CheckReport, Inspection, LogLevel, ManifestList, OutputStyle, Question, Report, Status, StatusKind};
 
 /// A style from the palette in `cli.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +149,11 @@ impl Painter {
                 format!("{} {line}\n", self.paint(self.symbol("✓", "+"), Paint::Success))
             }
             StatusKind::Done => format!("{line}\n"),
+            StatusKind::Failed if self.style.terminal => {
+                format!("{} {line}\n", self.paint(self.symbol("✗", "x"), Paint::Error))
+            }
+            StatusKind::Failed => format!("failed: {line}\n"),
+            StatusKind::Plain => format!("{}\n\n", status.text),
             StatusKind::Info => {
                 let plain: Vec<_> = [Some(status.text.as_str()), status.detail.as_deref()]
                     .into_iter()
@@ -203,9 +208,145 @@ impl Painter {
                 hook.kind,
                 self.paint(&format!("sha256:{}", hook.digest), Paint::Dim)
             );
+            let indent = name_width + kind_width + 2;
             for grant in &hook.grants {
-                let _ = writeln!(out, "{:width$}  {grant}", "", width = name_width + kind_width + 2);
+                let _ = writeln!(out, "{:indent$}  {grant}", "");
             }
+            for request in &hook.ungranted {
+                let _ = writeln!(
+                    out,
+                    "{:indent$}  {}",
+                    "",
+                    self.paint(&format!("{request} (asked for, not granted)"), Paint::Warning)
+                );
+            }
+        }
+        out
+    }
+}
+
+impl Painter {
+    /// A warning the command continued after.
+    pub(crate) fn warning(&self, text: &str) -> String {
+        format!("{} {}\n", self.paint("warning:", Paint::Warning), self.names(text))
+    }
+
+    /// A question being asked, one line per answer, the selected one marked.
+    pub(crate) fn question(&self, question: &Question, selected: usize) -> Vec<String> {
+        let prompt = format!(
+            "{} {}  ",
+            self.paint("?", Paint::Success),
+            self.paint(&question.text, Paint::Bold)
+        );
+        let indent = question.text.chars().count() + 4;
+        let width = question
+            .options
+            .iter()
+            .map(|answer| answer.label.chars().count())
+            .max()
+            .unwrap_or(0);
+        question
+            .options
+            .iter()
+            .enumerate()
+            .map(|(index, answer)| {
+                let lead = if index == 0 { prompt.clone() } else { " ".repeat(indent) };
+                let marker = if index == selected {
+                    self.symbol("›", ">")
+                } else {
+                    " "
+                };
+                let label = format!("{:width$}", answer.label);
+                let label = if index == selected {
+                    self.paint(&label, Paint::Name)
+                } else {
+                    label
+                };
+                let note = answer
+                    .note
+                    .as_ref()
+                    .map(|note| format!("  {}", self.paint(&format!("({note})"), Paint::Dim)))
+                    .unwrap_or_default();
+                format!("{lead}{marker} {label}{note}").trim_end().to_string()
+            })
+            .collect()
+    }
+
+    /// A question once answered, on one line.
+    pub(crate) fn answered(&self, question: &Question, picked: usize) -> String {
+        let answer = question.options.get(picked).map_or("", |answer| answer.label.as_str());
+        format!(
+            "{} {} {} {}\n",
+            self.paint("?", Paint::Success),
+            self.paint(&question.text, Paint::Bold),
+            self.symbol("›", ">"),
+            self.paint(answer, Paint::Name)
+        )
+    }
+
+    /// The named manifests.
+    pub(crate) fn manifests(&self, list: &ManifestList) -> String {
+        let width = list
+            .manifests
+            .iter()
+            .map(|manifest| manifest.name.len())
+            .max()
+            .unwrap_or(0);
+        list.manifests
+            .iter()
+            .map(|manifest| {
+                format!(
+                    "{}  {}\n",
+                    self.paint(&format!("{:width$}", manifest.name), Paint::Name),
+                    self.paint(&manifest.path, Paint::Dim)
+                )
+            })
+            .collect()
+    }
+
+    /// A component, as `aw inspect` shows it.
+    pub(crate) fn inspection(&self, report: &Inspection) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "{}", self.paint(&report.path, Paint::Name));
+        let field = |out: &mut String, label: &str, value: &str| {
+            let _ = writeln!(out, "  {:9}  {value}", self.paint(label, Paint::Dim));
+        };
+        field(&mut out, "sha256", &report.sha256);
+        field(&mut out, "size", &format!("{} bytes", report.size));
+        field(&mut out, "world", &report.world);
+        let hooks: Vec<String> = report
+            .hooks
+            .iter()
+            .map(|hook| {
+                if hook.middleware {
+                    format!("{} (middleware)", hook.kind)
+                } else {
+                    hook.kind.clone()
+                }
+            })
+            .collect();
+        field(&mut out, "hooks", &hooks.join(", "));
+        let requested = if report.requested.is_empty() {
+            "nothing".to_string()
+        } else {
+            report.requested.join(", ")
+        };
+        field(&mut out, "requests", &requested);
+        if !report.tools.is_empty() {
+            let _ = writeln!(out, "  {}", self.paint("tools", Paint::Dim));
+            let width = report.tools.iter().map(|tool| tool.name.len()).max().unwrap_or(0);
+            for tool in &report.tools {
+                let _ = writeln!(
+                    out,
+                    "    {}  {}",
+                    self.paint(&format!("{:width$}", tool.name), Paint::Name),
+                    tool.description
+                );
+            }
+        }
+        let _ = writeln!(out, "  {}", self.paint("imports", Paint::Dim));
+        for import in &report.imports {
+            let _ = writeln!(out, "    {import}");
         }
         out
     }
