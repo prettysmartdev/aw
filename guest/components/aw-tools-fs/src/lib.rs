@@ -64,7 +64,7 @@ struct EditFile {
     new_text: String,
 }
 
-#[aw::tools]
+#[aw::tools(permissions(fs = [{ guest = "/work", mode = "rw" }]))]
 impl Files {
     /// Reads a text file. Long files can be read in parts with `offset` and
     /// `limit`, in lines.

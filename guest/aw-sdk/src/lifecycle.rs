@@ -5,6 +5,24 @@ use crate::{LifecycleEvent, Next, Result};
 
 /// Observes the session: its start, each turn's end, its end, and errors it
 /// went on after.
+///
+/// ```
+/// use aw::prelude::*;
+///
+/// /// Logs every turn's end.
+/// #[derive(serde::Deserialize)]
+/// struct Turns;
+///
+/// #[aw::hook]
+/// impl Lifecycle for Turns {
+///     async fn notify(&self, event: LifecycleEvent, next: &Next<Self>) -> aw::Result<()> {
+///         if matches!(event, LifecycleEvent::TurnEnd) {
+///             aw::log!(info, "turn ended");
+///         }
+///         next.notify(event).await
+///     }
+/// }
+/// ```
 pub trait Lifecycle {
     /// Called for each event.
     async fn notify(&self, event: LifecycleEvent, next: &Next<Self>) -> Result<()>;

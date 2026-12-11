@@ -10,7 +10,13 @@ The WIT packages in `wit/` are the only interface between the host and component
 
 ## Component metadata
 
-A component may carry a custom section named `aw:metadata` holding JSON with its requested permissions and its declared settings. The name is reserved; its contents are defined together with the SDK (#4), and until then the host ignores the section.
+A component may carry custom sections named `aw:metadata`, in any of its core modules. Each holds one or more JSON objects; the host reads them all and merges them. The SDK's `#[aw::hook(permissions(...))]` and `#[aw::tools(permissions(...))]` write them.
+
+```json
+{"permissions": {"http": ["api.anthropic.com:443"], "env": ["LANG"], "fs": [{"guest": "/work", "mode": "rw"}]}}
+```
+
+`permissions` lists what the component asks for, in the shape of a manifest grant; an `fs` request names only the guest path and mode, since the host path is the user's choice. A request grants nothing: `aw inspect` shows it, `aw add` offers it for the user to accept, and `aw check` compares it with the manifest's grants. The host ignores keys it does not know, so later versions can add fields such as declared settings.
 
 ## Rules
 

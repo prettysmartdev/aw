@@ -4,6 +4,21 @@ use crate::bindings::aw::hooks::prompt as host;
 use crate::{Next, Question, Result};
 
 /// Asks the user a question, for gates and other hooks.
+///
+/// ```
+/// use aw::prelude::*;
+///
+/// /// Answers every question with its default, for unattended runs.
+/// #[derive(serde::Deserialize)]
+/// struct Unattended;
+///
+/// #[aw::hook]
+/// impl Prompt for Unattended {
+///     async fn ask(&self, question: Question) -> aw::Result<String> {
+///         question.default_key.ok_or(aw::Error::Unsupported)
+///     }
+/// }
+/// ```
 pub trait Prompt {
     /// Shows `question` and returns the key of the chosen answer.
     async fn ask(&self, question: Question, next: &Next<Self>) -> Result<String>;

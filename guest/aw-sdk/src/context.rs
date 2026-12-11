@@ -5,7 +5,24 @@ use crate::{Next, Request, Result};
 
 /// Builds the model request: system prompt, memory, skills, tools.
 ///
-/// See [`Next`] for an example.
+/// ```
+/// use aw::prelude::*;
+///
+/// /// Tells the model which project it works on.
+/// #[derive(serde::Deserialize)]
+/// struct Project {
+///     name: String,
+/// }
+///
+/// #[aw::hook]
+/// impl Context for Project {
+///     async fn prepare(&self, req: Request, next: &Next<Self>) -> aw::Result<Request> {
+///         let mut req = next.prepare(req).await?;
+///         req.system.push(format!("You are working on {}.", self.name));
+///         Ok(req)
+///     }
+/// }
+/// ```
 pub trait Context {
     /// Returns `req` with this hook's context added.
     async fn prepare(&self, req: Request, next: &Next<Self>) -> Result<Request>;

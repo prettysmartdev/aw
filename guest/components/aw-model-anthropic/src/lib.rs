@@ -6,7 +6,7 @@
 //! name = "anthropic"
 //! kind = "model"
 //! path = "components/aw_model_anthropic.wasm"
-//! config = { model = "claude-opus-5-5", api_key = "${ANTHROPIC_API_KEY}" }
+//! config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 //! permissions = { http = ["api.anthropic.com:443"] }
 //! ```
 
@@ -42,7 +42,7 @@ fn default_base_url() -> String {
     anthropic::BASE_URL.to_string()
 }
 
-#[aw::hook]
+#[aw::hook(permissions(http = ["api.anthropic.com:443"]))]
 impl Model for Anthropic {
     async fn complete(&self, req: Request) -> aw::Result<Events> {
         let options = Options {

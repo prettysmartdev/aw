@@ -1,6 +1,8 @@
 //! The procedural macros of `aw-sdk`, used as `#[aw::hook]` and
 //! `#[aw::tools]`. See the `aw` crate for their documentation.
 
+mod permissions;
+
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{quote, quote_spanned};
@@ -9,6 +11,8 @@ use syn::{
     Attribute, Error, Expr, FnArg, ImplItem, ImplItemFn, ItemImpl, Lit, Meta, Pat, PathArguments, ReturnType, Type,
     parse_macro_input, parse_quote,
 };
+
+use crate::permissions::Args;
 
 /// The hook kinds, by the name of their trait.
 const KINDS: [&str; 9] = [
@@ -29,6 +33,29 @@ const KINDS: [&str; 9] = [
 /// trait's last parameter, `next: &Next<Self>`: a hook that does is the end
 /// of its stack. A component exports one hook.
 ///
+/// `permissions(…)` names the capabilities the hook asks for, in the shape
+/// of a manifest's `permissions`, with `fs` requests naming only the path
+/// the hook sees. They are embedded in the component, where `aw inspect`
+/// shows them, `aw add` offers them and `aw check` compares them with what
+/// the manifest grants; only the manifest grants anything.
+///
+/// ```
+/// use aw::prelude::*;
+///
+/// /// Answers from a fixed service.
+/// #[derive(serde::Deserialize)]
+/// struct Oracle;
+///
+/// #[aw::hook(permissions(http = ["oracle.example.com:443"], env = ["LANG"]))]
+/// impl Model for Oracle {
+///     async fn complete(&self, _req: Request) -> aw::Result<Events> {
+///         Ok(Events::new([ModelEvent::TextDelta("42".into()), ModelEvent::Stop(StopReason::EndTurn)]))
+///     }
+/// }
+/// ```
+///
+/// A hook that asks for nothing:
+///
 /// ```
 /// use aw::prelude::*;
 ///
@@ -45,16 +72,12 @@ const KINDS: [&str; 9] = [
 /// ```
 #[proc_macro_attribute]
 pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
-    if !attr.is_empty() {
-        return Error::new(Span::call_site(), "#[aw::hook] takes no arguments")
-            .to_compile_error()
-            .into();
-    }
+    let args = parse_macro_input!(attr as Args);
     let item = parse_macro_input!(item as ItemImpl);
-    expand_hook(item).unwrap_or_else(Error::into_compile_error).into()
+    expand_hook(item, &args).unwrap_or_else(Error::into_compile_error).into()
 }
 
-fn expand_hook(mut item: ItemImpl) -> syn::Result<TokenStream2> {
+fn expand_hook(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
     let Some((_, path, _)) = &item.trait_ else {
         return Err(Error::new(
             item.self_ty.span(),
@@ -83,9 +106,11 @@ fn expand_hook(mut item: ItemImpl) -> syn::Result<TokenStream2> {
         }
     }
     let self_ty = &item.self_ty;
+    let metadata = args.metadata();
     Ok(quote! {
         #item
         ::aw::__export!(#kind, #self_ty);
+        #metadata
     })
 }
 
@@ -120,6 +145,8 @@ fn takes_next(method: &ImplItemFn) -> bool {
 /// to tools it does not have down the stack. Methods may be `async` or not;
 /// put helpers in another impl block.
 ///
+/// It takes `permissions(…)` as [`macro@hook`] does.
+///
 /// ```
 /// use aw::prelude::*;
 ///
@@ -143,13 +170,9 @@ fn takes_next(method: &ImplItemFn) -> bool {
 /// ```
 #[proc_macro_attribute]
 pub fn tools(attr: TokenStream, item: TokenStream) -> TokenStream {
-    if !attr.is_empty() {
-        return Error::new(Span::call_site(), "#[aw::tools] takes no arguments")
-            .to_compile_error()
-            .into();
-    }
+    let args = parse_macro_input!(attr as Args);
     let item = parse_macro_input!(item as ItemImpl);
-    expand_tools(item).unwrap_or_else(Error::into_compile_error).into()
+    expand_tools(item, &args).unwrap_or_else(Error::into_compile_error).into()
 }
 
 struct Tool {
@@ -161,7 +184,7 @@ struct Tool {
     span: Span,
 }
 
-fn expand_tools(item: ItemImpl) -> syn::Result<TokenStream2> {
+fn expand_tools(item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
     if let Some((_, path, _)) = &item.trait_ {
         return Err(Error::new(
             path.span(),
@@ -227,8 +250,10 @@ fn expand_tools(item: ItemImpl) -> syn::Result<TokenStream2> {
         }
     });
     let self_ty = &item.self_ty;
+    let metadata = args.metadata();
     Ok(quote! {
         #item
+        #metadata
 
         impl ::aw::Tools for #self_ty {
             async fn list(&self, next: &::aw::Next<Self>) -> ::aw::Result<::std::vec::Vec<::aw::ToolSpec>> {
@@ -337,8 +362,8 @@ fn doc(attrs: &[Attribute]) -> String {
 mod tests {
     use super::*;
 
-    fn expand(f: fn(ItemImpl) -> syn::Result<TokenStream2>, item: TokenStream2) -> String {
-        match f(syn::parse2(item).expect("test input parses")) {
+    fn expand(f: fn(ItemImpl, &Args) -> syn::Result<TokenStream2>, item: TokenStream2) -> String {
+        match f(syn::parse2(item).expect("test input parses"), &Args::default()) {
             Ok(tokens) => tokens.to_string(),
             Err(error) => format!("error: {error}"),
         }

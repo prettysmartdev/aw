@@ -9,6 +9,28 @@ use crate::{CallOutcome, Next, Result, ToolCall, ToolSpec};
 /// impl block into a tool. Tools stack: [`Tools::list`] adds this hook's tools
 /// to the next hook's, and [`Tools::call`] passes calls it does not handle
 /// down the stack.
+///
+/// ```
+/// use std::convert::Infallible;
+///
+/// /// Tells the time of day.
+/// #[derive(serde::Deserialize)]
+/// struct Clock;
+///
+/// #[derive(serde::Deserialize, schemars::JsonSchema)]
+/// struct Zone {
+///     /// An IANA time zone, such as `Europe/Paris`.
+///     zone: String,
+/// }
+///
+/// #[aw::tools]
+/// impl Clock {
+///     /// The current time in a time zone.
+///     async fn time(&self, args: Zone) -> Result<String, Infallible> {
+///         Ok(format!("noon in {}", args.zone))
+///     }
+/// }
+/// ```
 pub trait Tools {
     /// The tools this hook and the hooks below it offer.
     async fn list(&self, next: &Next<Self>) -> Result<Vec<ToolSpec>>;
