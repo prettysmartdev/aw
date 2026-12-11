@@ -49,9 +49,9 @@ impl RunCommand {
     /// Starts building `aw run` in `env`.
     pub fn builder(env: ProcessEnv) -> RunCommandBuilder {
         RunCommandBuilder {
+            defaults: Defaults::builtin(&env),
             env,
             target: ManifestTarget::default(),
-            defaults: Defaults::builtin(),
             prompt: None,
             interrupts: Interrupts::default(),
         }
@@ -69,7 +69,15 @@ impl RunCommand {
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;
         let pinned = lock.pins().len();
-        let prepared = prepare(&runtime, &self.manifest, &mut lock, LockPolicy::Verify, frontend)?;
+        let prepared = prepare(
+            &runtime,
+            &self.manifest,
+            &self.env,
+            &mut lock,
+            LockPolicy::Verify,
+            frontend,
+        )
+        .await?;
         if prepared.lock_changed() {
             lock.save(&lock_path)?;
             if pinned == 0 {

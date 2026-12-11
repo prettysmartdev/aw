@@ -18,8 +18,8 @@ Commands:
   new      Create a hook crate with a test case, and print the manifest entry that runs its hook.
   test     Build a hook crate and run its test cases against scripted neighbours, comparing golden files.
   inspect  Show a component's hook kinds, imports, requested permissions and tools.
-  update   Pin every component of a manifest to its current digest in the lock file.
-  cache    Free space in the compile cache: `prune` removes code no longer usable, `clean` removes all of it.
+  update   Pin every component of a manifest to its current digest in the lock file, fetching registry components again.
+  cache    Free space in the cache: `prune` removes compiled code no longer usable and unfinished downloads, `clean` removes everything.
   explain  Explain an error code at length.
 
 Options:

@@ -18,6 +18,9 @@ pub fn aw(home: &TestHome) -> Command {
         .env("LANG", "C.UTF-8")
         // Nothing listens there, so setup offers no local Ollama.
         .env("OLLAMA_HOST", "127.0.0.1:9")
+        // The default components as `make guest` built them, as the
+        // repository's cargo config sets for `cargo run`.
+        .env("AW_DEV_COMPONENTS", aw_test::components_dir())
         .current_dir(home.work_dir());
     command
 }
@@ -55,6 +58,8 @@ macro_rules! snapshot {
                 (r#""digest": "[0-9a-f]{12}""#, r#""digest": "[DIGEST]""#),
                 (r"\d+ bytes", "[SIZE] bytes"),
                 (r"\d+\.\ds", "[TIME]"),
+                (r"127\.0\.0\.1:\d+", "[REGISTRY]"),
+                (r"\b\d+(\.\d)? (B|kB|MB)\b", "[SIZE]"),
             ],
         }, {
             insta::assert_snapshot!($name, $text);

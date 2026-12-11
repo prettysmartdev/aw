@@ -1,12 +1,14 @@
 //! `aw inspect`: what a component is and asks for.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use aw_data::{HookKind, ProcessEnv};
+use aw_data::{HookKind, PathOverrides, ProcessEnv};
 use aw_engine::ComponentInfo;
 use aw_engine::harness::Harness;
 use serde::Serialize;
 
+use crate::cache::role_paths;
+use crate::component::ComponentArg;
 use crate::error::{AwError, display_path};
 use crate::frontend::Frontend;
 
@@ -20,14 +22,14 @@ pub trait InspectFrontend: Frontend {
 #[derive(Debug)]
 pub struct InspectCommand {
     env: ProcessEnv,
-    component: PathBuf,
+    component: String,
     json: bool,
 }
 
 /// A component, as `aw inspect` reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Inspection {
-    /// The file, as the user knows its path.
+    /// The file as the user knows its path, or the registry source.
     pub path: String,
     /// The SHA-256 of its bytes.
     pub sha256: String,
@@ -65,20 +67,26 @@ pub struct InspectedTool {
 }
 
 impl InspectCommand {
-    /// `aw inspect <component>` in `env`, printing JSON when `json` is set.
+    /// `aw inspect <component>` in `env`, where `component` is a file or a
+    /// registry source, printing JSON when `json` is set.
     pub fn new(env: ProcessEnv, component: &str, json: bool) -> Self {
-        let component = env.absolute(component);
-        Self { env, component, json }
+        Self {
+            env,
+            component: component.to_string(),
+            json,
+        }
     }
 
-    /// Reads the component and, for a tools hook, lists its tools.
+    /// Reads or fetches the component and, for a tools hook, lists its
+    /// tools.
     pub async fn run_with_frontend(self, frontend: &mut dyn InspectFrontend) -> Result<Inspection, AwError> {
-        let info = ComponentInfo::read(&self.component)?;
+        let component = ComponentArg::parse(&self.component, &self.env)?;
+        let paths = || role_paths(&self.env, &PathOverrides::default());
+        let loaded = component.load(&self.env, paths, frontend).await?;
+        let info = loaded.info;
         let tools = if info.hooks.iter().any(|hook| hook.kind == HookKind::Tools) {
-            let cache = aw_data::AwHome::resolve(&self.env)
-                .ok()
-                .map(|home| home.cache_dir().to_path_buf());
-            tools(&self.component, cache).await
+            let cache = paths().ok().map(|paths| paths.cache_dir().to_path_buf());
+            tools(&loaded.file, cache).await
         } else {
             Vec::new()
         };
@@ -111,7 +119,7 @@ impl InspectCommand {
 /// The tools the component's tools hook lists, run without config or
 /// grants and caching compiled code in `cache`; none when it cannot list
 /// them that way.
-async fn tools(component: &std::path::Path, cache: Option<PathBuf>) -> Vec<InspectedTool> {
+async fn tools(component: &Path, cache: Option<PathBuf>) -> Vec<InspectedTool> {
     let Ok(mut harness) = Harness::load(component) else {
         return Vec::new();
     };

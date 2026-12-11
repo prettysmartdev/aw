@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use aw_data::{HomeError, HookKind, LocateError, Location, LockError, ManifestError, ProcessEnv};
 use aw_engine::harness::HarnessError;
-use aw_engine::{Denial, DeniedCapability, EngineError, FailureReason, HookFailure, InspectError, PinnedBy};
+use aw_engine::{
+    Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, InspectError, PinnedBy,
+};
 
 /// How a failure maps to the process exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -186,6 +188,19 @@ pub enum AwError {
     /// No manifest exists and there is no terminal to set one up in.
     #[error("no manifest exists yet, and aw cannot ask how to set one up without a terminal")]
     FirstRunNeedsTerminal,
+    /// A component source given on the command line is not a reference
+    /// aw can fetch.
+    #[error("{message}")]
+    InvalidSource {
+        /// What is wrong with it, naming the source.
+        message: String,
+    },
+    /// `AW_REGISTRY_AUTH` cannot be read.
+    #[error("{message}")]
+    InvalidRegistryAuth {
+        /// What is wrong with it, naming the variable.
+        message: String,
+    },
     /// The command line is invalid.
     #[error("{message}")]
     Usage {
@@ -303,6 +318,8 @@ impl AwError {
             AwError::CannotScaffold { .. } => "AW0506",
             AwError::UnknownCode { .. } => "AW0406",
             AwError::FirstRunNeedsTerminal => "AW0502",
+            AwError::InvalidSource { .. } => "AW0107",
+            AwError::InvalidRegistryAuth { .. } => "AW0128",
             AwError::Usage { .. } => "AW0500",
             AwError::CurrentDir(_) => "AW0210",
             AwError::Startup(_) => "AW0211",
@@ -388,6 +405,11 @@ impl AwError {
             AwError::FirstRunNeedsTerminal => {
                 "run `aw init` in a terminal, or pass a manifest with -m <path>".to_string()
             }
+            AwError::InvalidSource { .. } => SOURCE_FORMS.to_string(),
+            AwError::InvalidRegistryAuth { .. } => {
+                "list each registry and its token, separated by commas:\nexport AW_REGISTRY_AUTH=ghcr.io=<token>"
+                    .to_string()
+            }
             AwError::Usage { .. } => "run `aw --help` to see the commands and flags".to_string(),
             AwError::CurrentDir(_) => "run aw from a directory that exists and you can read".to_string(),
             AwError::Startup(_) => "run with -v to see why; check the process's resource limits".to_string(),
@@ -421,12 +443,17 @@ impl AwError {
             causes.push(cause.to_string());
             source = cause.source();
         }
-        if let AwError::Engine(EngineError::HookFailed(HookFailure {
-            reason: FailureReason::Trap { detail },
-            ..
-        })) = self
-        {
-            causes.push(detail.clone());
+        match self {
+            AwError::Engine(EngineError::HookFailed(HookFailure {
+                reason: FailureReason::Trap { detail },
+                ..
+            })) => causes.push(detail.clone()),
+            AwError::Engine(EngineError::Fetch(error)) => {
+                if let FetchFailure::Unreachable { cause } = &error.failure {
+                    causes.push(cause.clone());
+                }
+            }
+            _ => {}
         }
         Report {
             code: self.code(),
@@ -471,7 +498,7 @@ fn manifest_code(error: &ManifestError) -> &'static str {
         ManifestError::DuplicateName { .. } => "AW0104",
         ManifestError::UnknownKind { .. } => "AW0105",
         ManifestError::MissingSource { .. } => "AW0106",
-        ManifestError::UnsupportedSource { .. } => "AW0107",
+        ManifestError::InvalidSource { .. } => "AW0107",
         ManifestError::UnknownStack { .. } => "AW0108",
         ManifestError::InvalidName { .. } => "AW0109",
         ManifestError::InvalidGrant { .. } => "AW0110",
@@ -512,6 +539,15 @@ fn engine_code(error: &EngineError) -> &'static str {
         EngineError::NoDriver => "AW0112",
         EngineError::DriverFailed { .. } => "AW0204",
         EngineError::NeedsTerminal { .. } => "AW0501",
+        EngineError::Fetch(error) => match error.failure {
+            FetchFailure::Unreachable { .. } => "AW0217",
+            FetchFailure::Denied { .. } => "AW0218",
+            FetchFailure::Status { .. } => "AW0219",
+            FetchFailure::NotFound { .. } => "AW0407",
+            FetchFailure::Tampered { .. } | FetchFailure::Oversized { .. } => "AW0311",
+            FetchFailure::NotAComponent { .. } => "AW0312",
+        },
+        EngineError::UnpinnedDefault { .. } => "AW0313",
     }
 }
 
@@ -561,6 +597,9 @@ fn harness_help(error: &HarnessError) -> Option<String> {
     Some(help)
 }
 
+/// The ways to name a hook's component.
+const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a local file:\nsource = \"aw:tools-fs@0.1\"\nsource = \"oci://ghcr.io/<owner>/<repository>:<tag>\"\npath = \"hook.wasm\"";
+
 const KINDS: &str = "driver, input, context, model, tools, gate, prompt, output, lifecycle";
 
 fn manifest_help(error: &ManifestError) -> String {
@@ -571,10 +610,8 @@ fn manifest_help(error: &ManifestError) -> String {
         ManifestError::UnsupportedVersion { .. } => "set `manifest = 1` in the [aw] table".to_string(),
         ManifestError::DuplicateName { .. } => "give each [[hook]] a unique `name`".to_string(),
         ManifestError::UnknownKind { .. } => format!("use one of: {KINDS}"),
-        ManifestError::MissingSource { .. } => "add the component file to the hook:\npath = \"hook.wasm\"".to_string(),
-        ManifestError::UnsupportedSource { .. } => {
-            "build the component locally and point `path` at the .wasm file".to_string()
-        }
+        ManifestError::MissingSource { .. } => SOURCE_FORMS.to_string(),
+        ManifestError::InvalidSource { .. } => SOURCE_FORMS.to_string(),
         ManifestError::UnknownStack { kind, stack, .. } => {
             format!("add a {kind} hook with `stack = \"{stack}\"`, or remove `{kind}` from `uses`")
         }
@@ -624,8 +661,10 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::Preopen { hook, .. }
         | EngineError::DriverFailed { hook, .. }
         | EngineError::InvalidMetadata { hook, .. }
-        | EngineError::NeedsTerminal { hook } => Some(hook),
+        | EngineError::NeedsTerminal { hook }
+        | EngineError::UnpinnedDefault { hook } => Some(hook),
         EngineError::HookFailed(failure) => Some(&failure.hook),
+        EngineError::Fetch(error) => error.hook.as_ref(),
         EngineError::Runtime(_) | EngineError::Write { .. } | EngineError::NoDriver => None,
     }
 }
@@ -688,8 +727,44 @@ fn engine_help(error: &EngineError) -> Option<String> {
             "run aw in a terminal, or give the hook's answers another way, such as a gate that allows the tools you trust"
                 .to_string()
         }
+        EngineError::Fetch(error) => fetch_help(error),
+        EngineError::UnpinnedDefault { .. } => {
+            "install a release of aw, or build the default components and point aw at them:\nmake guest && export AW_DEV_COMPONENTS=$PWD/target/wasm32-wasip3/release"
+                .to_string()
+        }
     };
     Some(help)
+}
+
+fn fetch_help(error: &FetchError) -> String {
+    let registry = &error.registry;
+    match &error.failure {
+        FetchFailure::Unreachable { .. } => {
+            format!("check your network connection and that {registry} is up, then run aw again")
+        }
+        FetchFailure::Denied { authenticated: false } => {
+            format!(
+                "check the source's name; if the component is private, give aw a token:\nexport AW_REGISTRY_AUTH={registry}=<token>"
+            )
+        }
+        FetchFailure::Denied { authenticated: true } => {
+            format!("check that the token for {registry} in AW_REGISTRY_AUTH is valid and can read the component")
+        }
+        FetchFailure::NotFound { pinned: false } => {
+            "check the source's name and tag; aw's own components look like `aw:tools-fs@0.1`".to_string()
+        }
+        FetchFailure::NotFound { pinned: true } => {
+            "pin the component the registry has now, after checking why it changed:\naw update".to_string()
+        }
+        FetchFailure::Status { .. } => format!("try again later, or check {registry}'s status"),
+        FetchFailure::Tampered { .. } | FetchFailure::Oversized { .. } => {
+            "aw kept none of it; run aw again to retry, and if it repeats, stop using this registry until you know why"
+                .to_string()
+        }
+        FetchFailure::NotAComponent { .. } => {
+            "push the component as an OCI artifact with one `application/wasm` layer".to_string()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -803,14 +878,14 @@ mod tests {
                 "path = ",
             ),
             (
-                m(ManifestError::UnsupportedSource {
+                m(ManifestError::InvalidSource {
                     hook: "a".into(),
-                    source_ref: "oci://x".into(),
+                    message: "no tag".into(),
                     location: location(),
                 }),
                 "AW0107",
                 Usage,
-                "`path`",
+                "source = \"aw:",
             ),
             (
                 m(ManifestError::UnknownStack {
@@ -1268,8 +1343,98 @@ mod tests {
                 Usage,
                 "no middleware",
             ),
+            (
+                AwError::InvalidSource {
+                    message: "`aw:x` needs a version".into(),
+                },
+                "AW0107",
+                Usage,
+                "oci://",
+            ),
+            (
+                AwError::InvalidRegistryAuth {
+                    message: "no token".into(),
+                },
+                "AW0128",
+                Usage,
+                "AW_REGISTRY_AUTH=ghcr.io=<token>",
+            ),
+            (
+                fetch(FetchFailure::Unreachable { cause: "dns".into() }),
+                "AW0217",
+                Runtime,
+                "network connection",
+            ),
+            (
+                fetch(FetchFailure::Denied { authenticated: false }),
+                "AW0218",
+                Runtime,
+                "AW_REGISTRY_AUTH=ghcr.io=<token>",
+            ),
+            (
+                fetch(FetchFailure::Denied { authenticated: true }),
+                "AW0218",
+                Runtime,
+                "token for ghcr.io",
+            ),
+            (
+                fetch(FetchFailure::Status { status: 500 }),
+                "AW0219",
+                Runtime,
+                "try again",
+            ),
+            (
+                fetch(FetchFailure::NotFound { pinned: false }),
+                "AW0407",
+                NotFound,
+                "aw:tools-fs@0.1",
+            ),
+            (
+                fetch(FetchFailure::NotFound { pinned: true }),
+                "AW0407",
+                NotFound,
+                "aw update",
+            ),
+            (
+                fetch(FetchFailure::Tampered {
+                    expected: digest,
+                    actual: Digest::of(b"y"),
+                }),
+                "AW0311",
+                Integrity,
+                "kept none",
+            ),
+            (
+                fetch(FetchFailure::Oversized { size: 3 }),
+                "AW0311",
+                Integrity,
+                "kept none",
+            ),
+            (
+                fetch(FetchFailure::NotAComponent {
+                    detail: "an image".into(),
+                }),
+                "AW0312",
+                Integrity,
+                "application/wasm",
+            ),
+            (
+                e(EngineError::UnpinnedDefault { hook: hook() }),
+                "AW0313",
+                Integrity,
+                "AW_DEV_COMPONENTS",
+            ),
             (AwError::Interrupted, "AW0600", Interrupted, ""),
         ]
+    }
+
+    fn fetch(failure: FetchFailure) -> AwError {
+        AwError::Engine(EngineError::Fetch(Box::new(FetchError {
+            hook: Some(hook()),
+            source_ref: "aw:tools-fs@0.1".into(),
+            registry: "ghcr.io".into(),
+            failure,
+        })))
     }
 
     fn metadata_error() -> aw_data::MetadataError {
@@ -1360,5 +1525,15 @@ mod tests {
         })
         .report(&env);
         assert_eq!(report.causes, ["wasm trap: unreachable"]);
+        let report = fetch(FetchFailure::Unreachable {
+            cause: "dns error".into(),
+        })
+        .report(&env);
+        assert_eq!(
+            report.message,
+            "could not reach ghcr.io to fetch `aw:tools-fs@0.1` for hook `model`"
+        );
+        assert_eq!(report.location.unwrap().line, 3);
+        assert_eq!(report.causes, ["dns error"]);
     }
 }

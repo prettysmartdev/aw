@@ -8,15 +8,21 @@ mod common;
 
 use std::time::Duration;
 
-use aw_test::{FakeAnthropic, Reply, TestHome};
+use aw_test::{FakeAnthropic, FakeRegistry, MANIFEST_HEADER, Reply, TestHome, fixture, hook};
 use common::example;
 use expectrl::{Session, WaitStatus};
 
 /// `aw` chatting in a pseudo-terminal, without colour so the text can be
 /// matched as it is.
 fn chat(home: &TestHome) -> Session {
+    spawn(home, &[])
+}
+
+/// `aw args` in a pseudo-terminal, without colour.
+fn spawn(home: &TestHome, args: &[&str]) -> Session {
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("aw"));
     command
+        .args(args)
         .env_clear()
         .env("AW_HOME", home.aw_home())
         .env("HOME", home.user_home())
@@ -26,6 +32,7 @@ fn chat(home: &TestHome) -> Session {
         .env("ANTHROPIC_API_KEY", "sk-test")
         // Nothing listens there, so setup offers no local Ollama.
         .env("OLLAMA_HOST", "127.0.0.1:9")
+        .env("AW_DEV_COMPONENTS", aw_test::components_dir())
         .current_dir(home.work_dir());
     let mut session = Session::spawn(command).unwrap();
     // The first run compiles every component.
@@ -149,5 +156,37 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     expect(&mut aw, "› ");
     aw.send("\x03").unwrap();
     expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+}
+
+#[test]
+fn fetching_draws_a_live_block_that_collapses_to_one_summary_line() {
+    let home = TestHome::new();
+    let registry = FakeRegistry::start();
+    registry.publish("hooks/model", "1.0", &std::fs::read(fixture("model")).unwrap());
+    home.write(
+        "aw.toml",
+        &format!(
+            "{MANIFEST_HEADER}{}\n[[hook]]\nname = \"model\"\nkind = \"model\"\nsource = \"{}\"\n{}",
+            hook("driver", "driver", "driver", ""),
+            registry.source("hooks/model", "1.0"),
+            hook("output", "output", "output", ""),
+        ),
+    );
+    let mut aw = spawn(&home, &["check"]);
+
+    expect_re(&mut aw, r"hooks/model:1\.0  fetching .");
+    let summary = match aw.expect(expectrl::Regex(r"[✓+] Ready  1 fetched, 3 compiled  \d+\.\ds")) {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => panic!("waiting for the summary: {error}"),
+    };
+    assert!(
+        !summary.contains("fetched  "),
+        "rows are erased, not printed: {summary:?}"
+    );
+    assert!(
+        summary.contains("\x1b[1A\x1b[2K"),
+        "rows are redrawn in place: {summary:?}"
+    );
     assert_eq!(exit_code(&aw), 0);
 }

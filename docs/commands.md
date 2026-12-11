@@ -13,8 +13,8 @@ Run agents built from WebAssembly components.
 | [`aw new`](#aw-new) | Create a hook crate with a test case, and print the manifest entry that runs its hook. |
 | [`aw test`](#aw-test) | Build a hook crate and run its test cases against scripted neighbours, comparing golden files. |
 | [`aw inspect`](#aw-inspect) | Show a component's hook kinds, imports, requested permissions and tools. |
-| [`aw update`](#aw-update) | Pin every component of a manifest to its current digest in the lock file. |
-| [`aw cache`](#aw-cache) | Free space in the compile cache: `prune` removes code no longer usable, `clean` removes all of it. |
+| [`aw update`](#aw-update) | Pin every component of a manifest to its current digest in the lock file, fetching registry components again. |
+| [`aw cache`](#aw-cache) | Free space in the cache: `prune` removes compiled code no longer usable and unfinished downloads, `clean` removes everything. |
 | [`aw explain`](#aw-explain) | Explain an error code at length. |
 
 Bare `aw` runs `aw run`. `aw --help` and `aw <command> --help` show the same text in the terminal.
@@ -197,7 +197,7 @@ aw inspect my_hook.wasm  # see what a component is and asks for
 
 ## `aw update`
 
-Pin every component of a manifest to its current digest in the lock file.
+Pin every component of a manifest to its current digest in the lock file, fetching registry components again.
 
 ```
 aw update [NAME] [OPTIONS]
@@ -213,7 +213,7 @@ aw update  # rewrite aw.lock after rebuilding a component
 
 ## `aw cache`
 
-Free space in the compile cache: `prune` removes code no longer usable, `clean` removes all of it.
+Free space in the cache: `prune` removes compiled code no longer usable and unfinished downloads, `clean` removes everything.
 
 ```
 aw cache <ACTION> [OPTIONS]
@@ -225,7 +225,7 @@ aw cache <ACTION> [OPTIONS]
 
 ```sh
 aw cache prune  # remove code compiled by other versions of aw
-aw cache clean  # remove all compiled code
+aw cache clean  # remove all compiled code and fetched components
 ```
 
 ## `aw explain`

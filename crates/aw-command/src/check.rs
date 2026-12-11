@@ -2,7 +2,7 @@
 //! and compare what each component asks for with what it is granted.
 
 use aw_data::manifest::FsMode;
-use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedHook, ResolvedManifest};
+use aw_data::{Defaults, Digest, Lockfile, ProcessEnv, ResolvedHook, ResolvedManifest};
 use aw_engine::{LockPolicy, Runtime};
 use serde::Serialize;
 
@@ -62,9 +62,9 @@ impl CheckCommand {
     /// Starts building `aw check` in `env`.
     pub fn builder(env: ProcessEnv) -> CheckCommandBuilder {
         CheckCommandBuilder {
+            defaults: Defaults::builtin(&env),
             env,
             target: ManifestTarget::default(),
-            defaults: Defaults::builtin(),
             json: false,
         }
     }
@@ -74,7 +74,15 @@ impl CheckCommand {
     pub async fn run_with_frontend(self, frontend: &mut dyn CheckFrontend) -> Result<CheckReport, AwError> {
         let runtime = Runtime::new()?;
         let mut lock = Lockfile::load(&self.manifest.lock_path())?;
-        let prepared = prepare(&runtime, &self.manifest, &mut lock, LockPolicy::Verify, frontend)?;
+        let prepared = prepare(
+            &runtime,
+            &self.manifest,
+            &self.env,
+            &mut lock,
+            LockPolicy::Verify,
+            frontend,
+        )
+        .await?;
         let hooks = self
             .manifest
             .hooks()
@@ -85,11 +93,7 @@ impl CheckCommand {
                     "main" => hook.kind.to_string(),
                     stack => format!("{}/{stack}", hook.kind),
                 },
-                digest: lock
-                    .pins()
-                    .get(&hook.name)
-                    .map(|pin| pin.digest.short())
-                    .unwrap_or_default(),
+                digest: prepared.digest(&hook.name).map(Digest::short).unwrap_or_default(),
                 grants: grants(hook, &self.env),
                 ungranted: prepared
                     .metadata(&hook.name)

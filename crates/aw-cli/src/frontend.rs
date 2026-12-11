@@ -47,9 +47,9 @@ impl<O: Write, E: Write> Frontend for Terminal<O, E> {
     fn status(&mut self, status: Status) {
         if self.err_painter.style().terminal {
             match status.kind {
-                StatusKind::Working => {
+                StatusKind::Working | StatusKind::Transfer { .. } => {
                     let painter = self.err_painter;
-                    return self.live.get_or_insert_with(|| Live::start(painter)).add(status);
+                    return self.live.get_or_insert_with(|| Live::start(painter)).set(status);
                 }
                 StatusKind::Progress if self.live.is_some() => {
                     if let Some(live) = &self.live {
@@ -59,6 +59,8 @@ impl<O: Write, E: Write> Frontend for Terminal<O, E> {
                 }
                 _ => self.end_live(),
             }
+        } else if matches!(status.kind, StatusKind::Transfer { .. }) {
+            return;
         }
         let _ = self.stderr.write_all(self.err_painter.status(&status).as_bytes());
     }

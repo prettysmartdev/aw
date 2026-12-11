@@ -402,7 +402,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
         CommandSpec {
             id: CommandId::Update,
             name: "update",
-            about: "Pin every component of a manifest to its current digest in the lock file.",
+            about: "Pin every component of a manifest to its current digest in the lock file, fetching registry components again.",
             args: &[MANIFEST_NAME],
             flags: &[],
             examples: &[("aw update", "rewrite aw.lock after rebuilding a component")],
@@ -410,7 +410,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
         CommandSpec {
             id: CommandId::Cache,
             name: "cache",
-            about: "Free space in the compile cache: `prune` removes code no longer usable, `clean` removes all of it.",
+            about: "Free space in the cache: `prune` removes compiled code no longer usable and unfinished downloads, `clean` removes everything.",
             args: &[ArgSpec {
                 choices: Some(CACHE_ACTIONS),
                 ..arg(ArgId::CacheAction, "ACTION", "prune or clean", true)
@@ -418,7 +418,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             flags: &[],
             examples: &[
                 ("aw cache prune", "remove code compiled by other versions of aw"),
-                ("aw cache clean", "remove all compiled code"),
+                ("aw cache clean", "remove all compiled code and fetched components"),
             ],
         },
         CommandSpec {

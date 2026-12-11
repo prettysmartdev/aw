@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use aw_data::manifest::{FsMode, NEW_MANIFEST_HEADER, NewHook};
-use aw_data::{AwHome, Defaults, HookKind, PermissionRequest, ProcessEnv};
+use aw_data::{AwHome, Components, HookKind, PermissionRequest, ProcessEnv};
 
 use crate::error::{AwError, display_path};
 use crate::frontend::{Answer, Ask, Question, Status, StatusKind};
@@ -22,7 +22,7 @@ pub struct Provider {
     /// The models offered, the recommended one first. A local server
     /// offers the models it has instead, when it has any.
     pub models: &'static [&'static str],
-    /// The model hook's component file.
+    /// The model hook's component, such as `model-anthropic`.
     component: &'static str,
     /// Where it is: `host:port`, granted to the model hook.
     address: Where,
@@ -43,21 +43,21 @@ pub const PROVIDERS: &[Provider] = &[
         name: "Anthropic",
         key_var: Some("ANTHROPIC_API_KEY"),
         models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-        component: "aw_model_anthropic.wasm",
+        component: "model-anthropic",
         address: Where::Hosted("api.anthropic.com:443"),
     },
     Provider {
         name: "OpenAI",
         key_var: Some("OPENAI_API_KEY"),
         models: &["gpt-5.1", "gpt-5-mini", "gpt-5-nano"],
-        component: "aw_model_openai.wasm",
+        component: "model-openai",
         address: Where::Hosted("api.openai.com:443"),
     },
     Provider {
         name: "Ollama",
         key_var: None,
         models: &["qwen3:8b", "llama3.1:8b"],
-        component: "aw_model_openai.wasm",
+        component: "model-openai",
         address: Where::Ollama,
     },
 ];
@@ -178,8 +178,8 @@ fn ollama_address(env: &ProcessEnv) -> String {
     }
 }
 
-/// The file tools' component file.
-const FS_COMPONENT: &str = "aw_tools_fs.wasm";
+/// The file tools' component.
+const FS_COMPONENT: &str = "tools-fs";
 
 /// Where the file tools see the current directory.
 const FS_GUEST: &str = "/work";
@@ -190,7 +190,7 @@ pub struct InitCommand {
     env: ProcessEnv,
     path: PathBuf,
     first_run: bool,
-    components: PathBuf,
+    components: Components,
     local: Box<dyn LocalModels>,
 }
 
@@ -200,7 +200,7 @@ pub struct InitCommandBuilder {
     env: ProcessEnv,
     name: Option<String>,
     first_run: bool,
-    components: PathBuf,
+    components: Components,
     local: Box<dyn LocalModels>,
 }
 
@@ -222,10 +222,10 @@ impl InitCommand {
     /// Starts building `aw init` in `env`.
     pub fn builder(env: ProcessEnv) -> InitCommandBuilder {
         InitCommandBuilder {
+            components: Components::from_env(&env),
             env,
             name: None,
             first_run: false,
-            components: Defaults::builtin_dir(),
             local: Box::new(Probe),
         }
     }
@@ -283,8 +283,6 @@ impl InitCommand {
 
     /// The manifest for `choices`.
     fn manifest(&self, choices: &Choices) -> String {
-        let dir = std::fs::canonicalize(&self.components).unwrap_or_else(|_| self.components.clone());
-        let path = |file: &str| dir.join(file).to_string_lossy().into_owned();
         let provider = choices.offer.provider;
         let mut config = toml::Table::new();
         config.insert("model".into(), choices.model.clone().into());
@@ -299,7 +297,7 @@ impl InitCommand {
         let mut hooks = vec![NewHook {
             name: "model".into(),
             kind: HookKind::Model,
-            path: path(provider.component),
+            source: self.components.starter(provider.component),
             config,
             grants: http(&choices.offer.address).into_iter().collect(),
         }];
@@ -307,7 +305,7 @@ impl InitCommand {
             hooks.push(NewHook {
                 name: "fs".into(),
                 kind: HookKind::Tools,
-                path: path(FS_COMPONENT),
+                source: self.components.starter(FS_COMPONENT),
                 config: toml::Table::new(),
                 grants: vec![PermissionRequest::Fs {
                     guest: FS_GUEST.into(),
@@ -409,13 +407,6 @@ impl InitCommandBuilder {
     /// Finds local model servers with `local` instead of asking them.
     pub fn local_models(mut self, local: Box<dyn LocalModels>) -> Self {
         self.local = local;
-        self
-    }
-
-    /// Points the manifest at components in `dir` instead of the ones built
-    /// into aw.
-    pub fn components(mut self, dir: PathBuf) -> Self {
-        self.components = dir;
         self
     }
 
@@ -560,7 +551,7 @@ mod tests {
             env: ProcessEnv::new("/"),
             path: PathBuf::from("/home/.aw/manifests/default.toml"),
             first_run: false,
-            components: PathBuf::from("/c"),
+            components: Components::Published,
             local: Box::new(Local(None)),
         }
     }
@@ -578,6 +569,8 @@ mod tests {
         assert!(text.contains(r#"config = { api_key = { env = "ANTHROPIC_API_KEY" }, model = "claude-haiku-5-5" }"#));
         assert!(text.contains(r#"permissions = { http = ["api.anthropic.com:443"] }"#));
         assert!(text.contains(r#"permissions = { fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }] }"#));
+        assert!(text.contains(r#"source = "aw:model-anthropic@0.1""#), "{text}");
+        assert!(text.contains(r#"source = "aw:tools-fs@0.1""#), "{text}");
         let without = command().manifest(&Choices {
             offer: anthropic,
             model: "claude-opus-5-5".into(),
@@ -595,7 +588,7 @@ mod tests {
             files: false,
         });
         Manifest::parse(SourceFile::new("/m/default.toml", text.clone())).unwrap();
-        assert!(text.contains("aw_model_openai.wasm"), "{text}");
+        assert!(text.contains(r#"source = "aw:model-openai@0.1""#), "{text}");
         assert!(
             text.contains(r#"config = { base_url = "http://localhost:11434/v1", model = "qwen3:8b" }"#),
             "{text}"

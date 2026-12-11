@@ -26,6 +26,7 @@ mod cache;
 mod catalogue;
 mod chat;
 mod check;
+mod component;
 mod docs;
 mod error;
 mod explain;

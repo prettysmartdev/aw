@@ -1,0 +1,20 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, aw(&home).arg(\"run\"))"
+---
+exit: 0
+--- stdout
+--- stderr
+  oci://[REGISTRY]/hooks/model:1.0  fetching
+  oci://[REGISTRY]/hooks/model:1.0  fetched  [SIZE]  [TIME]
+  driver  compiling
+  driver  compiled  [TIME]
+  input  compiling
+  input  compiled  [TIME]
+  oci://[REGISTRY]/hooks/model:1.0  compiling
+  oci://[REGISTRY]/hooks/model:1.0  compiled  [TIME]
+  output  compiling
+  output  compiled  [TIME]
+Ready  1 fetched, 4 compiled  [TIME]
+aw.lock  pinned 4 components
+session [SESSION]

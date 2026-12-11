@@ -37,9 +37,9 @@ impl UpdateCommand {
     /// Starts building `aw update` in `env`.
     pub fn builder(env: ProcessEnv) -> UpdateCommandBuilder {
         UpdateCommandBuilder {
+            defaults: Defaults::builtin(&env),
             env,
             target: ManifestTarget::default(),
-            defaults: Defaults::builtin(),
         }
     }
 
@@ -50,7 +50,15 @@ impl UpdateCommand {
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;
         let before = lock.clone();
-        let prepared = prepare(&runtime, &self.manifest, &mut lock, LockPolicy::Repin, frontend)?;
+        let prepared = prepare(
+            &runtime,
+            &self.manifest,
+            &self.env,
+            &mut lock,
+            LockPolicy::Repin,
+            frontend,
+        )
+        .await?;
         if !prepared.lock_changed() {
             return Ok(UpdateOutcome { changed: 0 });
         }

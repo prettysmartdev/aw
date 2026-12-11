@@ -26,6 +26,15 @@ pub enum StatusKind {
     /// Work that has started and shows a spinner until a [`StatusKind::Progress`]
     /// line with the same subject says it finished.
     Working,
+    /// A download under way, updating the [`StatusKind::Working`] row with
+    /// the same subject: shown as a bar where a live block can show one,
+    /// else not at all.
+    Transfer {
+        /// Bytes received so far.
+        received: u64,
+        /// The download's size, when the registry gave it.
+        size: Option<u64>,
+    },
     /// Work in progress.
     Progress,
     /// Work finished, marked as success.

@@ -1,5 +1,5 @@
-//! The live block on stderr: a spinner row per piece of work in progress,
-//! redrawn in place until the work is done.
+//! The live block on stderr: a row per piece of work in progress, with a
+//! spinner or a download bar, redrawn in place until the work is done.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,14 +23,27 @@ struct Block {
 }
 
 impl Block {
-    /// Replaces the last drawing with the current rows.
+    /// Replaces the last drawing with the current rows, each cut to the
+    /// terminal's width so none wraps.
     fn draw(&mut self) {
+        let columns = crossterm::terminal::size().map_or(80, |(columns, _)| usize::from(columns));
+        let subject_width = self
+            .rows
+            .iter()
+            .filter_map(|row| row.subject.as_deref())
+            .map(|subject| subject.chars().count())
+            .max()
+            .unwrap_or(0);
         let mut out = String::new();
         for _ in 0..self.drawn {
             out.push_str("\x1b[1A\x1b[2K");
         }
         for row in &self.rows {
-            out.push_str(&self.painter.working(row, self.tick));
+            out.push_str(
+                &self
+                    .painter
+                    .row(row, subject_width, self.tick, columns.saturating_sub(1)),
+            );
         }
         self.drawn = self.rows.len();
         self.tick += 1;
@@ -74,11 +87,18 @@ impl Live {
         Self { block, running, thread }
     }
 
-    /// Adds a row for `status`.
-    pub(crate) fn add(&self, status: Status) {
+    /// Shows `status` in the row about its subject, adding the row when
+    /// there is none. A new row is drawn at once; changes to a row are drawn
+    /// at the next tick, however often they come.
+    pub(crate) fn set(&self, status: Status) {
         let mut block = self.block.lock().unwrap_or_else(PoisonError::into_inner);
-        block.rows.push(status);
-        block.draw();
+        match block.rows.iter_mut().find(|row| row.subject == status.subject) {
+            Some(row) => *row = status,
+            None => {
+                block.rows.push(status);
+                block.draw();
+            }
+        }
     }
 
     /// Removes the row about `subject`.

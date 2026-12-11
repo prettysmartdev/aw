@@ -51,7 +51,7 @@ Two `[[hook]]` entries have the same `name`. Names must be unique; a manifest en
 A hook has no component. Add `path = "<file>.wasm"`.
 
 ## AW0107
-A hook uses `source = "…"`. This release loads local files only: build the component and point `path` at it.
+A hook's `source`, or the source given to `aw add`, is not a reference aw can fetch. aw's own components are written `aw:<name>@<version>`, such as `aw:tools-fs@0.1`; any other OCI artifact `oci://<registry>/<repository>:<tag>` or `oci://<registry>/<repository>@sha256:<digest>`. Local files use `path` instead.
 
 ## AW0108
 `uses` binds a kind to a named stack that has no hooks of that kind. Add a hook with that `stack`, or remove the entry from `uses`.
@@ -110,6 +110,9 @@ A test case file in a hook crate's `tests/` directory is not valid TOML or has a
 ## AW0127
 `aw init --global` names a manifest in the aw home's `manifests/` directory. Names are 1 to 64 lowercase letters, digits, `-` and `_`, starting with a letter or digit.
 
+## AW0128
+`AW_REGISTRY_AUTH` gives aw tokens for private registries, as comma-separated `<registry>=<token>` or `<registry>=<user>:<token>` entries, for example `ghcr.io=ghp_…`. aw sends each token only to its own registry.
+
 ## Runtime
 
 ## AW0200
@@ -163,6 +166,15 @@ A test case's calls did not produce what its golden file records, or a call fail
 ## AW0216
 A hook tried to start a program it was not granted. Programs must be granted exactly as the hook names them: `git` allows `git` found on `PATH`, not `/usr/bin/git`, `./git` or `sh -c git`. The start fails inside the hook and the session continues. Grant the program in the hook's `permissions.process` if it should be allowed; it then runs natively, with your rights.
 
+## AW0217
+aw could not connect to the registry a component comes from, after retrying. Check the network connection and any proxy settings. With `-v` the underlying network error is shown. Components already in the cache load without the network.
+
+## AW0218
+The registry answered 401 or 403. Registries such as ghcr.io answer this way both for private components and for names that do not exist, so check the source first. For a private component, give aw a token in `AW_REGISTRY_AUTH`, for example `export AW_REGISTRY_AUTH=ghcr.io=<token>`; a GitHub token needs the `read:packages` scope.
+
+## AW0219
+The registry answered with an HTTP status aw cannot act on, such as a server error that persisted after retries. Try again later.
+
 ## Integrity
 
 ## AW0301
@@ -195,6 +207,15 @@ The component carries an `aw:metadata` custom section that is not the JSON aw ex
 ## AW0310
 The component is a valid WASI 0.3 component, but it exports none of the `aw:hooks` interfaces, so it cannot be a hook. Build it with `aw-sdk` and `#[aw::hook]` or `#[aw::tools]`.
 
+## AW0311
+The bytes a registry sent do not hash to the digest they were fetched by, or there were more of them than the registry announced. aw discards them and caches nothing. A one-off can be a broken transfer; if it repeats, the registry or something between it and you is serving modified content.
+
+## AW0312
+The artifact the source names is not a WebAssembly component: it has no single `application/wasm` layer, for example because it is a container image. Push components with one `application/wasm` layer, as `oras push` or `wkg oci push` do.
+
+## AW0313
+aw's default hooks come from the registry, pinned by digests built into each release. This build was not made by the release workflow and has no digests, so it will not fetch them. Install a release, or build the components with `make guest` and point `AW_DEV_COMPONENTS` at `target/wasm32-wasip3/release`, which `cargo run` in the repository does for you.
+
 ## Not found
 
 ## AW0401
@@ -214,6 +235,9 @@ A directory granted with `permissions.fs` does not exist.
 
 ## AW0406
 `aw explain` was given a code that is not one of aw's. Codes look like `AW0213`; the full list is in this file.
+
+## AW0407
+The registry has no component with that name and tag, or no longer has the exact component the lock file pins. Check the source; if a pinned component was removed on purpose, `aw update` pins what the registry has now.
 
 ## Usage
 

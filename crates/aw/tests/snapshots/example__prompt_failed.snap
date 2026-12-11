@@ -22,6 +22,6 @@ exit: 1
   output  compiling
   output  compiled  [TIME]
 Ready  8 compiled  [TIME]
-aw.lock  pinned 9 components
+aw.lock  pinned 3 components
 error[AW0204]: driver `driver` failed: Anthropic rejected the API key: invalid x-api-key; check the variable the hook's `api_key` comes from, usually ANTHROPIC_API_KEY
 help: check the hooks the driver calls, or the session log

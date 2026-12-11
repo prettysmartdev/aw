@@ -1,0 +1,15 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, aw(&home).arg(\"check\"))"
+---
+exit: 4
+--- stdout
+--- stderr
+  oci://[REGISTRY]/hooks/model:2.0  fetching
+error[AW0407]: `oci://[REGISTRY]/hooks/model:2.0` for hook `model` was not found in [REGISTRY]
+  --> aw.toml:17:1
+   |
+17 | [[hook]]
+18 | name = "model"
+   |
+help: check the source's name and tag; aw's own components look like `aw:tools-fs@0.1`

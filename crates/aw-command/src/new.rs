@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use aw_data::manifest::NewHook;
+use aw_data::manifest::{NewHook, SourceRef};
 use aw_data::{HookKind, ProcessEnv};
 
 use crate::error::{AwError, display_path};
@@ -110,7 +110,7 @@ impl NewCommand {
         NewHook {
             name: self.name.clone(),
             kind: self.kind,
-            path: wasm.to_string_lossy().into_owned(),
+            source: SourceRef::path(wasm.to_string_lossy(), &self.dir),
             config: toml::Table::new(),
             grants: Vec::new(),
         }
@@ -537,7 +537,8 @@ mod tests {
         assert!(
             command
                 .entry()
-                .path
+                .source
+                .written()
                 .ends_with("no-rm/target/wasm32-wasip3/release/no_rm.wasm")
         );
     }

@@ -1,0 +1,16 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, aw(&home).arg(\"check\"))"
+---
+exit: 1
+--- stdout
+--- stderr
+  oci://[REGISTRY]/hooks/model:1.0  fetching
+error[AW0218]: [REGISTRY] refused access to `oci://[REGISTRY]/hooks/model:1.0` for hook `model`
+  --> aw.toml:17:1
+   |
+17 | [[hook]]
+18 | name = "model"
+   |
+help: check the source's name; if the component is private, give aw a token:
+      export AW_REGISTRY_AUTH=[REGISTRY]=<token>

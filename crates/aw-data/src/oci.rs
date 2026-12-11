@@ -70,6 +70,12 @@ impl OciReference {
             .map_err(|message| InvalidReference(format!("{message} in `{source}`")))
     }
 
+    /// Whether `text` is written as a registry reference, `aw:…` or
+    /// `oci://…`, rather than as a file path.
+    pub fn is_written_as_reference(text: &str) -> bool {
+        text.starts_with("aw:") || text.starts_with("oci://")
+    }
+
     /// aw's own component `name` at `version`:
     /// `ghcr.io/prettysmartdev/aw-<name>:<version>`.
     pub fn aw(name: &str, version: &str) -> Result<Self, InvalidReference> {

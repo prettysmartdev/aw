@@ -18,7 +18,7 @@ use wasmtime::component::types::ComponentItem;
 
 use crate::error::{EngineError, FetchError, FetchFailure, HookRef, PinnedBy};
 use crate::inspect::ComponentInfo;
-use crate::oci::{self, Attempt, BlobCache, Fetcher, Report};
+use crate::oci::{self, Attempt, BlobCache, OciClient, Report};
 use crate::runtime::Runtime;
 use crate::wit;
 
@@ -88,6 +88,7 @@ pub struct FetchedComponent {
 pub struct Prepared {
     components: BTreeMap<String, Component>,
     metadata: BTreeMap<String, ComponentMetadata>,
+    digests: BTreeMap<String, Digest>,
     lock_changed: bool,
     fetched: usize,
     compiled: usize,
@@ -102,6 +103,11 @@ impl Prepared {
     /// The `aw:metadata` of hook `name`'s component.
     pub fn metadata(&self, name: &str) -> Option<&ComponentMetadata> {
         self.metadata.get(name)
+    }
+
+    /// The digest of hook `name`'s component.
+    pub fn digest(&self, name: &str) -> Option<&Digest> {
+        self.digests.get(name)
     }
 
     /// Whether the lock file gained, lost or changed a pin.
@@ -154,6 +160,7 @@ impl ComponentStore {
         let mut prepared = Prepared {
             components: BTreeMap::new(),
             metadata: BTreeMap::new(),
+            digests: BTreeMap::new(),
             lock_changed: false,
             fetched: downloads,
             compiled: 0,
@@ -192,6 +199,7 @@ impl ComponentStore {
                 source,
             })?;
             prepared.metadata.insert(hook.name.clone(), metadata);
+            prepared.digests.insert(hook.name.clone(), digest);
             prepared.components.insert(hook.name.clone(), component);
         }
         lock.retain(
@@ -289,7 +297,7 @@ impl ComponentStore {
             })),
             Attempt::Write { path, source } => EngineError::Write { path, source },
         };
-        let fetcher = Fetcher::new(self.auth.clone(), self.blobs.clone()).map_err(|error| {
+        let client = OciClient::new(self.auth.clone(), self.blobs.clone()).map_err(|error| {
             failed(Attempt::Fatal(FetchFailure::Unreachable {
                 cause: error.to_string(),
             }))
@@ -297,7 +305,7 @@ impl ComponentStore {
         observer.borrow_mut().fetching(subject);
         let started = Instant::now();
         let reporter = Reporter { observer, subject };
-        let fetched = fetcher.fetch(reference, pinned, &reporter).await.map_err(failed)?;
+        let fetched = client.fetch(reference, pinned, &reporter).await.map_err(failed)?;
         let downloaded = fetched.downloaded.then_some(fetched.bytes.len() as u64);
         observer.borrow_mut().fetched(subject, downloaded, started.elapsed());
         Ok(FetchedComponent {

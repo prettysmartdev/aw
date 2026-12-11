@@ -35,7 +35,7 @@ impl ManifestTarget {
 
     /// Finds, loads and resolves the manifest with the release's defaults.
     pub fn resolve(&self, env: &ProcessEnv) -> Result<ResolvedManifest, AwError> {
-        self.resolve_with(env, Defaults::builtin())
+        self.resolve_with(env, Defaults::builtin(env))
     }
 
     /// Finds, loads and resolves the manifest with `defaults`.

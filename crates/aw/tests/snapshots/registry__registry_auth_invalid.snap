@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, aw(&home).arg(\"check\").env(\"AW_REGISTRY_AUTH\", \"s3cret\"))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0128]: AW_REGISTRY_AUTH must look like `ghcr.io=<token>`, with entries separated by commas
+help: list each registry and its token, separated by commas:
+      export AW_REGISTRY_AUTH=ghcr.io=<token>

@@ -54,8 +54,8 @@ pub const ERRORS: &[ErrorDoc] = &[
     },
     ErrorDoc {
         code: "AW0107",
-        summary: "a hook's source cannot be fetched by this version",
-        explanation: r#"A hook uses `source = "…"`. This release loads local files only: build the component and point `path` at it."#,
+        summary: "a component source is not a valid reference",
+        explanation: r#"A hook's `source`, or the source given to `aw add`, is not a reference aw can fetch. aw's own components are written `aw:<name>@<version>`, such as `aw:tools-fs@0.1`; any other OCI artifact `oci://<registry>/<repository>:<tag>` or `oci://<registry>/<repository>@sha256:<digest>`. Local files use `path` instead."#,
     },
     ErrorDoc {
         code: "AW0108",
@@ -149,6 +149,11 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         explanation: r#"`aw init --global` names a manifest in the aw home's `manifests/` directory. Names are 1 to 64 lowercase letters, digits, `-` and `_`, starting with a letter or digit."#,
     },
     ErrorDoc {
+        code: "AW0128",
+        summary: "`AW_REGISTRY_AUTH` is invalid",
+        explanation: r#"`AW_REGISTRY_AUTH` gives aw tokens for private registries, as comma-separated `<registry>=<token>` or `<registry>=<user>:<token>` entries, for example `ghcr.io=ghp_…`. aw sends each token only to its own registry."#,
+    },
+    ErrorDoc {
         code: "AW0200",
         summary: "the WebAssembly engine could not start",
         explanation: r#"The WebAssembly engine could not start. This is a bug in aw; please report it."#,
@@ -234,6 +239,21 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         explanation: r#"A hook tried to start a program it was not granted. Programs must be granted exactly as the hook names them: `git` allows `git` found on `PATH`, not `/usr/bin/git`, `./git` or `sh -c git`. The start fails inside the hook and the session continues. Grant the program in the hook's `permissions.process` if it should be allowed; it then runs natively, with your rights."#,
     },
     ErrorDoc {
+        code: "AW0217",
+        summary: "a registry could not be reached",
+        explanation: r#"aw could not connect to the registry a component comes from, after retrying. Check the network connection and any proxy settings. With `-v` the underlying network error is shown. Components already in the cache load without the network."#,
+    },
+    ErrorDoc {
+        code: "AW0218",
+        summary: "a registry refused access to a component",
+        explanation: r#"The registry answered 401 or 403. Registries such as ghcr.io answer this way both for private components and for names that do not exist, so check the source first. For a private component, give aw a token in `AW_REGISTRY_AUTH`, for example `export AW_REGISTRY_AUTH=ghcr.io=<token>`; a GitHub token needs the `read:packages` scope."#,
+    },
+    ErrorDoc {
+        code: "AW0219",
+        summary: "a registry answered with an unexpected status",
+        explanation: r#"The registry answered with an HTTP status aw cannot act on, such as a server error that persisted after retries. Try again later."#,
+    },
+    ErrorDoc {
         code: "AW0301",
         summary: "a component does not match the lock file",
         explanation: r#"A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest."#,
@@ -284,6 +304,21 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         explanation: r#"The component is a valid WASI 0.3 component, but it exports none of the `aw:hooks` interfaces, so it cannot be a hook. Build it with `aw-sdk` and `#[aw::hook]` or `#[aw::tools]`."#,
     },
     ErrorDoc {
+        code: "AW0311",
+        summary: "a fetched component does not match its digest",
+        explanation: r#"The bytes a registry sent do not hash to the digest they were fetched by, or there were more of them than the registry announced. aw discards them and caches nothing. A one-off can be a broken transfer; if it repeats, the registry or something between it and you is serving modified content."#,
+    },
+    ErrorDoc {
+        code: "AW0312",
+        summary: "an OCI artifact is not a component",
+        explanation: r#"The artifact the source names is not a WebAssembly component: it has no single `application/wasm` layer, for example because it is a container image. Push components with one `application/wasm` layer, as `oras push` or `wkg oci push` do."#,
+    },
+    ErrorDoc {
+        code: "AW0313",
+        summary: "a default component is not pinned by this build",
+        explanation: r#"aw's default hooks come from the registry, pinned by digests built into each release. This build was not made by the release workflow and has no digests, so it will not fetch them. Install a release, or build the components with `make guest` and point `AW_DEV_COMPONENTS` at `target/wasm32-wasip3/release`, which `cargo run` in the repository does for you."#,
+    },
+    ErrorDoc {
         code: "AW0401",
         summary: "the manifest path does not exist",
         explanation: r#"The manifest given with `-m` or `$AW_MANIFEST` does not exist."#,
@@ -312,6 +347,11 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         code: "AW0406",
         summary: "unknown error code",
         explanation: r#"`aw explain` was given a code that is not one of aw's. Codes look like `AW0213`; the full list is in this file."#,
+    },
+    ErrorDoc {
+        code: "AW0407",
+        summary: "a registry does not have the component",
+        explanation: r#"The registry has no component with that name and tag, or no longer has the exact component the lock file pins. Check the source; if a pinned component was removed on purpose, `aw update` pins what the registry has now."#,
     },
     ErrorDoc {
         code: "AW0500",

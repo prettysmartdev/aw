@@ -1,0 +1,15 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, aw(&home).arg(\"check\"))"
+---
+exit: 3
+--- stdout
+--- stderr
+  oci://[REGISTRY]/hooks/model:1.0  fetching
+error[AW0311]: the component [REGISTRY] sent for `oci://[REGISTRY]/hooks/model:1.0` for hook `model` does not match its digest
+  --> aw.toml:17:1
+   |
+17 | [[hook]]
+18 | name = "model"
+   |
+help: aw kept none of it; run aw again to retry, and if it repeats, stop using this registry until you know why

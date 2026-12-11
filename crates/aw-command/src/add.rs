@@ -2,10 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use aw_data::manifest::{NewHook, validate_name};
-use aw_data::{AwHome, HookKind, Lockfile, Manifest, ManifestLocator, PermissionRequest, ProcessEnv};
+use aw_data::manifest::{NewHook, SourceRef, validate_name};
+use aw_data::{
+    AwHome, HookKind, Lockfile, Manifest, ManifestLocator, PathOverrides, PermissionRequest, ProcessEnv, RolePaths,
+};
 use aw_engine::ComponentInfo;
 
+use crate::component::ComponentArg;
 use crate::error::{AwError, display_path};
 use crate::frontend::{Ask, Notice, Question, Status, StatusKind};
 use crate::target::ManifestTarget;
@@ -14,7 +17,9 @@ use crate::target::ManifestTarget;
 #[derive(Debug)]
 pub struct AddCommand {
     env: ProcessEnv,
-    source: PathBuf,
+    home: AwHome,
+    source: ComponentArg,
+    overrides: PathOverrides,
     manifest: PathBuf,
     kind: Option<HookKind>,
     name: Option<String>,
@@ -25,7 +30,7 @@ pub struct AddCommand {
 #[derive(Debug)]
 pub struct AddCommandBuilder {
     env: ProcessEnv,
-    source: PathBuf,
+    source: String,
     target: ManifestTarget,
     kind: Option<HookKind>,
     name: Option<String>,
@@ -42,10 +47,11 @@ pub struct Added {
 }
 
 impl AddCommand {
-    /// Starts building `aw add <source>` in `env`.
+    /// Starts building `aw add <source>` in `env`, where `source` is a
+    /// component file or a registry source such as `aw:tools-fs@0.1`.
     pub fn builder(env: ProcessEnv, source: &str) -> AddCommandBuilder {
         AddCommandBuilder {
-            source: env.absolute(source),
+            source: source.to_string(),
             env,
             target: ManifestTarget::default(),
             kind: None,
@@ -54,15 +60,24 @@ impl AddCommand {
         }
     }
 
-    /// Adds the hook, pins its component and grants the permissions it asks
-    /// for that the user accepts.
-    pub fn run_with_frontend(self, frontend: &mut dyn Ask) -> Result<Added, AwError> {
+    /// Fetches a registry component, adds the hook, pins its component and
+    /// grants the permissions it asks for that the user accepts.
+    pub async fn run_with_frontend(self, frontend: &mut dyn Ask) -> Result<Added, AwError> {
         let manifest = Manifest::load(&self.manifest)?;
-        let info = ComponentInfo::read(&self.source)?;
+        let paths = || {
+            Ok(RolePaths::resolve(
+                &self.home,
+                &self.overrides,
+                &self.env,
+                &manifest.paths,
+                &manifest.log,
+            ))
+        };
+        let info = self.source.load(&self.env, paths, frontend).await?.info;
         let kind = pick_kind(&info, self.kind)?;
         let name = match self.name {
             Some(name) => name,
-            None => default_name(&self.source),
+            None => self.source.default_name(),
         };
         if validate_name(&name).is_err() {
             return Err(AwError::InvalidHookName { name });
@@ -73,7 +88,13 @@ impl AddCommand {
                 manifest: self.manifest,
             });
         }
-        let path = written_path(&self.source, manifest.dir());
+        let source = match &self.source {
+            ComponentArg::File(path) => SourceRef::path(written_path(path, manifest.dir()), manifest.dir()),
+            ComponentArg::Registry { written, reference } => SourceRef::Oci {
+                written: written.clone(),
+                reference: reference.clone(),
+            },
+        };
         let mut grants = Vec::new();
         for request in &info.metadata.permissions {
             if self.grant_requested || ask_grant(frontend, &name, request)? {
@@ -87,7 +108,7 @@ impl AddCommand {
         let hook = NewHook {
             name,
             kind,
-            path,
+            source,
             config: toml::Table::new(),
             grants,
         };
@@ -100,7 +121,7 @@ impl AddCommand {
         aw_data::write_atomic(&self.manifest, text.as_bytes()).map_err(AwError::io("write", &self.manifest))?;
         let lock_path = self.manifest.with_extension("lock");
         let mut lock = Lockfile::load(&lock_path)?;
-        lock.set(&hook.name, &hook.path, info.digest);
+        lock.set(&hook.name, hook.source.written(), info.digest);
         lock.save(&lock_path)?;
         let granted = if hook.grants.is_empty() {
             "no permissions".to_string()
@@ -154,14 +175,6 @@ fn pick_kind(info: &ComponentInfo, kind: Option<HookKind>) -> Result<HookKind, A
     }
 }
 
-/// A hook name from the component's file name: `my_gate.wasm` is `my-gate`.
-fn default_name(source: &Path) -> String {
-    source
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().replace('_', "-").to_ascii_lowercase())
-        .unwrap_or_default()
-}
-
 /// `source` as the manifest should name it: relative when it is under the
 /// manifest's directory, else absolute.
 fn written_path(source: &Path, manifest_dir: &Path) -> String {
@@ -205,9 +218,12 @@ impl AddCommandBuilder {
             .path(self.target.path.clone())
             .name(self.target.name.clone())
             .locate(&self.env, &home)?;
+        let source = ComponentArg::parse(&self.source, &self.env)?;
         Ok(AddCommand {
             env: self.env,
-            source: self.source,
+            home,
+            source,
+            overrides: self.target.overrides,
             manifest: located.path,
             kind: self.kind,
             name: self.name,
@@ -219,12 +235,6 @@ impl AddCommandBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names_come_from_the_file() {
-        assert_eq!(default_name(Path::new("/x/my_gate.wasm")), "my-gate");
-        assert_eq!(default_name(Path::new("Clock.wasm")), "clock");
-    }
 
     #[test]
     fn paths_under_the_manifest_stay_relative() {

@@ -65,13 +65,13 @@ pub(crate) struct Fetched {
 
 /// Fetches components into a [`BlobCache`], verifying every byte against
 /// its digest.
-pub(crate) struct Fetcher {
+pub(crate) struct OciClient {
     registry: Registry,
     cache: BlobCache,
 }
 
-impl Fetcher {
-    /// A fetcher sending `auth`'s credentials to their registries and
+impl OciClient {
+    /// A client sending `auth`'s credentials to their registries and
     /// keeping components in `cache`.
     pub(crate) fn new(auth: RegistryAuth, cache: BlobCache) -> Result<Self, reqwest::Error> {
         Ok(Self {

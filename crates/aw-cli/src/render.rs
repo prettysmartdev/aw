@@ -144,7 +144,7 @@ impl Painter {
         }
         let line = parts.join("  ");
         match status.kind {
-            StatusKind::Working | StatusKind::Progress => format!("  {line}\n"),
+            StatusKind::Working | StatusKind::Transfer { .. } | StatusKind::Progress => format!("  {line}\n"),
             StatusKind::Done if self.style.terminal => {
                 format!("{} {line}\n", self.paint(self.symbol("✓", "+"), Paint::Success))
             }
@@ -165,24 +165,56 @@ impl Painter {
     }
 
     /// A row of the live block: a [`StatusKind::Working`] line with a
-    /// spinner frame for `tick`.
-    pub(crate) fn working(&self, status: &Status, tick: usize) -> String {
+    /// spinner frame for `tick`, or a [`StatusKind::Transfer`] line with a
+    /// bar. The subject is padded to `subject_width` and the row cut to
+    /// `width` columns.
+    pub(crate) fn row(&self, status: &Status, subject_width: usize, tick: usize, width: usize) -> String {
         const UNICODE: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         const ASCII: [&str; 4] = ["|", "/", "-", "\\"];
-        let frame = if self.style.unicode {
+        const BAR: u64 = 20;
+        let spinner = if self.style.unicode {
             UNICODE[tick % UNICODE.len()]
         } else {
             ASCII[tick % ASCII.len()]
         };
-        let subject = status
-            .subject
-            .as_deref()
-            .map(|subject| self.paint(subject, Paint::Name));
-        let parts: Vec<String> = subject
-            .into_iter()
-            .chain([status.text.clone(), self.paint(frame, Paint::Dim)])
-            .collect();
-        format!("  {}\n", parts.join("  "))
+        let subject = status.subject.as_deref().unwrap_or_default();
+        let mut parts = vec![
+            ("  ".to_string(), None),
+            (format!("{subject:subject_width$}"), Some(Paint::Name)),
+            ("  ".to_string(), None),
+        ];
+        match status.kind {
+            StatusKind::Transfer {
+                received,
+                size: Some(size),
+            } if size > 0 => {
+                let filled = usize::try_from(received.min(size) * BAR / size).unwrap_or(0);
+                let empty = usize::try_from(BAR).unwrap_or(0) - filled;
+                parts.push((self.symbol("━", "#").repeat(filled), None));
+                parts.push((self.symbol("─", "-").repeat(empty), Some(Paint::Dim)));
+                parts.push((format!("  {}", status.text), None));
+            }
+            _ => parts.push((format!("{} ", status.text), None)),
+        }
+        if !matches!(status.kind, StatusKind::Transfer { size: Some(_), .. }) {
+            parts.push((spinner.to_string(), Some(Paint::Dim)));
+        }
+        if let Some(detail) = &status.detail {
+            parts.push(("  ".to_string(), None));
+            parts.push((detail.clone(), Some(Paint::Dim)));
+        }
+        let mut room = width;
+        let mut row = String::new();
+        for (text, paint) in parts {
+            let cut: String = text.chars().take(room).collect();
+            room -= cut.chars().count();
+            row.push_str(&match paint {
+                Some(paint) => self.paint(&cut, paint),
+                None => cut,
+            });
+        }
+        row.push('\n');
+        row
     }
 
     /// A log record from a hook.
@@ -432,6 +464,43 @@ help: grant it in the hook's permissions:
             text: "compiling".into(),
             detail: None,
         };
-        assert_eq!(painter(false).working(&working, 1), "  tools  compiling  ⠙\n");
+        assert_eq!(painter(false).row(&working, 7, 1, 80), "  tools    compiling ⠙\n");
+        assert_eq!(painter(false).row(&working, 7, 1, 12), "  tools    c\n");
+        let transfer = Status {
+            kind: StatusKind::Transfer {
+                received: 2_100_000,
+                size: Some(2_400_000),
+            },
+            subject: Some("aw:model-anthropic@0.1".into()),
+            text: "2.1/2.4 MB".into(),
+            detail: Some("6.3 MB/s".into()),
+        };
+        assert_eq!(
+            painter(false).row(&transfer, 22, 0, 80),
+            "  aw:model-anthropic@0.1  ━━━━━━━━━━━━━━━━━───  2.1/2.4 MB  6.3 MB/s\n"
+        );
+        let retrying = Status {
+            kind: StatusKind::Working,
+            subject: Some("aw:tools-fs@0.1".into()),
+            text: "fetching".into(),
+            detail: Some("retrying (2/3)".into()),
+        };
+        assert_eq!(
+            painter(false).row(&retrying, 15, 0, 80),
+            "  aw:tools-fs@0.1  fetching ⠋  retrying (2/3)\n"
+        );
+        assert_eq!(
+            painter(true).row(&retrying, 15, 0, 80),
+            "  \x1b[36maw:tools-fs@0.1\x1b[0m  fetching \x1b[2m⠋\x1b[0m  \x1b[2mretrying (2/3)\x1b[0m\n"
+        );
+        let ascii = Painter::new(OutputStyle {
+            color: false,
+            terminal: true,
+            unicode: false,
+        });
+        assert_eq!(
+            ascii.row(&transfer, 22, 0, 80),
+            "  aw:model-anthropic@0.1  #################---  2.1/2.4 MB  6.3 MB/s\n"
+        );
     }
 }

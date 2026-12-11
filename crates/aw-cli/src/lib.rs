@@ -90,7 +90,7 @@ async fn run(args: Vec<OsString>, env: ProcessEnv, interrupts: Interrupts) -> u8
                     Command::Run(command) => command.run_with_frontend(&mut terminal).await.map(drop),
                     Command::FirstRun(command) => command.run_with_frontend(&mut terminal).await.map(drop),
                     Command::Init(command) => command.run_with_frontend(&mut terminal).map(drop),
-                    Command::Add(command) => command.run_with_frontend(&mut terminal).map(drop),
+                    Command::Add(command) => command.run_with_frontend(&mut terminal).await.map(drop),
                     Command::Check(command) => command.run_with_frontend(&mut terminal).await.map(drop),
                     Command::Ls(command) => command.run_with_frontend(&mut terminal).map(drop),
                     Command::New(command) => command.run_with_frontend(&mut terminal).map(drop),
