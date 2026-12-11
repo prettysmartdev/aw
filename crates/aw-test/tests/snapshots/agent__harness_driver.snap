@@ -1,0 +1,40 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: hook.record()
+---
+call run
+  > lifecycle.notify "SessionStart"
+  < {"Ok":null}
+  > input.next
+  < {"Ok":{"role":"User","parts":[{"Text":"what do my notes say?"}]}}
+  > tools.list
+  < ["read_file"]
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"what do my notes say?"}]}],"tools":[{"name":"read_file","description":"Reads a file","input_schema":"{\"type\":\"object\"}"}],"params":[]}
+  < unchanged
+  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"what do my notes say?"}]}],"tools":[{"name":"read_file","description":"Reads a file","input_schema":"{\"type\":\"object\"}"}],"params":[]}
+  < {"Ok":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}},{"Stop":"ToolUse"}]}
+  > output.render [{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}},{"Stop":"ToolUse"}]
+  < {"Ok":{"message":{"role":"Assistant","parts":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}]},"calls":[{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}]}}
+  > gate.check {"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}
+  < {"Ok":{"Allow":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}}
+  > output.show-tool {"Started":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}
+  < {"Ok":null}
+  > tools.call {"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}
+  < {"Ok":{"Handled":{"call_id":"toolu_1","content":"buy milk","is_error":false}}}
+  > output.show-tool {"Finished":{"call":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"},"result":{"call_id":"toolu_1","content":"buy milk","is_error":false},"duration_ms":0}}
+  < {"Ok":null}
+  > tools.list
+  < ["read_file"]
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"what do my notes say?"}]},{"role":"Assistant","parts":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_1","content":"buy milk","is_error":false}}]}],"tools":[{"name":"read_file","description":"Reads a file","input_schema":"{\"type\":\"object\"}"}],"params":[]}
+  < unchanged
+  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"what do my notes say?"}]},{"role":"Assistant","parts":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_1","content":"buy milk","is_error":false}}]}],"tools":[{"name":"read_file","description":"Reads a file","input_schema":"{\"type\":\"object\"}"}],"params":[]}
+  < {"Ok":[{"TextDelta":"Buy milk."},{"Stop":"EndTurn"}]}
+  > output.render [{"TextDelta":"Buy milk."},{"Stop":"EndTurn"}]
+  < {"Ok":{"message":{"role":"Assistant","parts":[{"Text":"Buy milk."}]},"calls":[]}}
+  > lifecycle.notify "TurnEnd"
+  < {"Ok":null}
+  > input.next
+  < {"Ok":null}
+  > lifecycle.notify "SessionEnd"
+  < {"Ok":null}
+ok null

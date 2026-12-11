@@ -2,7 +2,7 @@
 //! screen a person would see.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aw_engine::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
 use futures::future::BoxFuture;
@@ -48,7 +48,7 @@ impl ScriptedTerminal {
 
     /// Answers questions with `keys`, in order.
     pub fn keys(self, keys: impl IntoIterator<Item = Key>) -> Self {
-        self.state.lock().unwrap().keys.extend(keys);
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).keys.extend(keys);
         self
     }
 
@@ -80,12 +80,12 @@ impl ScriptedTerminal {
     /// What the screen shows: both streams, with `⎋` for escape, after
     /// line clears are applied.
     pub fn screen(&self) -> String {
-        self.state.lock().unwrap().screen.text()
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).screen.text()
     }
 
     /// Everything written to standard output.
     pub fn stdout(&self) -> String {
-        self.state.lock().unwrap().stdout.clone()
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).stdout.clone()
     }
 }
 
@@ -95,7 +95,7 @@ impl Terminal for ScriptedTerminal {
     }
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let line = state.lines.pop_front();
         if let Some(line) = &line {
             state.screen.write(&format!("{prompt}{line}\n"));
@@ -104,12 +104,12 @@ impl Terminal for ScriptedTerminal {
     }
 
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
-        let key = self.state.lock().unwrap().keys.pop_front();
+        let key = self.state.lock().unwrap_or_else(PoisonError::into_inner).keys.pop_front();
         Box::pin(async move { key.ok_or(TerminalError::Unavailable) })
     }
 
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if stream == TerminalStream::Output {
             state.stdout.push_str(text);
         }

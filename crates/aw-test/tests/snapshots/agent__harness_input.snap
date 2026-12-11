@@ -1,0 +1,8 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: hook.record()
+---
+call next
+ok {"role":"User","parts":[{"Text":"hi"}]}
+call next
+ok null

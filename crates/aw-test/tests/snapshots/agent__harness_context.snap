@@ -1,0 +1,8 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: hook.record()
+---
+call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}
+  < unchanged
+ok {"system":["You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed."],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[]}

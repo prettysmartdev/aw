@@ -1,0 +1,433 @@
+//! [`Harness`]: one hook, run in-process against scripted neighbours.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aw_data::{AwHome, SourceFile, Defaults, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest, StackName};
+use aw_engine::hooks::{
+    CallOutcome, Decision, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity, ToolCall,
+    ToolSpec,
+};
+use aw_engine::{
+    ComponentInfo, ComponentStore, HookCall, LiveHook, LiveHooks, LockPolicy, Runtime, Session, SessionEvent,
+};
+use serde::Serialize;
+use tempfile::TempDir;
+
+use crate::ends::{ModelSource, Neighbours, Record, Script, ScriptedTool, json, steady};
+use crate::error::HarnessError;
+use crate::terminal::ScriptedTerminal;
+use crate::transcript::Transcript;
+
+/// The name the hook under test has in its manifest.
+const HOOK: &str = "hook";
+
+/// A hook to test, and the neighbours it will have.
+///
+/// ```no_run
+/// # async fn demo() -> Result<(), aw_test::HarnessError> {
+/// use aw_test::hooks::Request;
+/// use aw_test::{Harness, Transcript};
+///
+/// let mut hook = Harness::load("target/wasm32-wasip3/release/my_retry.wasm")?
+///     .with_model(Transcript::from_replies(["Hello!"]))
+///     .start()
+///     .await?;
+/// hook.complete(Request { system: vec![], messages: vec![], tools: vec![], params: vec![] }).await;
+/// println!("{}", hook.record());
+/// # Ok(())
+/// # }
+/// ```
+pub struct Harness {
+    info: ComponentInfo,
+    kind: Option<HookKind>,
+    config: toml::Table,
+    permissions: toml::Table,
+    model: ModelSource,
+    tools: Vec<ScriptedTool>,
+    input: VecDeque<String>,
+    terminal: Option<ScriptedTerminal>,
+    vars: Vec<(String, String)>,
+    work_dir: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
+}
+
+/// A started hook. Each call records itself and every neighbour call it
+/// made into the [`record`](Running::record).
+pub struct Running {
+    kind: HookKind,
+    hook: LiveHook,
+    live: LiveHooks,
+    neighbours: Arc<Neighbours>,
+    record: Arc<Record>,
+    terminal: Option<ScriptedTerminal>,
+    _temp: TempDir,
+}
+
+/// The model stack of a manifest, started so a test can record what it
+/// answers with [`Harness::with_live_model`].
+pub struct LiveModel {
+    head: LiveHook,
+    live: LiveHooks,
+    _temp: TempDir,
+}
+
+impl Harness {
+    /// Reads the component at `component`.
+    pub fn load(component: impl AsRef<Path>) -> Result<Self, HarnessError> {
+        Ok(Self {
+            info: ComponentInfo::read(component.as_ref())?,
+            kind: None,
+            config: toml::Table::new(),
+            permissions: toml::Table::new(),
+            model: ModelSource::Transcript(VecDeque::new()),
+            tools: Vec::new(),
+            input: VecDeque::new(),
+            terminal: None,
+            vars: Vec::new(),
+            work_dir: None,
+            cache_dir: None,
+        })
+    }
+
+    /// What the component is.
+    pub fn info(&self) -> &ComponentInfo {
+        &self.info
+    }
+
+    /// Tests the hook of `kind`, for components that export several.
+    pub fn kind(mut self, kind: HookKind) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+
+    /// Answers the hook's model calls from `transcript`.
+    pub fn with_model(mut self, transcript: Transcript) -> Self {
+        self.model = ModelSource::Transcript(transcript.completions.into());
+        self
+    }
+
+    /// Answers the hook's model calls with a live model stack, recording
+    /// its answers; see [`Running::transcript`].
+    pub fn with_live_model(mut self, model: &LiveModel) -> Self {
+        self.model = ModelSource::Live(model.head.clone());
+        self
+    }
+
+    /// Gives the hook `config`, as its manifest entry's `config` table.
+    pub fn with_config(mut self, config: toml::Table) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Grants the hook `permissions`, as its manifest entry's `permissions`
+    /// table. `{cwd}` is the working directory.
+    pub fn with_permissions(mut self, permissions: toml::Table) -> Self {
+        self.permissions = permissions;
+        self
+    }
+
+    /// Offers a tool from the tools stack that answers every call with
+    /// `result`.
+    pub fn with_tool(mut self, spec: ToolSpec, result: impl Into<String>) -> Self {
+        self.tools.push(ScriptedTool {
+            spec,
+            result: result.into(),
+        });
+        self
+    }
+
+    /// Answers the hook's input calls with `lines`, then with no more input.
+    pub fn with_input<S: Into<String>>(mut self, lines: impl IntoIterator<Item = S>) -> Self {
+        self.input = lines.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Gives the hook `terminal` through `aw:host/terminal`.
+    pub fn with_terminal(mut self, terminal: ScriptedTerminal) -> Self {
+        self.terminal = Some(terminal);
+        self
+    }
+
+    /// Sets an environment variable, for config secrets and `env` grants.
+    pub fn with_var(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.vars.push((name.into(), value.into()));
+        self
+    }
+
+    /// Runs the hook in `dir`, the `{cwd}` of its grants; by default an
+    /// empty temporary directory.
+    pub fn work_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.work_dir = Some(dir.into());
+        self
+    }
+
+    /// Caches compiled code in `dir`; by default a temporary directory.
+    pub fn cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.cache_dir = Some(dir.into());
+        self
+    }
+
+    /// The kind under test: the one picked, else the only one exported.
+    fn hook_kind(&self) -> Result<HookKind, HarnessError> {
+        let path = || self.info.path.clone();
+        let exported: Vec<HookKind> = self.info.hooks.iter().map(|hook| hook.kind).collect();
+        match (self.kind, exported.as_slice()) {
+            (Some(kind), _) if exported.contains(&kind) => Ok(kind),
+            (Some(kind), _) => Err(HarnessError::KindNotExported { path: path(), kind }),
+            (None, [kind]) => Ok(*kind),
+            (None, []) => Err(HarnessError::NoHook { path: path() }),
+            (None, kinds) => Err(HarnessError::SeveralKinds {
+                path: path(),
+                kinds: kinds.to_vec(),
+            }),
+        }
+    }
+
+    /// Loads, links and starts the hook.
+    pub async fn start(self) -> Result<Running, HarnessError> {
+        let kind = self.hook_kind()?;
+        let temp = tempfile::tempdir().map_err(HarnessError::io("create", std::env::temp_dir()))?;
+        let work_dir = match &self.work_dir {
+            Some(dir) => dir.clone(),
+            None => create_dir(temp.path().join("work"))?,
+        };
+        let mut env = ProcessEnv::new(&work_dir).with_var("AW_HOME", temp.path().join("home").to_string_lossy());
+        for (name, value) in &self.vars {
+            env = env.with_var(name, value);
+        }
+        let mut entry = format!(
+            "[aw]\nmanifest = 1\ndefaults = false\nlog = {{ stderr = \"info\" }}\n\n[[hook]]\nname = \"{HOOK}\"\nkind = \"{kind}\"\npath = {}\n",
+            toml::Value::from(self.info.path.to_string_lossy().as_ref()),
+        );
+        for (key, table) in [("config", &self.config), ("permissions", &self.permissions)] {
+            if !table.is_empty() {
+                entry.push_str(&format!("{key} = {}\n", toml::Value::Table(table.clone())));
+            }
+        }
+        let manifest = Manifest::parse(SourceFile::new(temp.path().join("aw.toml"), entry))?;
+        let cache_dir = self.cache_dir.clone().unwrap_or_else(|| temp.path().join("cache"));
+        let resolved = resolve(manifest, &env, &cache_dir)?;
+        let record = Arc::new(Record::default());
+        let neighbours = Arc::new(Neighbours::new(
+            Script {
+                input: self.input,
+                model: self.model,
+                tools: self.tools,
+            },
+            Arc::clone(&record),
+        ));
+        let live = start(&resolved, &env, self.terminal.clone(), Some(Arc::clone(&neighbours) as _))?;
+        let hook = live.hook(HOOK).ok_or_else(|| HarnessError::NoHook {
+            path: self.info.path.clone(),
+        })?;
+        Ok(Running {
+            kind,
+            hook,
+            live,
+            neighbours,
+            record,
+            terminal: self.terminal,
+            _temp: temp,
+        })
+    }
+}
+
+fn create_dir(dir: PathBuf) -> Result<PathBuf, HarnessError> {
+    std::fs::create_dir_all(&dir).map_err(HarnessError::io("create", &dir))?;
+    Ok(dir)
+}
+
+/// Resolves a harness manifest without defaults or a driver.
+fn resolve(manifest: Manifest, env: &ProcessEnv, cache_dir: &Path) -> Result<ResolvedManifest, HarnessError> {
+    let home = AwHome::resolve(env)?;
+    Ok(ResolvedManifest::builder(manifest, env, &home)
+        .defaults(Defaults::default())
+        .overrides(PathOverrides {
+            cache_dir: Some(cache_dir.to_path_buf()),
+            ..PathOverrides::default()
+        })
+        .without_driver()
+        .build()?)
+}
+
+/// Prepares and starts every hook of `manifest`.
+fn start(
+    manifest: &ResolvedManifest,
+    env: &ProcessEnv,
+    terminal: Option<ScriptedTerminal>,
+    ends: Option<Arc<dyn aw_engine::StackEnds>>,
+) -> Result<LiveHooks, HarnessError> {
+    let runtime = Runtime::new()?;
+    let store = ComponentStore::new(&runtime, manifest.paths().compiled_dir());
+    let prepared = store.prepare(manifest, &mut Lockfile::default(), LockPolicy::Verify, &mut ())?;
+    let mut session = Session::builder(&runtime, manifest, &prepared, env);
+    if let Some(terminal) = terminal {
+        session = session.terminal(Arc::new(terminal));
+    }
+    if let Some(ends) = ends {
+        session = session.ends(ends);
+    }
+    Ok(session.build()?.start())
+}
+
+impl LiveModel {
+    /// Starts the main model stack of `manifest`, as it would run in
+    /// `env`, caching compiled code in `cache_dir`.
+    pub async fn start(mut manifest: Manifest, env: &ProcessEnv, cache_dir: &Path) -> Result<Self, HarnessError> {
+        manifest.defaults = false;
+        manifest
+            .hooks
+            .retain(|hook| hook.kind == HookKind::Model && hook.stack == StackName::main());
+        let path = manifest.path().to_path_buf();
+        let head = manifest.hooks.first().map(|hook| hook.name.clone());
+        let Some(head) = head else {
+            return Err(HarnessError::NoModel { path });
+        };
+        let temp = tempfile::tempdir().map_err(HarnessError::io("create", std::env::temp_dir()))?;
+        let home = AwHome::resolve(env)?;
+        let resolved = ResolvedManifest::builder(manifest, env, &home)
+            .defaults(Defaults::default())
+            .overrides(PathOverrides {
+                cache_dir: Some(cache_dir.to_path_buf()),
+                state_dir: Some(temp.path().to_path_buf()),
+                ..PathOverrides::default()
+            })
+            .without_driver()
+            .build()?;
+        let live = start(&resolved, env, None, None)?;
+        let head = live.hook(&head).ok_or(HarnessError::NoModel { path })?;
+        Ok(Self {
+            head,
+            live,
+            _temp: temp,
+        })
+    }
+
+    /// Stops the model stack.
+    pub async fn stop(self) {
+        self.live.stop().await;
+    }
+}
+
+impl Running {
+    /// The kind under test.
+    pub fn kind(&self) -> HookKind {
+        self.kind
+    }
+
+    /// The record of every call so far: the hook's calls, each followed by
+    /// its neighbours' calls and what the hook answered, and what it
+    /// logged.
+    pub fn record(&self) -> String {
+        self.record.text()
+    }
+
+    /// The completions a live model gave; see [`Harness::with_live_model`].
+    pub fn transcript(&self) -> Transcript {
+        self.neighbours.recorded()
+    }
+
+    /// What the scripted terminal shows, when the hook has one.
+    pub fn screen(&self) -> Option<String> {
+        self.terminal.as_ref().map(ScriptedTerminal::screen)
+    }
+
+    /// Stops the hook.
+    pub async fn stop(self) {
+        self.live.stop().await;
+    }
+
+    /// Records a call, runs it and records its answer and what happened.
+    async fn traced<T: Serialize>(
+        &mut self,
+        call: &str,
+        params: Option<String>,
+        run: impl Future<Output = HookCall<T>>,
+    ) -> HookCall<T> {
+        let params = params.map(|params| format!(" {params}")).unwrap_or_default();
+        self.record.push(format!("call {call}{params}"));
+        let result = run.await;
+        for event in self.live.take_events() {
+            self.record.push(match event {
+                SessionEvent::Log(record) => format!("  log {}: {}", record.level, record.message),
+                SessionEvent::Denied(denial) => format!("  denied: {denial}"),
+                SessionEvent::HookFailed(failure) => format!("  failed: {failure}"),
+            });
+        }
+        self.record.push(match &result {
+            Ok(Ok(value)) => format!("ok {}", json(value)),
+            Ok(Err(error)) => format!("error {}", json(error)),
+            Err(failure) => format!("failed: {failure}"),
+        });
+        result
+    }
+
+    /// `driver.run`.
+    pub async fn run(&mut self) -> HookCall<()> {
+        let hook = self.hook.clone();
+        self.traced("run", None, hook.run()).await
+    }
+
+    /// `input.next`.
+    pub async fn next(&mut self) -> HookCall<Option<Message>> {
+        let hook = self.hook.clone();
+        self.traced("next", None, hook.next()).await
+    }
+
+    /// `context.prepare`.
+    pub async fn prepare(&mut self, request: Request) -> HookCall<Request> {
+        let hook = self.hook.clone();
+        self.traced("prepare", Some(json(&request)), hook.prepare(request)).await
+    }
+
+    /// `model.complete`.
+    pub async fn complete(&mut self, request: Request) -> HookCall<Vec<ModelEvent>> {
+        let hook = self.hook.clone();
+        self.traced("complete", Some(json(&request)), hook.complete(request)).await
+    }
+
+    /// `tools.list`.
+    pub async fn list(&mut self) -> HookCall<Vec<ToolSpec>> {
+        let hook = self.hook.clone();
+        self.traced("list", None, hook.list()).await
+    }
+
+    /// `tools.call`.
+    pub async fn call_tool(&mut self, call: ToolCall) -> HookCall<CallOutcome> {
+        let hook = self.hook.clone();
+        self.traced("call", Some(json(&call)), hook.call_tool(call)).await
+    }
+
+    /// `gate.check`.
+    pub async fn check(&mut self, call: ToolCall) -> HookCall<Decision> {
+        let hook = self.hook.clone();
+        self.traced("check", Some(json(&call)), hook.check(call)).await
+    }
+
+    /// `prompt.ask`.
+    pub async fn ask(&mut self, question: Question) -> HookCall<String> {
+        let hook = self.hook.clone();
+        self.traced("ask", Some(json(&question)), hook.ask(question)).await
+    }
+
+    /// `output.render`.
+    pub async fn render(&mut self, events: Vec<ModelEvent>) -> HookCall<Rendered> {
+        let hook = self.hook.clone();
+        self.traced("render", Some(json(&events)), hook.render(events)).await
+    }
+
+    /// `output.show-tool`.
+    pub async fn show_tool(&mut self, activity: ToolActivity) -> HookCall<()> {
+        let hook = self.hook.clone();
+        self.traced("show-tool", Some(json(&steady(activity.clone()))), hook.show_tool(activity))
+            .await
+    }
+
+    /// `lifecycle.notify`.
+    pub async fn notify(&mut self, event: LifecycleEvent) -> HookCall<()> {
+        let hook = self.hook.clone();
+        self.traced("notify", Some(json(&event)), hook.notify(event)).await
+    }
+}

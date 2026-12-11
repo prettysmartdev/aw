@@ -1,5 +1,8 @@
 //! A fake Anthropic Messages API on loopback, answering from SSE fixtures.
 
+// The fake fails the test that misuses it.
+#![allow(clippy::panic, clippy::unwrap_used, clippy::expect_used)]
+
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
