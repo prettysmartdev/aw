@@ -1,0 +1,16 @@
+# The shell tool runs command lines in the granted directory and reports how
+# they ended.
+permissions = { process = ["sh"], env = ["PATH"], fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+files = { "notes.txt" = "buy milk\n" }
+
+[[call]]
+list = true
+
+[[call]]
+call = { name = "shell", arguments = '{"command":"cat notes.txt && ls"}' }
+
+[[call]]
+call = { name = "shell", arguments = '{"command":"echo no such test >&2; exit 101"}' }
+
+[[call]]
+call = { name = "shell", arguments = '{"command":"true"}' }

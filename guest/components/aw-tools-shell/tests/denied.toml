@@ -1,0 +1,3 @@
+# Without a process grant the shell does not start.
+[[call]]
+call = { name = "shell", arguments = '{"command":"echo hi"}' }

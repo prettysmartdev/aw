@@ -1,0 +1,6 @@
+# A command past the hook's deadline is killed.
+permissions = { process = ["sh"], env = ["PATH"] }
+limits = { call_timeout_ms = 200 }
+
+[[call]]
+call = { name = "shell", arguments = '{"command":"echo started; sleep 10"}' }

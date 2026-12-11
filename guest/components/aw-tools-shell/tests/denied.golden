@@ -1,0 +1,3 @@
+call call {"id":"call-1","name":"shell","arguments":"{\"command\":\"echo hi\"}"}
+  denied: hook `hook` was denied starting the program `sh`
+ok {"Handled":{"call_id":"call-1","content":"`sh` is not on this hook's process allowlist","is_error":true,"status":null}}
