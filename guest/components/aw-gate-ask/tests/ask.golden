@@ -1,0 +1,4 @@
+call check {"id":"call-1","name":"write_file","arguments":"{\"path\":\"notes.txt\",\"content\":\"x\"}"}
+  > prompt.ask {"text":"Allow write_file notes.txt?","choices":[{"key":"y","label":"yes"},{"key":"n","label":"no"},{"key":"a","label":"always this session"}],"default_key":"n"}
+  < {"Ok":"n"}
+ok {"Deny":"the user said no"}

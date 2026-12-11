@@ -1,0 +1,6 @@
+# The conversation so far is stored, and the request carries it.
+[[call]]
+prepare = { prompt = "Hello", system = ["You are terse."] }
+
+[[call]]
+prepare = { prompt = "And again" }

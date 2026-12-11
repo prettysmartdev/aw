@@ -1,0 +1,4 @@
+call complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
+  > model.complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
+  < {"Ok":[{"TextDelta":"Hi!"},{"Stop":"EndTurn"}]}
+ok [{"TextDelta":"Hi!"},{"Stop":"EndTurn"}]

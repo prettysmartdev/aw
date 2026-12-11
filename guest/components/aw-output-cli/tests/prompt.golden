@@ -1,0 +1,4 @@
+call ask {"text":"Continue?","choices":[{"key":"y","label":"yes"},{"key":"n","label":"no"}],"default_key":"n"}
+ok "y"
+--- screen
+⎋[1m⎋[36m?⎋[0m⎋[0m Continue?  ⎋[2m[y] yes⎋[0m  ⎋[1m[n] no⎋[0m ⎋[2myes⎋[0m

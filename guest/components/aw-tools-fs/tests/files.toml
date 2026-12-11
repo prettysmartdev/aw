@@ -1,0 +1,15 @@
+# Files are read, written and edited in the granted directory only.
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+files = { "notes.txt" = "buy milk\n" }
+
+[[call]]
+call = { name = "read_file", arguments = '{"path":"notes.txt"}' }
+
+[[call]]
+call = { name = "edit_file", arguments = '{"path":"notes.txt","old_text":"milk","new_text":"bread"}' }
+
+[[call]]
+call = { name = "read_file", arguments = '{"path":"/work/notes.txt"}' }
+
+[[call]]
+call = { name = "read_file", arguments = '{"path":"/etc/passwd"}' }

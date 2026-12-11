@@ -1,0 +1,3 @@
+# One turn: the driver reads a line, asks the model and shows the answer.
+input = ["hello"]
+replies = ["Hi there!"]
