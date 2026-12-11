@@ -1,0 +1,15 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: terminal.screen()
+---
+⎋[1m›⎋[0m hi
+⎋[2mthought for 1s⎋[0m
+⎋[1mHello⎋[0m
+
+Hi! I can ⎋[0m⎋[1mread⎋[0m and write files with ⎋[0m⎋[36mread_file⎋[0m and friends.
+
+⎋[2m── sh ──────────────────────────────────⎋[0m
+ls
+⎋[2m────────────────────────────────────────⎋[0m
+⎋[1m›⎋[0m thanks
+Done.

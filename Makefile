@@ -2,6 +2,8 @@
 
 GUEST_TOOLCHAIN := nightly-2026-12-10
 NEXTEST := $(shell command -v cargo-nextest 2>/dev/null)
+# Guest crates' unit tests and doctests run natively, on the guest toolchain.
+GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
 
 .PHONY: setup build guest test lint check install release
 
@@ -23,6 +25,7 @@ ifdef NEXTEST
 else
 	cargo test --workspace
 endif
+	cd guest && cargo test --target $(GUEST_HOST) --workspace
 
 lint:
 	cargo fmt --all --check

@@ -1,0 +1,13 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: requests(&fake)
+---
+--- request 1
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "what do my notes say?"
+--- request 2
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "what do my notes say?"
+assistant: text "Let me look."
+assistant: tool_use read_file {"path":"notes.txt"}
+user: tool_result "buy milk\n"

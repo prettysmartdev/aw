@@ -1,0 +1,12 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: requests(&fake)
+---
+--- request 1
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "write the answer"
+--- request 2
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "write the answer"
+assistant: tool_use write_file {"content":"42\n","path":"answer.txt"}
+user: tool_result error "the call was refused: the user said no"

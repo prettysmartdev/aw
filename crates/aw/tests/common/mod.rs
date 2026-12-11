@@ -1,0 +1,81 @@
+//! Helpers shared by the end-to-end tests of the `aw` binary.
+
+#![allow(dead_code, unused_macros, clippy::unwrap_used)]
+
+use std::path::Path;
+
+use assert_cmd::Command;
+use aw_test::TestHome;
+
+/// The `aw` binary with an empty environment: `AW_HOME` and `HOME` in the
+/// temporary directory, run from its working directory.
+pub fn aw(home: &TestHome) -> Command {
+    let mut command = Command::cargo_bin("aw").unwrap();
+    command
+        .env_clear()
+        .env("AW_HOME", home.aw_home())
+        .env("HOME", home.user_home())
+        .env("LANG", "C.UTF-8")
+        .current_dir(home.work_dir());
+    command
+}
+
+/// The exit code, stdout and stderr of a run, with temporary paths, session
+/// ids, digests and durations replaced so snapshots are stable.
+pub fn transcript(home: &TestHome, command: &mut Command) -> String {
+    let output = command.output().unwrap();
+    let root = home.root().canonicalize().unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let redact = |text: &[u8]| {
+        String::from_utf8_lossy(text)
+            .replace(&root.display().to_string(), "[TMP]")
+            .replace(&home.root().display().to_string(), "[TMP]")
+            .replace(&repo.display().to_string(), "[REPO]")
+    };
+    format!(
+        "exit: {}\n--- stdout\n{}--- stderr\n{}",
+        output.status.code().unwrap_or(-1),
+        redact(&output.stdout),
+        redact(&output.stderr)
+    )
+}
+
+macro_rules! snapshot {
+    ($name:expr, $text:expr) => {
+        insta::with_settings!({
+            filters => vec![
+                (r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}", "[SESSION]"),
+                (r"sha256:[0-9a-f]{12}", "sha256:[DIGEST]"),
+                (r"\b[0-9a-f]{64}\b", "[DIGEST]"),
+                (r"\d+\.\ds", "[TIME]"),
+            ],
+        }, {
+            insta::assert_snapshot!($name, $text);
+        });
+    };
+}
+
+/// `examples/aw.toml`, written to the working directory as `aw.toml`, with
+/// its components found in this checkout and its model talking to `fake`.
+pub fn example(home: &TestHome, fake: &aw_test::FakeAnthropic, extra: &str) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut text = std::fs::read_to_string(repo.join("examples/aw.toml")).unwrap();
+    for (from, to) in [
+        ("\"../target/".to_string(), format!("\"{}/target/", repo.display())),
+        ("api.anthropic.com:443".to_string(), fake.address().to_string()),
+        (
+            "api_key = { env = \"ANTHROPIC_API_KEY\" } }".to_string(),
+            format!(
+                "api_key = {{ env = \"ANTHROPIC_API_KEY\" }}, base_url = \"{}\" }}",
+                fake.url()
+            ),
+        ),
+    ] {
+        assert!(text.contains(&from), "examples/aw.toml no longer has {from}");
+        text = text.replace(&from, &to);
+    }
+    home.write("aw.toml", &format!("{text}{extra}"));
+}

@@ -4,18 +4,29 @@
 //! directory and a user home, so no test touches the real ones. [`fixture`]
 //! finds the fixture components `make guest` builds, and [`TestHome::run`]
 //! runs a manifest's session in-process, recording what the frontend would
-//! see.
+//! see. [`ScriptedTerminal`] stands in for the person at the terminal and
+//! [`FakeAnthropic`] for the Anthropic API, so aw's default components run
+//! offline.
 
 // A test harness fails the test that misuses it.
 #![allow(clippy::panic, clippy::unwrap_used, clippy::expect_used)]
 
+mod anthropic;
+mod terminal;
+
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use aw_data::{AwHome, Defaults, Lockfile, Manifest, ProcessEnv, ResolvedManifest};
+pub use aw_engine::EngineError;
 use aw_engine::{
-    ComponentStore, EngineError, LockPolicy, Prepared, Runtime, Session, SessionEvent, SessionFrontend, SessionOutcome,
+    ComponentStore, LockPolicy, Prepared, Runtime, Session, SessionEvent, SessionFrontend, SessionOutcome,
 };
 use tempfile::TempDir;
+
+pub use anthropic::{FakeAnthropic, Reply, Request};
+pub use aw_engine::Key;
+pub use terminal::ScriptedTerminal;
 
 /// The fixture component `name`, e.g. `driver` for `guest/fixtures/fixture-driver`.
 ///
@@ -27,6 +38,21 @@ pub fn fixture(name: &str) -> PathBuf {
     assert!(
         path.is_file(),
         "fixture `{name}` is not built: run `make guest` first ({} is missing)",
+        path.display()
+    );
+    path
+}
+
+/// The default component `name`, e.g. `aw-tools-fs`, as `make guest` builds it.
+///
+/// Panics with instructions when the components have not been built.
+pub fn component(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/wasm32-wasip3/release")
+        .join(format!("{}.wasm", name.replace('-', "_")));
+    assert!(
+        path.is_file(),
+        "component `{name}` is not built: run `make guest` first ({} is missing)",
         path.display()
     );
     path
@@ -135,6 +161,12 @@ impl TestHome {
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
+    /// Writes `text` as `aw.toml` and resolves it with aw's default hooks, as
+    /// `make guest` builds them, in `env`.
+    pub fn resolve_with_builtin(&self, text: &str, env: &ProcessEnv) -> ResolvedManifest {
+        self.resolve_with(text, Defaults::builtin(), env)
+    }
+
     /// Writes `text` as `aw.toml` and resolves it without defaults.
     pub fn resolve(&self, text: &str) -> ResolvedManifest {
         self.resolve_with(text, Defaults::default(), &self.env())
@@ -154,10 +186,28 @@ impl TestHome {
 
     /// Prepares and runs a session of `manifest` in `env`.
     pub fn run_in(&self, manifest: &ResolvedManifest, env: &ProcessEnv) -> Run {
+        self.run_session(manifest, env, None)
+    }
+
+    /// Prepares and runs a session of `manifest` in `env` on `terminal`.
+    pub fn run_on(&self, manifest: &ResolvedManifest, env: &ProcessEnv, terminal: &ScriptedTerminal) -> Run {
+        self.run_session(manifest, env, Some(Arc::new(terminal.clone())))
+    }
+
+    fn run_session(
+        &self,
+        manifest: &ResolvedManifest,
+        env: &ProcessEnv,
+        terminal: Option<Arc<ScriptedTerminal>>,
+    ) -> Run {
         let runtime = Runtime::new().unwrap();
         let mut recorder = Recorder::default();
         let result = self.prepare(&runtime, manifest).and_then(|prepared| {
-            let session = Session::builder(&runtime, manifest, &prepared, env).build()?;
+            let mut builder = Session::builder(&runtime, manifest, &prepared, env);
+            if let Some(terminal) = terminal {
+                builder = builder.terminal(terminal);
+            }
+            let session = builder.build()?;
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()

@@ -1,0 +1,11 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: terminal.screen()
+---
+⎋[1m›⎋[0m hi
+⎋[31m⎋[1merror:⎋[0m⎋[0m Anthropic rejected the API key: invalid x-api-key; check the variable the hook's `api_key` comes from, usually ANTHROPIC_API_KEY
+⎋[1m›⎋[0m again
+Partial
+⎋[31m⎋[1merror:⎋[0m⎋[0m Anthropic is overloaded: Overloaded
+⎋[1m›⎋[0m hello?
+Done.

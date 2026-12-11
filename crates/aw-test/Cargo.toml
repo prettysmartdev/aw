@@ -11,8 +11,13 @@ publish = false
 [dependencies]
 aw-data.workspace = true
 aw-engine.workspace = true
+futures = "0.3"
+serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+insta = { version = "1", features = ["filters"] }
 
 [lints]
 workspace = true

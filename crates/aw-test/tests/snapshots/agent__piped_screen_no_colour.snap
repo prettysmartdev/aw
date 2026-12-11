@@ -1,0 +1,13 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: terminal.screen()
+---
+› hi
+thought for 1s
+# Hello
+
+Hi! I can **read** and write files with `read_file` and friends.
+
+```sh
+ls
+```

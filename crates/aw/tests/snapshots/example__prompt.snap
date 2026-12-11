@@ -1,0 +1,28 @@
+---
+source: crates/aw/tests/example.rs
+expression: "transcript(&home, run(&home).args([\"-p\", \"what do my notes say?\"]))"
+---
+exit: 0
+--- stdout
+The notes say **buy milk**.
+--- stderr
+  retry  compiling
+  retry  compiled  [TIME]
+  anthropic  compiling
+  anthropic  compiled  [TIME]
+  fs  compiling
+  fs  compiled  [TIME]
+  driver  compiling
+  driver  compiled  [TIME]
+  input  compiling
+  input  compiled  [TIME]
+  context  compiling
+  context  compiled  [TIME]
+  gate  compiling
+  gate  compiled  [TIME]
+  output  compiling
+  output  compiled  [TIME]
+Ready  8 compiled  [TIME]
+aw.lock  pinned 9 components
+read_file notes.txt: ok ([TIME])
+session [SESSION]

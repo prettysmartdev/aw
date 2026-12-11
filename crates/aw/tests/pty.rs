@@ -1,0 +1,116 @@
+//! End-to-end tests of chatting with `examples/aw.toml` in a pseudo-terminal:
+//! approving and refusing tool calls, and Ctrl-C.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod common;
+
+use std::time::Duration;
+
+use aw_test::{FakeAnthropic, Reply, TestHome};
+use common::example;
+use expectrl::{Session, WaitStatus};
+
+/// `aw` chatting in a pseudo-terminal, without colour so the text can be
+/// matched as it is.
+fn chat(home: &TestHome) -> Session {
+    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("aw"));
+    command
+        .env_clear()
+        .env("AW_HOME", home.aw_home())
+        .env("HOME", home.user_home())
+        .env("LANG", "C.UTF-8")
+        .env("TERM", "xterm")
+        .env("NO_COLOR", "1")
+        .env("ANTHROPIC_API_KEY", "sk-test")
+        .current_dir(home.work_dir());
+    let mut session = Session::spawn(command).unwrap();
+    // The first run compiles every component.
+    session.set_expect_timeout(Some(Duration::from_secs(120)));
+    session
+}
+
+fn expect(session: &mut Session, text: &str) {
+    if let Err(error) = session.expect(text) {
+        panic!("waiting for {text:?}: {error}");
+    }
+}
+
+fn exit_code(session: &Session) -> i32 {
+    match session.get_process().wait().unwrap() {
+        WaitStatus::Exited(_, code) => code,
+        other => panic!("aw did not exit: {other:?}"),
+    }
+}
+
+#[test]
+fn tool_calls_are_approved_or_refused_and_ctrl_c_twice_exits() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("read_notes"),
+        Reply::fixture("summary"),
+        Reply::fixture("write_answer"),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    home.write("notes.txt", "buy milk\n");
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("what do my notes say?\r").unwrap();
+    expect(&mut aw, "Allow read_file notes.txt?");
+    aw.send("y").unwrap();
+    expect(&mut aw, "read_file notes.txt");
+    expect(&mut aw, "buy milk");
+
+    expect(&mut aw, "› ");
+    aw.send("write the answer\r").unwrap();
+    expect(&mut aw, "Allow write_file answer.txt?");
+    aw.send("n").unwrap();
+    expect(&mut aw, "refused: the user said no");
+    expect(&mut aw, "Done.");
+
+    expect(&mut aw, "› ");
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "Press Ctrl-C again to exit");
+    expect(&mut aw, "› ");
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+
+    assert!(!home.work_dir().join("answer.txt").exists());
+    let refused = fake.requests()[3].transcript();
+    assert!(
+        refused.ends_with(r#"tool_result error "the call was refused: the user said no""#),
+        "{refused}"
+    );
+}
+
+#[test]
+fn ctrl_c_stops_the_turn_and_keeps_the_chat() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::stall_after("summary", 3), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("what do my notes say?\r").unwrap();
+    expect(&mut aw, "The notes say");
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "interrupted");
+
+    expect(&mut aw, "› ");
+    aw.send("go on\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+
+    let resumed = fake.requests()[1].transcript();
+    assert!(
+        resumed.ends_with("assistant: text \"The notes say \"\nuser: text \"go on\""),
+        "{resumed}"
+    );
+}
