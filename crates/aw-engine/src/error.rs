@@ -153,6 +153,13 @@ pub enum EngineError {
     /// The driver hook trapped or broke a limit, ending the session.
     #[error(transparent)]
     HookFailed(HookFailure),
+    /// A hook asked the user something, but input does not come from a
+    /// person at a terminal.
+    #[error("hook {hook} needs an answer from the user, but aw is not running in a terminal")]
+    NeedsTerminal {
+        /// The hook that asked.
+        hook: HookRef,
+    },
     /// The driver returned an error.
     #[error("driver {hook} failed: {message}")]
     DriverFailed {

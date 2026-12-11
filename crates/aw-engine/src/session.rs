@@ -11,7 +11,7 @@ use crate::bindings::types::HookError;
 use crate::component_store::Prepared;
 use crate::error::{Denial, EngineError, HookFailure, HookRef};
 use crate::graph::Graph;
-use crate::host::{LogRecord, LogSink, StateStore};
+use crate::host::{LogRecord, LogSink, NoTerminal, StateStore, Terminal};
 use crate::runtime::Runtime;
 use crate::sandbox::Services;
 use crate::wit;
@@ -47,6 +47,7 @@ pub struct Session {
     graph: Graph,
     services: Arc<Services>,
     events: mpsc::UnboundedReceiver<SessionEvent>,
+    aborts: mpsc::UnboundedReceiver<EngineError>,
     state_dir: PathBuf,
 }
 
@@ -67,6 +68,7 @@ pub struct SessionBuilder<'a> {
     manifest: &'a ResolvedManifest,
     prepared: &'a Prepared,
     env: &'a ProcessEnv,
+    terminal: Arc<dyn Terminal>,
 }
 
 impl Session {
@@ -83,6 +85,7 @@ impl Session {
             manifest,
             prepared,
             env,
+            terminal: Arc::new(NoTerminal),
         }
     }
 
@@ -100,6 +103,7 @@ impl Session {
             graph,
             services,
             mut events,
+            mut aborts,
             state_dir,
         } = self;
         let mut tasks = JoinSet::new();
@@ -111,14 +115,15 @@ impl Session {
             tokio::select! {
                 biased;
                 Some(event) = events.recv() => dispatch(frontend, &driver, event),
-                result = &mut run => break result,
+                Some(error) = aborts.recv() => break Err(error),
+                result = &mut run => break Ok(result),
             }
         };
         tasks.shutdown().await;
         while let Ok(event) = events.try_recv() {
             dispatch(frontend, &driver, event);
         }
-        match result {
+        match result? {
             Ok((Ok(()),)) => Ok(SessionOutcome {
                 id,
                 state_dir,
@@ -145,6 +150,13 @@ fn dispatch(frontend: &mut dyn SessionFrontend, driver: &HookRef, event: Session
 }
 
 impl SessionBuilder<'_> {
+    /// Gives hooks `terminal` through `aw:host/terminal`. Without one, hooks
+    /// read no input, their writes are dropped and nobody can answer them.
+    pub fn terminal(mut self, terminal: Arc<dyn Terminal>) -> Self {
+        self.terminal = terminal;
+        self
+    }
+
     /// Creates the session's state and log, and links its hooks.
     pub fn build(self) -> Result<Session, EngineError> {
         let id = uuid::Uuid::now_v7().to_string();
@@ -152,6 +164,7 @@ impl SessionBuilder<'_> {
         let log = self.manifest.log();
         let state_dir = paths.session_dir(&id).join("state");
         let (sender, events) = mpsc::unbounded_channel();
+        let (abort_sender, aborts) = mpsc::unbounded_channel();
         let services = Arc::new(Services {
             state: StateStore::new(state_dir.clone()),
             log: LogSink::new(
@@ -161,7 +174,9 @@ impl SessionBuilder<'_> {
                 log.stderr,
                 sender.clone(),
             ),
+            terminal: self.terminal,
             events: sender,
+            aborts: abort_sender,
         });
         let graph = Graph::link(self.runtime.engine(), self.manifest, self.prepared, self.env, &services)?;
         Ok(Session {
@@ -170,6 +185,7 @@ impl SessionBuilder<'_> {
             graph,
             services,
             events,
+            aborts,
             state_dir,
         })
     }
@@ -180,7 +196,10 @@ fn describe(error: &HookError) -> String {
     match error {
         HookError::Unsupported => "it does not support this call".to_string(),
         HookError::InvalidInput(message) => format!("invalid input: {message}"),
-        HookError::Backend(message) | HookError::Denied(message) | HookError::Failed(message) => message.clone(),
+        HookError::Backend(message)
+        | HookError::Denied(message)
+        | HookError::Failed(message)
+        | HookError::Unavailable(message) => message.clone(),
     }
 }
 

@@ -2,7 +2,10 @@
 
 pub(crate) mod log;
 mod state;
+mod terminal;
 
 pub use log::LogRecord;
 pub(crate) use log::LogSink;
 pub(crate) use state::StateStore;
+pub(crate) use terminal::NoTerminal;
+pub use terminal::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};

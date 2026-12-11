@@ -177,5 +177,8 @@ A directory granted with `permissions.fs` does not exist.
 ## AW0500
 The command line is invalid. Run `aw --help`.
 
+## AW0501
+A hook asked the user something, such as whether a tool call may run, but aw is not running in a terminal: its input or output is piped. Run aw in a terminal, or use hooks that do not ask, such as a gate that allows the tools you trust.
+
 ## AW0600
 aw was interrupted with Ctrl-C.

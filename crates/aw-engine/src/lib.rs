@@ -34,6 +34,6 @@ mod wit;
 
 pub use component_store::{ComponentStore, FetchObserver, LockPolicy, Prepared};
 pub use error::{Denial, DeniedCapability, EngineError, FailureReason, HookFailure, HookRef, PinnedBy};
-pub use host::LogRecord;
+pub use host::{Key, LogRecord, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
 pub use runtime::Runtime;
 pub use session::{Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome};

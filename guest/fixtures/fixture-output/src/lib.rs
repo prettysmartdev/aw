@@ -7,7 +7,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-use aw::hooks::types::{HookError, Message, ModelEvent, Part, Rendered, Role};
+use aw::hooks::types::{HookError, Message, ModelEvent, Part, Rendered, Role, ToolActivity};
 use wit_bindgen::StreamReader;
 
 struct Output;
@@ -32,6 +32,10 @@ impl exports::aw::hooks::output::Guest for Output {
             },
             calls,
         })
+    }
+
+    async fn show_tool(_activity: ToolActivity) -> Result<(), HookError> {
+        Ok(())
     }
 }
 

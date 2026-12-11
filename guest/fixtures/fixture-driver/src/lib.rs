@@ -125,6 +125,7 @@ fn describe_error(error: &HookError) -> String {
         HookError::Backend(message) => format!("backend: {message}"),
         HookError::Denied(message) => format!("denied: {message}"),
         HookError::Failed(message) => format!("failed: {message}"),
+        HookError::Unavailable(message) => format!("unavailable: {message}"),
     }
 }
 

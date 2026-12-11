@@ -121,6 +121,7 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
     ("AW0403", "a component file does not exist"),
     ("AW0404", "a granted directory does not exist"),
     ("AW0500", "invalid command line"),
+    ("AW0501", "a hook needs a terminal"),
     ("AW0600", "interrupted"),
 ];
 
@@ -218,6 +219,7 @@ impl AwError {
                     FailureReason::Deadline { .. } => "AW0203",
                 },
                 EngineError::DriverFailed { .. } => "AW0204",
+                EngineError::NeedsTerminal { .. } => "AW0501",
             },
             AwError::Denied(denial) => match denial.capability {
                 DeniedCapability::Http { .. } => "AW0213",
@@ -240,6 +242,7 @@ impl AwError {
             AwError::Manifest(_)
             | AwError::Home(_)
             | AwError::Locate(LocateError::NoManifest { .. })
+            | AwError::Engine(EngineError::NeedsTerminal { .. })
             | AwError::Usage { .. } => ExitClass::Usage,
             AwError::Lock(LockError::Invalid { .. })
             | AwError::Engine(
@@ -419,7 +422,8 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::UnsupportedImport { hook, .. }
         | EngineError::Link { hook, .. }
         | EngineError::Preopen { hook, .. }
-        | EngineError::DriverFailed { hook, .. } => Some(hook),
+        | EngineError::DriverFailed { hook, .. }
+        | EngineError::NeedsTerminal { hook } => Some(hook),
         EngineError::HookFailed(failure) => Some(&failure.hook),
         EngineError::Runtime(_) | EngineError::Write { .. } => None,
     }
@@ -471,6 +475,10 @@ fn engine_help(error: &EngineError) -> Option<String> {
             FailureReason::Trap { .. } => "this is a bug in the component; run with -v to see the trap".to_string(),
         },
         EngineError::DriverFailed { .. } => "check the hooks the driver calls, or the session log".to_string(),
+        EngineError::NeedsTerminal { .. } => {
+            "run aw in a terminal, or give the hook's answers another way, such as a gate that allows the tools you trust"
+                .to_string()
+        }
     };
     Some(help)
 }
@@ -900,6 +908,12 @@ mod tests {
                 "`path`",
             ),
             (AwError::usage("unexpected argument"), "AW0500", Usage, "aw --help"),
+            (
+                e(EngineError::NeedsTerminal { hook: hook() }),
+                "AW0501",
+                Usage,
+                "in a terminal",
+            ),
             (AwError::Interrupted, "AW0600", Interrupted, ""),
         ]
     }

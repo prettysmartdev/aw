@@ -23,10 +23,10 @@ use wasmtime::component::{
 };
 
 use crate::bindings::types::{
-    CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolCall,
-    ToolSpec,
+    CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
+    ToolCall, ToolSpec,
 };
-use crate::bindings::{log, state};
+use crate::bindings::{log, state, terminal};
 use crate::component_store::Prepared;
 use crate::error::{EngineError, HookFailure, HookRef};
 use crate::sandbox::{HookCtx, Sandbox, Services};
@@ -114,7 +114,8 @@ fn route<'m>(manifest: &'m ResolvedManifest, hook: &'m ResolvedHook, kind: HookK
     manifest.stack(kind, &stack).next()
 }
 
-/// The linker every hook starts from: WASI 0.3, `wasi:config` and `aw:host`.
+/// The linker every hook starts from: WASI 0.3, `wasi:config` and the
+/// `aw:host` interfaces every hook may import.
 fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
     let mut linker = Linker::new(engine);
     wasmtime_wasi::p3::add_to_linker(&mut linker)?;
@@ -122,6 +123,7 @@ fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
     wasmtime_wasi_config::add_to_linker(&mut linker, HookCtx::config)?;
     state::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     log::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
+    terminal::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     linker.instance(&format!("aw:hooks/types@{}", wit::HOOKS_VERSION))?;
     Ok(linker)
 }
@@ -150,7 +152,10 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, target: Option<&HookH
         HookKind::Prompt => route.forward(&mut instance, "ask", |(_,): (Question,)| {
             Err::<String, _>(HookError::Unsupported)
         }),
-        HookKind::Output => route.render(&mut instance),
+        HookKind::Output => {
+            route.render(&mut instance)?;
+            route.forward(&mut instance, "show-tool", |(_,): (ToolActivity,)| Ok(()))
+        }
         HookKind::Lifecycle => route.forward(&mut instance, "notify", |(_,): (LifecycleEvent,)| Ok(())),
     }
 }

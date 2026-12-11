@@ -14,7 +14,7 @@ use wasmtime_wasi_config::WasiConfigVariables;
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
-use crate::host::{LogSink, StateStore};
+use crate::host::{LogSink, StateStore, Terminal};
 use crate::limits::{ComputeBudget, LimitExceeded, MemoryCap};
 use crate::session::SessionEvent;
 
@@ -22,7 +22,16 @@ use crate::session::SessionEvent;
 pub(crate) struct Services {
     pub(crate) state: StateStore,
     pub(crate) log: LogSink,
+    pub(crate) terminal: Arc<dyn Terminal>,
     pub(crate) events: UnboundedSender<SessionEvent>,
+    pub(crate) aborts: UnboundedSender<EngineError>,
+}
+
+impl Services {
+    /// Ends the session with `error`.
+    pub(crate) fn abort(&self, error: EngineError) {
+        let _ = self.aborts.send(error);
+    }
 }
 
 /// The data of one hook's store.

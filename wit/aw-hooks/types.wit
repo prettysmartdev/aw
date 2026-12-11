@@ -42,12 +42,21 @@ interface types {
         data: list<u8>,
     }
 
+    /// The model's reasoning before it answered.
+    record thinking {
+        text: string,
+        /// The provider's signature over the text, which some providers need
+        /// to see again in later requests.
+        signature: option<string>,
+    }
+
     /// One piece of a message.
     variant part {
         text(string),
         tool-call(tool-call),
         tool-result(tool-result),
         blob(blob),
+        thinking(thinking),
     }
 
     record message {
@@ -91,6 +100,10 @@ interface types {
         tool-call(tool-call),
         usage(usage),
         stop(stop-reason),
+        /// The signature that closes the thinking streamed so far.
+        thinking-signature(string),
+        /// The completion failed; no events follow.
+        error(hook-error),
     }
 
     /// What a tools hook did with a call.
@@ -127,6 +140,31 @@ interface types {
         default-key: option<string>,
     }
 
+    /// A tool call that ran, and how long it took.
+    record tool-run {
+        call: tool-call,
+        %result: tool-result,
+        duration-ms: u64,
+    }
+
+    /// A tool call that was refused before it ran.
+    record tool-refusal {
+        call: tool-call,
+        /// Why, as told to the model.
+        reason: string,
+    }
+
+    /// What happened to a tool call, for output hooks to show.
+    variant tool-activity {
+        /// A gate allowed the call and it is about to run.
+        started(tool-call),
+        /// The call ran, successfully or not.
+        finished(tool-run),
+        /// A gate denied the call, or the model asked for a tool it was not
+        /// offered.
+        refused(tool-refusal),
+    }
+
     /// The message an output hook assembled from a completion, and the tool
     /// calls in it.
     record rendered {
@@ -156,5 +194,8 @@ interface types {
         /// The hook that should have answered trapped, ran out of memory or
         /// exceeded its deadline. Reported by the host.
         failed(string),
+        /// A backend is temporarily unavailable: rate limited, overloaded or
+        /// unreachable. Trying again later may succeed.
+        unavailable(string),
     }
 }

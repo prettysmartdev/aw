@@ -53,11 +53,17 @@ interface prompt {
     ask: async func(question: question) -> result<string, hook-error>;
 }
 
-/// Renders a completion as it streams.
+/// Shows the session to the user: completions as they stream, and tool calls.
 interface output {
-    use types.{model-event, rendered, hook-error};
+    use types.{model-event, rendered, tool-activity, hook-error};
 
+    /// Renders a completion as it streams and returns the message it
+    /// assembled. Stops early, keeping what arrived, when the user interrupts
+    /// the turn.
     render: async func(events: stream<model-event>) -> result<rendered, hook-error>;
+
+    /// Shows what happened to a tool call.
+    show-tool: async func(activity: tool-activity) -> result<_, hook-error>;
 }
 
 /// Observes the session.

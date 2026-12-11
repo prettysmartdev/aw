@@ -8,10 +8,11 @@ wasmtime::component::bindgen!({
             import aw:hooks/types@0.1.0;
             import aw:host/state@0.1.0;
             import aw:host/log@0.1.0;
+            import aw:host/terminal@0.1.0;
         }
     ",
     path: ["../../wit/deps/config.wit", "../../wit/aw-host", "../../wit/aw-hooks"],
 });
 
 pub(crate) use aw::hooks::types;
-pub(crate) use aw::host::{log, state};
+pub(crate) use aw::host::{log, state, terminal};

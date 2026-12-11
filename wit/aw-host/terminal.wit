@@ -1,40 +1,70 @@
 /// The user's terminal, for input and output hooks.
 ///
-/// Raw-mode line editing, terminal size and colour capability belong to the
-/// host's terminal, so they cannot live in a component.
+/// Raw-mode line editing, terminal size, colour capability and Ctrl-C belong
+/// to the host's terminal, so they cannot live in a component.
 interface terminal {
-    /// Terminal dimensions in character cells.
-    record size {
-        columns: u16,
-        rows: u16,
+    /// How text written to one stream may be decorated.
+    record stream-info {
+        /// Whether the stream is a terminal. Spinners, cursor movement and
+        /// redrawing are allowed only then.
+        terminal: bool,
+        /// Whether to use colour.
+        color: bool,
+        /// The width to wrap text at, when the stream is a terminal.
+        columns: option<u16>,
     }
 
-    /// What the attached terminal supports.
-    record capabilities {
-        size: size,
-        color: bool,
+    /// What the user's terminal supports.
+    record info {
+        /// Standard output, where `write` goes.
+        output: stream-info,
+        /// Standard error, where `write-status` goes.
+        status: stream-info,
+        /// Whether symbols may use Unicode rather than their ASCII fallbacks.
         unicode: bool,
+        /// Whether a person can answer `read-key`. False when input comes from
+        /// a pipe.
+        interactive: bool,
+    }
+
+    /// A key the user pressed.
+    variant key {
+        %char(char),
+        enter,
+        /// Escape, or Ctrl-D.
+        escape,
     }
 
     /// Why a terminal operation failed.
     variant error {
-        /// The operation was interrupted by the user (Ctrl-C).
+        /// The user pressed Ctrl-C.
         interrupted,
         /// The terminal could not be read or written.
         io(string),
     }
 
-    /// Returns the terminal's capabilities, or none when aw is not attached to
-    /// a terminal and output must stay plain.
-    get-capabilities: func() -> option<capabilities>;
+    /// Returns what the terminal supports.
+    get-info: func() -> info;
 
-    /// Reads one line with the host's line editor, showing `prompt`. Returns
-    /// none at the end of input (Ctrl-D, or end of piped stdin).
+    /// Reads one message with the host's line editor, showing `prompt`.
+    /// Returns none at the end of input: Ctrl-D, `/quit`, or the end of a
+    /// one-shot prompt or piped stdin. The host handles its own slash
+    /// commands such as `/help` without returning them.
     read-line: async func(prompt: string) -> result<option<string>, error>;
+
+    /// Reads a single keypress. When nobody can answer (see
+    /// `info.interactive`), the session ends with an error telling the user to
+    /// run in a terminal.
+    read-key: async func() -> result<key, error>;
 
     /// Writes text to standard output.
     write: async func(text: string) -> result<_, error>;
 
     /// Writes text to standard error, for progress and status.
     write-status: async func(text: string) -> result<_, error>;
+
+    /// Completes when the user interrupts the current turn with Ctrl-C. An
+    /// interrupt earlier in the same turn counts, so none is missed between
+    /// calls.
+    interrupted: async func();
 }
