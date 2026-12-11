@@ -1,11 +1,13 @@
-//! Tool call lines: `● read_file src/main.rs  ✓ 0.1s`.
+//! Tool call lines: `● read_file src/main.rs  ✓ 0.1s`, and
+//! `● shell cargo test  ✗ exit 101 · 4.2s` for a result with a status.
+//! MCP tools, named `server__tool`, show as `server/tool`.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use aw::prelude::*;
-use aw::terminal;
+use aw::{ToolRun, terminal};
 
 use crate::style::{CLEAR_LINE, Style, seconds};
 
@@ -47,10 +49,11 @@ impl Ticker {
 
 /// The line of a call, without its result.
 pub fn started(style: Style, width: Option<usize>, call: &ToolCall) -> String {
-    let mut line = format!("{} {}", style.bullet(), style.cyan(&call.name));
+    let name = display_name(&call.name);
+    let mut line = format!("{} {}", style.bullet(), style.cyan(&name));
     if let Some(summary) = call.summary() {
         let room = width.map_or(usize::MAX, |width| {
-            width.saturating_sub(call.name.chars().count() + 16).max(10)
+            width.saturating_sub(name.chars().count() + 16).max(10)
         });
         line.push(' ');
         line.push_str(&shorten(&summary, room));
@@ -66,10 +69,10 @@ pub fn ended(style: Style, width: Option<usize>, activity: &ToolActivity) -> Str
         ToolActivity::Finished(run) if run.result.is_error => (
             &run.call,
             style.red(style.cross()),
-            seconds(run.duration_ms),
+            outcome(run, " · "),
             Some(run.result.content.as_str()),
         ),
-        ToolActivity::Finished(run) => (&run.call, style.green(style.tick()), seconds(run.duration_ms), None),
+        ToolActivity::Finished(run) => (&run.call, style.green(style.tick()), outcome(run, " · "), None),
         ToolActivity::Refused(refusal) => (
             &refusal.call,
             style.red(style.cross()),
@@ -93,14 +96,14 @@ pub fn ended(style: Style, width: Option<usize>, activity: &ToolActivity) -> Str
 /// not a terminal.
 pub fn plain(activity: &ToolActivity) -> Option<String> {
     let describe = |call: &ToolCall| match call.summary() {
-        Some(summary) => format!("{} {summary}", call.name),
-        None => call.name.clone(),
+        Some(summary) => format!("{} {summary}", display_name(&call.name)),
+        None => display_name(&call.name),
     };
     let line = match activity {
         ToolActivity::Started(_) => return None,
         ToolActivity::Finished(run) => {
-            let outcome = if run.result.is_error { "failed" } else { "ok" };
-            let mut line = format!("{}: {outcome} ({})\n", describe(&run.call), seconds(run.duration_ms));
+            let ended = if run.result.is_error { "failed" } else { "ok" };
+            let mut line = format!("{}: {ended} ({})\n", describe(&run.call), outcome(run, ", "));
             if run.result.is_error {
                 for failure in first_lines(&run.result.content) {
                     line.push_str(&format!("  {failure}\n"));
@@ -111,6 +114,24 @@ pub fn plain(activity: &ToolActivity) -> Option<String> {
         ToolActivity::Refused(refusal) => format!("{}: refused: {}\n", describe(&refusal.call), refusal.reason),
     };
     Some(line)
+}
+
+/// How a run ended: its status, if any, and its duration, joined by
+/// `separator`.
+fn outcome(run: &ToolRun, separator: &str) -> String {
+    match &run.result.status {
+        Some(status) => format!("{status}{separator}{}", seconds(run.duration_ms)),
+        None => seconds(run.duration_ms),
+    }
+}
+
+/// The name of a tool as the user sees it: `server/tool` for an MCP tool
+/// named `server__tool`.
+fn display_name(name: &str) -> String {
+    match name.split_once("__") {
+        Some((server, tool)) if !server.is_empty() && !tool.is_empty() => format!("{server}/{tool}"),
+        _ => name.to_string(),
+    }
 }
 
 fn first_lines(text: &str) -> impl Iterator<Item = &str> {
@@ -129,7 +150,7 @@ fn shorten(text: &str, room: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use aw::{ToolRefusal, ToolRun};
+    use aw::ToolRefusal;
 
     use super::*;
 
@@ -191,6 +212,35 @@ mod tests {
             "read_file src/main.rs: failed (0.1s)\n  boom\n"
         );
         assert_eq!(plain(&ToolActivity::Started(call())), None);
+    }
+
+    #[test]
+    fn a_status_shows_how_the_call_ended() {
+        let ToolActivity::Finished(mut run) = finished("error[E0308]: mismatched types", true) else {
+            unreachable!()
+        };
+        run.call.name = "shell".into();
+        run.call.arguments = r#"{"command":"cargo test"}"#.into();
+        run.result.status = Some("exit 101".into());
+        let activity = ToolActivity::Finished(run);
+        assert_eq!(
+            ended(PLAIN, None, &activity),
+            "\r\x1b[2K● shell cargo test  ✗ exit 101 · 0.1s\n  error[E0308]: mismatched types\n"
+        );
+        assert_eq!(
+            plain(&activity).unwrap(),
+            "shell cargo test: failed (exit 101, 0.1s)\n  error[E0308]: mismatched types\n"
+        );
+    }
+
+    #[test]
+    fn mcp_tools_show_their_server() {
+        let mut call = call();
+        call.name = "github__search_issues".into();
+        call.arguments = r#"{"query":"is:open label:bug"}"#.into();
+        assert_eq!(started(PLAIN, None, &call), "● github/search_issues is:open label:bug");
+        assert_eq!(display_name("__private"), "__private");
+        assert_eq!(display_name("read_file"), "read_file");
     }
 
     #[test]

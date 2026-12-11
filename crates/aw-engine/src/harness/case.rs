@@ -313,6 +313,7 @@ struct RawToolRun {
     result: String,
     #[serde(default)]
     error: bool,
+    status: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -475,7 +476,7 @@ impl RawCall {
                 call_id: call.id.clone(),
                 content: raw.result.clone(),
                 is_error: raw.error,
-                status: None,
+                status: raw.status.clone(),
             };
             let _ = hook
                 .show_tool(ToolActivity::Finished(ToolRun {
