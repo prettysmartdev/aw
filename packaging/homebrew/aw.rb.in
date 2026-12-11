@@ -1,0 +1,39 @@
+# Homebrew formula for aw. The release workflow fills in @VERSION@ and the
+# @SHA256_<target>@ digests from SHA256SUMS and pushes the result to
+# prettysmartdev/homebrew-tap as Formula/aw.rb.
+class Aw < Formula
+  desc "Agent harness whose agent loop is made of WebAssembly components"
+  homepage "https://github.com/prettysmartdev/aw"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/prettysmartdev/aw/releases/download/v@VERSION@/aw-@VERSION@-aarch64-apple-darwin.tar.gz"
+      sha256 "@SHA256_aarch64-apple-darwin@"
+    end
+    on_intel do
+      url "https://github.com/prettysmartdev/aw/releases/download/v@VERSION@/aw-@VERSION@-x86_64-apple-darwin.tar.gz"
+      sha256 "@SHA256_x86_64-apple-darwin@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/prettysmartdev/aw/releases/download/v@VERSION@/aw-@VERSION@-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "@SHA256_aarch64-unknown-linux-musl@"
+    end
+    on_intel do
+      url "https://github.com/prettysmartdev/aw/releases/download/v@VERSION@/aw-@VERSION@-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "@SHA256_x86_64-unknown-linux-musl@"
+    end
+  end
+
+  def install
+    bin.install "aw"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/aw --version")
+  end
+end

@@ -1,0 +1,226 @@
+# Builds and publishes a release when `make release VERSION=x.y.z` pushes the
+# tag vx.y.z (aspec/devops/cicd.md): the default components to
+# ghcr.io/prettysmartdev/aw-*, static aw binaries with checksums, the
+# Homebrew formula, and a smoke test of what was published.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  NAMESPACE: ghcr.io/prettysmartdev
+
+jobs:
+  components:
+    name: Publish components
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "^version = \"$version\"" Cargo.toml || { echo "Cargo.toml is not at $version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Toolchains
+        run: |
+          rustup toolchain install
+          cd guest && rustup toolchain install
+      - name: Build components
+        run: make guest
+      - name: Write the published-components table
+        run: cargo xtask published
+      - uses: oras-project/setup-oras@v1
+      - name: Push components
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | oras login ghcr.io --username "${{ github.actor }}" --password-stdin
+          echo '{"architecture":"wasm","os":"wasip3"}' > "$RUNNER_TEMP/config.json"
+          cd target/wasm32-wasip3/release
+          for dir in ../../../guest/components/aw-*; do
+            name=$(basename "$dir")
+            file="aw_$(echo "${name#aw-}" | tr - _).wasm"
+            oras push "$NAMESPACE/$name:$VERSION,${VERSION%.*}" \
+              --config "$RUNNER_TEMP/config.json:application/vnd.wasm.config.v0+json" \
+              --annotation "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+              --annotation "org.opencontainers.image.version=$VERSION" \
+              "$file:application/wasm"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: published-table
+          path: crates/aw-data/src/published.rs
+
+  binaries:
+    name: Build ${{ matrix.target }}
+    needs: components
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+    env:
+      VERSION: ${{ needs.components.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: published-table
+          path: crates/aw-data/src
+      - name: Toolchain
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - name: musl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        run: cargo build --locked --profile dist --target "$TARGET" -p aw --bin aw
+      - name: Check that it is static
+        if: runner.os == 'Linux'
+        run: |
+          file "target/$TARGET/dist/aw"
+          file "target/$TARGET/dist/aw" | grep -q "static"
+      - name: Archive
+        run: |
+          archive="aw-$VERSION-$TARGET.tar.gz"
+          mkdir dist
+          cp "target/$TARGET/dist/aw" LICENSE README.md dist/
+          tar -czf "$archive" -C dist aw LICENSE README.md
+          shasum -a 256 "$archive" > "$archive.sha256"
+          ls -l "target/$TARGET/dist/aw" "$archive"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aw-${{ matrix.target }}
+          path: aw-*.tar.gz*
+
+  release:
+    name: GitHub release
+    needs: [components, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ needs.components.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Checksums
+        run: |
+          mkdir release
+          mv artifacts/aw-*/aw-*.tar.gz release/
+          (cd release && shasum -a 256 aw-*.tar.gz > SHA256SUMS)
+          cat release/SHA256SUMS
+      - name: Publish the release
+        run: gh release create "$GITHUB_REF_NAME" release/* --title "aw $VERSION" --generate-notes --verify-tag
+      - name: Propose the published-components table
+        run: |
+          branch="published-components-$VERSION"
+          cp artifacts/published-table/published.rs crates/aw-data/src/published.rs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Pin the default components published with $VERSION"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "Pin the default components published with $VERSION" \
+            --body "Digests of the components the $GITHUB_REF_NAME release pushed to ghcr.io, so builds from main load them."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: release/SHA256SUMS
+
+  homebrew:
+    name: Update the Homebrew tap
+    needs: [components, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.components.outputs.version }}
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: SHA256SUMS
+      - name: Push Formula/aw.rb
+        if: env.TAP_TOKEN != ''
+        run: |
+          git clone "https://x-access-token:$TAP_TOKEN@github.com/prettysmartdev/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          packaging/homebrew/render.sh "$VERSION" SHA256SUMS > tap/Formula/aw.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/aw.rb
+          git commit -m "aw $VERSION"
+          git push
+      - name: No tap token
+        if: env.TAP_TOKEN == ''
+        run: echo "::warning::HOMEBREW_TAP_TOKEN is not set; the tap was not updated"
+
+  smoke:
+    name: Smoke test (${{ matrix.target }})
+    needs: [components, release]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+    env:
+      VERSION: ${{ needs.components.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download and verify
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern "aw-$VERSION-${{ matrix.target }}.tar.gz" --pattern SHA256SUMS
+          grep " aw-$VERSION-${{ matrix.target }}.tar.gz\$" SHA256SUMS | shasum -a 256 -c
+          tar -xzf "aw-$VERSION-${{ matrix.target }}.tar.gz"
+          ./aw --version | grep -F "$VERSION"
+      - name: Set up an agent and pull every component from ghcr.io
+        run: |
+          export AW_HOME="$RUNNER_TEMP/aw-home"
+          export ANTHROPIC_API_KEY=smoke-test
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/aw" init < /dev/null
+          "$GITHUB_WORKSPACE/aw" check 2> fetch.log
+          cat fetch.log
+          grep -q "fetched" fetch.log
+          "$GITHUB_WORKSPACE/aw" check

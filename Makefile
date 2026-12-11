@@ -32,9 +32,9 @@ lint:
 	cd guest && cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	cd guest && cargo clippy --release --all-targets -- -D warnings
-	cargo run --quiet -p xtask -- wit-check
-	cargo run --quiet -p xtask -- layers
-	cargo run --quiet -p xtask -- skills
+	cargo xtask wit-check
+	cargo xtask layers
+	cargo xtask skills
 
 check: lint test
 
@@ -42,9 +42,15 @@ check: lint test
 docs:
 	AW_UPDATE_DOCS=1 cargo test --quiet -p aw-command docs
 
+# Installs aw from this checkout into ~/.local/bin. A checkout without
+# published digests needs AW_DEV_COMPONENTS (aspec/devops/localdev.md).
 install:
 	cargo install --locked --path crates/aw --root $(HOME)/.local
 
+# Tags the commit v$(VERSION) and pushes the tag; the release workflow does
+# the rest (aspec/devops/cicd.md).
 release:
-	@echo "make release arrives with OCI distribution in v0 phase 5 (#6); see aspec/devops/cicd.md." >&2
-	@exit 1
+ifndef VERSION
+	$(error usage: make release VERSION=x.y.z)
+endif
+	cargo xtask release $(VERSION)

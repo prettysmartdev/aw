@@ -3,3 +3,6 @@
 # aspec/devops/localdev.md.
 [env]
 AW_DEV_COMPONENTS = { value = "target/wasm32-wasip3/release", relative = true }
+
+[alias]
+xtask = "run --quiet -p xtask --"
