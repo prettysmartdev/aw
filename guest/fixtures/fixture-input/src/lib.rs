@@ -1,11 +1,24 @@
 //! Test fixture: an input hook that yields the messages in its `messages`
 //! config (a JSON array of strings), then ends the session.
 
-wit_bindgen::generate!({
-    world: "aw:hooks/input-hook",
-    path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
-    generate_all,
-});
+// SAFETY: the canonical ABI glue wit-bindgen generates for this world's
+// imports and exports. Its invariants are wit-bindgen's and the component
+// model's, which the host checks when it validates the component; this crate
+// adds none. Rejected alternative: aw-sdk, which these fixtures leave out on
+// purpose so they test the WIT contract alone.
+#[allow(unsafe_code)]
+mod bindings {
+    wit_bindgen::generate!({
+        world: "aw:hooks/input-hook",
+        path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+        generate_all,
+    });
+
+    use super::Input;
+    export!(Input);
+}
+
+use bindings::*;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -30,5 +43,3 @@ impl exports::aw::hooks::input::Guest for Input {
         }))
     }
 }
-
-export!(Input);

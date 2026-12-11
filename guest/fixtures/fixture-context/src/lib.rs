@@ -5,18 +5,31 @@
 //! `summarize = true` it first asks its model stack for a completion and
 //! appends `summary: <text>`, which shows which stack `uses` bound.
 
-wit_bindgen::generate!({
-    world: "fixture",
-    inline: "
-        package fixture:context;
-        world fixture {
-            include aw:hooks/context-middleware@0.1.0;
-            import aw:hooks/model@0.1.0;
-        }
-    ",
-    path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
-    generate_all,
-});
+// SAFETY: the canonical ABI glue wit-bindgen generates for this world's
+// imports and exports. Its invariants are wit-bindgen's and the component
+// model's, which the host checks when it validates the component; this crate
+// adds none. Rejected alternative: aw-sdk, which these fixtures leave out on
+// purpose so they test the WIT contract alone.
+#[allow(unsafe_code)]
+mod bindings {
+    wit_bindgen::generate!({
+        world: "fixture",
+        inline: "
+            package fixture:context;
+            world fixture {
+                include aw:hooks/context-middleware@0.1.0;
+                import aw:hooks/model@0.1.0;
+            }
+        ",
+        path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+        generate_all,
+    });
+
+    use super::Context;
+    export!(Context);
+}
+
+use bindings::*;
 
 use aw::hooks::types::{HookError, ModelEvent, Request};
 use aw::hooks::{context, model};
@@ -52,5 +65,3 @@ async fn summarize(req: Request) -> Result<String, HookError> {
 fn config(key: &str) -> Option<String> {
     wasi::config::store::get(key).ok().flatten()
 }
-
-export!(Context);

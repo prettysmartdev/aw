@@ -5,11 +5,24 @@
 //! directly. Every step is appended to the `trace` state key, one line each,
 //! so host tests can check ordering, stacking and failures.
 
-wit_bindgen::generate!({
-    world: "aw:hooks/driver-hook",
-    path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
-    generate_all,
-});
+// SAFETY: the canonical ABI glue wit-bindgen generates for this world's
+// imports and exports. Its invariants are wit-bindgen's and the component
+// model's, which the host checks when it validates the component; this crate
+// adds none. Rejected alternative: aw-sdk, which these fixtures leave out on
+// purpose so they test the WIT contract alone.
+#[allow(unsafe_code)]
+mod bindings {
+    wit_bindgen::generate!({
+        world: "aw:hooks/driver-hook",
+        path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+        generate_all,
+    });
+
+    use super::Driver;
+    export!(Driver);
+}
+
+use bindings::*;
 
 use aw::hooks::types::{
     CallOutcome, Decision, HookError, LifecycleEvent, Message, Part, Request, Role, ToolCall, ToolResult,
@@ -139,5 +152,3 @@ impl Trace {
         let _ = state::set("trace", self.0.join("\n").as_bytes());
     }
 }
-
-export!(Driver);

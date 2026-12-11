@@ -14,6 +14,8 @@ aw runs untrusted code (components, plugins, MCP servers) next to the user's fil
 8. **Host paths stay host-side.** State, logs, cache and data directories are never visible to components unless a preopen grants them. Components reach state through `aw:host/state` and logs through `aw:host/log`.
 9. **Tool calls are gated.** The default driver runs a tool call only after the gate stack allows it, and refuses calls to tools that were not offered in the request. The terminal gate decision is `deny`.
 10. **Packaged agents are frozen.** A packaged binary uses only its embedded manifest and components; it ignores manifests on disk and exposes only the settings its publisher chose.
+11. **No `unsafe` by default.** The host and guest workspaces deny `unsafe_code`. Each exception carries `#[allow(unsafe_code)]` on the smallest scope that needs it and a `// SAFETY:` comment that states the invariant, says who could break it and says why the safe alternative was rejected. Every pull request that adds or changes `unsafe` lists it under "Decisions for review".
+12. **The compiled cache is the user's alone.** Loading compiled code runs it natively, outside the sandbox, so aw keeps the compiled cache directory owner-only (`0700` on Unix). A cache on a shared or synced location breaks this rule.
 
 ## Trust boundaries
 

@@ -4,11 +4,24 @@
 //! allocates that many megabytes, so a small memory cap traps it; `ping`
 //! answers `pong`, showing the hook works again after a failed call.
 
-wit_bindgen::generate!({
-    world: "aw:hooks/tools-hook",
-    path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
-    generate_all,
-});
+// SAFETY: the canonical ABI glue wit-bindgen generates for this world's
+// imports and exports. Its invariants are wit-bindgen's and the component
+// model's, which the host checks when it validates the component; this crate
+// adds none. Rejected alternative: aw-sdk, which these fixtures leave out on
+// purpose so they test the WIT contract alone.
+#[allow(unsafe_code)]
+mod bindings {
+    wit_bindgen::generate!({
+        world: "aw:hooks/tools-hook",
+        path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+        generate_all,
+    });
+
+    use super::Limits;
+    export!(Limits);
+}
+
+use bindings::*;
 
 use aw::hooks::types::{CallOutcome, HookError, ToolCall, ToolResult, ToolSpec};
 
@@ -45,5 +58,3 @@ fn spin() -> String {
         counter = std::hint::black_box(counter.wrapping_add(1));
     }
 }
-
-export!(Limits);

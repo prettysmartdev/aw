@@ -12,6 +12,9 @@ publish = false
 serde_json = { version = "1", features = ["preserve_order"] }
 wit-bindgen = { version = "0.64", features = ["async-spawn"] }
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+
 [profile.release]
 opt-level = "s"
 lto = true

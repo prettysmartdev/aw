@@ -149,11 +149,23 @@ impl ComponentStore {
         let cached = self
             .compiled_dir
             .join(format!("{digest}-{}.cwasm", self.runtime.engine_hash()));
+        aw_data::create_private_dir(&self.compiled_dir).map_err(|source| EngineError::Write {
+            path: self.compiled_dir.clone(),
+            source,
+        })?;
         if cached.is_file() {
-            // SAFETY: the file was written by `Component::serialize` from this
-            // engine configuration (the name carries the engine hash) into the
-            // aw home's cache, which only aw writes. A file that fails to
-            // deserialize is recompiled.
+            // SAFETY: deserializing runs the file's native code outside the
+            // sandbox, unchecked: a crafted file runs anything as the user,
+            // and failing to deserialize protects against nothing. The
+            // invariant is that only the user can write the compiled cache,
+            // so whoever could plant a file could already run code as the
+            // user. aw keeps the directory owner-only (0700 on Unix); a cache
+            // on a shared or synced location, or one another account can
+            // write, breaks the invariant. The file name carries the digest
+            // and the engine hash, so aw only loads code it compiled from
+            // these bytes with this configuration. Rejected alternative:
+            // compiling every component on every start, which costs seconds
+            // per run.
             #[allow(unsafe_code)]
             if let Ok(component) = unsafe { Component::deserialize_file(engine, &cached) } {
                 return Ok((component, false));

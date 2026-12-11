@@ -93,7 +93,14 @@ pub mod export {
     }
 }
 
+// SAFETY: `#[crate::tools]` expands here, inside the SDK, to the export glue
+// wit-bindgen generates; in a hook crate the same glue comes from this
+// crate's macros and the lint does not reach it. Its invariants are
+// wit-bindgen's and the component model's; the tests add none. Rejected
+// alternative: testing the macro only from another crate, which would leave
+// `Tools` without unit tests beside it.
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests {
     use std::convert::Infallible;
 

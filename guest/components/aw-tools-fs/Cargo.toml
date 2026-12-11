@@ -13,3 +13,6 @@ crate-type = ["cdylib"]
 aw-sdk = { path = "../../aw-sdk" }
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
+
+[lints]
+workspace = true

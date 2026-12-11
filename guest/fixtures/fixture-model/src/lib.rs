@@ -5,11 +5,24 @@
 //! tool result yet, asks for that tool first. As middleware (with `prefix`
 //! set) it streams the prefix and then the next model's events.
 
-wit_bindgen::generate!({
-    world: "aw:hooks/model-middleware",
-    path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
-    generate_all,
-});
+// SAFETY: the canonical ABI glue wit-bindgen generates for this world's
+// imports and exports. Its invariants are wit-bindgen's and the component
+// model's, which the host checks when it validates the component; this crate
+// adds none. Rejected alternative: aw-sdk, which these fixtures leave out on
+// purpose so they test the WIT contract alone.
+#[allow(unsafe_code)]
+mod bindings {
+    wit_bindgen::generate!({
+        world: "aw:hooks/model-middleware",
+        path: ["../../../wit/deps/config.wit", "../../../wit/aw-host", "../../../wit/aw-hooks"],
+        generate_all,
+    });
+
+    use super::Model;
+    export!(Model);
+}
+
+use bindings::*;
 
 use aw::hooks::model;
 use aw::hooks::types::{HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
@@ -85,5 +98,3 @@ fn last_user_text(messages: &[Message]) -> String {
 fn config(key: &str) -> Option<String> {
     wasi::config::store::get(key).ok().flatten()
 }
-
-export!(Model);

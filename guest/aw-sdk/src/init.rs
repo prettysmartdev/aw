@@ -42,10 +42,17 @@ impl<T: DeserializeOwned> Init for T {
 #[cfg(target_family = "wasm")]
 struct Hooks(RefCell<Vec<Rc<dyn Any>>>);
 
-// SAFETY: a component instance runs on one thread, and `with_hooks` never
-// holds the borrow across an await, so the cell is never reached from two
-// threads or borrowed twice.
+// SAFETY: `static` needs `Sync`, which `RefCell` and `Rc` are not.
+// Invariant: a component instance never runs on more than one thread, and
+// `with_hooks` never holds the borrow across an await, so the cell is never
+// reached from two threads or borrowed twice. The WebAssembly runtime could
+// break it, by running one instance on several threads (WASI threads or
+// shared memory), and so could a change to `with_hooks` that keeps the borrow
+// across an await. Rejected alternative: a `Mutex` with `H: Send + Sync`,
+// which would force hook authors to use atomics and `Mutex` for state that
+// only ever lives on one thread.
 #[cfg(target_family = "wasm")]
+#[allow(unsafe_code)]
 unsafe impl Sync for Hooks {}
 
 #[cfg(target_family = "wasm")]

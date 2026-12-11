@@ -95,7 +95,12 @@ impl Parse for FsRequest {
             let value: LitStr = content.parse()?;
             match key.to_string().as_str() {
                 "guest" if value.value().starts_with('/') => guest = Some(value.value()),
-                "guest" => return Err(Error::new(value.span(), "the guest path must be absolute, as in \"/work\"")),
+                "guest" => {
+                    return Err(Error::new(
+                        value.span(),
+                        "the guest path must be absolute, as in \"/work\"",
+                    ));
+                }
                 "mode" if matches!(value.value().as_str(), "ro" | "rw") => mode = Some(value.value()),
                 "mode" => return Err(Error::new(value.span(), "the mode is \"ro\" or \"rw\"")),
                 _ => return Err(Error::new(key.span(), "expected `guest` or `mode`")),
@@ -132,14 +137,20 @@ fn http(grant: &LitStr) -> syn::Result<String> {
     if valid {
         Ok(value.to_ascii_lowercase())
     } else {
-        Err(Error::new(grant.span(), "an http request is `host:port`, as in \"api.example.com:443\""))
+        Err(Error::new(
+            grant.span(),
+            "an http request is `host:port`, as in \"api.example.com:443\"",
+        ))
     }
 }
 
 /// Checks an environment variable name.
 fn env(name: &LitStr) -> syn::Result<String> {
     let value = name.value();
-    let valid = value.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    let valid = value
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if valid {
         Ok(value)
@@ -162,6 +173,14 @@ impl Args {
         quote! {
             #[cfg(target_family = "wasm")]
             const _: () = {
+                // SAFETY: the section holds plain bytes that nothing reads at
+                // run time; the host reads them from the file. Placing data in
+                // a named section is `unsafe` only because a section name
+                // could collide with one the linker gives meaning to, and
+                // `aw:metadata` is not such a name. Rejected alternative: a
+                // file beside the component, which `aw add` and registries
+                // would have to carry along with it.
+                #[allow(unsafe_code)]
                 #[unsafe(link_section = "aw:metadata")]
                 #[used]
                 static METADATA: [u8; #len] = *#bytes;
@@ -180,7 +199,13 @@ impl Permissions {
         let fs: Vec<String> = self
             .fs
             .iter()
-            .map(|request| format!("{{\"guest\":{},\"mode\":{}}}", quote_json(&request.guest), quote_json(&request.mode)))
+            .map(|request| {
+                format!(
+                    "{{\"guest\":{},\"mode\":{}}}",
+                    quote_json(&request.guest),
+                    quote_json(&request.mode)
+                )
+            })
             .collect();
         format!(
             "{{\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}]}}}}",
@@ -238,9 +263,15 @@ mod tests {
             (quote! { permissions(http = ["example.com"]) }, "`host:port`"),
             (quote! { permissions(env = ["1X"]) }, "environment variable"),
             (quote! { permissions(fs = [{ guest = "work" }]) }, "absolute"),
-            (quote! { permissions(fs = [{ guest = "/w", mode = "rwx" }]) }, "\"ro\" or \"rw\""),
+            (
+                quote! { permissions(fs = [{ guest = "/w", mode = "rwx" }]) },
+                "\"ro\" or \"rw\"",
+            ),
             (quote! { permissions(fs = [{ mode = "rw" }]) }, "needs `guest"),
-            (quote! { permissions(process = ["git"]) }, "expected `http`, `env` or `fs`"),
+            (
+                quote! { permissions(process = ["git"]) },
+                "expected `http`, `env` or `fs`",
+            ),
         ] {
             let error = parse(tokens).err().unwrap_or_default();
             assert!(error.contains(message), "{error}");

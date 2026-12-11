@@ -22,12 +22,12 @@ pub use config::ResolvedConfig;
 pub use defaults::{DefaultHook, Defaults};
 pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;
-pub use fs::write_atomic;
+pub use fs::{create_private_dir, write_atomic};
 pub use home::{AwHome, HomeError};
 pub use locate::{LocateError, LocatedManifest, ManifestLocator};
 pub use lock::{LockError, Lockfile, Pin};
-pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
 pub use manifest::{HookKind, LogLevel, Manifest, ManifestError, StackName};
+pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
 pub use paths::{PathOverrides, RolePaths};
 pub use resolve::{
     DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ResolvedHook, ResolvedManifest,

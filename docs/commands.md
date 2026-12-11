@@ -70,6 +70,8 @@ The first match wins:
 
 Each of state, data and cache moves with its flag, then its `AW_*` variable, then `[aw] paths` in the manifest. The log file moves with `--log-file`, then `AW_LOG_FILE`, then `[aw] log.file`. Apart from its lock file, aw writes nothing next to a manifest.
 
+Never share the compiled cache or put it in a synced folder: aw runs the code in it natively, outside the sandbox, so anyone who can write to it can run code as you. aw keeps `compiled/` readable and writable by you only.
+
 ### Session logs
 
 Each line of a session log is one JSON record:
