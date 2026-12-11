@@ -48,8 +48,6 @@ Every change upholds these.
 - **Settings and commands.** A component declares settings (typed config keys) that can be exposed as CLI flags and as run-time slash commands such as `/model`, and may export `commands` for code-backed slash commands such as `/compact`. The host collects them into one command registry. Run-time changes apply at turn boundaries and never touch grants.
 - **Skills and plugins.** Agent Skills are served by a component (`aw-skills`). Agent Plugins are manifest entries that the host expands into skills and MCP configuration; plugins can carry aw hooks under the `dev.prettysmart.aw` namespace.
 - **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>`. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
-- **Threads.** An agent can run other agent loops, threads, concurrently: to delegate a task and get a summary back, to run background workers, or to hand the conversation to another agent. A thread runs only from an `[[agent]]` definition in the manifest (a named manifest, a path, or the parent's own manifest with an overlay). The host runs each thread as its own `Session` on the shared `Runtime`, with its own graph, state namespace and log stream, and offers them to hooks through `aw:host/threads`. Threads share nothing; messages carry what one passes to another. Delegation, background work and handoff are components built on that interface (a `task` tool in `aw-tools-agents`, the driver for handoff); grants follow `security.md` rule 14.
-- **Code mode.** Running a script that calls many tools in one tool call is a tools middleware (`aw-tools-codemode`): an interpreter inside the component turns each scripted call into a `next` call down the tools stack after checking it with the gate stack it imports. It needs nothing from the host.
 - **Packaging.** `awpkg` turns a manifest and its components into a single branded binary with frozen grants, and forks packaged agents through `extends`.
 
 ## Host layers
@@ -75,8 +73,8 @@ Mechanics, with no knowledge of how anything is presented. It reports progress a
 - `OciClient`: registry pulls, anonymous or with a token, with retries and resumable downloads into the content-addressed cache (`cache/blobs/sha256/`), every byte verified against its digest.
 - `Graph`: stacks, named stacks, `uses`, host-linked trampolines, terminal defaults, and atomic replacement at turn boundaries for reloads.
 - `Sandbox`: per-component preopens, HTTP allowlist, process allowlist, host-resolved secrets, memory caps and per-call deadlines.
-- Host interfaces: `aw:host/state`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/commands`, `aw:host/model-stacks`, `aw:host/threads`.
-- `Session`: one running agent (graph, state store, log, command registry, settings overlay), run with `session.run_with_frontend(&mut impl SessionFrontend)`. The frontend supplies terminal I/O and interrupts; the engine never touches the terminal. A thread is a nested `Session` its parent owns: state under `state/sessions/<id>/threads/<tid>/`, log records tagged with the thread, usage rolled up to the parent, and questions to the user routed through the parent's frontend, labelled with the thread.
+- Host interfaces: `aw:host/state`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/commands`, `aw:host/model-stacks`.
+- `Session`: one running agent (graph, state store, log, command registry, settings overlay), run with `session.run_with_frontend(&mut impl SessionFrontend)`. The frontend supplies terminal I/O and interrupts; the engine never touches the terminal.
 - `harness`: the hook test harness (`Harness`, `run_case`, `Transcript`, `LiveModel`, a scripted terminal and the scripted ends that answer a hook's stacks). Runs one hook in-process against scripted neighbours; `aw test` and `aw inspect` are built on it.
 
 ### Layer 2: command (`crates/aw-command`)
@@ -117,8 +115,6 @@ Presentation and input only.
 | User-visible error | an `AwError` variant with code, class and fix |
 | Host interface | `wit/aw-host` and `aw-engine`, with the reason it cannot be a component recorded in `wit.md` |
 | Progress or a question deep in the engine | a trait in the lower layer, implemented in `aw-cli` |
-| Delegation, handoff or other use of threads | a component calling `aw:host/threads`; agent definitions in `aw-data` |
-| Scripted tool calls (code mode) | a tools middleware component; inner calls go through the gate stack |
 
 ## Layout
 

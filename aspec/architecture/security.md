@@ -18,7 +18,6 @@ aw runs untrusted code (components, plugins, MCP servers) next to the user's fil
 12. **The compiled cache is the user's alone.** Loading compiled code runs it natively, outside the sandbox, so aw keeps the compiled cache directory owner-only (`0700` on Unix). A cache on a shared or synced location breaks this rule.
 
 13. **Registries are transport, not trust.** Bytes fetched from a registry are hashed and checked against the digest they were fetched by (the manifest's, the lock's or the release's, else the registry manifest's) before they are cached, compiled or run; mismatched bytes are discarded. aw speaks plain HTTP only to registries on the loopback interface. Credentials from `AW_REGISTRY_AUTH` go only to the registry they name and the token service it points to over HTTPS, and never appear in logs, errors or `Debug` output.
-14. **Threads never widen grants.** A thread runs only from an `[[agent]]` definition in the manifest, never from one made up at run time, and a hook may start only the agents its `permissions.threads` names. A thread's grants are its own resolved manifest's and are never wider than its parent's: resolving an agent whose hooks would hold a capability no hook of the parent holds is an error. A thread starts threads only if its own manifest grants `threads`, up to `[aw] max_threads`. Its gates are its own and its questions to the user name it.
 
 ## Trust boundaries
 

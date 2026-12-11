@@ -5,7 +5,7 @@ The WIT packages in `wit/` are the only interface between the host and component
 ## Packages
 
 - **`aw:hooks`**: shared types and one interface per hook kind (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`, `lifecycle`, `decide`), the `commands` and `settings` interfaces any hook may also export, and the worlds components target: a terminal world (export only) and a middleware world (import and export the same interface) per stackable kind.
-- **`aw:host`**: what only the host can provide: `state`, `log`, `process`, `terminal`, `commands`, `model-stacks`, `threads`.
+- **`aw:host`**: what only the host can provide: `state`, `log`, `process`, `terminal`, `commands`, `model-stacks`.
 - **WASI 0.3**: `wasi:http`, `wasi:filesystem`, `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:sockets`, vendored in `wit/deps/`. `wasi:config` has no 0.3 release yet; `wasi:config/store@0.2.0-rc.1` (synchronous functions only) is vendored beside them and is the one non-0.3 interface components may import.
 
 ## Component metadata
@@ -38,36 +38,3 @@ A component may carry custom sections named `aw:metadata`, in any of its core mo
 | `terminal` | Raw-mode line editing, terminal size and colour capability belong to the host's terminal. |
 | `commands` | The slash-command registry spans every component and the host's own built-ins. |
 | `model-stacks` | Calling a named stack chosen at run time needs the host's linker. |
-| `threads` | Starting an agent loop needs the host's linker, sandbox and engine, and only the host can hold a thread to the grants of its manifest definition. |
-
-## `aw:host/threads`
-
-Hooks granted `permissions.threads = ["<agent>", …]` may start those agents, as defined by `[[agent]]` entries in the manifest, and talk to them:
-
-```wit
-interface threads {
-    use aw:hooks/types@0.1.0.{message};
-
-    record agent-info { name: string, describe: string }
-    record thread-result { summary: string, messages: list<message> }
-    variant event { text(string), tool-call(string), done(thread-result), failed(string) }
-
-    resource thread {
-        /// More input for a running thread.
-        send: async func(msg: message);
-        /// Progress and completion, as they happen.
-        events: func() -> stream<event>;
-        /// Waits for the thread to finish.
-        result: async func() -> result<thread-result, string>;
-        cancel: func();
-    }
-
-    /// The agents this hook may start.
-    agents: func() -> list<agent-info>;
-    /// Starts `agent` on `task`. Fails for an agent the hook is not granted,
-    /// or when `[aw] max_threads` threads run and the queue is full.
-    spawn: async func(agent: string, task: message) -> result<thread, string>;
-}
-```
-
-A thread is a whole agent: its hooks, gates, limits and grants come from its own resolved manifest and never exceed the parent's (`security.md` rule 14). Nothing is shared between threads except the messages passed through this interface.

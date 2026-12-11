@@ -48,7 +48,7 @@ trust the lock file even over an untrusted network.
 - New codes: AW0107 (invalid source, usage), AW0128 (`AW_REGISTRY_AUTH` malformed, usage), AW0217 (registry unreachable, runtime; the network error under `-v`), AW0218 (access refused, runtime; fix names `AW_REGISTRY_AUTH`), AW0219 (unexpected status, runtime), AW0311 (digest mismatch or oversized download, integrity), AW0312 (not a component artifact, integrity), AW0313 (build pins no default digest, integrity; fix names `AW_DEV_COMPONENTS`), AW0407 (not in the registry, not found; `aw update` when pinned).
 
 ## Security
-- Rule 3 now covers release-pinned defaults; new rule 13 (registries are transport: verify before caching, plain HTTP only on loopback, credentials scoped to their registry and its HTTPS token service, redacted in `Debug`) and rule 14 (threads never widen grants, spec only).
+- Rule 3 now covers release-pinned defaults; new rule 13 (registries are transport: verify before caching, plain HTTP only on loopback, credentials scoped to their registry and its HTTPS token service, redacted in `Debug`). Threads (#20) and code mode (#21) stay in their issues, not the spec.
 - No new `unsafe`.
 
 ## Edge cases
