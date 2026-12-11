@@ -54,7 +54,7 @@ macro_rules! snapshot {
                 (r"\b[0-9a-f]{64}\b", "[DIGEST]"),
                 (r#""digest": "[0-9a-f]{12}""#, r#""digest": "[DIGEST]""#),
                 (r"\d+ bytes", "[SIZE] bytes"),
-                (r"\d+\.\ds", "[TIME]"),
+                (r"\d+m \d+s|\d+\.\ds", "[TIME]"),
             ],
         }, {
             insta::assert_snapshot!($name, $text);
