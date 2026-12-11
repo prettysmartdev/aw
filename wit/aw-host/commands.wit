@@ -1,0 +1,3 @@
+/// Reserved: dispatch into the session's slash-command registry, which spans
+/// every component and the host's own built-ins (#17).
+interface commands {}

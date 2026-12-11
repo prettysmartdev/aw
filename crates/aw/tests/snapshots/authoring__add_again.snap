@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"add\", fs]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0124]: [TMP]/work/aw.toml already has a hook named `aw-tools-fs`
+help: name the new hook:
+      aw add <source> --name <name>

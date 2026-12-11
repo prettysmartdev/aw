@@ -1,0 +1,6 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: terminal.screen()
+---
+⎋[1m›⎋[0m hi
+Done.

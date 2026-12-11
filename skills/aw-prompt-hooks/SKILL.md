@@ -1,0 +1,65 @@
+---
+name: aw-prompt-hooks
+description: "Writes aw prompt hooks in Rust with aw-sdk: the way hooks ask the user a question with fixed answers, such as a gate's approval. Use when creating or changing an aw component of kind `prompt`, or when asked to make an aw agent run unattended or answer from policy."
+---
+
+# aw prompt hooks
+
+A prompt hook answers a `Question` (text, choices as key and label, an optional default key) with the key of the chosen answer. Any hook asks through `aw::prompt::ask`; the default prompt hook asks with a single keypress in the terminal. When the stack runs out the call fails as `unsupported`.
+
+## A prompt hook
+
+Leave `next` out of the method to end the stack; `#[aw::hook]` adds it.
+
+```rust
+use aw::prelude::*;
+
+/// Answers every question with its default, for unattended runs.
+#[derive(serde::Deserialize)]
+struct Unattended {}
+
+#[aw::hook]
+impl aw::Prompt for Unattended {
+    async fn ask(&self, question: Question) -> aw::Result<String> {
+        question.default_key.ok_or(aw::Error::Unsupported)
+    }
+}
+```
+
+## Middleware
+
+Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
+
+```rust
+#[aw::hook]
+impl aw::Prompt for Remember {
+    async fn ask(&self, question: Question, next: &Next<Self>) -> aw::Result<String> {
+        let answer = next.ask(question).await?;
+        aw::log!(info, "answered {answer}");
+        Ok(answer)
+    }
+}
+```
+
+## Kind-specific guidance
+
+- Always return one of the question's choice keys.
+- Without a person to ask, return the default or `aw::Error::Unsupported`; never invent consent.
+
+## Build, test and add
+
+```sh
+aw new --kind context my-prompt   # then implement `aw::Prompt` instead
+cd my-prompt && aw test                 # build for wasm32-wasip3, run tests/*.toml
+aw add target/wasm32-wasip3/release/my_prompt.wasm
+```
+
+`aw test` writes `tests/<case>.golden` on the first run and compares later runs with it; use the `aw-hook-testing` skill for the case format. `aw inspect <file.wasm>` shows what the component exports, imports and requests; `aw check` shows what a manifest grants it.
+
+## Rules
+
+- Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
+- The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
+- Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- No `unsafe`: hook crates deny `unsafe_code`.

@@ -1,0 +1,2 @@
+# Without an http grant the request is refused, and the error says so.
+config = { model = "claude-opus-5-5", api_key = "sk-test" }

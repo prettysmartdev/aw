@@ -1,0 +1,60 @@
+//! `aw-context-compact` in aw's default agent: once the conversation grows
+//! past the threshold, older turns are summarised by the model stack the
+//! hook `uses`, and the conversation goes on with the summary in their
+//! place.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use aw_test::{FakeAnthropic, MANIFEST_HEADER, Reply, ScriptedTerminal, TestHome, component};
+
+fn model(name: &str, stack: &str, fake: &FakeAnthropic) -> String {
+    format!(
+        r#"
+[[hook]]
+name = "{name}"
+kind = "model"
+stack = "{stack}"
+path = '{}'
+config = {{ model = "claude-opus-5-5", api_key = {{ env = "ANTHROPIC_API_KEY" }}, base_url = "{}" }}
+permissions = {{ http = ["{}"] }}
+"#,
+        component("aw-model-anthropic").display(),
+        fake.url(),
+        fake.address()
+    )
+}
+
+fn requests(fake: &FakeAnthropic) -> String {
+    fake.requests()
+        .iter()
+        .enumerate()
+        .map(|(n, request)| format!("--- request {}\n{}\n", n + 1, request.transcript()))
+        .collect()
+}
+
+#[test]
+fn the_conversation_continues_on_a_summary_of_older_turns() {
+    let home = TestHome::new();
+    let main = FakeAnthropic::start([Reply::fixture("hello"), Reply::fixture("done"), Reply::fixture("done")]);
+    let summariser = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("summary")]);
+    let manifest = format!(
+        r#"{}
+[[hook]]
+name = "compact"
+kind = "context"
+path = '{}'
+config = {{ threshold = 20, keep_turns = 1 }}
+uses = {{ model = "summary" }}
+{}{}"#,
+        MANIFEST_HEADER.replace("defaults = false\n", ""),
+        component("aw-context-compact").display(),
+        model("main", "main", &main),
+        model("summariser", "summary", &summariser),
+    );
+    let env = home.env().with_var("ANTHROPIC_API_KEY", "sk-test");
+    let manifest = home.resolve_with_builtin(&manifest, &env);
+    let terminal = ScriptedTerminal::chat(["hi", "thanks", "bye"]);
+    home.run_on(&manifest, &env, &terminal).outcome();
+    insta::assert_snapshot!("compact_requests", requests(&main));
+    insta::assert_snapshot!("compact_summaries", requests(&summariser));
+}

@@ -1,0 +1,2 @@
+# Without an http grant the request is refused, and the error says so.
+config = { model = "gpt-6.2-astra", api_key = "sk-test" }

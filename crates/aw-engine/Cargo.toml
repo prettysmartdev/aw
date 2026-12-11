@@ -1,0 +1,36 @@
+[package]
+name = "aw-engine"
+description = "aw layer 1: Wasmtime, linking, sandboxing and host interfaces."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+aw-data.workspace = true
+futures = "0.3"
+http = "1"
+http-body-util = "0.1"
+humantime = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+toml = "0.9"
+uuid = { version = "1", features = ["v7"] }
+wasmparser = "0.264"
+wasmtime = { version = "51.0.1", default-features = false, features = ["async", "call-hook", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p3"] }
+wasmtime-wasi-config = "51.0.1"
+wasmtime-wasi-http = { version = "51.0.1", default-features = false, features = ["default-send-request", "p3"] }
+
+[dev-dependencies]
+aw-test.workspace = true
+wat = "1"
+
+[lints]
+workspace = true

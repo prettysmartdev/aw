@@ -1,0 +1,3 @@
+# A question is asked on the terminal and answered with a key.
+kind = "prompt"
+keys = ["y"]

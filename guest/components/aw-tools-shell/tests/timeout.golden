@@ -1,0 +1,2 @@
+call call {"id":"call-1","name":"shell","arguments":"{\"command\":\"echo started; sleep 10\"}"}
+ok {"Handled":{"call_id":"call-1","content":"started\n[timed out after 200ms: the command was killed]","is_error":true,"status":"timed out after 200ms"}}

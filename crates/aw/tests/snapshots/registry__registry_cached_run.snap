@@ -1,0 +1,8 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, &mut aw(&home))"
+---
+exit: 0
+--- stdout
+--- stderr
+session [SESSION]

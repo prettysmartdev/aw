@@ -1,0 +1,30 @@
+package aw:sdk;
+
+/// Everything a hook may import. Imports a hook does not use are left out of
+/// its component.
+world imports {
+    include aw:hooks/imports@0.1.0;
+    import aw:hooks/input@0.1.0;
+    import aw:hooks/context@0.1.0;
+    import aw:hooks/model@0.1.0;
+    import aw:hooks/tools@0.1.0;
+    import aw:hooks/gate@0.1.0;
+    import aw:hooks/prompt@0.1.0;
+    import aw:hooks/output@0.1.0;
+    import aw:hooks/lifecycle@0.1.0;
+    import aw:host/terminal@0.1.0;
+    import aw:host/process@0.1.0;
+    import wasi:http/client@0.3.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    import wasi:filesystem/preopens@0.3.0;
+}
+
+world driver { export aw:hooks/driver@0.1.0; }
+world input { export aw:hooks/input@0.1.0; }
+world context { export aw:hooks/context@0.1.0; }
+world model { export aw:hooks/model@0.1.0; }
+world tools { export aw:hooks/tools@0.1.0; }
+world gate { export aw:hooks/gate@0.1.0; }
+world prompt { export aw:hooks/prompt@0.1.0; }
+world output { export aw:hooks/output@0.1.0; }
+world lifecycle { export aw:hooks/lifecycle@0.1.0; }

@@ -1,0 +1,10 @@
+# Servers that are invalid or not granted are skipped with a warning, and
+# the tools below are still offered. Working servers are tested against fake
+# servers in crates/aw-test/tests/mcp.rs.
+config = { mcpServers = { odd = { type = "stdio", command = "x", shell = true }, git = { command = "git-mcp" } } }
+
+[[tools]]
+name = "read_file"
+
+[[call]]
+list = true

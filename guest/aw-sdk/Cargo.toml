@@ -1,0 +1,21 @@
+[package]
+name = "aw-sdk"
+description = "Write aw hooks: one trait per hook kind, typed config, state and logging over the aw WIT contracts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "aw"
+
+[dependencies]
+aw-sdk-macros = { path = "../aw-sdk-macros" }
+futures = "0.3"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+wit-bindgen.workspace = true
+
+[lints]
+workspace = true

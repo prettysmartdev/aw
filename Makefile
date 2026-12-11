@@ -1,0 +1,56 @@
+# Targets are described in aspec/devops/localdev.md.
+
+GUEST_TOOLCHAIN := nightly-2026-12-10
+NEXTEST := $(shell command -v cargo-nextest 2>/dev/null)
+# Guest crates' unit tests and doctests run natively, on the guest toolchain.
+GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
+
+.PHONY: setup build guest test lint check docs install release
+
+setup:
+	rustup toolchain install
+	cd guest && rustup toolchain install
+	cargo install --locked wasm-tools cargo-nextest
+
+build:
+	cargo build -p aw
+
+guest:
+	cd guest && cargo build --release
+
+test: guest
+ifdef NEXTEST
+	cargo nextest run --workspace --no-fail-fast
+	cargo test --workspace --doc
+else
+	cargo test --workspace
+endif
+	cd guest && cargo test --target $(GUEST_HOST) --workspace
+
+lint:
+	cargo fmt --all --check
+	cd guest && cargo fmt --all --check
+	cargo clippy --workspace --all-targets -- -D warnings
+	cd guest && cargo clippy --release --all-targets -- -D warnings
+	cargo xtask wit-check
+	cargo xtask layers
+	cargo xtask skills
+
+check: lint test
+
+# Regenerates docs/commands.md and docs/errors.md; `make test` fails while they are stale.
+docs:
+	AW_UPDATE_DOCS=1 cargo test --quiet -p aw-command docs
+
+# Installs aw from this checkout into ~/.local/bin. A checkout without
+# published digests needs AW_DEV_COMPONENTS (aspec/devops/localdev.md).
+install:
+	cargo install --locked --path crates/aw --root $(HOME)/.local
+
+# Tags the commit v$(VERSION) and pushes the tag; the release workflow does
+# the rest (aspec/devops/cicd.md).
+release:
+ifndef VERSION
+	$(error usage: make release VERSION=x.y.z)
+endif
+	cargo xtask release $(VERSION)

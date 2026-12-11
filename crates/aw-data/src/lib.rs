@@ -1,0 +1,41 @@
+//! aw layer 0: values, file formats and resolution rules.
+//!
+//! This crate knows what a manifest, a lock file and the aw home are, and how
+//! they combine into a [`ResolvedManifest`] the engine can run. It has no
+//! Wasmtime, no network and no terminal.
+
+mod config;
+mod defaults;
+mod digest;
+mod env;
+mod fs;
+mod home;
+mod locate;
+mod lock;
+pub mod manifest;
+mod metadata;
+mod oci;
+mod paths;
+mod published;
+mod resolve;
+mod source;
+
+pub use config::ResolvedConfig;
+pub use defaults::{Components, DEV_COMPONENTS_VAR, DefaultHook, Defaults};
+pub use digest::{Digest, InvalidDigest};
+pub use env::ProcessEnv;
+pub use fs::{create_private_dir, write_atomic};
+pub use home::{AwHome, HomeError};
+pub use locate::{LocateError, LocatedManifest, ManifestLocator};
+pub use lock::{LockError, Lockfile, Pin};
+pub use manifest::{HookKind, LogLevel, Manifest, ManifestError, StackName};
+pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
+pub use oci::{
+    AW_NAMESPACE, AW_REGISTRY, Credential, InvalidReference, OciReference, REGISTRY_AUTH_VAR, Reference, RegistryAuth,
+};
+pub use paths::{PathOverrides, RolePaths};
+pub use resolve::{
+    DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ResolvedHook, ResolvedManifest,
+    ResolvedManifestBuilder,
+};
+pub use source::{Location, SourceFile};

@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, aw(&home).args([\"add\", &source, \"--yes\"]))"
+---
+exit: 0
+--- stdout
+--- stderr
+  oci://[REGISTRY]/hooks/model:1.0  fetching
+  oci://[REGISTRY]/hooks/model:1.0  fetched  [SIZE]  [TIME]
+model  added as a model hook to aw.toml  sha256:[DIGEST], granted no permissions

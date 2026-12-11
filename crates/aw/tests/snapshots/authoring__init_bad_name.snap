@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"init\", \"--global\", \"Work\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0127]: `Work` is not a valid manifest name
+help: name it with lowercase letters, digits, `-` and `_`:
+      aw init --global work

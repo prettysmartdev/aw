@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).arg(\"inspect\"))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: aw inspect needs <COMPONENT>
+help: run `aw --help` to see the commands and flags

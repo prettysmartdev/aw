@@ -1,0 +1,16 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, aw(&home).arg(\"check\"))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0107]: hook `model` has an invalid source: `aw:model` needs a version, as in `aw:model@0.1`
+  --> aw.toml:20:10
+   |
+20 | source = "aw:model"
+   |
+help: name a published component, an OCI artifact or a local file:
+      source = "aw:tools-fs@0.1"
+      source = "oci://ghcr.io/<owner>/<repository>:<tag>"
+      path = "hook.wasm"

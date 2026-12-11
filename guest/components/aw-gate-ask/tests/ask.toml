@@ -1,0 +1,4 @@
+# A call not on the allow list is asked about through the prompt stack; the
+# scripted prompt gives the default answer, no.
+[[call]]
+check = { name = "write_file", arguments = '{"path":"notes.txt","content":"x"}' }

@@ -1,0 +1,457 @@
+//! Golden transcripts of the default agent: aw's default hooks with the
+//! Anthropic model and file tools, run in-process against a fake Anthropic
+//! API on loopback and a scripted terminal. Then each default component
+//! alone, in the hook harness: every call it makes to its neighbours and
+//! what they answer.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use aw_test::hooks::{HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec};
+use aw_test::{
+    FakeAnthropic, Harness, Key, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal, TestHome, Transcript,
+    component,
+};
+
+macro_rules! snapshot {
+    ($name:expr, $text:expr) => {
+        insta::with_settings!({
+            filters => vec![(r"\d+m \d+s|\d+\.\ds", "[TIME]")],
+        }, {
+            insta::assert_snapshot!($name, $text);
+        });
+    };
+}
+
+fn model_hook(fake: &FakeAnthropic) -> String {
+    format!(
+        r#"
+[[hook]]
+name = "anthropic"
+kind = "model"
+path = '{}'
+config = {{ model = "claude-opus-5-5", api_key = {{ env = "ANTHROPIC_API_KEY" }}, base_url = "{}" }}
+permissions = {{ http = ["{}"] }}
+"#,
+        component("aw-model-anthropic").display(),
+        fake.url(),
+        fake.address()
+    )
+}
+
+fn retry_hook() -> String {
+    format!(
+        "\n[[hook]]\nname = \"retry\"\nkind = \"model\"\npath = '{}'\nconfig = {{ delay_ms = 1 }}\n",
+        component("aw-model-retry").display()
+    )
+}
+
+fn fs_hook() -> String {
+    format!(
+        "\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ fs = [{{ host = \"{{cwd}}\", guest = \"/work\", mode = \"rw\" }}] }}\n",
+        component("aw-tools-fs").display()
+    )
+}
+
+/// The agent of `examples/aw.toml`, with `extra` hooks above the model.
+fn agent(home: &TestHome, fake: &FakeAnthropic, extra: &str, terminal: &ScriptedTerminal) -> Run {
+    let manifest = format!(
+        "{}{extra}{}{}",
+        MANIFEST_HEADER.replace("defaults = false\n", ""),
+        model_hook(fake),
+        fs_hook()
+    );
+    let env = home.env().with_var("ANTHROPIC_API_KEY", "sk-test");
+    let manifest = home.resolve_with_builtin(&manifest, &env);
+    home.run_on(&manifest, &env, terminal)
+}
+
+/// What the model was sent, request by request.
+fn requests(fake: &FakeAnthropic) -> String {
+    fake.requests()
+        .iter()
+        .enumerate()
+        .map(|(n, request)| format!("--- request {}\n{}\n", n + 1, request.transcript()))
+        .collect()
+}
+
+#[test]
+fn a_chat_streams_markdown_and_sends_the_conversation() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("hello"), Reply::fixture("done")]);
+    let terminal = ScriptedTerminal::chat(["hi", "thanks"]);
+    agent(&home, &fake, "", &terminal).outcome();
+    snapshot!("chat_screen", terminal.screen());
+    snapshot!("chat_requests", requests(&fake));
+
+    let request = &fake.requests()[0];
+    assert_eq!(request.path, "/v1/messages");
+    assert_eq!(request.header("x-api-key"), Some("sk-test"));
+    assert_eq!(request.header("anthropic-version"), Some("2023-06-01"));
+    assert_eq!(request.body["model"], "claude-opus-5-5");
+    assert_eq!(request.body["stream"], true);
+    assert_eq!(request.body["max_tokens"], 64000);
+    let tools: Vec<_> = request.body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["read_file", "write_file", "list_dir", "edit_file"]);
+}
+
+#[test]
+fn chat_output_without_colour_has_no_escapes() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("hello")]);
+    let terminal = ScriptedTerminal::chat(["hi"]).color(false);
+    agent(&home, &fake, "", &terminal).outcome();
+    snapshot!("chat_screen_no_colour", terminal.screen());
+}
+
+#[test]
+fn piped_output_gets_only_the_final_text() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("read_notes"),
+        Reply::fixture("summary"),
+        Reply::fixture("done"),
+    ]);
+    home.write("notes.txt", "buy milk\n");
+    let terminal = ScriptedTerminal::chat(["what do my notes say?", "thanks"])
+        .keys([Key::Char('y')])
+        .piped_output();
+    agent(&home, &fake, "", &terminal).outcome();
+    assert_eq!(terminal.stdout(), "The notes say **buy milk**.\nDone.\n");
+    snapshot!("piped_screen", terminal.screen());
+}
+
+#[test]
+fn piped_output_without_colour() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("hello")]);
+    let terminal = ScriptedTerminal::chat(["hi"]).piped_output().color(false);
+    agent(&home, &fake, "", &terminal).outcome();
+    snapshot!("piped_screen_no_colour", terminal.screen());
+}
+
+#[test]
+fn an_approved_tool_call_runs_and_its_result_goes_back() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("summary")]);
+    home.write("notes.txt", "buy milk\n");
+    let terminal = ScriptedTerminal::chat(["what do my notes say?"]).keys([Key::Char('y')]);
+    agent(&home, &fake, "", &terminal).outcome();
+    snapshot!("approved_screen", terminal.screen());
+    snapshot!("approved_requests", requests(&fake));
+}
+
+#[test]
+fn a_denied_tool_call_is_refused_and_the_model_is_told() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("write_answer"), Reply::fixture("done")]);
+    let terminal = ScriptedTerminal::chat(["write the answer"]).keys([Key::Char('n')]);
+    agent(&home, &fake, "", &terminal).outcome();
+    assert!(!home.work_dir().join("answer.txt").exists());
+    snapshot!("denied_screen", terminal.screen());
+    snapshot!("denied_requests", requests(&fake));
+}
+
+#[test]
+fn always_allows_a_tool_for_the_rest_of_the_session() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("write_answer"),
+        Reply::fixture("done"),
+        Reply::fixture("write_answer"),
+        Reply::fixture("done"),
+    ]);
+    let terminal = ScriptedTerminal::chat(["write the answer", "again"]).keys([Key::Char('a')]);
+    agent(&home, &fake, "", &terminal).outcome();
+    assert_eq!(
+        std::fs::read_to_string(home.work_dir().join("answer.txt")).unwrap(),
+        "42\n"
+    );
+    snapshot!("always_screen", terminal.screen());
+}
+
+#[test]
+fn retry_recovers_from_an_overloaded_api() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::error(529, "overloaded_error", "Overloaded"),
+        Reply::error(500, "api_error", "Internal server error"),
+        Reply::fixture("done"),
+    ]);
+    let terminal = ScriptedTerminal::chat(["hi"]);
+    agent(&home, &fake, &retry_hook(), &terminal).outcome();
+    assert_eq!(fake.requests().len(), 3);
+    snapshot!("retry_screen", terminal.screen());
+}
+
+#[test]
+fn a_failed_turn_is_shown_and_the_chat_goes_on() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::error(401, "authentication_error", "invalid x-api-key"),
+        Reply::fixture("overloaded_midway"),
+        Reply::fixture("done"),
+    ]);
+    let terminal = ScriptedTerminal::chat(["hi", "again", "hello?"]);
+    agent(&home, &fake, "", &terminal).outcome();
+    snapshot!("failed_turn_screen", terminal.screen());
+}
+
+#[test]
+fn a_failed_turn_ends_a_one_shot_run() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::error(404, "not_found_error", "model: claude-nope")]);
+    let terminal = ScriptedTerminal::chat(["hi"]).one_shot().piped_output();
+    let run = agent(&home, &fake, "", &terminal);
+    let error = run.result.unwrap_err().to_string();
+    assert!(error.contains("check the `model` config"), "{error}");
+    assert_eq!(terminal.stdout(), "");
+}
+
+#[test]
+fn a_question_without_a_terminal_ends_the_session() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
+    let terminal = ScriptedTerminal::chat(["read my notes"]).one_shot();
+    let run = agent(&home, &fake, "", &terminal);
+    match run.result {
+        Err(aw_test::EngineError::NeedsTerminal { hook }) => assert_eq!(hook.name, "prompt"),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn file_tools_cannot_reach_outside_their_grant() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_outside"), Reply::fixture("done")]);
+    std::fs::write(home.root().join("secret.txt"), "hunter2").unwrap();
+    let terminal = ScriptedTerminal::chat(["read ../secret.txt"]).keys([Key::Char('y')]);
+    agent(&home, &fake, "", &terminal).outcome();
+    let result = fake.requests()[1].transcript();
+    assert!(result.contains("user: tool_result error "), "{result}");
+    assert!(!result.contains("hunter2"), "{result}");
+    snapshot!("outside_grant_requests", requests(&fake));
+}
+
+/// Runs `test` on a fresh tokio runtime.
+fn block<F: Future>(test: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(test)
+}
+
+/// The default component `name` in the harness, sharing compiled code
+/// between tests.
+fn harness(name: &str) -> Harness {
+    Harness::load(component(name))
+        .unwrap()
+        .cache_dir(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
+}
+
+async fn start(harness: Harness) -> Running {
+    harness.start().await.unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn ask(prompt: &str) -> Request {
+    Request {
+        system: vec![],
+        messages: vec![Message {
+            role: Role::User,
+            parts: vec![Part::Text(prompt.to_string())],
+        }],
+        tools: vec![],
+        params: vec![],
+    }
+}
+
+fn table(text: &str) -> toml::Table {
+    text.parse().unwrap()
+}
+
+#[test]
+fn retry_alone_tries_again_after_a_retryable_error() {
+    block(async {
+        let transcript = Transcript::from(vec![
+            vec![ModelEvent::Error(HookError::Unavailable("overloaded".into()))],
+            vec![
+                ModelEvent::TextDelta("hi".into()),
+                ModelEvent::Stop(StopReason::EndTurn),
+            ],
+        ]);
+        let mut hook = start(
+            harness("aw-model-retry")
+                .with_config(table("delay_ms = 1"))
+                .with_model(transcript),
+        )
+        .await;
+        let events = hook.complete(ask("hello")).await.unwrap().unwrap();
+        assert_eq!(events.len(), 2);
+        snapshot!("harness_retry", hook.record());
+    });
+}
+
+#[test]
+fn context_alone_adds_the_system_prompt() {
+    block(async {
+        let mut hook = start(harness("aw-context-basic")).await;
+        let request = hook.prepare(ask("hello")).await.unwrap().unwrap();
+        assert!(!request.system.is_empty());
+        snapshot!("harness_context", hook.record());
+    });
+}
+
+#[test]
+fn gate_alone_allows_configured_tools_and_asks_about_the_rest() {
+    block(async {
+        let call = |name: &str| ToolCall {
+            id: "call-1".into(),
+            name: name.into(),
+            arguments: r#"{"path":"a.txt"}"#.into(),
+        };
+        let mut hook = start(harness("aw-gate-ask").with_config(table(r#"allow = ["read_file"]"#))).await;
+        hook.check(call("read_file")).await.unwrap().unwrap();
+        hook.check(call("write_file")).await.unwrap().unwrap();
+        snapshot!("harness_gate", hook.record());
+    });
+}
+
+#[test]
+fn input_alone_reads_lines_from_the_terminal() {
+    block(async {
+        let terminal = ScriptedTerminal::chat(["hi"]);
+        let mut hook = start(harness("aw-input-stdin").with_terminal(terminal)).await;
+        assert!(hook.next().await.unwrap().unwrap().is_some());
+        assert!(hook.next().await.unwrap().unwrap().is_none());
+        snapshot!("harness_input", hook.record());
+    });
+}
+
+#[test]
+fn output_alone_renders_markdown() {
+    block(async {
+        let terminal = ScriptedTerminal::chat(Vec::<String>::new()).color(false);
+        let mut hook = start(
+            harness("aw-output-cli")
+                .kind(aw_data::HookKind::Output)
+                .with_terminal(terminal),
+        )
+        .await;
+        let events = vec![
+            ModelEvent::TextDelta("# Notes\nBuy **milk**.".into()),
+            ModelEvent::Stop(StopReason::EndTurn),
+        ];
+        hook.render(events).await.unwrap().unwrap();
+        snapshot!(
+            "harness_output",
+            format!("{}--- screen\n{}", hook.record(), hook.screen().unwrap())
+        );
+    });
+}
+
+#[test]
+fn file_tools_alone_list_and_read_in_their_grant() {
+    block(async {
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("notes.txt"), "buy milk\n").unwrap();
+        let grant = table(r#"fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }]"#);
+        let mut hook = start(harness("aw-tools-fs").with_permissions(grant).work_dir(work.path())).await;
+        let tools = hook.list().await.unwrap().unwrap();
+        assert!(tools.iter().any(|tool| tool.name == "read_file"));
+        let read = ToolCall {
+            id: "call-1".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"notes.txt"}"#.into(),
+        };
+        hook.call_tool(read).await.unwrap().unwrap();
+        snapshot!("harness_tools_fs", hook.record());
+    });
+}
+
+#[test]
+fn driver_alone_runs_a_turn_through_its_neighbours() {
+    block(async {
+        let tool = ToolSpec {
+            name: "read_file".into(),
+            description: "Reads a file".into(),
+            input_schema: r#"{"type":"object"}"#.into(),
+        };
+        let transcript = Transcript::from(vec![
+            vec![
+                ModelEvent::ToolCall(ToolCall {
+                    id: "toolu_1".into(),
+                    name: "read_file".into(),
+                    arguments: r#"{"path":"notes.txt"}"#.into(),
+                }),
+                ModelEvent::Stop(StopReason::ToolUse),
+            ],
+            vec![
+                ModelEvent::TextDelta("Buy milk.".into()),
+                ModelEvent::Stop(StopReason::EndTurn),
+            ],
+        ]);
+        let mut hook = start(
+            harness("aw-driver-default")
+                .with_input(["what do my notes say?"])
+                .with_model(transcript)
+                .with_tool(tool, "buy milk"),
+        )
+        .await;
+        hook.run().await.unwrap().unwrap();
+        snapshot!("harness_driver", hook.record());
+    });
+}
+
+#[test]
+fn driver_alone_ends_a_one_shot_run_on_a_failed_turn_and_says_so() {
+    block(async {
+        let failed = vec![ModelEvent::Error(HookError::Unavailable("overloaded".into()))];
+        let mut hook = start(
+            harness("aw-driver-default")
+                .with_input(["hi", "never read"])
+                .with_model(Transcript::from(vec![failed]))
+                .with_terminal(ScriptedTerminal::chat(Vec::<String>::new()).one_shot()),
+        )
+        .await;
+        let error = hook.run().await.unwrap().unwrap_err();
+        assert_eq!(error, HookError::Unavailable("overloaded".into()));
+        let record = hook.record();
+        let notified: Vec<_> = record
+            .lines()
+            .filter_map(|line| line.strip_prefix("  > lifecycle.notify "))
+            .collect();
+        assert_eq!(
+            notified,
+            [r#""SessionStart""#, r#"{"Error":"overloaded"}"#, r#""SessionEnd""#]
+        );
+    });
+}
+
+#[test]
+fn anthropic_alone_streams_a_reply() {
+    block(async {
+        let fake = FakeAnthropic::start([Reply::fixture("hello")]);
+        let config = format!(
+            r#"model = "claude-opus-5-5"
+api_key = {{ env = "ANTHROPIC_API_KEY" }}
+base_url = "{}""#,
+            fake.url()
+        );
+        let grant = format!(r#"http = ["{}"]"#, fake.address());
+        let mut hook = start(
+            harness("aw-model-anthropic")
+                .with_config(table(&config))
+                .with_permissions(table(&grant))
+                .with_var("ANTHROPIC_API_KEY", "sk-test"),
+        )
+        .await;
+        hook.complete(ask("hi")).await.unwrap().unwrap();
+        assert_eq!(fake.requests().len(), 1);
+        snapshot!("harness_anthropic", hook.record());
+    });
+}

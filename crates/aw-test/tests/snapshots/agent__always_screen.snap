@@ -1,0 +1,11 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: terminal.screen()
+---
+⎋[1m›⎋[0m write the answer
+⎋[1m⎋[36m?⎋[0m⎋[0m Allow write_file answer.txt?  ⎋[2m[y] yes⎋[0m  ⎋[1m[n] no⎋[0m  ⎋[2m[a] always this session⎋[0m ⎋[2malways this session⎋[0m
+● ⎋[36mwrite_file⎋[0m answer.txt  ⎋[32m✓⎋[0m ⎋[2m[TIME]⎋[0m
+Done.
+⎋[1m›⎋[0m again
+● ⎋[36mwrite_file⎋[0m answer.txt  ⎋[32m✓⎋[0m ⎋[2m[TIME]⎋[0m
+Done.

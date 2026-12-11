@@ -1,0 +1,13 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: requests(&fake)
+---
+--- request 1
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "hi"
+--- request 2
+system: You are a helpful assistant working in the user's terminal through aw. Answer concisely. Use the tools you are offered when they help, and say what you changed.
+user: text "hi"
+assistant: thinking "The user wants a greeting. Keep it short."
+assistant: text "# Hello\n\nHi! I can **read** and write files with `read_file` and friends.\n\n```sh\nls\n```\n"
+user: text "thanks"

@@ -1,0 +1,54 @@
+---
+name: aw-manifests
+description: "Writes and changes aw manifests (aw.toml and named manifests in the aw home): which components run each hook kind, how hooks stack, their config, secrets, permissions and limits, and the lock file. Use when creating or editing an aw agent's manifest, adding a hook to it, granting a component a permission, or fixing an aw manifest error."
+---
+
+# aw manifests
+
+A manifest lists the hooks of an agent. aw selects one in this order: `-m <path>`, `aw run <name>` (`manifests/<name>.toml` in the aw home), `$AW_MANIFEST`, `./aw.toml`, then `manifests/default.toml`.
+
+```toml
+[aw]
+manifest = 1
+
+[[hook]]
+name = "anthropic"
+kind = "model"
+source = "aw:model-anthropic@0.1"
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { http = ["api.anthropic.com:443"] }
+
+[[hook]]
+name = "fs"
+kind = "tools"
+source = "aw:tools-fs@0.1"
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+```
+
+`source` names a component in a registry (`aw:<name>@<version>` for aw's own, `oci://<registry>/<repository>:<tag>` for any other); `path` names a local file, relative to the manifest. Unless `[aw] defaults = false`, the release's default driver, input, context, gate, output and prompt hooks sit at the bottom of their stacks, so a working agent needs only a model hook.
+
+## Commands
+
+| Task | Command |
+|---|---|
+| Create an agent interactively | `aw init`, or `aw init --global <name>` |
+| List named manifests | `aw ls` |
+| Add a component as a hook | `aw add <file.wasm or source> [--to <name>] [--name <hook>] [--kind <kind>] [-y]` |
+| See what a component exports and asks for | `aw inspect <file.wasm or source>` |
+| Validate without running | `aw check` (`--json` for tools) |
+| Pin rebuilt components or moved tags | `aw update` |
+| Explain an error code | `aw explain AW0213` |
+
+Prefer `aw add` over writing an entry by hand: it pins the digest in the lock file and offers the permissions the component requests.
+
+## Rules
+
+- Grant the least that works. Every capability comes only from `permissions`; a component's own requests grant nothing. `aw check` lists requests that are not granted.
+- Never write a secret into a manifest: use `{ env = "NAME" }` in `config`.
+- `fs` grants mount a host directory at an absolute guest path; `{cwd}` is the directory aw runs in. Use `mode = "ro"` unless the hook must write.
+- `http` grants are exact `host:port` pairs, never wildcards.
+- After changing a component, run `aw update`; a digest that differs from the lock file is an error, never a warning.
+- A private registry needs `AW_REGISTRY_AUTH=<registry>=<token>` in the environment, never a token in the manifest.
+- Hook names are lowercase letters, digits, `-` and `_`, unique in the manifest. An entry named like a default hook replaces it.
+
+See [references/fields.md](references/fields.md) for every field, stacks and `uses`.

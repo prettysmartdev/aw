@@ -1,2 +1,126 @@
 # aw
-agent-wasm - a composable agent harness comprised entirely of WASI components
+
+aw is an agent harness where every part of the agent is a WebAssembly component: the loop, the model client, tools, context building, approval gates and output. The `aw` binary loads the components a manifest lists, links them, limits what each can access, and runs the loop component.
+
+If you want an agent that does something specific (talks to one odd internal API, uses a model nobody else supports, approves tool calls by your own rules, runs a loop shaped differently from a chat), you write or swap one small component and keep the rest.
+
+## Install
+
+```sh
+brew install prettysmartdev/tap/aw
+```
+
+Or download the archive for your platform from [Releases](https://github.com/prettysmartdev/aw/releases), check it against `SHA256SUMS`, and put `aw` on your `PATH`. The Linux binaries are static; the macOS ones need only the system libraries.
+
+```sh
+export ANTHROPIC_API_KEY=...
+aw            # first run asks for a provider, then starts a chat
+```
+
+aw pulls its components from `ghcr.io/prettysmartdev` on first use and caches them by digest.
+
+## Manifest
+
+```toml
+# ~/.aw/manifests/default.toml
+[aw]
+manifest = 1
+
+[[hook]]
+name = "claude"
+kind = "model"
+source = "aw:model-anthropic@0.1"
+config = { model = "<model-id>", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { http = ["api.anthropic.com:443"] }
+
+[[hook]]
+name = "files"
+kind = "tools"
+source = "aw:tools-fs@0.1"
+permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
+```
+
+Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component. Entries of the same kind stack in file order, so a `model` entry above `claude` can wrap it to retry, cache, redact or route. Components get no files, hosts, env vars or processes unless their entry grants them. A granted program runs natively with your rights, outside the sandbox, so grant only programs you trust. Components are local files (`path`) or OCI references (`source`), pinned by digest in `aw.lock`.
+
+## Hook kinds
+
+| Kind | Does | aw's components |
+|---|---|---|
+| `driver` | runs the loop | `aw-driver-default` |
+| `input` | reads user turns | `aw-input-stdin` |
+| `context` | builds each model request | `aw-context-basic`, `aw-context-compact` |
+| `model` | calls an LLM, streams events | `aw-model-anthropic`, `aw-model-openai`, `aw-model-retry` |
+| `tools` | lists and runs tools | `aw-tools-fs`, `aw-tools-shell`, `aw-mcp` |
+| `gate` | allows or denies tool calls | `aw-gate-ask` |
+| `prompt` | asks the user yes/no and choice questions | `aw-output-cli` |
+| `output` | renders the stream | `aw-output-cli` |
+| `lifecycle` | reacts to session events | |
+
+Interfaces are WIT, on WASI 0.3. See [`wit/`](wit/) and [docs/wit.md](docs/wit.md).
+
+## Writing a hook
+
+```rust
+use aw::http::{HttpError, Request};
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+#[derive(Deserialize, JsonSchema)]
+struct Query {
+    /// Ticket ID, e.g. "OPS-1234".
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct Tickets;
+
+#[aw::tools(permissions(http = ["tracker.internal:443"]))]
+impl Tickets {
+    /// Fetch a ticket from the internal tracker.
+    async fn ticket(&self, q: Query) -> Result<String, HttpError> {
+        let url = format!("https://tracker.internal/api/{}", q.id);
+        Request::get(url).send().await?.into_body().text().await
+    }
+}
+```
+
+```sh
+aw new --kind tools tickets   # crate, test case, manifest entry
+aw test                       # run against scripted neighbours, compare golden files
+aw add target/wasm32-wasip3/release/tickets.wasm   # add to your manifest, grant what it asks for
+```
+
+[`skills/`](skills/) has Agent Skills, published as an Agent Plugin, that teach coding agents to write hooks. [docs/writing-hooks.md](docs/writing-hooks.md) covers the rest.
+
+## Things you can build
+
+- A coding agent with a shell tool limited to `cargo` and `git`, compaction done by a local model.
+- A router that sends each turn to a cheap or a strong model stack.
+- A gate that asks a decision model whether a tool call is safe and only prompts you when it is unsure.
+- A context filter that shows the model 10 of your 300 MCP tools per turn.
+- A plan-then-execute driver reusing every other default hook.
+
+## Commands
+
+```text
+aw                  chat with the default agent
+aw run <name>       chat with ~/.aw/manifests/<name>.toml
+aw run -p "..."     one-shot, prints the answer
+aw init / add       create a manifest / add a component to one
+aw check            validate a manifest, list every grant
+aw inspect <c>      show a component's hook kinds, imports and requested permissions
+aw update           re-pin components
+aw new / test       build and test hooks
+aw cache / explain  free cache space / explain an error code
+```
+
+## Docs
+
+- [Manifests](docs/manifest.md), [capabilities and limits](docs/capabilities.md), [WIT interfaces](docs/wit.md)
+- [Commands, files and locations](docs/commands.md), [errors](docs/errors.md), [chat](docs/chat.md)
+- [Writing hooks](docs/writing-hooks.md)
+- Design: [`aspec/`](aspec/)
+- Security rules: [`aspec/architecture/security.md`](aspec/architecture/security.md)
+- Contributing: [`AGENTS.md`](AGENTS.md), with `make setup`, `make build`, `make guest` and `make check`
+
+Apache-2.0

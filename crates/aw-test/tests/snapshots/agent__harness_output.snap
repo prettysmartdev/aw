@@ -1,0 +1,9 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: "format!(\"{}--- screen\\n{}\", hook.record(), hook.screen().unwrap())"
+---
+call render [{"TextDelta":"# Notes\nBuy **milk**."},{"Stop":"EndTurn"}]
+ok {"message":{"role":"Assistant","parts":[{"Text":"# Notes\nBuy **milk**."}]},"calls":[]}
+--- screen
+# Notes
+Buy **milk**.

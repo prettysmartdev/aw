@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).arg(\"init\"))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0122]: [TMP]/home/manifests/default.toml already exists
+help: edit it, or create another:
+      aw init --global <name>

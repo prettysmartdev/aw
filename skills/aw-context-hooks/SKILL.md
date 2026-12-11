@@ -1,0 +1,68 @@
+---
+name: aw-context-hooks
+description: "Writes aw context hooks in Rust with aw-sdk: steps that prepare each model request by adding system lines, trimming or summarising history, or injecting retrieved material. Use when creating or changing an aw component of kind `context`, or when asked to change what an aw agent's model sees."
+---
+
+# aw context hooks
+
+A context hook takes the request the driver is about to send and returns it prepared: system lines, messages, offered tools. Context hooks stack: a middleware usually lets the hooks below prepare first, then adds its part. When the stack runs out the request comes back unchanged.
+
+## A context hook
+
+Leave `next` out of the method to end the stack; `#[aw::hook]` adds it.
+
+```rust
+use aw::prelude::*;
+
+/// Adds a line to the system prompt.
+#[derive(serde::Deserialize)]
+struct Persona {}
+
+#[aw::hook]
+impl aw::Context for Persona {
+    async fn prepare(&self, mut req: Request) -> aw::Result<Request> {
+        req.system.push("You are a helpful assistant.".into());
+        Ok(req)
+    }
+}
+```
+
+## Middleware
+
+Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
+
+```rust
+#[aw::hook]
+impl aw::Context for Project {
+    async fn prepare(&self, req: Request, next: &Next<Self>) -> aw::Result<Request> {
+        let mut req = next.prepare(req).await?;
+        req.system.push(format!("You are working on {}.", self.name));
+        Ok(req)
+    }
+}
+```
+
+## Kind-specific guidance
+
+- Keep it deterministic and cheap: it runs before every model call.
+- To summarise with a model, call `aw::model::complete` and point the hook's model calls at a cheaper stack with `uses = { model = "cheap" }` in the manifest.
+- Keep state across turns in `aw::State<T>` with a key prefixed by the hook's purpose.
+- Never drop the last user message or a tool result the model is waiting for.
+
+## Build, test and add
+
+```sh
+aw new --kind context [--middleware] my-context   # crate, test case and manifest entry
+cd my-context && aw test                 # build for wasm32-wasip3, run tests/*.toml
+aw add target/wasm32-wasip3/release/my_context.wasm
+```
+
+`aw test` writes `tests/<case>.golden` on the first run and compares later runs with it; use the `aw-hook-testing` skill for the case format. `aw inspect <file.wasm>` shows what the component exports, imports and requests; `aw check` shows what a manifest grants it.
+
+## Rules
+
+- Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
+- The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
+- Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- No `unsafe`: hook crates deny `unsafe_code`.

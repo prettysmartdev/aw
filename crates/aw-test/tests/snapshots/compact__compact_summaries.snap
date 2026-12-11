@@ -1,0 +1,10 @@
+---
+source: crates/aw-test/tests/compact.rs
+expression: requests(&summariser)
+---
+--- request 1
+system: You summarise the earlier part of a conversation between a user and an AI coding assistant, so the assistant can continue without it. Keep the user's goals and instructions, decisions made, files and commands involved, what was changed, and what is still open. Write plain prose and short lists; leave out pleasantries. Answer with the summary only.
+user: text "The conversation:\n\nUser: hi\nAssistant: # Hello\n\nHi! I can **read** and write files with `read_file` and friends.\n\n```sh\nls\n```\n\n"
+--- request 2
+system: You summarise the earlier part of a conversation between a user and an AI coding assistant, so the assistant can continue without it. Keep the user's goals and instructions, decisions made, files and commands involved, what was changed, and what is still open. Write plain prose and short lists; leave out pleasantries. Answer with the summary only.
+user: text "Summary of the earlier conversation:\nDone.\n\nThe conversation:\n\nUser: thanks\nAssistant: Done.\n"

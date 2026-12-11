@@ -1,0 +1,20 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args(&args))"
+---
+exit: 1
+--- stdout
+--- stderr
+  driver  compiling
+  driver  compiled  [TIME]
+  input  compiling
+  input  compiled  [TIME]
+Ready  2 compiled  [TIME]
+aw.lock  pinned 2 components
+error[AW0204]: driver `driver` failed: invalid input: expected ident at line 1 column 2
+ --> aw.toml:5:1
+  |
+5 | [[hook]]
+6 | name = "driver"
+  |
+help: check the hooks the driver calls, or the session log

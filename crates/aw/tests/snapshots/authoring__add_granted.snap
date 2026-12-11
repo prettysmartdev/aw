@@ -1,0 +1,8 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"add\", fs, \"--name\", \"files\", \"-y\"]))"
+---
+exit: 0
+--- stdout
+--- stderr
+files  added as a tools hook to aw.toml  sha256:[DIGEST], granted fs /work (read-write)

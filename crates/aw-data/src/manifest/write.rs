@@ -1,0 +1,153 @@
+//! Writing manifest entries, for `aw init` and `aw add`.
+
+use crate::manifest::{FsMode, HookKind, SourceRef};
+use crate::metadata::PermissionRequest;
+
+/// The `[aw]` table at the top of the manifests aw creates.
+pub const NEW_MANIFEST_HEADER: &str = "[aw]\nmanifest = 1\n";
+
+/// The host directory aw grants for a requested `fs` permission: the
+/// directory aw runs in.
+pub const REQUESTED_FS_HOST: &str = "{cwd}";
+
+/// A `[[hook]]` entry aw writes into a manifest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewHook {
+    /// The hook's name.
+    pub name: String,
+    /// Its kind.
+    pub kind: HookKind,
+    /// The component, written as `path` for a file and `source` for a
+    /// registry reference.
+    pub source: SourceRef,
+    /// Its config; empty for none.
+    pub config: toml::Table,
+    /// What it is granted; `fs` grants use [`REQUESTED_FS_HOST`].
+    pub grants: Vec<PermissionRequest>,
+}
+
+impl NewHook {
+    /// The entry as TOML, starting with a blank line so it can be appended
+    /// to any manifest.
+    pub fn to_toml(&self) -> String {
+        let key = match self.source {
+            SourceRef::Path { .. } => "path",
+            SourceRef::Oci { .. } => "source",
+        };
+        let mut text = format!(
+            "\n[[hook]]\nname = {}\nkind = {}\n{key} = {}\n",
+            toml::Value::from(self.name.as_str()),
+            toml::Value::from(self.kind.as_str()),
+            toml::Value::from(self.source.written()),
+        );
+        if !self.config.is_empty() {
+            text.push_str(&format!("config = {}\n", toml::Value::Table(self.config.clone())));
+        }
+        let permissions = self.permissions();
+        if !permissions.is_empty() {
+            text.push_str(&format!("permissions = {}\n", toml::Value::Table(permissions)));
+        }
+        text
+    }
+
+    fn permissions(&self) -> toml::Table {
+        let mut fs = Vec::new();
+        let mut http = Vec::new();
+        let mut env = Vec::new();
+        let mut process = Vec::new();
+        for grant in &self.grants {
+            match grant {
+                PermissionRequest::Http(grant) => http.push(toml::Value::from(grant.to_string())),
+                PermissionRequest::Env(name) => env.push(toml::Value::from(name.as_str())),
+                PermissionRequest::Fs { guest, mode } => {
+                    let mut table = toml::Table::new();
+                    table.insert("host".into(), REQUESTED_FS_HOST.into());
+                    table.insert("guest".into(), guest.as_str().into());
+                    let mode = match mode {
+                        FsMode::ReadOnly => "ro",
+                        FsMode::ReadWrite => "rw",
+                    };
+                    table.insert("mode".into(), mode.into());
+                    fs.push(toml::Value::Table(table));
+                }
+                PermissionRequest::Process(program) => process.push(toml::Value::from(program.as_str())),
+            }
+        }
+        [("fs", fs), ("http", http), ("env", env), ("process", process)]
+            .into_iter()
+            .filter(|(_, values)| !values.is_empty())
+            .map(|(key, values)| (key.to_string(), toml::Value::Array(values)))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::manifest::Manifest;
+    use crate::source::SourceFile;
+
+    #[test]
+    fn entries_parse_back_with_their_grants() {
+        let mut config = toml::Table::new();
+        config.insert("model".into(), "claude-opus-5-5".into());
+        let hook = NewHook {
+            name: "fs".into(),
+            kind: HookKind::Tools,
+            source: SourceRef::path("C:\\components\\it's.wasm", Path::new("/")),
+            config,
+            grants: vec![
+                PermissionRequest::Fs {
+                    guest: "/work".into(),
+                    mode: FsMode::ReadWrite,
+                },
+                PermissionRequest::Http("api.example.com:443".parse().unwrap()),
+                PermissionRequest::Env("LANG".into()),
+                PermissionRequest::Process("git".into()),
+            ],
+        };
+        let text = format!("{NEW_MANIFEST_HEADER}{}", hook.to_toml());
+        assert!(text.contains("\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\n"), "{text}");
+        assert!(
+            text.contains(r#"permissions = { env = ["LANG"], fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], process = ["git"] }"#),
+            "{text}"
+        );
+        let manifest = Manifest::parse(SourceFile::new("/m/aw.toml", text)).unwrap();
+        let entry = &manifest.hooks[0];
+        assert_eq!(entry.source.to_string(), "C:\\components\\it's.wasm");
+        assert_eq!(
+            entry.config.table.get("model").and_then(|v| v.as_str()),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(entry.permissions.fs[0].host, "{cwd}");
+        assert_eq!(entry.permissions.fs[0].mode, FsMode::ReadWrite);
+        assert_eq!(entry.permissions.http[0].to_string(), "api.example.com:443");
+        assert_eq!(entry.permissions.env, ["LANG"]);
+        assert_eq!(entry.permissions.process, ["git"]);
+    }
+
+    #[test]
+    fn entries_without_config_or_grants_are_short() {
+        let hook = NewHook {
+            name: "gate".into(),
+            kind: HookKind::Gate,
+            source: SourceRef::path("gate.wasm", Path::new("/")),
+            config: toml::Table::new(),
+            grants: Vec::new(),
+        };
+        assert_eq!(
+            hook.to_toml(),
+            "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\npath = \"gate.wasm\"\n"
+        );
+        let published = NewHook {
+            source: SourceRef::oci("aw:gate-ask@0.1").unwrap(),
+            ..hook
+        };
+        assert_eq!(
+            published.to_toml(),
+            "\n[[hook]]\nname = \"gate\"\nkind = \"gate\"\nsource = \"aw:gate-ask@0.1\"\n"
+        );
+    }
+}

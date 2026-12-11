@@ -1,0 +1,182 @@
+//! A scripted terminal: lines and keys given up front, writes recorded as the
+//! screen a person would see.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+use futures::future::BoxFuture;
+
+/// A terminal for in-process sessions. `read_line` returns the scripted lines
+/// then ends the input; `read_key` returns the scripted keys.
+#[derive(Clone)]
+pub struct ScriptedTerminal {
+    info: TerminalInfo,
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    lines: VecDeque<String>,
+    keys: VecDeque<Key>,
+    screen: Screen,
+    stdout: String,
+}
+
+impl ScriptedTerminal {
+    /// A person chatting at a terminal 80 columns wide, typing `lines`.
+    pub fn chat<S: Into<String>>(lines: impl IntoIterator<Item = S>) -> Self {
+        let stream = StreamInfo {
+            terminal: true,
+            color: true,
+            columns: Some(80),
+        };
+        Self {
+            info: TerminalInfo {
+                output: stream,
+                status: stream,
+                unicode: true,
+                interactive: true,
+                chat: true,
+            },
+            state: Arc::new(Mutex::new(State {
+                lines: lines.into_iter().map(Into::into).collect(),
+                ..State::default()
+            })),
+        }
+    }
+
+    /// Answers questions with `keys`, in order.
+    pub fn keys(self, keys: impl IntoIterator<Item = Key>) -> Self {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys
+            .extend(keys);
+        self
+    }
+
+    /// Turns colour on or off on both streams.
+    pub fn color(mut self, color: bool) -> Self {
+        self.info.output.color = color;
+        self.info.status.color = color;
+        self
+    }
+
+    /// Makes standard output a pipe, as in `aw run > file`.
+    pub fn piped_output(mut self) -> Self {
+        self.info.output = StreamInfo {
+            terminal: false,
+            color: false,
+            columns: None,
+        };
+        self
+    }
+
+    /// Makes the run one-shot: input is not a person, so nobody answers
+    /// questions and a failed turn ends the run.
+    pub fn one_shot(mut self) -> Self {
+        self.info.interactive = false;
+        self.info.chat = false;
+        self
+    }
+
+    /// What the screen shows: both streams, with `⎋` for escape, after
+    /// line clears are applied.
+    pub fn screen(&self) -> String {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).screen.text()
+    }
+
+    /// Everything written to standard output.
+    pub fn stdout(&self) -> String {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).stdout.clone()
+    }
+}
+
+impl Terminal for ScriptedTerminal {
+    fn info(&self) -> TerminalInfo {
+        self.info
+    }
+
+    fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let line = state.lines.pop_front();
+        if let Some(line) = &line {
+            state.screen.write(&format!("{prompt}{line}\n"));
+        }
+        Box::pin(async move { Ok(line) })
+    }
+
+    fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
+        let key = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys
+            .pop_front();
+        Box::pin(async move { key.ok_or(TerminalError::Unavailable) })
+    }
+
+    fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if stream == TerminalStream::Output {
+            state.stdout.push_str(text);
+        }
+        state.screen.write(text);
+        Ok(())
+    }
+
+    fn interrupted(&self) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// The lines on screen. Only what aw's components send is understood: text,
+/// newlines, `\r` and clearing the line.
+#[derive(Default)]
+struct Screen {
+    lines: Vec<String>,
+}
+
+impl Screen {
+    fn write(&mut self, text: &str) {
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        let mut rest = text;
+        while let Some(c) = rest.chars().next() {
+            if let Some(after) = rest.strip_prefix("\x1b[2K") {
+                self.clear();
+                rest = after;
+                continue;
+            }
+            match c {
+                '\n' => self.lines.push(String::new()),
+                '\r' => self.clear(),
+                '\x1b' => self.current().push('⎋'),
+                c => self.current().push(c),
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+
+    fn current(&mut self) -> &mut String {
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        let last = self.lines.len() - 1;
+        &mut self.lines[last]
+    }
+
+    fn clear(&mut self) {
+        self.current().clear();
+    }
+
+    fn text(&self) -> String {
+        let mut text = self.lines.join("\n");
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text
+    }
+}

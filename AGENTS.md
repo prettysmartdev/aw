@@ -28,6 +28,7 @@ Every decision (architecture, behaviour, security, UX, tests) is governed by `as
 6. **WASI 0.3 only.** No WASI 0.2 components, adapters or fallbacks.
 7. **Designed errors.** Every user-visible failure is an `AwError` variant with a stable code, exit class and fix, rendered as in `aspec/uxui/cli.md`. No `unwrap`, `expect` or panics on paths reachable from user input or component behaviour.
 8. **Ask, don't guess.** If it is unclear where code belongs or an issue leaves a real choice open, ask before implementing.
+9. **No `unsafe` by default.** Host and guest workspaces deny `unsafe_code`. An exception takes `#[allow(unsafe_code)]` on the smallest scope and a `// SAFETY:` comment stating the invariant, who could break it and why the safe alternative was rejected. A pull request that adds or changes `unsafe` lists it under "Decisions for review".
 
 ## Build and test
 

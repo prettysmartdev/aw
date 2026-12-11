@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["aw-sdk", "aw-sdk-macros", "components/*", "fixtures/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+wit-bindgen = { version = "0.64", features = ["async-spawn"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

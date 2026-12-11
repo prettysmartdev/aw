@@ -1,0 +1,55 @@
+//! Choosing and resolving the manifest a command works on.
+
+use std::path::PathBuf;
+
+use aw_data::{AwHome, Defaults, Manifest, ManifestLocator, PathOverrides, ProcessEnv, ResolvedManifest};
+
+use crate::catalogue::{ArgId, FlagId, Invocation};
+use crate::error::AwError;
+
+/// Which manifest a command works on, and where its files go.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManifestTarget {
+    /// `-m, --manifest`.
+    pub path: Option<PathBuf>,
+    /// A named manifest in the aw home.
+    pub name: Option<String>,
+    /// Role directories moved by flags.
+    pub overrides: PathOverrides,
+}
+
+impl ManifestTarget {
+    pub(crate) fn from_invocation(invocation: &Invocation, env: &ProcessEnv) -> Self {
+        let path = |flag| invocation.text(flag).map(|text| env.absolute(text));
+        Self {
+            path: path(FlagId::Manifest),
+            name: invocation.args.get(&ArgId::ManifestName).cloned(),
+            overrides: PathOverrides {
+                state_dir: path(FlagId::StateDir),
+                data_dir: path(FlagId::DataDir),
+                cache_dir: path(FlagId::CacheDir),
+                log_file: path(FlagId::LogFile),
+            },
+        }
+    }
+
+    /// Finds, loads and resolves the manifest with the release's defaults.
+    pub fn resolve(&self, env: &ProcessEnv) -> Result<ResolvedManifest, AwError> {
+        self.resolve_with(env, Defaults::builtin(env))
+    }
+
+    /// Finds, loads and resolves the manifest with `defaults`.
+    pub fn resolve_with(&self, env: &ProcessEnv, defaults: Defaults) -> Result<ResolvedManifest, AwError> {
+        let home = AwHome::resolve(env)?;
+        let located = ManifestLocator::new()
+            .path(self.path.clone())
+            .name(self.name.clone())
+            .locate(env, &home)?;
+        let manifest = Manifest::load(&located.path)?;
+        Ok(ResolvedManifest::builder(manifest, env, &home)
+            .defaults(defaults)
+            .overrides(self.overrides.clone())
+            .name(located.name)
+            .build()?)
+    }
+}

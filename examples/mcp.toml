@@ -1,0 +1,28 @@
+# Claude with tools from MCP servers: the reference memory server over
+# stdio, started with npx, and any streamable-HTTP server you add.
+#
+#   make guest                       # build the components
+#   export ANTHROPIC_API_KEY=...
+#   aw -m examples/mcp.toml
+#
+# A stdio server runs natively with your rights, for as long as aw runs;
+# its command must be granted in `permissions.process`, and an HTTP
+# server's host in `permissions.http`. Servers can also come from an
+# `mcp.json` file in a granted directory, with `file = "/work/.mcp.json"`.
+
+[aw]
+manifest = 1
+
+[[hook]]
+name = "anthropic"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_anthropic.wasm"
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { http = ["api.anthropic.com:443"] }
+
+[[hook]]
+name = "mcp"
+kind = "tools"
+path = "../target/wasm32-wasip3/release/aw_mcp.wasm"
+config.mcpServers.memory = { type = "stdio", command = "npx", args = ["-y", "@modelcontextprotocol/server-memory"] }
+permissions = { process = ["npx"], env = ["PATH", "HOME"] }

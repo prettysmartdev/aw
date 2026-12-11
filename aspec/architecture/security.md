@@ -6,14 +6,18 @@ aw runs untrusted code (components, plugins, MCP servers) next to the user's fil
 
 1. **Deny by default.** A component with no `permissions` has no filesystem, network, environment, process or model-stack access. Grants are per component, never per manifest.
 2. **Grants come only from the manifest.** Settings, slash commands, plugins, `extends` overlays, packaging and reloads can narrow grants or leave them unchanged; they can never add or widen one. A reload or fork that would widen a grant shows the difference and needs explicit approval.
-3. **Pinned bytes.** Every component runs from bytes whose digest matches `aw.lock` (or `sha256` in the manifest). A mismatch is an error, never a warning. Digests change only through `aw update` or `aw add`.
+3. **Pinned bytes.** Every component runs from bytes whose digest matches `aw.lock`, `sha256` in the manifest, or, for a default hook, the digest the release pins. A mismatch is an error, never a warning. Digests change only through `aw update`, `aw add` or a new release. A build that pins no digest for a registry default refuses to fetch it.
 4. **Secrets stay scoped.** `{ env = "NAME" }` config values are resolved by the host and passed through `wasi:config` to that one component. Components never receive the host environment. `Secret<T>` values never appear in logs, errors or `Debug` output.
-5. **Narrow process spawning.** `aw:host/process` runs only commands on the hook's allowlist, as a single executable token with separate arguments; no shell interpretation. Processes inherit only the environment the grant names and run under the hook's deadline.
+5. **Narrow process spawning.** `aw:host/process` starts only programs on the hook's `permissions.process` allowlist, matched exactly as written: a bare name is looked up on the host's `PATH` (never one the hook sets), an absolute path is used as it is, and nothing else (`./x`, `..`, spaces) can be granted. Arguments are passed separately; there is no shell interpretation, so `sh -c` needs `sh` granted. A process gets only the variables the hook's `env` grant names, plus the hook's own overlay, which may not set dynamic-loader variables (`LD_*`, `DYLD_*`). Its working directory must be inside a granted directory, symbolic links resolved. Waiting for it is bounded by the hook's call deadline, after which it is killed, and it is killed when the hook drops it or its instance ends. A granted program runs natively with the user's rights, outside the Wasm sandbox, so granting one trusts it.
 6. **Network allowlist.** Outgoing HTTP goes only to `host:port` pairs the hook is granted. Redirects to other hosts are refused.
 7. **Limits always apply.** Every component runs with a memory cap and a per-call deadline (defaults, or manifest `limits`). A component that exceeds them fails that call; the session continues.
 8. **Host paths stay host-side.** State, logs, cache and data directories are never visible to components unless a preopen grants them. Components reach state through `aw:host/state` and logs through `aw:host/log`.
 9. **Tool calls are gated.** The default driver runs a tool call only after the gate stack allows it, and refuses calls to tools that were not offered in the request. The terminal gate decision is `deny`.
 10. **Packaged agents are frozen.** A packaged binary uses only its embedded manifest and components; it ignores manifests on disk and exposes only the settings its publisher chose.
+11. **No `unsafe` by default.** The host and guest workspaces deny `unsafe_code`. Each exception carries `#[allow(unsafe_code)]` on the smallest scope that needs it and a `// SAFETY:` comment that states the invariant, says who could break it and says why the safe alternative was rejected. Every pull request that adds or changes `unsafe` lists it under "Decisions for review".
+12. **The compiled cache is the user's alone.** Loading compiled code runs it natively, outside the sandbox, so aw keeps the compiled cache directory owner-only (`0700` on Unix). A cache on a shared or synced location breaks this rule.
+
+13. **Registries are transport, not trust.** Bytes fetched from a registry are hashed and checked against the digest they were fetched by (the manifest's, the lock's or the release's, else the registry manifest's) before they are cached, compiled or run; mismatched bytes are discarded. aw speaks plain HTTP only to registries on the loopback interface. Credentials from `AW_REGISTRY_AUTH` go only to the registry they name and the token service it points to over HTTPS, and never appear in logs, errors or `Debug` output.
 
 ## Trust boundaries
 
@@ -21,9 +25,9 @@ aw runs untrusted code (components, plugins, MCP servers) next to the user's fil
 |---|---|---|
 | `aw` host | trusted | code review, this document |
 | Manifest author (the user) | trusted to grant | grants are explicit and shown by `aw check` |
-| Components, plugins, skills, MCP servers | untrusted | Wasm sandbox, grants, limits, gates |
+| Components, plugins, skills, MCP servers | untrusted | Wasm sandbox, grants, limits, gates; a granted program runs outside the sandbox |
 | Model output | untrusted | tool calls go through gates; nothing is executed on the host directly |
-| Registries | untrusted transport | digests in `aw.lock` |
+| Registries | untrusted transport | digests in `aw.lock`, the manifest or the release |
 
 ## Reviews
 Any change to `aw-engine`'s `Sandbox`, the host interfaces, manifest permission parsing or digest verification gets a security-focused review and tests at the boundary it touches (see `aspec/devops/testing.md`).

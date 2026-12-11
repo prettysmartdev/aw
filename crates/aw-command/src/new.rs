@@ -1,0 +1,556 @@
+//! `aw new`: create a hook crate with a hook, a test case and the manifest
+//! entry that runs it.
+
+use std::path::{Path, PathBuf};
+
+use aw_data::manifest::{NewHook, SourceRef};
+use aw_data::{HookKind, ProcessEnv};
+
+use crate::error::{AwError, display_path};
+use crate::frontend::{Frontend, Status, StatusKind};
+
+/// The kinds `aw new` scaffolds.
+pub const SCAFFOLD_KINDS: [HookKind; 6] = [
+    HookKind::Model,
+    HookKind::Tools,
+    HookKind::Gate,
+    HookKind::Output,
+    HookKind::Context,
+    HookKind::Driver,
+];
+
+/// The toolchain hook crates build with: the one aw's own components use.
+const TOOLCHAIN: &str = include_str!("../../../guest/rust-toolchain.toml");
+
+/// `aw new`, ready to run.
+#[derive(Debug)]
+pub struct NewCommand {
+    env: ProcessEnv,
+    name: String,
+    dir: PathBuf,
+    kind: HookKind,
+    middleware: bool,
+    sdk: PathBuf,
+}
+
+/// Builds a [`NewCommand`].
+#[derive(Debug)]
+pub struct NewCommandBuilder {
+    env: ProcessEnv,
+    name: String,
+    kind: HookKind,
+    middleware: bool,
+    sdk: PathBuf,
+}
+
+/// The crate `aw new` created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Created {
+    /// Its directory.
+    pub dir: PathBuf,
+    /// The files written, relative to it.
+    pub files: Vec<PathBuf>,
+}
+
+impl NewCommand {
+    /// Starts building `aw new --kind <kind> <name>` in `env`.
+    pub fn builder(env: ProcessEnv, name: &str, kind: HookKind) -> NewCommandBuilder {
+        NewCommandBuilder {
+            env,
+            name: name.to_string(),
+            kind,
+            middleware: false,
+            sdk: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/aw-sdk"),
+        }
+    }
+
+    /// Writes the crate and prints the manifest entry that runs its hook.
+    pub fn run_with_frontend(self, frontend: &mut dyn Frontend) -> Result<Created, AwError> {
+        if self.dir.exists() {
+            return Err(AwError::CrateExists { path: self.dir });
+        }
+        let files = self.files();
+        for (path, text) in &files {
+            let path = self.dir.join(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(AwError::io("create", parent))?;
+            }
+            std::fs::write(&path, text).map_err(AwError::io("write", &path))?;
+        }
+        let role = if self.middleware { "middleware" } else { "hook" };
+        let world = format!("aw:hooks/{}-{role}", self.kind);
+        frontend.status(Status {
+            kind: StatusKind::Done,
+            subject: Some(display_path(&self.dir, &self.env)),
+            text: format!("a new {} {role}", self.kind),
+            detail: Some(world),
+        });
+        frontend.status(Status {
+            kind: StatusKind::Info,
+            subject: None,
+            text: format!(
+                "test it with `cd {} && aw test`, then add the entry below to a manifest",
+                display_path(&self.dir, &self.env)
+            ),
+            detail: None,
+        });
+        frontend.print(self.entry().to_toml().trim_start());
+        Ok(Created {
+            dir: self.dir,
+            files: files.into_iter().map(|(path, _)| PathBuf::from(path)).collect(),
+        })
+    }
+
+    /// The manifest entry that runs the hook once it is built.
+    fn entry(&self) -> NewHook {
+        let wasm = self
+            .dir
+            .join("target/wasm32-wasip3/release")
+            .join(format!("{}.wasm", self.name.replace('-', "_")));
+        NewHook {
+            name: self.name.clone(),
+            kind: self.kind,
+            source: SourceRef::path(wasm.to_string_lossy(), &self.dir),
+            config: toml::Table::new(),
+            grants: Vec::new(),
+        }
+    }
+
+    /// Every file, by path relative to the crate.
+    fn files(&self) -> Vec<(String, String)> {
+        let sdk = std::fs::canonicalize(&self.sdk).unwrap_or_else(|_| self.sdk.clone());
+        let schemars = if self.kind == HookKind::Tools && !self.middleware {
+            "schemars = \"1\"\n"
+        } else {
+            ""
+        };
+        let cargo = format!(
+            r#"[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aw-sdk = {{ path = {sdk} }}
+serde = {{ version = "1", features = ["derive"] }}
+{schemars}
+[lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]
+"#,
+            name = self.name,
+            sdk = toml::Value::from(sdk.to_string_lossy().into_owned()),
+        );
+        let source = template(self.kind, self.middleware)
+            .replace("__TYPE__", &type_name(&self.name))
+            .replace("__NAME__", &self.name);
+        vec![
+            ("Cargo.toml".into(), cargo),
+            ("rust-toolchain.toml".into(), TOOLCHAIN.into()),
+            (
+                ".cargo/config.toml".into(),
+                "[build]\ntarget = \"wasm32-wasip3\"\n".into(),
+            ),
+            (".gitignore".into(), "/target\n".into()),
+            ("src/lib.rs".into(), source),
+            ("tests/hello.toml".into(), case(self.kind, self.middleware)),
+        ]
+    }
+}
+
+/// `no-rm` as a Rust type: `NoRm`.
+fn type_name(name: &str) -> String {
+    name.split(['-', '_'])
+        .map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The generated test case: the kind's default call, with what it needs.
+fn case(kind: HookKind, middleware: bool) -> String {
+    let body = match (kind, middleware) {
+        (HookKind::Model, false) => "# The default call: model.complete with the prompt \"Hello\".\n",
+        (HookKind::Model, true) => {
+            "# The default call: model.complete with the prompt \"Hello\".\n# The next model hook replies with:\nreplies = [\"Hi! How can I help?\"]\n"
+        }
+        (HookKind::Tools, false) => {
+            "# Lists the tools, then calls one.\n\n[[call]]\nlist = true\n\n[[call]]\ncall = { name = \"greet\", arguments = '{\"name\":\"Ada\"}' }\n"
+        }
+        (HookKind::Tools, true) => {
+            "# Lists the tools, then calls one of the next hook's.\n\n[[tools]]\nname = \"read_file\"\nresult = \"# README\"\n\n[[call]]\nlist = true\n\n[[call]]\ncall = { name = \"read_file\", arguments = '{\"path\":\"README.md\"}' }\n"
+        }
+        (HookKind::Gate, _) => "# The default call: gate.check of read_file.\n",
+        (HookKind::Output, _) => "# The default call: output.render of the text \"Hello\".\n",
+        (HookKind::Context, _) => "# The default call: context.prepare of the prompt \"Hello\".\n",
+        (HookKind::Driver, _) => {
+            "# The default call: driver.run, reading these lines as input.\ninput = [\"Hello\"]\nreplies = [\"Hi! How can I help?\"]\n"
+        }
+        _ => "",
+    };
+    format!(
+        "# A test case: `aw test` runs it and compares the calls with hello.golden,\n# which it writes the first time. See docs/writing-hooks.md#testing.\n{body}"
+    )
+}
+
+/// The hook source for `kind`.
+fn template(kind: HookKind, middleware: bool) -> &'static str {
+    match (kind, middleware) {
+        (HookKind::Model, false) => {
+            r#"//! __NAME__: a model hook.
+
+use aw::prelude::*;
+
+/// Replies with the last user message. Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Model for __TYPE__ {
+    async fn complete(&self, req: Request) -> aw::Result<Events> {
+        let text = req.messages.last().map(Message::text).unwrap_or_default();
+        Ok(Events::new([
+            ModelEvent::TextDelta(text),
+            ModelEvent::Stop(StopReason::EndTurn),
+        ]))
+    }
+}
+"#
+        }
+        (HookKind::Model, true) => {
+            r#"//! __NAME__: a model middleware.
+
+use aw::prelude::*;
+
+/// Asks for short answers, then passes the request to the next model hook.
+/// Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Model for __TYPE__ {
+    async fn complete(&self, mut req: Request, next: &Next<Self>) -> aw::Result<Events> {
+        req.system.push("Answer in one sentence.".into());
+        next.complete(req).await
+    }
+}
+"#
+        }
+        (HookKind::Tools, false) => {
+            r#"//! __NAME__: a tools hook. Each method is a tool, its doc comment the
+//! tool's description and its argument type the input schema.
+
+use std::convert::Infallible;
+
+/// Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct Name {
+    /// Who to greet.
+    name: String,
+}
+
+#[aw::tools]
+impl __TYPE__ {
+    /// Greets someone by name.
+    async fn greet(&self, args: Name) -> Result<String, Infallible> {
+        Ok(format!("Hello, {}!", args.name))
+    }
+}
+"#
+        }
+        (HookKind::Tools, true) => {
+            r#"//! __NAME__: a tools middleware.
+
+use aw::prelude::*;
+
+/// Hides the tools named in `hidden` from the model and refuses calls to
+/// them; passes everything else to the next tools hook.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {
+    #[serde(default)]
+    hidden: Vec<String>,
+}
+
+#[aw::hook]
+impl aw::Tools for __TYPE__ {
+    async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
+        let mut tools = next.list().await?;
+        tools.retain(|tool| !self.hidden.contains(&tool.name));
+        Ok(tools)
+    }
+
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<CallOutcome> {
+        if self.hidden.contains(&call.name) {
+            return Ok(CallOutcome::NotMine);
+        }
+        next.call(call).await
+    }
+}
+"#
+        }
+        (HookKind::Gate, false) => {
+            r#"//! __NAME__: a gate hook.
+
+use aw::prelude::*;
+
+/// Allows tools whose name starts with `read` and denies the rest.
+/// Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Gate for __TYPE__ {
+    async fn check(&self, call: ToolCall) -> aw::Result<Decision> {
+        if call.name.starts_with("read") {
+            Ok(Decision::Allow(call))
+        } else {
+            Ok(Decision::Deny(format!("{} may only read", "__NAME__")))
+        }
+    }
+}
+"#
+        }
+        (HookKind::Gate, true) => {
+            r#"//! __NAME__: a gate middleware.
+
+use aw::prelude::*;
+
+/// Denies tools whose name starts with `delete` and asks the gates below
+/// about the rest. Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Gate for __TYPE__ {
+    async fn check(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<Decision> {
+        if call.name.starts_with("delete") {
+            return Ok(Decision::Deny("deleting is not allowed".into()));
+        }
+        next.check(call).await
+    }
+}
+"#
+        }
+        (HookKind::Output, false) => {
+            r#"//! __NAME__: an output hook.
+
+use aw::prelude::*;
+
+/// Writes the reply's text to the terminal and assembles the message.
+/// Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Output for __TYPE__ {
+    async fn render(&self, mut events: Events) -> aw::Result<Rendered> {
+        let mut message = aw::output::Assembler::default();
+        while let Some(event) = events.next().await {
+            if let ModelEvent::TextDelta(text) = &event {
+                aw::terminal::write(text).await?;
+            }
+            message.push(event)?;
+        }
+        aw::terminal::write("\n").await?;
+        Ok(message.finish())
+    }
+}
+"#
+        }
+        (HookKind::Output, true) => {
+            r#"//! __NAME__: an output middleware.
+
+use aw::prelude::*;
+
+/// Logs each rendered message, then lets the next output hook show it.
+/// Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Output for __TYPE__ {
+    async fn render(&self, events: Events, next: &Next<Self>) -> aw::Result<Rendered> {
+        let rendered = next.render(events).await?;
+        aw::log!(info, "rendered a message");
+        Ok(rendered)
+    }
+}
+"#
+        }
+        (HookKind::Context, false) => {
+            r#"//! __NAME__: a context hook.
+
+use aw::prelude::*;
+
+/// Adds a line to the system prompt. Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Context for __TYPE__ {
+    async fn prepare(&self, mut req: Request) -> aw::Result<Request> {
+        req.system.push("You are a helpful assistant.".into());
+        Ok(req)
+    }
+}
+"#
+        }
+        (HookKind::Context, true) => {
+            r#"//! __NAME__: a context middleware.
+
+use aw::prelude::*;
+
+/// Lets the context hooks below prepare the request, then adds a line to
+/// the system prompt. Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Context for __TYPE__ {
+    async fn prepare(&self, req: Request, next: &Next<Self>) -> aw::Result<Request> {
+        let mut req = next.prepare(req).await?;
+        req.system.push("Answer in one sentence.".into());
+        Ok(req)
+    }
+}
+"#
+        }
+        _ => {
+            r#"//! __NAME__: a driver hook.
+
+use aw::prelude::*;
+
+/// Answers each message of input until it ends.
+/// Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Driver for __TYPE__ {
+    async fn run(&self) -> aw::Result<()> {
+        let mut messages = Vec::new();
+        while let Some(message) = aw::input::next().await? {
+            messages.push(message);
+            let req = aw::context::prepare(Request::new(messages.clone())).await?;
+            let events = aw::model::complete(req).await?;
+            let rendered = aw::output::render(events).await?;
+            messages.push(rendered.message);
+        }
+        Ok(())
+    }
+}
+"#
+        }
+    }
+}
+
+impl NewCommandBuilder {
+    /// Wraps the next hook of the stack instead of ending it.
+    pub fn middleware(mut self, middleware: bool) -> Self {
+        self.middleware = middleware;
+        self
+    }
+
+    /// Builds against the aw-sdk crate in `dir` instead of aw's own.
+    pub fn sdk(mut self, dir: PathBuf) -> Self {
+        self.sdk = dir;
+        self
+    }
+
+    /// Checks the name and kind.
+    pub fn build(self) -> Result<NewCommand, AwError> {
+        let starts_with_letter = self.name.starts_with(|c: char| c.is_ascii_lowercase());
+        if !starts_with_letter || aw_data::manifest::validate_name(&self.name).is_err() {
+            return Err(AwError::InvalidCrateName { name: self.name });
+        }
+        if !SCAFFOLD_KINDS.contains(&self.kind) || (self.middleware && self.kind == HookKind::Driver) {
+            return Err(AwError::CannotScaffold {
+                kind: self.kind,
+                middleware: self.middleware,
+            });
+        }
+        Ok(NewCommand {
+            dir: self.env.absolute(&self.name),
+            env: self.env,
+            name: self.name,
+            kind: self.kind,
+            middleware: self.middleware,
+            sdk: self.sdk,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_become_types() {
+        assert_eq!(type_name("no-rm"), "NoRm");
+        assert_eq!(type_name("cache_v2"), "CacheV2");
+    }
+
+    #[test]
+    fn names_and_kinds_are_checked() {
+        let env = ProcessEnv::new("/w");
+        let build = |name: &str, kind, middleware| {
+            NewCommand::builder(env.clone(), name, kind)
+                .middleware(middleware)
+                .build()
+        };
+        assert!(matches!(
+            build("1st", HookKind::Gate, false),
+            Err(AwError::InvalidCrateName { .. })
+        ));
+        assert!(matches!(
+            build("Gate", HookKind::Gate, false),
+            Err(AwError::InvalidCrateName { .. })
+        ));
+        assert!(matches!(
+            build("d", HookKind::Driver, true),
+            Err(AwError::CannotScaffold { .. })
+        ));
+        assert!(matches!(
+            build("p", HookKind::Prompt, false),
+            Err(AwError::CannotScaffold { .. })
+        ));
+        let command = build("no-rm", HookKind::Gate, true).unwrap();
+        assert_eq!(command.dir, Path::new("/w/no-rm"));
+        assert!(
+            command
+                .entry()
+                .source
+                .written()
+                .ends_with("no-rm/target/wasm32-wasip3/release/no_rm.wasm")
+        );
+    }
+
+    #[test]
+    fn every_kind_has_a_hook_and_a_case() {
+        for kind in SCAFFOLD_KINDS {
+            for middleware in [false, true] {
+                let source = template(kind, middleware);
+                assert!(source.contains("__TYPE__"), "{kind} {middleware}");
+                assert!(case(kind, middleware).contains("hello.golden"));
+            }
+        }
+    }
+}

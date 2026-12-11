@@ -1,0 +1,17 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, aw(&home).arg(\"check\"))"
+---
+exit: 1
+--- stdout
+--- stderr
+  oci://[REGISTRY]/hooks/model:1.0  fetching
+  oci://[REGISTRY]/hooks/model:1.0  fetching  retrying (2/3)
+  oci://[REGISTRY]/hooks/model:1.0  fetching  retrying (3/3)
+error[AW0217]: could not reach [REGISTRY] to fetch `oci://[REGISTRY]/hooks/model:1.0` for hook `model`
+  --> aw.toml:17:1
+   |
+17 | [[hook]]
+18 | name = "model"
+   |
+help: check your network connection and that [REGISTRY] is up, then run aw again

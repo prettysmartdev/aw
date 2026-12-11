@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"explain\", \"aw0213\"]))"
+---
+exit: 0
+--- stdout
+AW0213: a hook was denied network access
+
+A hook made an HTTP request to a host it was not granted. The request fails inside the hook and the session continues. Grant the host in the hook's `permissions.http` if it should be allowed.
+--- stderr

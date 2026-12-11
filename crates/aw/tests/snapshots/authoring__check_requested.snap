@@ -1,0 +1,18 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).arg(\"check\"))"
+---
+exit: 0
+--- stdout
+driver       driver  sha256:[DIGEST]
+aw-tools-fs  tools   sha256:[DIGEST]
+                     fs /work (read-write) (asked for, not granted)
+files        tools   sha256:[DIGEST]
+                     fs /work = . (read-write)
+--- stderr
+  driver  compiling
+  driver  compiled  [TIME]
+  aw-tools-fs  compiling
+  aw-tools-fs  compiled  [TIME]
+Ready  2 compiled  [TIME]
+aw.toml  is valid: 3 hooks

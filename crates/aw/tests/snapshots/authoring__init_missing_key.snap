@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).arg(\"init\"))"
+---
+exit: 2
+--- stdout
+--- stderr
+Saved [TMP]/home/manifests/default.toml
+error[AW0123]: Anthropic reads its API key from ANTHROPIC_API_KEY, which is not set
+help: set it, then run aw again:
+      export ANTHROPIC_API_KEY=…

@@ -1,0 +1,20 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"ls\", \"--json\"]))"
+---
+exit: 0
+--- stdout
+{
+  "dir": "[TMP]/home/manifests",
+  "manifests": [
+    {
+      "name": "default",
+      "path": "[TMP]/home/manifests/default.toml"
+    },
+    {
+      "name": "work",
+      "path": "[TMP]/home/manifests/work.toml"
+    }
+  ]
+}
+--- stderr

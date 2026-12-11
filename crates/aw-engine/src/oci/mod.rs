@@ -1,0 +1,204 @@
+//! Fetching components from OCI registries into the content-addressed
+//! cache, with retries and resumable downloads.
+
+mod cache;
+mod registry;
+
+use std::future::Future;
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use aw_data::{Digest, OciReference, RegistryAuth};
+use tokio::io::AsyncWriteExt;
+
+pub(crate) use cache::BlobCache;
+use registry::Registry;
+
+use crate::error::FetchFailure;
+
+/// How many times a request is tried before its failure is reported.
+pub(crate) const ATTEMPTS: u32 = 3;
+
+/// The largest component aw downloads when the registry does not say how
+/// large it is.
+const MAX_COMPONENT_BYTES: u64 = 256 << 20;
+
+/// Why one attempt failed, and whether another may succeed.
+#[derive(Debug)]
+pub(crate) enum Attempt {
+    /// A network failure, a rate limit or a server error: worth retrying.
+    Retry(FetchFailure),
+    /// An answer that will not change.
+    Fatal(FetchFailure),
+    /// The cache could not be written.
+    Write {
+        /// The file.
+        path: PathBuf,
+        /// The I/O error.
+        source: io::Error,
+    },
+}
+
+impl Attempt {
+    fn write(path: &std::path::Path) -> impl FnOnce(io::Error) -> Self {
+        let path = path.to_path_buf();
+        move |source| Attempt::Write { path, source }
+    }
+}
+
+/// What a fetch tells the person waiting for it.
+pub(crate) trait Report {
+    /// Bytes are arriving: `received` of `size`.
+    fn received(&self, received: u64, size: Option<u64>);
+    /// The last attempt failed and attempt `attempt` starts.
+    fn retrying(&self, attempt: u32);
+}
+
+/// A component's bytes, and whether they came over the network.
+#[derive(Debug)]
+pub(crate) struct Fetched {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) digest: Digest,
+    pub(crate) downloaded: bool,
+}
+
+/// Fetches components into a [`BlobCache`], verifying every byte against
+/// its digest.
+pub(crate) struct OciClient {
+    registry: Registry,
+    cache: BlobCache,
+}
+
+impl OciClient {
+    /// A client sending `auth`'s credentials to their registries and
+    /// keeping components in `cache`.
+    pub(crate) fn new(auth: RegistryAuth, cache: BlobCache) -> Result<Self, reqwest::Error> {
+        Ok(Self {
+            registry: Registry::new(auth)?,
+            cache,
+        })
+    }
+
+    /// The component `reference` names. With a `pinned` digest, the cached
+    /// copy is used when there is one and the registry is asked for exactly
+    /// those bytes otherwise; without one, the registry says which bytes
+    /// the reference names now.
+    pub(crate) async fn fetch(
+        &self,
+        reference: &OciReference,
+        pinned: Option<Digest>,
+        report: &dyn Report,
+    ) -> Result<Fetched, Attempt> {
+        let (digest, size) = match pinned {
+            Some(digest) => (digest, None),
+            None => {
+                let layer = retry(report, || self.registry.resolve(reference)).await?;
+                (layer.digest, Some(layer.size))
+            }
+        };
+        if let Some(bytes) = self.cache.get(&digest) {
+            return Ok(Fetched {
+                bytes,
+                digest,
+                downloaded: false,
+            });
+        }
+        std::fs::create_dir_all(self.cache.dir()).map_err(Attempt::write(self.cache.dir()))?;
+        retry(report, || self.download(reference, &digest, size, report)).await?;
+        let partial = self.cache.partial(&digest);
+        let bytes = std::fs::read(&partial).map_err(Attempt::write(&partial))?;
+        let actual = Digest::of(&bytes);
+        if actual != digest {
+            let _ = std::fs::remove_file(&partial);
+            return Err(Attempt::Fatal(FetchFailure::Tampered {
+                expected: digest,
+                actual,
+            }));
+        }
+        self.cache.commit(&digest).map_err(Attempt::write(&partial))?;
+        Ok(Fetched {
+            bytes,
+            digest,
+            downloaded: true,
+        })
+    }
+
+    /// Downloads blob `digest` into its partial file, continuing from where
+    /// an earlier attempt or run stopped.
+    async fn download(
+        &self,
+        reference: &OciReference,
+        digest: &Digest,
+        size: Option<u64>,
+        report: &dyn Report,
+    ) -> Result<(), Attempt> {
+        let partial = self.cache.partial(digest);
+        let limit = size.unwrap_or(MAX_COMPONENT_BYTES);
+        let mut offset = std::fs::metadata(&partial).map_or(0, |metadata| metadata.len());
+        if offset > limit {
+            offset = 0;
+        }
+        if offset > 0 && Some(offset) == size {
+            return Ok(());
+        }
+        let mut blob = self.registry.blob(reference, digest, offset).await?;
+        let total = size.or(blob.size);
+        let mut options = tokio::fs::OpenOptions::new();
+        if blob.resumed {
+            options.append(true);
+        } else {
+            options.write(true).create(true).truncate(true);
+            offset = 0;
+        }
+        let mut file = options.open(&partial).await.map_err(Attempt::write(&partial))?;
+        let mut received = offset;
+        report.received(received, total);
+        while let Some(chunk) = blob.response.chunk().await.map_err(registry::unreachable)? {
+            received += chunk.len() as u64;
+            if received > limit {
+                drop(file);
+                let _ = std::fs::remove_file(&partial);
+                return Err(Attempt::Fatal(FetchFailure::Oversized { size: limit }));
+            }
+            file.write_all(&chunk).await.map_err(Attempt::write(&partial))?;
+            report.received(received, total);
+        }
+        file.flush().await.map_err(Attempt::write(&partial))
+    }
+}
+
+/// Runs `attempt` until it succeeds, fails for good, or has been tried
+/// [`ATTEMPTS`] times, waiting longer before each retry.
+async fn retry<T, F: Future<Output = Result<T, Attempt>>>(
+    report: &dyn Report,
+    mut attempt: impl FnMut() -> F,
+) -> Result<T, Attempt> {
+    let mut tried = 1;
+    loop {
+        match attempt().await {
+            Err(Attempt::Retry(_)) if tried < ATTEMPTS => {
+                tokio::time::sleep(backoff(tried)).await;
+                tried += 1;
+                report.retrying(tried);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The wait after attempt `tried` failed: 0.25s, then 1s.
+fn backoff(tried: u32) -> Duration {
+    Duration::from_millis(250 * 4u64.pow(tried.saturating_sub(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_wait_longer_each_time() {
+        assert_eq!(backoff(1), Duration::from_millis(250));
+        assert_eq!(backoff(2), Duration::from_millis(1000));
+    }
+}

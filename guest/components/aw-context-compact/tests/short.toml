@@ -1,0 +1,3 @@
+# A request under the threshold passes through without a summary; the
+# summarising of longer conversations is tested in crates/aw-test/tests/compact.rs.
+config = { threshold = 1000 }

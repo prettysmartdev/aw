@@ -1,0 +1,23 @@
+[package]
+name = "aw-test"
+description = "Test harness: temporary aw homes, fixture components and sessions run in-process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+aw-data.workspace = true
+aw-engine.workspace = true
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+insta = { version = "1", features = ["filters"] }
+toml = "0.9"
+
+[lints]
+workspace = true

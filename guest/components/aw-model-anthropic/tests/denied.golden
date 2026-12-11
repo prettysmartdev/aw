@@ -1,0 +1,3 @@
+call complete {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[]}
+  denied: hook `hook` was denied network access to api.anthropic.com:443
+error {"Denied":"network access to api.anthropic.com was not granted"}

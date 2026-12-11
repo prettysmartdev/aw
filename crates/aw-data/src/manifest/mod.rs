@@ -1,0 +1,403 @@
+//! The `aw.toml` manifest: its model, parser and validation.
+
+mod error;
+mod kind;
+mod parse;
+mod write;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+pub use error::ManifestError;
+pub use kind::{HookKind, UnknownKind};
+pub use write::{NEW_MANIFEST_HEADER, NewHook, REQUESTED_FS_HOST};
+
+use crate::digest::Digest;
+use crate::oci::{InvalidReference, OciReference};
+use crate::source::{Location, SourceFile};
+
+/// A parsed and validated manifest, before defaults and the environment are
+/// applied (see [`crate::ResolvedManifest`]).
+#[derive(Debug, Clone)]
+pub struct Manifest {
+    file: SourceFile,
+    /// Whether the release's default hooks are merged in (`[aw] defaults`).
+    pub defaults: bool,
+    /// Logging settings (`[aw] log`).
+    pub log: LogSettings,
+    /// Role directories the manifest moves (`[aw.paths]`).
+    pub paths: ManifestPaths,
+    /// The hooks, in file order.
+    pub hooks: Vec<HookEntry>,
+}
+
+impl Manifest {
+    /// Reads and parses the manifest at `path`.
+    pub fn load(path: &Path) -> Result<Self, ManifestError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ManifestError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::parse(SourceFile::new(path, text))
+    }
+
+    /// Parses manifest text. Relative paths in it resolve against the
+    /// directory of `file`'s path.
+    pub fn parse(file: SourceFile) -> Result<Self, ManifestError> {
+        parse::parse(file)
+    }
+
+    /// The manifest file.
+    pub fn file(&self) -> &SourceFile {
+        &self.file
+    }
+
+    /// The manifest's path.
+    pub fn path(&self) -> &Path {
+        self.file.path()
+    }
+
+    /// The directory relative paths resolve against.
+    pub fn dir(&self) -> &Path {
+        self.path().parent().unwrap_or(Path::new("."))
+    }
+}
+
+/// One `[[hook]]` entry.
+#[derive(Debug, Clone)]
+pub struct HookEntry {
+    /// Unique name; an entry named like a default hook replaces it in place.
+    pub name: String,
+    /// The hook's kind.
+    pub kind: HookKind,
+    /// Where the component comes from.
+    pub source: SourceRef,
+    /// A digest the component must match; wins over the lock.
+    pub sha256: Option<Digest>,
+    /// The stack the hook belongs to within its kind.
+    pub stack: StackName,
+    /// Named stacks the hook's imports bind to, by kind.
+    pub uses: BTreeMap<HookKind, StackName>,
+    /// Where `uses` is written, for errors.
+    pub uses_location: Option<Location>,
+    /// The hook's config.
+    pub config: HookConfig,
+    /// Capabilities granted to the hook.
+    pub permissions: Permissions,
+    /// Limit overrides.
+    pub limits: LimitOverrides,
+    /// The entry's `[[hook]]` header and name.
+    pub location: Location,
+}
+
+/// Where a component's bytes come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceRef {
+    /// A local file, as written in the manifest and resolved to an absolute path.
+    Path {
+        /// The path as written.
+        written: String,
+        /// The path made absolute against the manifest's directory.
+        resolved: PathBuf,
+    },
+    /// A component in an OCI registry, written as `oci://…` or
+    /// `aw:<name>@<version>`.
+    Oci {
+        /// The source as written.
+        written: String,
+        /// Where it is published.
+        reference: OciReference,
+    },
+}
+
+impl SourceRef {
+    /// A local file source, resolving `written` against `base`.
+    pub fn path(written: impl Into<String>, base: &Path) -> Self {
+        let written = written.into();
+        let resolved = base.join(&written);
+        SourceRef::Path { written, resolved }
+    }
+
+    /// A registry source: `oci://…` or `aw:<name>@<version>`.
+    pub fn oci(written: impl Into<String>) -> Result<Self, InvalidReference> {
+        let written = written.into();
+        let reference = OciReference::parse(&written)?;
+        Ok(SourceRef::Oci { written, reference })
+    }
+
+    /// The source as written in the manifest.
+    pub fn written(&self) -> &str {
+        match self {
+            SourceRef::Path { written, .. } | SourceRef::Oci { written, .. } => written,
+        }
+    }
+}
+
+impl fmt::Display for SourceRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.written())
+    }
+}
+
+/// The name of a stack within a hook kind. Hooks without `stack` are in the
+/// kind's main stack.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StackName(String);
+
+impl StackName {
+    /// The main stack of every kind.
+    pub fn main() -> Self {
+        Self("main".to_string())
+    }
+
+    /// The stack's name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for StackName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for StackName {
+    type Err = InvalidName;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        validate_name(s).map(|()| Self(s.to_string()))
+    }
+}
+
+/// A hook or stack name with characters aw does not allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidName;
+
+/// Checks that `name` is 1 to 64 lowercase letters, digits, `-` and `_`,
+/// starting with a letter or digit.
+pub fn validate_name(name: &str) -> Result<(), InvalidName> {
+    let mut chars = name.chars();
+    let valid_start = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    let valid_rest = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if valid_start && valid_rest && name.len() <= 64 {
+        Ok(())
+    } else {
+        Err(InvalidName)
+    }
+}
+
+/// A hook's `config` table, before secrets are resolved.
+#[derive(Debug, Clone)]
+pub struct HookConfig {
+    /// The table as written.
+    pub table: toml::Table,
+    /// Where `config` is written, or the hook entry when it has no config.
+    pub location: Location,
+}
+
+/// Capabilities granted to one hook. Empty means none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Permissions {
+    /// Directories preopened for the hook.
+    pub fs: Vec<FsGrant>,
+    /// Hosts the hook may send HTTP requests to.
+    pub http: Vec<HttpGrant>,
+    /// Environment variables passed to the hook and to the processes it
+    /// starts.
+    pub env: Vec<String>,
+    /// Programs the hook may start; see [`validate_program`].
+    pub process: Vec<String>,
+}
+
+/// Checks a `process` grant: a program name the host looks up on its
+/// `PATH`, such as `git`, or an absolute path without `.` or `..` parts.
+/// Hooks must name the program exactly as granted.
+pub fn validate_program(program: &str) -> Result<(), String> {
+    let path = Path::new(program);
+    let valid = if program.starts_with('/') {
+        path.components()
+            .skip(1)
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+            && !program.ends_with('/')
+    } else {
+        !program.is_empty() && !program.contains('/') && program != "." && program != ".."
+    };
+    if valid && !program.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "process `{program}` must be a program name found on PATH, such as `git`, or an absolute path"
+        ))
+    }
+}
+
+/// A directory preopened for a hook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsGrant {
+    /// The host directory as written; `{cwd}` stands for the directory aw was
+    /// started in, and relative paths resolve against the manifest.
+    pub host: String,
+    /// The absolute path the hook sees.
+    pub guest: String,
+    /// Whether the hook may write.
+    pub mode: FsMode,
+    /// Where the grant is written.
+    pub location: Location,
+}
+
+/// Access to a preopened directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsMode {
+    /// Read only.
+    ReadOnly,
+    /// Read and write.
+    ReadWrite,
+}
+
+impl fmt::Display for FsMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            FsMode::ReadOnly => "ro",
+            FsMode::ReadWrite => "rw",
+        })
+    }
+}
+
+/// A `host:port` a hook may send HTTP requests to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HttpGrant {
+    /// Lowercase host name or address.
+    pub host: String,
+    /// Port.
+    pub port: u16,
+}
+
+impl fmt::Display for HttpGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.host, self.port)
+    }
+}
+
+impl FromStr for HttpGrant {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (host, port) = s
+            .rsplit_once(':')
+            .ok_or_else(|| format!("`{s}` needs a port, as in `{s}:443`"))?;
+        let port = port
+            .parse()
+            .map_err(|_| format!("`{port}` in `{s}` is not a port number"))?;
+        let valid_host = !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'));
+        if !valid_host {
+            return Err(format!("`{host}` in `{s}` is not a host name"));
+        }
+        Ok(Self {
+            host: host.to_ascii_lowercase(),
+            port,
+        })
+    }
+}
+
+/// Limit overrides from a hook's `limits` table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LimitOverrides {
+    /// Memory cap in MiB.
+    pub memory_mb: Option<u32>,
+    /// Per-call compute deadline in milliseconds.
+    pub call_timeout_ms: Option<u64>,
+}
+
+/// Logging settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogSettings {
+    /// The lowest level written to the log file.
+    pub level: LogLevel,
+    /// The lowest level also shown on stderr.
+    pub stderr: LogLevel,
+    /// A log file replacing the default one, absolute.
+    pub file: Option<PathBuf>,
+}
+
+impl Default for LogSettings {
+    fn default() -> Self {
+        Self {
+            level: LogLevel::Info,
+            stderr: LogLevel::Warn,
+            file: None,
+        }
+    }
+}
+
+/// Severity of a log record, lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LogLevel {
+    /// Very detailed tracing.
+    Trace,
+    /// Debugging detail.
+    Debug,
+    /// Normal operation.
+    Info,
+    /// Something unexpected that did not stop the session.
+    Warn,
+    /// A failure.
+    Error,
+}
+
+impl LogLevel {
+    /// Every level, lowest first.
+    pub const ALL: [LogLevel; 5] = [
+        LogLevel::Trace,
+        LogLevel::Debug,
+        LogLevel::Info,
+        LogLevel::Warn,
+        LogLevel::Error,
+    ];
+
+    /// The level's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LogLevel::Trace => "trace",
+            LogLevel::Debug => "debug",
+            LogLevel::Info => "info",
+            LogLevel::Warn => "warn",
+            LogLevel::Error => "error",
+        }
+    }
+}
+
+impl fmt::Display for LogLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for LogLevel {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        LogLevel::ALL
+            .into_iter()
+            .find(|level| level.as_str() == s)
+            .ok_or_else(|| format!("unknown log level `{s}`, expected one of trace, debug, info, warn, error"))
+    }
+}
+
+/// Role directories moved by `[aw.paths]`, absolute.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManifestPaths {
+    /// Session state and logs.
+    pub state: Option<PathBuf>,
+    /// Data components keep across sessions.
+    pub data: Option<PathBuf>,
+    /// The shared cache.
+    pub cache: Option<PathBuf>,
+}

@@ -1,0 +1,8 @@
+call call {"id":"call-1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}
+ok {"Handled":{"call_id":"call-1","content":"buy milk\n","is_error":false,"status":null}}
+call call {"id":"call-1","name":"edit_file","arguments":"{\"path\":\"notes.txt\",\"old_text\":\"milk\",\"new_text\":\"bread\"}"}
+ok {"Handled":{"call_id":"call-1","content":"edited notes.txt","is_error":false,"status":null}}
+call call {"id":"call-1","name":"read_file","arguments":"{\"path\":\"/work/notes.txt\"}"}
+ok {"Handled":{"call_id":"call-1","content":"buy bread\n","is_error":false,"status":null}}
+call call {"id":"call-1","name":"read_file","arguments":"{\"path\":\"/etc/passwd\"}"}
+ok {"Handled":{"call_id":"call-1","content":"could not read /etc/passwd: it does not exist","is_error":true,"status":null}}

@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args(&args))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: unexpected argument '--frobnicate' found
+help: run `aw --help` to see the commands and flags

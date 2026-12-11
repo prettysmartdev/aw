@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "aw",
+  "version": "0.1.0",
+  "description": "Skills for writing aw agents: hooks of every kind in Rust with aw-sdk, their tests, and manifests.",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/prettysmartdev/aw",
+  "skills": "./skills/"
+}

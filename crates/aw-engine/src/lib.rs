@@ -1,0 +1,53 @@
+//! aw layer 1: the engine.
+//!
+//! Loads WASI 0.3 components, checks them against their pins and the `aw:hooks`
+//! contracts, links hook stacks, sandboxes every hook in its own store and runs
+//! a session's driver.
+//!
+//! ```no_run
+//! # async fn run(manifest: aw_data::ResolvedManifest, env: aw_data::ProcessEnv) -> Result<(), aw_engine::EngineError> {
+//! use aw_engine::{ComponentStore, LockPolicy, Runtime, Session};
+//!
+//! let runtime = Runtime::new()?;
+//! let mut lock = aw_data::Lockfile::default();
+//! let store = ComponentStore::new(&runtime, manifest.paths());
+//! let prepared = store.prepare(&manifest, &mut lock, LockPolicy::Verify, &mut ()).await?;
+//! let outcome = Session::builder(&runtime, &manifest, &prepared, &env)
+//!     .build()?
+//!     .run_with_frontend(&mut ())
+//!     .await?;
+//! println!("session {}", outcome.id);
+//! # Ok(())
+//! # }
+//! ```
+
+// Generated from the WIT packages; their documentation is the WIT's.
+#[allow(missing_docs)]
+mod bindings;
+mod component_store;
+mod ends;
+mod error;
+mod graph;
+pub mod harness;
+mod host;
+mod inspect;
+mod limits;
+mod live;
+mod oci;
+mod runtime;
+mod sandbox;
+mod session;
+mod wit;
+
+/// The values of the `aw:hooks` contracts, as hooks send and receive them.
+pub use bindings::types as hooks;
+pub use component_store::{ComponentStore, FetchObserver, FetchedComponent, LockPolicy, Prepared};
+pub use ends::{StackEnds, TerminalDefaults};
+pub use error::{
+    Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, HookRef, PinnedBy,
+};
+pub use host::{Key, LogRecord, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+pub use inspect::{ComponentInfo, ExportedHook, InspectError};
+pub use live::{HookCall, LiveHook, LiveHooks};
+pub use runtime::Runtime;
+pub use session::{Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome};

@@ -1,0 +1,1554 @@
+//! The error taxonomy: every failure a user can see, with its code, exit class,
+//! message, location and fix.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use aw_data::{HomeError, HookKind, LocateError, Location, LockError, ManifestError, ProcessEnv};
+use aw_engine::harness::HarnessError;
+use aw_engine::{
+    Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, InspectError, PinnedBy,
+};
+
+/// How a failure maps to the process exit code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExitClass {
+    /// 1: a runtime failure, such as a component trap.
+    Runtime,
+    /// 2: invalid usage or configuration.
+    Usage,
+    /// 3: an integrity failure, such as a digest mismatch.
+    Integrity,
+    /// 4: something named was not found.
+    NotFound,
+    /// 130: interrupted by the user.
+    Interrupted,
+}
+
+impl ExitClass {
+    /// The process exit code.
+    pub fn code(self) -> u8 {
+        match self {
+            ExitClass::Runtime => 1,
+            ExitClass::Usage => 2,
+            ExitClass::Integrity => 3,
+            ExitClass::NotFound => 4,
+            ExitClass::Interrupted => 130,
+        }
+    }
+}
+
+/// Every error aw shows to a user.
+#[derive(Debug, thiserror::Error)]
+pub enum AwError {
+    /// The manifest could not be read, parsed or resolved.
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+    /// The lock file could not be read, parsed or written.
+    #[error(transparent)]
+    Lock(#[from] LockError),
+    /// The aw home could not be found.
+    #[error(transparent)]
+    Home(#[from] HomeError),
+    /// No manifest could be selected.
+    #[error(transparent)]
+    Locate(#[from] LocateError),
+    /// Loading or running components failed.
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    /// A component could not be inspected.
+    #[error(transparent)]
+    Inspect(#[from] InspectError),
+    /// A hook could not be tested.
+    #[error(transparent)]
+    Harness(Box<HarnessError>),
+    /// A hook was denied a capability. The session continued.
+    #[error("{0}")]
+    Denied(Denial),
+    /// A file aw reads, writes or removes outside a session could not be.
+    #[error("could not {action} {}", path.display())]
+    Io {
+        /// What aw was doing: `read`, `write`, `create` or `remove`.
+        action: &'static str,
+        /// The file or directory.
+        path: PathBuf,
+        /// The I/O error.
+        #[source]
+        source: io::Error,
+    },
+    /// `aw init` would overwrite a manifest.
+    #[error("{} already exists", path.display())]
+    ManifestExists {
+        /// The manifest.
+        path: PathBuf,
+    },
+    /// The chosen model provider's API key variable is not set.
+    #[error("{provider} reads its API key from {var}, which is not set")]
+    MissingKey {
+        /// The provider.
+        provider: &'static str,
+        /// The environment variable.
+        var: &'static str,
+    },
+    /// The manifest already has a hook with the name `aw add` would give.
+    #[error("{} already has a hook named `{name}`", manifest.display())]
+    HookExists {
+        /// The hook name.
+        name: String,
+        /// The manifest.
+        manifest: PathBuf,
+    },
+    /// A hook name `aw add` would write is not a valid name.
+    #[error("`{name}` is not a valid hook name")]
+    InvalidHookName {
+        /// The name.
+        name: String,
+    },
+    /// A manifest name `aw init` would write is not a valid name.
+    #[error("`{name}` is not a valid manifest name")]
+    InvalidManifestName {
+        /// The name.
+        name: String,
+    },
+    /// The component exports no hook interface.
+    #[error("{} exports no hook interface", path.display())]
+    NoHookExport {
+        /// The component.
+        path: PathBuf,
+    },
+    /// The component exports several hook kinds and none was picked.
+    #[error("{} exports several hook kinds: {}", path.display(), kinds.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
+    SeveralKinds {
+        /// The component.
+        path: PathBuf,
+        /// The kinds.
+        kinds: Vec<HookKind>,
+    },
+    /// The picked kind is not one the component exports.
+    #[error("{} does not export the {kind} interface", path.display())]
+    KindNotExported {
+        /// The component.
+        path: PathBuf,
+        /// The kind.
+        kind: HookKind,
+    },
+    /// `aw new` would write into a directory that exists.
+    #[error("{} already exists", path.display())]
+    CrateExists {
+        /// The directory.
+        path: PathBuf,
+    },
+    /// `aw test` was pointed at a directory without a `Cargo.toml`.
+    #[error("{} is not a hook crate: it has no Cargo.toml", path.display())]
+    NotACrate {
+        /// The directory.
+        path: PathBuf,
+    },
+    /// The hook crate did not build.
+    #[error("{} did not build", path.display())]
+    BuildFailed {
+        /// The crate's directory.
+        path: PathBuf,
+    },
+    /// `cargo` could not be started.
+    #[error("could not run cargo")]
+    Cargo {
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// The name given to `aw new` is not a valid crate name.
+    #[error("`{name}` is not a valid hook crate name")]
+    InvalidCrateName {
+        /// The name.
+        name: String,
+    },
+    /// `aw new` does not scaffold this kind, or its middleware.
+    #[error("aw new cannot create a {kind} {}", if *middleware { "middleware" } else { "hook" })]
+    CannotScaffold {
+        /// The kind.
+        kind: HookKind,
+        /// Whether a middleware was asked for.
+        middleware: bool,
+    },
+    /// Test cases failed.
+    #[error("{failed} of {total} test cases failed")]
+    TestsFailed {
+        /// How many failed.
+        failed: usize,
+        /// How many ran.
+        total: usize,
+    },
+    /// `aw explain` was given a code aw does not have.
+    #[error("`{code}` is not an aw error code")]
+    UnknownCode {
+        /// The code as given.
+        code: String,
+    },
+    /// No manifest exists and there is no terminal to set one up in.
+    #[error("no manifest exists yet, and aw cannot ask how to set one up without a terminal")]
+    FirstRunNeedsTerminal,
+    /// A component source given on the command line is not a reference
+    /// aw can fetch.
+    #[error("{message}")]
+    InvalidSource {
+        /// What is wrong with it, naming the source.
+        message: String,
+    },
+    /// `AW_REGISTRY_AUTH` cannot be read.
+    #[error("{message}")]
+    InvalidRegistryAuth {
+        /// What is wrong with it, naming the variable.
+        message: String,
+    },
+    /// The command line is invalid.
+    #[error("{message}")]
+    Usage {
+        /// The parser's description of the problem.
+        message: String,
+    },
+    /// The working directory could not be read.
+    #[error("could not read the current directory")]
+    CurrentDir(#[source] io::Error),
+    /// The process could not set up what aw needs to run.
+    #[error("aw could not start")]
+    Startup(#[source] io::Error),
+    /// The user interrupted aw.
+    #[error("interrupted")]
+    Interrupted,
+}
+
+impl From<HarnessError> for AwError {
+    fn from(error: HarnessError) -> Self {
+        AwError::Harness(Box::new(error))
+    }
+}
+
+/// An error laid out for display: everything a frontend renders, already
+/// worded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The stable code, e.g. `AW0213`.
+    pub code: &'static str,
+    /// One sentence naming what failed.
+    pub message: String,
+    /// Where in a file, when a file is involved.
+    pub location: Option<ReportLocation>,
+    /// The fix: a command to run, a line to paste or a value to set.
+    pub help: Option<String>,
+    /// The underlying causes, outermost first, for verbose output.
+    pub causes: Vec<String>,
+}
+
+/// A location in a [`Report`], with the path shown as the user knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportLocation {
+    /// The path: relative under the working directory, `~/…` under the
+    /// home directory.
+    pub path: String,
+    /// One-based line.
+    pub line: usize,
+    /// One-based column.
+    pub column: usize,
+    /// The quoted lines with their numbers.
+    pub excerpt: Vec<(usize, String)>,
+}
+
+impl AwError {
+    /// A command-line error, from the argument parser's description.
+    pub fn usage(message: impl Into<String>) -> Self {
+        AwError::Usage {
+            message: message.into(),
+        }
+    }
+
+    /// A file error, for `map_err`.
+    pub(crate) fn io(action: &'static str, path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
+        let path = path.into();
+        move |source| AwError::Io { action, path, source }
+    }
+
+    /// The stable error code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            AwError::Manifest(error) => manifest_code(error),
+            AwError::Lock(error) => match error {
+                LockError::Io { .. } => "AW0206",
+                LockError::Invalid { .. } => "AW0308",
+            },
+            AwError::Home(HomeError::NoHome) => "AW0121",
+            AwError::Locate(error) => match error {
+                LocateError::NotFound { .. } => "AW0401",
+                LocateError::NamedNotFound { .. } => "AW0402",
+                LocateError::NoManifest { .. } => "AW0120",
+            },
+            AwError::Engine(error) => engine_code(error),
+            AwError::Inspect(error) => inspect_code(error),
+            AwError::Harness(error) => match error.as_ref() {
+                HarnessError::Inspect(error) => inspect_code(error),
+                HarnessError::NoHook { .. } => "AW0310",
+                HarnessError::SeveralKinds { .. } => "AW0503",
+                HarnessError::KindNotExported { .. } => "AW0305",
+                HarnessError::NoModel { .. } => "AW0126",
+                HarnessError::Manifest(error) => manifest_code(error),
+                HarnessError::Home(HomeError::NoHome) => "AW0121",
+                HarnessError::Engine(error) => engine_code(error),
+                HarnessError::InvalidCase { .. } => "AW0125",
+                HarnessError::Io { .. } => "AW0205",
+            },
+            AwError::Denied(denial) => match denial.capability {
+                DeniedCapability::Http { .. } => "AW0213",
+                DeniedCapability::Process { .. } => "AW0216",
+            },
+            AwError::Io { .. } => "AW0205",
+            AwError::ManifestExists { .. } => "AW0122",
+            AwError::MissingKey { .. } => "AW0123",
+            AwError::HookExists { .. } => "AW0124",
+            AwError::InvalidHookName { .. } => "AW0109",
+            AwError::InvalidManifestName { .. } => "AW0127",
+            AwError::NoHookExport { .. } => "AW0310",
+            AwError::SeveralKinds { .. } => "AW0503",
+            AwError::KindNotExported { .. } => "AW0305",
+            AwError::CrateExists { .. } => "AW0504",
+            AwError::NotACrate { .. } => "AW0405",
+            AwError::BuildFailed { .. } => "AW0212",
+            AwError::TestsFailed { .. } => "AW0214",
+            AwError::Cargo { .. } => "AW0215",
+            AwError::InvalidCrateName { .. } => "AW0505",
+            AwError::CannotScaffold { .. } => "AW0506",
+            AwError::UnknownCode { .. } => "AW0406",
+            AwError::FirstRunNeedsTerminal => "AW0502",
+            AwError::InvalidSource { .. } => "AW0107",
+            AwError::InvalidRegistryAuth { .. } => "AW0128",
+            AwError::Usage { .. } => "AW0500",
+            AwError::CurrentDir(_) => "AW0210",
+            AwError::Startup(_) => "AW0211",
+            AwError::Interrupted => "AW0600",
+        }
+    }
+
+    /// The exit class, from the code's hundreds: `01xx` configuration and
+    /// `05xx` usage exit 2, `02xx` runtime 1, `03xx` integrity 3, `04xx` not
+    /// found 4 and `06xx` interrupts 130.
+    pub fn exit_class(&self) -> ExitClass {
+        match self.code().get(..4) {
+            Some("AW02") => ExitClass::Runtime,
+            Some("AW03") => ExitClass::Integrity,
+            Some("AW04") => ExitClass::NotFound,
+            Some("AW06") => ExitClass::Interrupted,
+            _ => ExitClass::Usage,
+        }
+    }
+
+    /// The fix, as something the user can run, paste or set.
+    pub fn help(&self) -> Option<String> {
+        let help = match self {
+            AwError::Manifest(error) => manifest_help(error),
+            AwError::Lock(LockError::Io { path, .. }) => {
+                format!("check that {} is writable", dir_of(path))
+            }
+            AwError::Lock(LockError::Invalid { .. }) => {
+                "delete the lock file and run `aw update` to pin the current components".to_string()
+            }
+            AwError::Home(HomeError::NoHome) => "set AW_HOME to a directory aw can use".to_string(),
+            AwError::Locate(error) => locate_help(error),
+            AwError::Engine(error) => return engine_help(error),
+            AwError::Inspect(error) => inspect_help(error),
+            AwError::Harness(error) => return harness_help(error),
+            AwError::Denied(denial) => match &denial.capability {
+                DeniedCapability::Http { authority } => {
+                    format!("grant it in the hook's permissions:\npermissions = {{ http = [\"{authority}\"] }}")
+                }
+                DeniedCapability::Process { program } => {
+                    format!("grant it in the hook's permissions:\npermissions = {{ process = [\"{program}\"] }}")
+                }
+            },
+            AwError::Io { path, .. } => format!("check that {} exists and is writable", dir_of(path)),
+            AwError::ManifestExists { .. } => "edit it, or create another:\naw init --global <name>".to_string(),
+            AwError::MissingKey { var, .. } => format!("set it, then run aw again:\nexport {var}=…"),
+            AwError::HookExists { .. } => "name the new hook:\naw add <source> --name <name>".to_string(),
+            AwError::InvalidHookName { .. } => {
+                "name it with lowercase letters, digits, `-` and `_`:\naw add <source> --name my-hook".to_string()
+            }
+            AwError::InvalidManifestName { .. } => {
+                "name it with lowercase letters, digits, `-` and `_`:\naw init --global work".to_string()
+            }
+            AwError::NoHookExport { .. } => "build it with aw-sdk and #[aw::hook] or #[aw::tools]".to_string(),
+            AwError::SeveralKinds { kinds, .. } => {
+                let kind = kinds.first().map_or("model", |kind| kind.as_str());
+                format!("pick one:\naw add <source> --kind {kind}")
+            }
+            AwError::KindNotExported { path, .. } => {
+                format!("see the kinds it exports:\naw inspect {}", path.display())
+            }
+            AwError::CrateExists { .. } => "pick another name, or move the directory away".to_string(),
+            AwError::NotACrate { .. } => {
+                "run it in a hook crate, or pass the crate's directory:\naw test <path>".to_string()
+            }
+            AwError::BuildFailed { .. } => {
+                "fix the errors cargo printed above; the target must be installed:\nrustup target add wasm32-wasip3"
+                    .to_string()
+            }
+            AwError::TestsFailed { .. } => {
+                "if the new behaviour is right, delete the failing cases' .golden files and run `aw test` again"
+                    .to_string()
+            }
+            AwError::Cargo { .. } => "install Rust with rustup and check that `cargo` is on PATH".to_string(),
+            AwError::InvalidCrateName { .. } => {
+                "name it with lowercase letters, digits, `-` and `_`, starting with a letter:\naw new --kind gate no-rm"
+                    .to_string()
+            }
+            AwError::CannotScaffold { .. } => {
+                "pick one of model, tools, gate, output, context and driver; drivers have no middleware".to_string()
+            }
+            AwError::UnknownCode { .. } => "codes look like AW0213; see docs/errors.md for every code".to_string(),
+            AwError::FirstRunNeedsTerminal => {
+                "run `aw init` in a terminal, or pass a manifest with -m <path>".to_string()
+            }
+            AwError::InvalidSource { .. } => SOURCE_FORMS.to_string(),
+            AwError::InvalidRegistryAuth { .. } => {
+                "list each registry and its token, separated by commas:\nexport AW_REGISTRY_AUTH=ghcr.io=<token>"
+                    .to_string()
+            }
+            AwError::Usage { .. } => "run `aw --help` to see the commands and flags".to_string(),
+            AwError::CurrentDir(_) => "run aw from a directory that exists and you can read".to_string(),
+            AwError::Startup(_) => "run with -v to see why; check the process's resource limits".to_string(),
+            AwError::Interrupted => return None,
+        };
+        Some(help)
+    }
+
+    /// The manifest, lock or test case location the error points at.
+    pub fn location(&self) -> Option<&Location> {
+        match self {
+            AwError::Harness(error) => match error.as_ref() {
+                HarnessError::Manifest(error) => error.location(),
+                HarnessError::InvalidCase { location, .. } => Some(location),
+                HarnessError::Engine(error) => engine_hook(error).and_then(|hook| hook.location.as_deref()),
+                _ => None,
+            },
+            AwError::Manifest(error) => error.location(),
+            AwError::Lock(LockError::Invalid { location, .. }) => Some(location),
+            AwError::Engine(error) => engine_hook(error).and_then(|hook| hook.location.as_deref()),
+            AwError::Denied(denial) => denial.hook.location.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Lays the error out for display, with paths as the user knows them.
+    pub fn report(&self, env: &ProcessEnv) -> Report {
+        let mut causes = Vec::new();
+        let mut source = std::error::Error::source(self);
+        while let Some(cause) = source {
+            causes.push(cause.to_string());
+            source = cause.source();
+        }
+        match self {
+            AwError::Engine(EngineError::HookFailed(HookFailure {
+                reason: FailureReason::Trap { detail },
+                ..
+            })) => causes.push(detail.clone()),
+            AwError::Engine(EngineError::Fetch(error)) => {
+                if let FetchFailure::Unreachable { cause } = &error.failure {
+                    causes.push(cause.clone());
+                }
+            }
+            _ => {}
+        }
+        Report {
+            code: self.code(),
+            message: self.to_string(),
+            location: self.location().map(|location| ReportLocation {
+                path: display_path(&location.path, env),
+                line: location.line,
+                column: location.column,
+                excerpt: location.excerpt.clone(),
+            }),
+            help: self.help(),
+            causes,
+        }
+    }
+}
+
+/// `path` as the user knows it: relative under the working directory, `~/…`
+/// under the home directory, else absolute.
+pub(crate) fn display_path(path: &Path, env: &ProcessEnv) -> String {
+    if let Ok(relative) = path.strip_prefix(env.cwd()) {
+        if relative.as_os_str().is_empty() {
+            return ".".to_string();
+        }
+        return relative.display().to_string();
+    }
+    match env.home_dir().and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+fn dir_of(path: &Path) -> String {
+    path.parent().unwrap_or(path).display().to_string()
+}
+
+fn manifest_code(error: &ManifestError) -> &'static str {
+    match error {
+        ManifestError::Read { .. } => "AW0100",
+        ManifestError::Syntax { .. } => "AW0101",
+        ManifestError::Invalid { .. } => "AW0102",
+        ManifestError::UnsupportedVersion { .. } => "AW0103",
+        ManifestError::DuplicateName { .. } => "AW0104",
+        ManifestError::UnknownKind { .. } => "AW0105",
+        ManifestError::MissingSource { .. } => "AW0106",
+        ManifestError::InvalidSource { .. } => "AW0107",
+        ManifestError::UnknownStack { .. } => "AW0108",
+        ManifestError::InvalidName { .. } => "AW0109",
+        ManifestError::InvalidGrant { .. } => "AW0110",
+        ManifestError::InvalidLimit { .. } => "AW0111",
+        ManifestError::NoDriver { .. } => "AW0112",
+        ManifestError::MultipleDrivers { .. } => "AW0113",
+        ManifestError::MissingSecret { .. } => "AW0114",
+        ManifestError::InvalidDigest { .. } => "AW0115",
+        ManifestError::DriverStack { .. } => "AW0116",
+        ManifestError::GrantPathMissing { .. } => "AW0404",
+    }
+}
+
+fn engine_code(error: &EngineError) -> &'static str {
+    match error {
+        EngineError::Runtime(_) => "AW0200",
+        EngineError::ComponentNotFound { .. } => "AW0403",
+        EngineError::ComponentRead { .. } => "AW0207",
+        EngineError::DigestMismatch {
+            pinned_by: PinnedBy::Lock,
+            ..
+        } => "AW0301",
+        EngineError::DigestMismatch { .. } => "AW0302",
+        EngineError::NotAComponent { .. } => "AW0303",
+        EngineError::Wasi02 { .. } => "AW0304",
+        EngineError::MissingExport { .. } => "AW0305",
+        EngineError::UnsupportedImport { .. } => "AW0306",
+        EngineError::InvalidComponent { .. } => "AW0307",
+        EngineError::InvalidMetadata { .. } => "AW0309",
+        EngineError::Link { .. } => "AW0208",
+        EngineError::Preopen { .. } => "AW0209",
+        EngineError::Write { .. } => "AW0205",
+        EngineError::HookFailed(failure) => match failure.reason {
+            FailureReason::Trap { .. } => "AW0201",
+            FailureReason::MemoryLimit { .. } => "AW0202",
+            FailureReason::Deadline { .. } => "AW0203",
+        },
+        EngineError::NoDriver => "AW0112",
+        EngineError::DriverFailed { .. } => "AW0204",
+        EngineError::NeedsTerminal { .. } => "AW0501",
+        EngineError::Fetch(error) => match error.failure {
+            FetchFailure::Unreachable { .. } => "AW0217",
+            FetchFailure::Denied { .. } => "AW0218",
+            FetchFailure::Status { .. } => "AW0219",
+            FetchFailure::NotFound { .. } => "AW0407",
+            FetchFailure::Tampered { .. } | FetchFailure::Oversized { .. } => "AW0311",
+            FetchFailure::NotAComponent { .. } => "AW0312",
+        },
+        EngineError::UnpinnedDefault { .. } => "AW0313",
+    }
+}
+
+fn inspect_code(error: &InspectError) -> &'static str {
+    match error {
+        InspectError::NotFound { .. } => "AW0403",
+        InspectError::Read { .. } => "AW0207",
+        InspectError::NotAComponent { .. } => "AW0303",
+        InspectError::Wasi02 { .. } => "AW0304",
+        InspectError::Invalid { .. } => "AW0307",
+        InspectError::Metadata { .. } => "AW0309",
+    }
+}
+
+fn inspect_help(error: &InspectError) -> String {
+    match error {
+        InspectError::NotFound { .. } => "check the path, or build the component first".to_string(),
+        InspectError::Read { path, .. } => format!("check that {} is readable", path.display()),
+        InspectError::NotAComponent { .. } | InspectError::Wasi02 { .. } => {
+            "build it as a WASI 0.3 component for the wasm32-wasip3 target".to_string()
+        }
+        InspectError::Invalid { .. } => "rebuild the component: the file may be truncated or corrupt".to_string(),
+        InspectError::Metadata { .. } => {
+            "rebuild the component with aw-sdk, which writes its aw:metadata section".to_string()
+        }
+    }
+}
+
+fn harness_help(error: &HarnessError) -> Option<String> {
+    let help = match error {
+        HarnessError::Inspect(error) => inspect_help(error),
+        HarnessError::NoHook { .. } => "build it with aw-sdk and #[aw::hook] or #[aw::tools]".to_string(),
+        HarnessError::SeveralKinds { kinds, .. } => {
+            let kind = kinds.first().map_or("model", |kind| kind.as_str());
+            format!("pick one in the test case:\nkind = \"{kind}\"")
+        }
+        HarnessError::KindNotExported { .. } => "fix `kind` in the test case".to_string(),
+        HarnessError::NoModel { .. } => {
+            "select a manifest with a model hook to record with:\naw test --record -m <path>".to_string()
+        }
+        HarnessError::Manifest(error) => manifest_help(error),
+        HarnessError::Home(HomeError::NoHome) => "set AW_HOME to a directory aw can use".to_string(),
+        HarnessError::Engine(error) => return engine_help(error),
+        HarnessError::InvalidCase { .. } => "see the test case format in docs/writing-hooks.md".to_string(),
+        HarnessError::Io { path, .. } => format!("check that {} exists and is writable", dir_of(path)),
+    };
+    Some(help)
+}
+
+/// The ways to name a hook's component.
+const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a local file:\nsource = \"aw:tools-fs@0.1\"\nsource = \"oci://ghcr.io/<owner>/<repository>:<tag>\"\npath = \"hook.wasm\"";
+
+const KINDS: &str = "driver, input, context, model, tools, gate, prompt, output, lifecycle";
+
+fn manifest_help(error: &ManifestError) -> String {
+    match error {
+        ManifestError::Read { path, .. } => format!("check that {} is a readable file", path.display()),
+        ManifestError::Syntax { .. } => "fix the TOML syntax at the marked position".to_string(),
+        ManifestError::Invalid { .. } => "see docs/manifest.md for the fields a manifest accepts".to_string(),
+        ManifestError::UnsupportedVersion { .. } => "set `manifest = 1` in the [aw] table".to_string(),
+        ManifestError::DuplicateName { .. } => "give each [[hook]] a unique `name`".to_string(),
+        ManifestError::UnknownKind { .. } => format!("use one of: {KINDS}"),
+        ManifestError::MissingSource { .. } => SOURCE_FORMS.to_string(),
+        ManifestError::InvalidSource { .. } => SOURCE_FORMS.to_string(),
+        ManifestError::UnknownStack { kind, stack, .. } => {
+            format!("add a {kind} hook with `stack = \"{stack}\"`, or remove `{kind}` from `uses`")
+        }
+        ManifestError::InvalidName { .. } => "rename it, for example `my-hook`".to_string(),
+        ManifestError::InvalidGrant { .. } => "grants look like:\npermissions = { fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"ro\" }], http = [\"api.example.com:443\"], env = [\"NAME\"] }".to_string(),
+        ManifestError::InvalidLimit { .. } => {
+            "use `memory_mb` from 1 to 4096 and `call_timeout_ms` from 1 to 3600000".to_string()
+        }
+        ManifestError::NoDriver { .. } => "add a hook that runs the agent loop:\nkind = \"driver\"".to_string(),
+        ManifestError::MultipleDrivers { second, .. } => format!("remove `{second}` or change its kind"),
+        ManifestError::MissingSecret { var, .. } => format!("set it before running aw:\nexport {var}=…"),
+        ManifestError::InvalidDigest { .. } => {
+            "use the component's SHA-256 as 64 lowercase hex digits, as `sha256sum` prints it".to_string()
+        }
+        ManifestError::DriverStack { .. } => "remove `driver` from `uses`".to_string(),
+        ManifestError::GrantPathMissing { .. } => "create the directory, or fix `host` in the grant".to_string(),
+    }
+}
+
+fn locate_help(error: &LocateError) -> String {
+    match error {
+        LocateError::NotFound { .. } => "check the path given with -m/--manifest or AW_MANIFEST".to_string(),
+        LocateError::NamedNotFound {
+            name, dir, available, ..
+        } => {
+            if available.is_empty() {
+                format!("create {}", dir.join(format!("{name}.toml")).display())
+            } else {
+                format!("use one of: {}", available.join(", "))
+            }
+        }
+        LocateError::NoManifest { .. } => "create aw.toml in this directory, or pass one with -m <path>".to_string(),
+    }
+}
+
+fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
+    match error {
+        EngineError::ComponentNotFound { hook, .. }
+        | EngineError::ComponentRead { hook, .. }
+        | EngineError::DigestMismatch { hook, .. }
+        | EngineError::NotAComponent { hook, .. }
+        | EngineError::Wasi02 { hook, .. }
+        | EngineError::InvalidComponent { hook, .. }
+        | EngineError::MissingExport { hook, .. }
+        | EngineError::UnsupportedImport { hook, .. }
+        | EngineError::Link { hook, .. }
+        | EngineError::Preopen { hook, .. }
+        | EngineError::DriverFailed { hook, .. }
+        | EngineError::InvalidMetadata { hook, .. }
+        | EngineError::NeedsTerminal { hook }
+        | EngineError::UnpinnedDefault { hook } => Some(hook),
+        EngineError::HookFailed(failure) => Some(&failure.hook),
+        EngineError::Fetch(error) => error.hook.as_ref(),
+        EngineError::Runtime(_) | EngineError::Write { .. } | EngineError::NoDriver => None,
+    }
+}
+
+fn engine_help(error: &EngineError) -> Option<String> {
+    let help = match error {
+        EngineError::Runtime(_) => return None,
+        EngineError::ComponentNotFound { hook, .. } if hook.location.is_none() => {
+            "it is one of aw's default hooks: build them with `make guest`, or set `defaults = false` under [aw]"
+                .to_string()
+        }
+        EngineError::ComponentNotFound { .. } => "build the component, or fix `path` in the manifest".to_string(),
+        EngineError::ComponentRead { path, .. } => format!("check that {} is readable", path.display()),
+        EngineError::DigestMismatch {
+            pinned_by: PinnedBy::Lock,
+            ..
+        } => "if the component changed on purpose, pin the new digest:\naw update".to_string(),
+        EngineError::DigestMismatch {
+            pinned_by: PinnedBy::Manifest,
+            actual,
+            ..
+        } => format!("if the component changed on purpose, update the manifest:\nsha256 = \"{actual}\""),
+        EngineError::DigestMismatch {
+            pinned_by: PinnedBy::Release,
+            ..
+        } => "reinstall aw: its default components must not be modified".to_string(),
+        EngineError::NotAComponent { .. } => {
+            "build it as a WASI 0.3 component for the wasm32-wasip3 target".to_string()
+        }
+        EngineError::Wasi02 { .. } => "rebuild it for the wasm32-wasip3 target".to_string(),
+        EngineError::MissingExport { .. } => {
+            "check the hook's `kind`, or rebuild the component for that kind".to_string()
+        }
+        EngineError::UnsupportedImport { .. } => "rebuild it against the WIT worlds in aw:hooks@0.1.0".to_string(),
+        EngineError::InvalidMetadata { .. } => {
+            "rebuild the component with aw-sdk, which writes its aw:metadata section".to_string()
+        }
+        EngineError::NoDriver => "add a hook that runs the agent loop:\nkind = \"driver\"".to_string(),
+        EngineError::InvalidComponent { .. } => {
+            "rebuild the component: the file may be truncated or corrupt".to_string()
+        }
+        EngineError::Link { .. } => "rebuild the component against aw:hooks@0.1.0".to_string(),
+        EngineError::Preopen { path, .. } => format!("check that {} is readable", path.display()),
+        EngineError::Write { path, .. } => {
+            format!("check that {} is writable, or move it with a path flag", dir_of(path))
+        }
+        EngineError::HookFailed(failure) => match failure.reason {
+            FailureReason::MemoryLimit { limit_mb } => format!(
+                "raise the hook's memory cap:\nlimits = {{ memory_mb = {} }}",
+                limit_mb.saturating_mul(2).min(4096)
+            ),
+            FailureReason::Deadline { limit_ms } => format!(
+                "raise the hook's deadline:\nlimits = {{ call_timeout_ms = {} }}",
+                limit_ms.saturating_mul(2).min(3_600_000)
+            ),
+            FailureReason::Trap { .. } => "this is a bug in the component; run with -v to see the trap".to_string(),
+        },
+        EngineError::DriverFailed { .. } => "check the hooks the driver calls, or the session log".to_string(),
+        EngineError::NeedsTerminal { .. } => {
+            "run aw in a terminal, or give the hook's answers another way, such as a gate that allows the tools you trust"
+                .to_string()
+        }
+        EngineError::Fetch(error) => fetch_help(error),
+        EngineError::UnpinnedDefault { .. } => {
+            "install a release of aw, or build the default components and point aw at them:\nmake guest && export AW_DEV_COMPONENTS=$PWD/target/wasm32-wasip3/release"
+                .to_string()
+        }
+    };
+    Some(help)
+}
+
+fn fetch_help(error: &FetchError) -> String {
+    let registry = &error.registry;
+    match &error.failure {
+        FetchFailure::Unreachable { .. } => {
+            format!("check your network connection and that {registry} is up, then run aw again")
+        }
+        FetchFailure::Denied { authenticated: false } if error.source_ref.starts_with("aw:") => {
+            "aw's components are public, so this one or this version is not published: check the name and version, or use components built from source:\nmake guest && export AW_DEV_COMPONENTS=$PWD/target/wasm32-wasip3/release"
+                .to_string()
+        }
+        FetchFailure::Denied { authenticated: false } => format!(
+            "registries refuse names they do not have as well as private ones, so check the source first; if the component is private, give aw a token:\nexport AW_REGISTRY_AUTH={registry}=<token>"
+        ),
+        FetchFailure::Denied { authenticated: true } => {
+            format!("check that the token for {registry} in AW_REGISTRY_AUTH is valid and can read the component")
+        }
+        FetchFailure::NotFound { pinned: false } => {
+            "check the source's name and tag; aw's own components look like `aw:tools-fs@0.1`".to_string()
+        }
+        FetchFailure::NotFound { pinned: true } => {
+            "pin the component the registry has now, after checking why it changed:\naw update".to_string()
+        }
+        FetchFailure::Status { .. } => format!("try again later, or check {registry}'s status"),
+        FetchFailure::Tampered { .. } | FetchFailure::Oversized { .. } => {
+            "aw kept none of it; run aw again to retry, and if it repeats, stop using this registry until you know why"
+                .to_string()
+        }
+        FetchFailure::NotAComponent { .. } => {
+            "push the component as an OCI artifact with one `application/wasm` layer".to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    use aw_data::{Digest, HookKind};
+    use aw_engine::HookRef;
+
+    use super::*;
+    use crate::explain::ERRORS;
+
+    fn location() -> Location {
+        Location {
+            path: PathBuf::from("/home/me/project/aw.toml"),
+            line: 3,
+            column: 1,
+            excerpt: vec![(3, "[[hook]]".to_string()), (4, "name = \"model\"".to_string())],
+        }
+    }
+
+    fn hook() -> HookRef {
+        HookRef {
+            name: "model".to_string(),
+            location: Some(Box::new(location())),
+        }
+    }
+
+    fn io() -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, "permission denied")
+    }
+
+    fn path() -> PathBuf {
+        PathBuf::from("/tmp/x")
+    }
+
+    fn failure(reason: FailureReason) -> AwError {
+        AwError::Engine(EngineError::HookFailed(HookFailure { hook: hook(), reason }))
+    }
+
+    /// One instance of every error, with its code, class and a phrase its fix
+    /// must contain.
+    fn every_error() -> Vec<(AwError, &'static str, ExitClass, &'static str)> {
+        use ExitClass::*;
+        let m = |error| AwError::Manifest(error);
+        let e = |error| AwError::Engine(error);
+        let digest = Digest::of(b"x");
+        vec![
+            (
+                m(ManifestError::Read {
+                    path: path(),
+                    source: io(),
+                }),
+                "AW0100",
+                Usage,
+                "readable",
+            ),
+            (
+                m(ManifestError::Syntax {
+                    message: "expected `=`".into(),
+                    location: location(),
+                }),
+                "AW0101",
+                Usage,
+                "TOML syntax",
+            ),
+            (
+                m(ManifestError::Invalid {
+                    message: "unknown field".into(),
+                    location: location(),
+                }),
+                "AW0102",
+                Usage,
+                "docs/manifest.md",
+            ),
+            (
+                m(ManifestError::UnsupportedVersion {
+                    found: 2,
+                    location: location(),
+                }),
+                "AW0103",
+                Usage,
+                "manifest = 1",
+            ),
+            (
+                m(ManifestError::DuplicateName {
+                    name: "a".into(),
+                    location: location(),
+                }),
+                "AW0104",
+                Usage,
+                "unique",
+            ),
+            (
+                m(ManifestError::UnknownKind {
+                    kind: "x".into(),
+                    location: location(),
+                }),
+                "AW0105",
+                Usage,
+                "driver, input",
+            ),
+            (
+                m(ManifestError::MissingSource {
+                    hook: "a".into(),
+                    location: location(),
+                }),
+                "AW0106",
+                Usage,
+                "path = ",
+            ),
+            (
+                m(ManifestError::InvalidSource {
+                    hook: "a".into(),
+                    message: "no tag".into(),
+                    location: location(),
+                }),
+                "AW0107",
+                Usage,
+                "source = \"aw:",
+            ),
+            (
+                m(ManifestError::UnknownStack {
+                    hook: "a".into(),
+                    kind: HookKind::Model,
+                    stack: "cheap".into(),
+                    location: location(),
+                }),
+                "AW0108",
+                Usage,
+                "stack = \"cheap\"",
+            ),
+            (
+                m(ManifestError::InvalidName {
+                    name: "A B".into(),
+                    location: location(),
+                }),
+                "AW0109",
+                Usage,
+                "rename",
+            ),
+            (
+                m(ManifestError::InvalidGrant {
+                    hook: "a".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0110",
+                Usage,
+                "permissions = ",
+            ),
+            (
+                m(ManifestError::InvalidLimit {
+                    hook: "a".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0111",
+                Usage,
+                "memory_mb",
+            ),
+            (
+                m(ManifestError::NoDriver { path: path() }),
+                "AW0112",
+                Usage,
+                "kind = \"driver\"",
+            ),
+            (
+                m(ManifestError::MultipleDrivers {
+                    first: "a".into(),
+                    second: "b".into(),
+                    location: None,
+                }),
+                "AW0113",
+                Usage,
+                "remove `b`",
+            ),
+            (
+                m(ManifestError::MissingSecret {
+                    hook: "a".into(),
+                    var: "KEY".into(),
+                    location: location(),
+                }),
+                "AW0114",
+                Usage,
+                "export KEY=",
+            ),
+            (
+                m(ManifestError::InvalidDigest {
+                    hook: "a".into(),
+                    location: location(),
+                }),
+                "AW0115",
+                Usage,
+                "64 lowercase hex",
+            ),
+            (
+                m(ManifestError::DriverStack {
+                    hook: "a".into(),
+                    location: location(),
+                }),
+                "AW0116",
+                Usage,
+                "remove `driver`",
+            ),
+            (
+                m(ManifestError::GrantPathMissing {
+                    hook: "a".into(),
+                    path: path(),
+                    location: location(),
+                }),
+                "AW0404",
+                NotFound,
+                "create the directory",
+            ),
+            (
+                AwError::Locate(LocateError::NoManifest { searched: vec![] }),
+                "AW0120",
+                Usage,
+                "-m <path>",
+            ),
+            (AwError::Home(HomeError::NoHome), "AW0121", Usage, "AW_HOME"),
+            (AwError::CurrentDir(io()), "AW0210", Runtime, "directory"),
+            (AwError::Startup(io()), "AW0211", Runtime, "resource limits"),
+            (e(EngineError::Runtime(wasmtime_error())), "AW0200", Runtime, ""),
+            (
+                failure(FailureReason::Trap {
+                    detail: "unreachable".into(),
+                }),
+                "AW0201",
+                Runtime,
+                "-v",
+            ),
+            (
+                failure(FailureReason::MemoryLimit { limit_mb: 32 }),
+                "AW0202",
+                Runtime,
+                "memory_mb = 64",
+            ),
+            (
+                failure(FailureReason::Deadline { limit_ms: 200 }),
+                "AW0203",
+                Runtime,
+                "call_timeout_ms = 400",
+            ),
+            (
+                e(EngineError::DriverFailed {
+                    hook: hook(),
+                    message: "boom".into(),
+                }),
+                "AW0204",
+                Runtime,
+                "session log",
+            ),
+            (
+                e(EngineError::Write {
+                    path: path(),
+                    source: io(),
+                }),
+                "AW0205",
+                Runtime,
+                "writable",
+            ),
+            (
+                AwError::Lock(LockError::Io {
+                    action: "write",
+                    path: path(),
+                    source: io(),
+                }),
+                "AW0206",
+                Runtime,
+                "writable",
+            ),
+            (
+                e(EngineError::ComponentRead {
+                    hook: hook(),
+                    path: path(),
+                    source: io(),
+                }),
+                "AW0207",
+                Runtime,
+                "readable",
+            ),
+            (
+                e(EngineError::Link {
+                    hook: hook(),
+                    source: wasmtime_error(),
+                }),
+                "AW0208",
+                Runtime,
+                "aw:hooks@0.1.0",
+            ),
+            (
+                e(EngineError::Preopen {
+                    hook: hook(),
+                    path: path(),
+                    source: wasmtime_error(),
+                }),
+                "AW0209",
+                Runtime,
+                "readable",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::Http {
+                        authority: "api.example.com:443".into(),
+                    },
+                }),
+                "AW0213",
+                Runtime,
+                "http = [\"api.example.com:443\"]",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::Process { program: "sh".into() },
+                }),
+                "AW0216",
+                Runtime,
+                "process = [\"sh\"]",
+            ),
+            (
+                e(EngineError::DigestMismatch {
+                    hook: hook(),
+                    expected: digest,
+                    actual: digest,
+                    pinned_by: PinnedBy::Lock,
+                }),
+                "AW0301",
+                Integrity,
+                "aw update",
+            ),
+            (
+                e(EngineError::DigestMismatch {
+                    hook: hook(),
+                    expected: digest,
+                    actual: digest,
+                    pinned_by: PinnedBy::Manifest,
+                }),
+                "AW0302",
+                Integrity,
+                "sha256 = ",
+            ),
+            (
+                e(EngineError::DigestMismatch {
+                    hook: hook(),
+                    expected: digest,
+                    actual: digest,
+                    pinned_by: PinnedBy::Release,
+                }),
+                "AW0302",
+                Integrity,
+                "reinstall aw",
+            ),
+            (
+                e(EngineError::NotAComponent {
+                    hook: hook(),
+                    path: path(),
+                }),
+                "AW0303",
+                Integrity,
+                "wasm32-wasip3",
+            ),
+            (
+                e(EngineError::Wasi02 {
+                    hook: hook(),
+                    import: "wasi:io/streams@0.2.0".into(),
+                }),
+                "AW0304",
+                Integrity,
+                "wasm32-wasip3",
+            ),
+            (
+                e(EngineError::MissingExport {
+                    hook: hook(),
+                    kind: HookKind::Model,
+                    interface: "aw:hooks/model@0.1.0".into(),
+                }),
+                "AW0305",
+                Integrity,
+                "`kind`",
+            ),
+            (
+                e(EngineError::UnsupportedImport {
+                    hook: hook(),
+                    import: "x:y/z".into(),
+                }),
+                "AW0306",
+                Integrity,
+                "aw:hooks@0.1.0",
+            ),
+            (
+                e(EngineError::InvalidComponent {
+                    hook: hook(),
+                    source: wasmtime_error(),
+                }),
+                "AW0307",
+                Integrity,
+                "rebuild",
+            ),
+            (
+                AwError::Lock(LockError::Invalid {
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0308",
+                Integrity,
+                "aw update",
+            ),
+            (
+                AwError::Locate(LocateError::NotFound { path: path() }),
+                "AW0401",
+                NotFound,
+                "-m/--manifest",
+            ),
+            (
+                AwError::Locate(LocateError::NamedNotFound {
+                    name: "work".into(),
+                    dir: path(),
+                    available: vec!["home".into()],
+                }),
+                "AW0402",
+                NotFound,
+                "home",
+            ),
+            (
+                e(EngineError::ComponentNotFound {
+                    hook: hook(),
+                    path: path(),
+                }),
+                "AW0403",
+                NotFound,
+                "`path`",
+            ),
+            (AwError::usage("unexpected argument"), "AW0500", Usage, "aw --help"),
+            (
+                e(EngineError::NeedsTerminal { hook: hook() }),
+                "AW0501",
+                Usage,
+                "in a terminal",
+            ),
+            (
+                AwError::ManifestExists { path: path() },
+                "AW0122",
+                Usage,
+                "aw init --global",
+            ),
+            (
+                AwError::MissingKey {
+                    provider: "Anthropic",
+                    var: "ANTHROPIC_API_KEY",
+                },
+                "AW0123",
+                Usage,
+                "export ANTHROPIC_API_KEY",
+            ),
+            (
+                AwError::HookExists {
+                    name: "gate".into(),
+                    manifest: path(),
+                },
+                "AW0124",
+                Usage,
+                "--name",
+            ),
+            (
+                AwError::from(HarnessError::InvalidCase {
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0125",
+                Usage,
+                "writing-hooks.md",
+            ),
+            (
+                AwError::from(HarnessError::NoModel { path: path() }),
+                "AW0126",
+                Usage,
+                "--record -m",
+            ),
+            (
+                AwError::InvalidManifestName { name: "W".into() },
+                "AW0127",
+                Usage,
+                "--global work",
+            ),
+            (
+                AwError::BuildFailed { path: path() },
+                "AW0212",
+                Runtime,
+                "rustup target add",
+            ),
+            (
+                AwError::TestsFailed { failed: 1, total: 2 },
+                "AW0214",
+                Runtime,
+                ".golden",
+            ),
+            (AwError::Cargo { source: io() }, "AW0215", Runtime, "rustup"),
+            (
+                e(EngineError::InvalidMetadata {
+                    hook: hook(),
+                    source: metadata_error(),
+                }),
+                "AW0309",
+                Integrity,
+                "aw:metadata",
+            ),
+            (
+                AwError::Inspect(InspectError::Metadata {
+                    path: path(),
+                    source: metadata_error(),
+                }),
+                "AW0309",
+                Integrity,
+                "aw-sdk",
+            ),
+            (
+                AwError::NoHookExport { path: path() },
+                "AW0310",
+                Integrity,
+                "#[aw::hook]",
+            ),
+            (
+                AwError::from(HarnessError::NoHook { path: path() }),
+                "AW0310",
+                Integrity,
+                "#[aw::tools]",
+            ),
+            (
+                AwError::NotACrate { path: path() },
+                "AW0405",
+                NotFound,
+                "aw test <path>",
+            ),
+            (
+                AwError::UnknownCode { code: "AW9".into() },
+                "AW0406",
+                NotFound,
+                "docs/errors.md",
+            ),
+            (AwError::FirstRunNeedsTerminal, "AW0502", Usage, "aw init"),
+            (
+                AwError::SeveralKinds {
+                    path: path(),
+                    kinds: vec![HookKind::Gate, HookKind::Tools],
+                },
+                "AW0503",
+                Usage,
+                "--kind gate",
+            ),
+            (
+                AwError::KindNotExported {
+                    path: path(),
+                    kind: HookKind::Gate,
+                },
+                "AW0305",
+                Integrity,
+                "aw inspect",
+            ),
+            (AwError::CrateExists { path: path() }, "AW0504", Usage, "another name"),
+            (
+                AwError::InvalidCrateName { name: "1x".into() },
+                "AW0505",
+                Usage,
+                "aw new --kind gate",
+            ),
+            (
+                AwError::CannotScaffold {
+                    kind: HookKind::Driver,
+                    middleware: true,
+                },
+                "AW0506",
+                Usage,
+                "no middleware",
+            ),
+            (
+                AwError::InvalidSource {
+                    message: "`aw:x` needs a version".into(),
+                },
+                "AW0107",
+                Usage,
+                "oci://",
+            ),
+            (
+                AwError::InvalidRegistryAuth {
+                    message: "no token".into(),
+                },
+                "AW0128",
+                Usage,
+                "AW_REGISTRY_AUTH=ghcr.io=<token>",
+            ),
+            (
+                fetch(FetchFailure::Unreachable { cause: "dns".into() }),
+                "AW0217",
+                Runtime,
+                "network connection",
+            ),
+            (
+                fetch(FetchFailure::Denied { authenticated: false }),
+                "AW0218",
+                Runtime,
+                "not published",
+            ),
+            (
+                fetch_from(
+                    "oci://ghcr.io/someone/hook:1",
+                    FetchFailure::Denied { authenticated: false },
+                ),
+                "AW0218",
+                Runtime,
+                "AW_REGISTRY_AUTH=ghcr.io=<token>",
+            ),
+            (
+                fetch(FetchFailure::Denied { authenticated: true }),
+                "AW0218",
+                Runtime,
+                "token for ghcr.io",
+            ),
+            (
+                fetch(FetchFailure::Status { status: 500 }),
+                "AW0219",
+                Runtime,
+                "try again",
+            ),
+            (
+                fetch(FetchFailure::NotFound { pinned: false }),
+                "AW0407",
+                NotFound,
+                "aw:tools-fs@0.1",
+            ),
+            (
+                fetch(FetchFailure::NotFound { pinned: true }),
+                "AW0407",
+                NotFound,
+                "aw update",
+            ),
+            (
+                fetch(FetchFailure::Tampered {
+                    expected: digest,
+                    actual: Digest::of(b"y"),
+                }),
+                "AW0311",
+                Integrity,
+                "kept none",
+            ),
+            (
+                fetch(FetchFailure::Oversized { size: 3 }),
+                "AW0311",
+                Integrity,
+                "kept none",
+            ),
+            (
+                fetch(FetchFailure::NotAComponent {
+                    detail: "an image".into(),
+                }),
+                "AW0312",
+                Integrity,
+                "application/wasm",
+            ),
+            (
+                e(EngineError::UnpinnedDefault { hook: hook() }),
+                "AW0313",
+                Integrity,
+                "AW_DEV_COMPONENTS",
+            ),
+            (AwError::Interrupted, "AW0600", Interrupted, ""),
+        ]
+    }
+
+    fn fetch(failure: FetchFailure) -> AwError {
+        fetch_from("aw:tools-fs@0.1", failure)
+    }
+
+    fn fetch_from(source: &str, failure: FetchFailure) -> AwError {
+        AwError::Engine(EngineError::Fetch(Box::new(FetchError {
+            hook: Some(hook()),
+            source_ref: source.into(),
+            registry: "ghcr.io".into(),
+            failure,
+        })))
+    }
+
+    fn metadata_error() -> aw_data::MetadataError {
+        match aw_data::ComponentMetadata::parse([b"x".as_slice()]) {
+            Err(error) => error,
+            Ok(_) => unreachable!("`x` is not JSON"),
+        }
+    }
+
+    fn wasmtime_error() -> wasmtime::Error {
+        wasmtime::Error::msg("wasmtime said no")
+    }
+
+    #[test]
+    fn every_error_has_its_code_class_and_fix() {
+        for (error, code, class, fix) in every_error() {
+            assert_eq!(error.code(), code, "{error:?}");
+            assert_eq!(error.exit_class(), class, "{error:?}");
+            let help = error.help().unwrap_or_default();
+            assert!(help.contains(fix), "{code}: `{help}` lacks `{fix}`");
+            assert!(
+                error.help().is_some() || matches!(code, "AW0200" | "AW0600"),
+                "{code} has no fix"
+            );
+        }
+    }
+
+    #[test]
+    fn every_code_is_listed_and_documented() {
+        let listed: BTreeSet<_> = ERRORS.iter().map(|doc| doc.code).collect();
+        assert_eq!(listed.len(), ERRORS.len(), "codes are unique");
+        let used: BTreeSet<_> = every_error().iter().map(|(error, ..)| error.code()).collect();
+        assert_eq!(used, listed);
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/errors.md")).unwrap();
+        for code in listed {
+            assert!(docs.contains(&format!("## {code}")), "docs/errors.md lacks {code}");
+        }
+    }
+
+    #[test]
+    fn exit_codes() {
+        let codes: Vec<_> = [
+            ExitClass::Runtime,
+            ExitClass::Usage,
+            ExitClass::Integrity,
+            ExitClass::NotFound,
+            ExitClass::Interrupted,
+        ]
+        .map(ExitClass::code)
+        .to_vec();
+        assert_eq!(codes, [1, 2, 3, 4, 130]);
+    }
+
+    #[test]
+    fn reports_point_at_the_manifest_and_carry_causes() {
+        let env = ProcessEnv::new("/home/me/project").with_home_dir("/home/me");
+        let report = AwError::Denied(Denial {
+            hook: hook(),
+            capability: DeniedCapability::Http {
+                authority: "api.example.com:443".into(),
+            },
+        })
+        .report(&env);
+        assert_eq!(report.code, "AW0213");
+        assert_eq!(
+            report.message,
+            "hook `model` was denied network access to api.example.com:443"
+        );
+        let pointer = report.location.unwrap();
+        assert_eq!((pointer.path.as_str(), pointer.line), ("aw.toml", 3));
+
+        let elsewhere = ProcessEnv::new("/srv").with_home_dir("/home/me");
+        let report = AwError::Manifest(ManifestError::Syntax {
+            message: "x".into(),
+            location: location(),
+        })
+        .report(&elsewhere);
+        assert_eq!(report.location.unwrap().path, "~/project/aw.toml");
+
+        let report = AwError::Manifest(ManifestError::Read {
+            path: path(),
+            source: io(),
+        })
+        .report(&env);
+        assert_eq!(report.causes, ["permission denied"]);
+        let report = failure(FailureReason::Trap {
+            detail: "wasm trap: unreachable".into(),
+        })
+        .report(&env);
+        assert_eq!(report.causes, ["wasm trap: unreachable"]);
+        let report = fetch(FetchFailure::Unreachable {
+            cause: "dns error".into(),
+        })
+        .report(&env);
+        assert_eq!(
+            report.message,
+            "could not reach ghcr.io to fetch `aw:tools-fs@0.1` for hook `model`"
+        );
+        assert_eq!(report.location.unwrap().line, 3);
+        assert_eq!(report.causes, ["dns error"]);
+    }
+}

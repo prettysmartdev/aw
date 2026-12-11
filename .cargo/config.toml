@@ -1,0 +1,8 @@
+# `cargo run` and `cargo test` load aw's default components from the local
+# guest build (`make guest`) instead of the registry; see
+# aspec/devops/localdev.md.
+[env]
+AW_DEV_COMPONENTS = { value = "target/wasm32-wasip3/release", relative = true }
+
+[alias]
+xtask = "run --quiet -p xtask --"

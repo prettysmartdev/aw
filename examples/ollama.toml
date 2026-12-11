@@ -1,0 +1,34 @@
+# A coding assistant on a local model served by Ollama: no API key, nothing
+# leaves your machine. It reads, writes and edits files in the directory aw
+# is started in, asking before each change.
+#
+#   make guest                       # build the components
+#   ollama serve &                   # if it is not running already
+#   ollama pull qwen3:8b
+#   aw -m examples/ollama.toml
+#
+# Local models have small context windows: Ollama cuts long requests to its
+# context length (raise it with OLLAMA_CONTEXT_LENGTH), so older turns are
+# summarised by the same model before the request grows past `threshold`.
+
+[aw]
+manifest = 1
+
+[[hook]]
+name = "compact"
+kind = "context"
+path = "../target/wasm32-wasip3/release/aw_context_compact.wasm"
+config = { threshold = 6000, keep_turns = 2 }
+
+[[hook]]
+name = "ollama"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_openai.wasm"
+config = { model = "qwen3:8b", base_url = "http://localhost:11434/v1" }
+permissions = { http = ["localhost:11434"] }
+
+[[hook]]
+name = "fs"
+kind = "tools"
+path = "../target/wasm32-wasip3/release/aw_tools_fs.wasm"
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }

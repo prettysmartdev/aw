@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"new\", \"--kind\", \"gate\", \"taken\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0504]: [TMP]/work/taken already exists
+help: pick another name, or move the directory away

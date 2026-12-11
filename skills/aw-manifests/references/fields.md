@@ -1,0 +1,44 @@
+# Manifest fields
+
+## `[aw]`
+
+| Field | Meaning |
+|---|---|
+| `manifest` | Format version; `1`. Required. |
+| `defaults` | `false` drops the release's default hooks. Default `true`. |
+| `log` | `{ level, stderr, file }`: session log level (default `info`), the level also shown on stderr (default `warn`), a log file. |
+| `paths` | `{ state, data, cache }`: move these directories for this manifest. |
+
+## `[[hook]]`
+
+| Field | Meaning |
+|---|---|
+| `name` | Unique name. |
+| `kind` | `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output` or `lifecycle`. |
+| `source` | A registry component: `aw:<name>@<version>`, `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>`. |
+| `path` | Instead of `source`, a component file. |
+| `sha256` | A digest the component must match; wins over the lock file. |
+| `stack` | A named stack within the kind; default `main`. Drivers have no stacks. |
+| `uses` | Named stacks this hook's calls of other kinds go to: `uses = { model = "cheap" }`. |
+| `config` | Values passed to the component through `wasi:config`; `{ env = "NAME" }` reads a variable when aw starts. |
+| `permissions` | `fs = [{ host, guest, mode }]`, `http = ["host:port"]`, `env = ["NAME"]`, `process = ["program"]` (exact names or absolute paths the hook may start, outside the sandbox). |
+| `limits` | `{ memory_mb, call_timeout_ms }`; defaults 256 MB and 30 s. |
+
+## Stacks
+
+Hooks of one kind stack in manifest order, above the default hooks. A middleware passes calls to the next hook of its stack. When a stack runs out, a built-in terminal answers:
+
+| Kind | Terminal answer |
+|---|---|
+| `input` | no more input: the session ends |
+| `context` | the request unchanged |
+| `model`, `prompt`, `output` | `unsupported` |
+| `tools` | no tools; every call is not handled |
+| `gate` | deny |
+| `lifecycle` | nothing |
+
+A session has exactly one driver.
+
+## The lock file
+
+`aw.toml` keeps its pins in `aw.lock`, `manifests/work.toml` in `manifests/work.lock`. `aw run` pins new hooks; `aw add` pins the hook it adds; `aw update` re-pins every hook after a rebuild and moves registry tags to what they name now. The default hooks are pinned by the aw release instead. Commit the lock file with the manifest.

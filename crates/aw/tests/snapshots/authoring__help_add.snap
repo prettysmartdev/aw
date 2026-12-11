@@ -1,0 +1,32 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"add\", \"--help\"]))"
+---
+exit: 0
+--- stdout
+Add a component to a manifest as a hook, pinning its digest and granting the permissions you accept.
+
+Usage: aw add <SOURCE> [OPTIONS]
+
+Arguments:
+  <SOURCE>  The component: a .wasm file, `aw:<name>@<version>` or `oci://<registry>/<repository>:<tag>`
+
+Options:
+      --to <NAME>        Add it to manifests/NAME.toml in the aw home
+      --kind <KIND>      The hook's kind, when the component exports several: driver, input, context, model, tools, gate, prompt, output, lifecycle
+      --name <NAME>      The hook's name, instead of one from the file name
+  -y, --yes              Grant every permission the component asks for without asking
+  -m, --manifest <PATH>  Use the manifest at this path [env: AW_MANIFEST]
+      --state-dir <DIR>  Keep sessions and logs in this directory [env: AW_STATE_DIR]
+      --data-dir <DIR>   Keep plugin data in this directory [env: AW_DATA_DIR]
+      --cache-dir <DIR>  Keep compiled components in this directory [env: AW_CACHE_DIR]
+      --log-file <PATH>  Write the session log to this file [env: AW_LOG_FILE]
+      --color <WHEN>     When to use colour: auto, always, never [default: auto]
+  -v, --verbose          Show the causes beneath errors
+  -h, --help             Show help
+
+Examples:
+  aw add target/wasm32-wasip3/release/my_gate.wasm  add a hook to the manifest selected here
+  aw add aw:tools-shell@0.1                         add one of aw's published components
+  aw add clock.wasm --to work -y                    add it to manifests/work.toml with what it asks for
+--- stderr

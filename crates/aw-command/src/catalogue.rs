@@ -1,0 +1,685 @@
+//! `CommandCatalogue`: the single source of aw's commands, arguments and
+//! flags. Frontends project their parsers, help and completions from it.
+
+use std::collections::BTreeMap;
+
+/// A command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CommandId {
+    /// `aw run`, also bare `aw`.
+    Run,
+    /// `aw init`.
+    Init,
+    /// `aw add`.
+    Add,
+    /// `aw check`.
+    Check,
+    /// `aw ls`.
+    Ls,
+    /// `aw new`.
+    New,
+    /// `aw test`.
+    Test,
+    /// `aw inspect`.
+    Inspect,
+    /// `aw update`.
+    Update,
+    /// `aw cache`.
+    Cache,
+    /// `aw explain`.
+    Explain,
+}
+
+/// A positional argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ArgId {
+    /// The name of a manifest in the aw home's `manifests/`.
+    ManifestName,
+    /// A component to add.
+    Source,
+    /// A component file to inspect.
+    Component,
+    /// The name of a new hook crate.
+    CrateName,
+    /// A hook crate's directory.
+    CrateDir,
+    /// What to do with the cache.
+    CacheAction,
+    /// An error code.
+    Code,
+}
+
+/// A flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FlagId {
+    /// `-m, --manifest <path>`.
+    Manifest,
+    /// `--state-dir <dir>`.
+    StateDir,
+    /// `--data-dir <dir>`.
+    DataDir,
+    /// `--cache-dir <dir>`.
+    CacheDir,
+    /// `--log-file <path>`.
+    LogFile,
+    /// `--color <when>`.
+    Color,
+    /// `-v, --verbose`.
+    Verbose,
+    /// `-h, --help`.
+    Help,
+    /// `-p, --prompt <text>`.
+    Prompt,
+    /// `--json`.
+    Json,
+    /// `--global <name>`.
+    Global,
+    /// `--to <name>`.
+    To,
+    /// `--kind <kind>`.
+    Kind,
+    /// `--name <name>`.
+    Name,
+    /// `-y, --yes`.
+    Yes,
+    /// `--middleware`.
+    Middleware,
+    /// `--record`.
+    Record,
+}
+
+/// What a flag takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlagKind {
+    /// A value, e.g. `--manifest <path>`.
+    Value {
+        /// The placeholder shown in help.
+        name: &'static str,
+        /// The accepted values, when they are a fixed set.
+        choices: Option<&'static [&'static str]>,
+        /// The value when the flag is absent, shown in help.
+        default: Option<&'static str>,
+    },
+    /// A switch that is on when given, e.g. `--json`.
+    Switch,
+    /// A counted switch, e.g. `-v`, `-vv`.
+    Count,
+}
+
+/// One flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlagSpec {
+    /// Its id.
+    pub id: FlagId,
+    /// The long name, without `--`.
+    pub long: &'static str,
+    /// The short name, without `-`.
+    pub short: Option<char>,
+    /// What it takes.
+    pub kind: FlagKind,
+    /// One line of help.
+    pub help: &'static str,
+    /// The environment variable that sets the same thing.
+    pub env: Option<&'static str>,
+}
+
+/// One positional argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArgSpec {
+    /// Its id.
+    pub id: ArgId,
+    /// The placeholder shown in help.
+    pub name: &'static str,
+    /// One line of help.
+    pub help: &'static str,
+    /// Whether the command needs it.
+    pub required: bool,
+    /// The accepted values, when they are a fixed set.
+    pub choices: Option<&'static [&'static str]>,
+}
+
+/// One command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandSpec {
+    /// Its id.
+    pub id: CommandId,
+    /// The verb, as typed after `aw`.
+    pub name: &'static str,
+    /// One sentence saying what it does.
+    pub about: &'static str,
+    /// Its positional arguments, in order.
+    pub args: &'static [ArgSpec],
+    /// Flags only this command takes.
+    pub flags: &'static [FlagSpec],
+    /// Examples, each a command line and what it does.
+    pub examples: &'static [(&'static str, &'static str)],
+}
+
+/// Every command and flag aw has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandCatalogue {
+    /// The program name.
+    pub name: &'static str,
+    /// The release version.
+    pub version: &'static str,
+    /// One sentence saying what aw is.
+    pub about: &'static str,
+    /// The command bare `aw` runs.
+    pub default_command: CommandId,
+    /// The commands, most used first; help lists the first
+    /// [`MOST_USED`] apart from the rest.
+    pub commands: &'static [CommandSpec],
+    /// Flags every command takes.
+    pub global_flags: &'static [FlagSpec],
+}
+
+/// How many commands, from the start of [`CommandCatalogue::commands`], help
+/// lists as the most used.
+pub const MOST_USED: usize = 5;
+
+const fn arg(id: ArgId, name: &'static str, help: &'static str, required: bool) -> ArgSpec {
+    ArgSpec {
+        id,
+        name,
+        help,
+        required,
+        choices: None,
+    }
+}
+
+const fn value(id: FlagId, long: &'static str, name: &'static str, help: &'static str) -> FlagSpec {
+    FlagSpec {
+        id,
+        long,
+        short: None,
+        kind: FlagKind::Value {
+            name,
+            choices: None,
+            default: None,
+        },
+        help,
+        env: None,
+    }
+}
+
+const fn switch(id: FlagId, long: &'static str, help: &'static str) -> FlagSpec {
+    FlagSpec {
+        id,
+        long,
+        short: None,
+        kind: FlagKind::Switch,
+        help,
+        env: None,
+    }
+}
+
+const MANIFEST_NAME: ArgSpec = arg(
+    ArgId::ManifestName,
+    "NAME",
+    "Use the named manifest in the aw home's manifests/ directory",
+    false,
+);
+
+const PROMPT: FlagSpec = FlagSpec {
+    short: Some('p'),
+    ..value(
+        FlagId::Prompt,
+        "prompt",
+        "TEXT",
+        "Run this one prompt to completion, print the answer and exit",
+    )
+};
+
+const JSON: FlagSpec = switch(FlagId::Json, "json", "Print the result as JSON");
+
+/// The `--color` values.
+pub const COLOR_CHOICES: &[&str] = &["auto", "always", "never"];
+
+/// The hook kinds `aw new` scaffolds.
+pub const NEW_KINDS: &[&str] = &["model", "tools", "gate", "output", "context", "driver"];
+
+/// The `aw cache` actions.
+pub const CACHE_ACTIONS: &[&str] = &["prune", "clean"];
+
+const CATALOGUE: CommandCatalogue = CommandCatalogue {
+    name: "aw",
+    version: env!("CARGO_PKG_VERSION"),
+    about: "Run agents built from WebAssembly components.",
+    default_command: CommandId::Run,
+    commands: &[
+        CommandSpec {
+            id: CommandId::Run,
+            name: "run",
+            about: "Run an agent: load its manifest, link its hooks and start its driver.",
+            args: &[MANIFEST_NAME],
+            flags: &[PROMPT],
+            examples: &[
+                ("aw", "chat with the agent of the manifest selected from this directory"),
+                ("aw run work", "chat with manifests/work.toml from the aw home"),
+                (
+                    "aw run -p \"summarise README.md\"",
+                    "run one prompt and print the answer",
+                ),
+            ],
+        },
+        CommandSpec {
+            id: CommandId::Init,
+            name: "init",
+            about: "Set up an agent by answering up to three questions, and save it as a named manifest.",
+            args: &[],
+            flags: &[value(
+                FlagId::Global,
+                "global",
+                "NAME",
+                "Save it as manifests/NAME.toml instead of manifests/default.toml",
+            )],
+            examples: &[
+                ("aw init", "create the default agent"),
+                (
+                    "aw init --global work",
+                    "create manifests/work.toml, run it with `aw run work`",
+                ),
+            ],
+        },
+        CommandSpec {
+            id: CommandId::Add,
+            name: "add",
+            about: "Add a component to a manifest as a hook, pinning its digest and granting the permissions you accept.",
+            args: &[arg(
+                ArgId::Source,
+                "SOURCE",
+                "The component: a .wasm file, `aw:<name>@<version>` or `oci://<registry>/<repository>:<tag>`",
+                true,
+            )],
+            flags: &[
+                value(FlagId::To, "to", "NAME", "Add it to manifests/NAME.toml in the aw home"),
+                FlagSpec {
+                    kind: FlagKind::Value {
+                        name: "KIND",
+                        choices: Some(HOOK_KINDS),
+                        default: None,
+                    },
+                    ..value(
+                        FlagId::Kind,
+                        "kind",
+                        "KIND",
+                        "The hook's kind, when the component exports several",
+                    )
+                },
+                value(
+                    FlagId::Name,
+                    "name",
+                    "NAME",
+                    "The hook's name, instead of one from the file name",
+                ),
+                FlagSpec {
+                    short: Some('y'),
+                    ..switch(
+                        FlagId::Yes,
+                        "yes",
+                        "Grant every permission the component asks for without asking",
+                    )
+                },
+            ],
+            examples: &[
+                (
+                    "aw add target/wasm32-wasip3/release/my_gate.wasm",
+                    "add a hook to the manifest selected here",
+                ),
+                ("aw add aw:tools-shell@0.1", "add one of aw's published components"),
+                (
+                    "aw add clock.wasm --to work -y",
+                    "add it to manifests/work.toml with what it asks for",
+                ),
+            ],
+        },
+        CommandSpec {
+            id: CommandId::Check,
+            name: "check",
+            about: "Validate a manifest and its components, and show what each hook asks for and is granted.",
+            args: &[MANIFEST_NAME],
+            flags: &[JSON],
+            examples: &[
+                ("aw check", "check the manifest selected here without running it"),
+                ("aw check -m agent.toml --json", "report on agent.toml as JSON"),
+            ],
+        },
+        CommandSpec {
+            id: CommandId::Ls,
+            name: "ls",
+            about: "List the named manifests in the aw home.",
+            args: &[],
+            flags: &[JSON],
+            examples: &[("aw ls", "show each manifest's name and path")],
+        },
+        CommandSpec {
+            id: CommandId::New,
+            name: "new",
+            about: "Create a hook crate with a test case, and print the manifest entry that runs its hook.",
+            args: &[arg(ArgId::CrateName, "NAME", "The crate's name and directory", true)],
+            flags: &[
+                FlagSpec {
+                    kind: FlagKind::Value {
+                        name: "KIND",
+                        choices: Some(NEW_KINDS),
+                        default: None,
+                    },
+                    ..value(FlagId::Kind, "kind", "KIND", "The kind of hook")
+                },
+                switch(
+                    FlagId::Middleware,
+                    "middleware",
+                    "Wrap the next hook of the stack instead of ending it",
+                ),
+            ],
+            examples: &[
+                ("aw new --kind gate no-rm", "create ./no-rm, a gate hook"),
+                ("aw new --kind model --middleware cache", "create a model middleware"),
+            ],
+        },
+        CommandSpec {
+            id: CommandId::Test,
+            name: "test",
+            about: "Build a hook crate and run its test cases against scripted neighbours, comparing golden files.",
+            args: &[arg(
+                ArgId::CrateDir,
+                "PATH",
+                "The hook crate; this directory when left out",
+                false,
+            )],
+            flags: &[switch(
+                FlagId::Record,
+                "record",
+                "Record model replies from the selected manifest's model hooks into transcripts",
+            )],
+            examples: &[
+                ("aw test", "test the hook crate in this directory"),
+                ("aw test --record", "record transcripts and goldens with a real model"),
+            ],
+        },
+        CommandSpec {
+            id: CommandId::Inspect,
+            name: "inspect",
+            about: "Show a component's hook kinds, imports, requested permissions and tools.",
+            args: &[arg(
+                ArgId::Component,
+                "COMPONENT",
+                "The component: a .wasm file or a registry source",
+                true,
+            )],
+            flags: &[JSON],
+            examples: &[
+                ("aw inspect my_hook.wasm", "see what a component is and asks for"),
+                ("aw inspect aw:tools-fs@0.1", "fetch a published component and show it"),
+            ],
+        },
+        CommandSpec {
+            id: CommandId::Update,
+            name: "update",
+            about: "Pin every component of a manifest to its current digest in the lock file, fetching registry components again.",
+            args: &[MANIFEST_NAME],
+            flags: &[],
+            examples: &[(
+                "aw update",
+                "rewrite aw.lock after rebuilding a component or when a tag moved",
+            )],
+        },
+        CommandSpec {
+            id: CommandId::Cache,
+            name: "cache",
+            about: "Free space in the cache: `prune` removes compiled code no longer usable and unfinished downloads, `clean` removes everything.",
+            args: &[ArgSpec {
+                choices: Some(CACHE_ACTIONS),
+                ..arg(ArgId::CacheAction, "ACTION", "prune or clean", true)
+            }],
+            flags: &[],
+            examples: &[
+                ("aw cache prune", "remove code compiled by other versions of aw"),
+                ("aw cache clean", "remove all compiled code and fetched components"),
+            ],
+        },
+        CommandSpec {
+            id: CommandId::Explain,
+            name: "explain",
+            about: "Explain an error code at length.",
+            args: &[arg(ArgId::Code, "CODE", "The code, such as AW0213", true)],
+            flags: &[],
+            examples: &[("aw explain AW0213", "why a hook was denied network access")],
+        },
+    ],
+    global_flags: &[
+        FlagSpec {
+            short: Some('m'),
+            env: Some("AW_MANIFEST"),
+            ..value(FlagId::Manifest, "manifest", "PATH", "Use the manifest at this path")
+        },
+        FlagSpec {
+            env: Some("AW_STATE_DIR"),
+            ..value(
+                FlagId::StateDir,
+                "state-dir",
+                "DIR",
+                "Keep sessions and logs in this directory",
+            )
+        },
+        FlagSpec {
+            env: Some("AW_DATA_DIR"),
+            ..value(FlagId::DataDir, "data-dir", "DIR", "Keep plugin data in this directory")
+        },
+        FlagSpec {
+            env: Some("AW_CACHE_DIR"),
+            ..value(
+                FlagId::CacheDir,
+                "cache-dir",
+                "DIR",
+                "Keep compiled components in this directory",
+            )
+        },
+        FlagSpec {
+            env: Some("AW_LOG_FILE"),
+            ..value(
+                FlagId::LogFile,
+                "log-file",
+                "PATH",
+                "Write the session log to this file",
+            )
+        },
+        FlagSpec {
+            kind: FlagKind::Value {
+                name: "WHEN",
+                choices: Some(COLOR_CHOICES),
+                default: Some("auto"),
+            },
+            ..value(FlagId::Color, "color", "WHEN", "When to use colour")
+        },
+        FlagSpec {
+            short: Some('v'),
+            kind: FlagKind::Count,
+            ..switch(FlagId::Verbose, "verbose", "Show the causes beneath errors")
+        },
+        FlagSpec {
+            short: Some('h'),
+            ..switch(FlagId::Help, "help", "Show help")
+        },
+    ],
+};
+
+/// The hook kinds, as manifests name them.
+const HOOK_KINDS: &[&str] = &[
+    "driver",
+    "input",
+    "context",
+    "model",
+    "tools",
+    "gate",
+    "prompt",
+    "output",
+    "lifecycle",
+];
+
+impl CommandCatalogue {
+    /// The catalogue of this release.
+    pub fn get() -> &'static CommandCatalogue {
+        &CATALOGUE
+    }
+
+    /// The command with id `id`.
+    pub fn command(&self, id: CommandId) -> Option<&CommandSpec> {
+        self.commands.iter().find(|command| command.id == id)
+    }
+
+    /// The command named `name`.
+    pub fn command_named(&self, name: &str) -> Option<&CommandSpec> {
+        self.commands.iter().find(|command| command.name == name)
+    }
+}
+
+/// A flag's value on the command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlagValue {
+    /// The value of a [`FlagKind::Value`] flag.
+    Text(String),
+    /// A [`FlagKind::Switch`] flag that was given.
+    On,
+    /// How often a [`FlagKind::Count`] flag was given.
+    Count(u8),
+}
+
+/// A parsed command line: which command, with which arguments and flags.
+/// Frontends build it; [`crate::Command::from_invocation`] gives it meaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    /// The command.
+    pub command: CommandId,
+    /// Whether the command was named, rather than run as bare `aw`'s
+    /// default.
+    pub named: bool,
+    /// The positional arguments given.
+    pub args: BTreeMap<ArgId, String>,
+    /// The flags given.
+    pub flags: BTreeMap<FlagId, FlagValue>,
+}
+
+impl Invocation {
+    /// An invocation of the named `command` with no arguments or flags.
+    pub fn new(command: CommandId) -> Self {
+        Self {
+            command,
+            named: true,
+            args: BTreeMap::new(),
+            flags: BTreeMap::new(),
+        }
+    }
+
+    /// Bare `aw`: the default command, not named.
+    pub fn bare() -> Self {
+        Self {
+            named: false,
+            ..Self::new(CommandCatalogue::get().default_command)
+        }
+    }
+
+    /// Returns this invocation with `arg` set to `value`.
+    pub fn with_arg(mut self, arg: ArgId, value: impl Into<String>) -> Self {
+        self.args.insert(arg, value.into());
+        self
+    }
+
+    /// Returns this invocation with `flag` set to `value`.
+    pub fn with_flag(mut self, flag: FlagId, value: FlagValue) -> Self {
+        self.flags.insert(flag, value);
+        self
+    }
+
+    pub(crate) fn text(&self, flag: FlagId) -> Option<&str> {
+        match self.flags.get(&flag) {
+            Some(FlagValue::Text(text)) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn switch(&self, flag: FlagId) -> bool {
+        self.flags.get(&flag) == Some(&FlagValue::On)
+    }
+
+    pub(crate) fn arg(&self, arg: ArgId) -> Option<&str> {
+        self.args.get(&arg).map(String::as_str)
+    }
+
+    pub(crate) fn count(&self, flag: FlagId) -> u8 {
+        match self.flags.get(&flag) {
+            Some(FlagValue::Count(count)) => *count,
+            _ => 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn names_are_unique() {
+        let catalogue = CommandCatalogue::get();
+        let commands: BTreeSet<_> = catalogue.commands.iter().map(|command| command.name).collect();
+        assert_eq!(commands.len(), catalogue.commands.len());
+        for command in catalogue.commands {
+            let flags: Vec<_> = catalogue.global_flags.iter().chain(command.flags).collect();
+            let longs: BTreeSet<_> = flags.iter().map(|flag| flag.long).collect();
+            assert_eq!(longs.len(), flags.len(), "{}", command.name);
+            let shorts: Vec<_> = flags.iter().filter_map(|flag| flag.short).collect();
+            assert_eq!(
+                shorts.iter().collect::<BTreeSet<_>>().len(),
+                shorts.len(),
+                "{}",
+                command.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_command_is_listed_and_bare_aw_runs() {
+        let catalogue = CommandCatalogue::get();
+        for id in [
+            CommandId::Run,
+            CommandId::Init,
+            CommandId::Add,
+            CommandId::Check,
+            CommandId::Ls,
+            CommandId::New,
+            CommandId::Test,
+            CommandId::Inspect,
+            CommandId::Update,
+            CommandId::Cache,
+            CommandId::Explain,
+        ] {
+            assert!(catalogue.command(id).is_some(), "{id:?}");
+        }
+        assert_eq!(catalogue.default_command, CommandId::Run);
+        assert_eq!(
+            catalogue.command_named("check").map(|command| command.id),
+            Some(CommandId::Check)
+        );
+    }
+
+    #[test]
+    fn help_is_one_sentence_and_flags_with_variables_name_them() {
+        let catalogue = CommandCatalogue::get();
+        for command in catalogue.commands {
+            assert!(command.about.ends_with('.'), "{}", command.name);
+            assert!(!command.examples.is_empty(), "{}", command.name);
+        }
+        let env = |id| {
+            catalogue
+                .global_flags
+                .iter()
+                .find(|flag| flag.id == id)
+                .and_then(|flag| flag.env)
+        };
+        assert_eq!(env(FlagId::Manifest), Some("AW_MANIFEST"));
+        assert_eq!(env(FlagId::StateDir), Some("AW_STATE_DIR"));
+        assert_eq!(env(FlagId::LogFile), Some("AW_LOG_FILE"));
+    }
+}

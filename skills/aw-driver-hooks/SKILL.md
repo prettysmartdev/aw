@@ -1,0 +1,61 @@
+---
+name: aw-driver-hooks
+description: "Writes aw driver hooks in Rust with aw-sdk: the agent loop itself, which reads input, prepares requests, calls the model, gates and runs tools and renders output. Use when creating or changing an aw component of kind `driver`, or when asked for an aw agent with a different loop."
+---
+
+# aw driver hooks
+
+The driver runs the session: `run` returns when the session is over. A session has exactly one driver and drivers do not stack, so there is no driver middleware. It reaches every other kind through the heads of their stacks: `aw::input::next`, `aw::context::prepare`, `aw::model::complete`, `aw::output::render`, `aw::gate::check`, `aw::tools::call`, `aw::lifecycle::notify`.
+
+## A driver hook
+
+Leave `next` out of the method to end the stack; `#[aw::hook]` adds it.
+
+```rust
+use aw::prelude::*;
+
+/// Answers each message of input until it ends, without tools.
+#[derive(serde::Deserialize)]
+struct Chat {}
+
+#[aw::hook]
+impl aw::Driver for Chat {
+    async fn run(&self) -> aw::Result<()> {
+        let mut messages = Vec::new();
+        while let Some(message) = aw::input::next().await? {
+            messages.push(message);
+            let req = aw::context::prepare(Request::new(messages.clone())).await?;
+            let events = aw::model::complete(req).await?;
+            let rendered = aw::output::render(events).await?;
+            messages.push(rendered.message);
+        }
+        Ok(())
+    }
+}
+```
+
+## Kind-specific guidance
+
+- Gate every tool call: run it only after `aw::gate::check` returns `Decision::Allow`, run the call it returns (it may be rewritten), and refuse calls to tools that were not offered in the request. See [references/tool-loop.md](references/tool-loop.md).
+- Offer tools with `req.tools = aw::tools::list().await?` before preparing the request.
+- Persist the conversation with `aw::Conversation` so other hooks and later sessions can read it.
+- Notify `LifecycleEvent::SessionStart`, `TurnEnd` and `SessionEnd`; report errors the session continues after as `LifecycleEvent::Error`.
+- `guest/components/aw-driver-default` is the complete reference loop.
+
+## Build, test and add
+
+```sh
+aw new --kind driver my-driver   # crate, test case and manifest entry
+cd my-driver && aw test                 # build for wasm32-wasip3, run tests/*.toml
+aw add target/wasm32-wasip3/release/my_driver.wasm
+```
+
+`aw test` writes `tests/<case>.golden` on the first run and compares later runs with it; use the `aw-hook-testing` skill for the case format. `aw inspect <file.wasm>` shows what the component exports, imports and requests; `aw check` shows what a manifest grants it.
+
+## Rules
+
+- Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
+- The struct is the hook's `config`: derive `serde::Deserialize`, add `#[serde(deny_unknown_fields)]`, and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`).
+- Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
+- Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. Never panic: a panic traps the component.
+- No `unsafe`: hook crates deny `unsafe_code`.

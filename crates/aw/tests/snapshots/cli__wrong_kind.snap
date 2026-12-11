@@ -1,0 +1,16 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args(&args))"
+---
+exit: 3
+--- stdout
+--- stderr
+  driver  compiling
+  driver  compiled  [TIME]
+error[AW0305]: hook `driver` is a driver hook, but its component does not export `aw:hooks/driver@0.1.0`
+ --> aw.toml:5:1
+  |
+5 | [[hook]]
+6 | name = "driver"
+  |
+help: check the hook's `kind`, or rebuild the component for that kind

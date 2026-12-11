@@ -1,0 +1,37 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"check\", \"--json\"]))"
+---
+exit: 0
+--- stdout
+{
+  "manifest": "aw.toml",
+  "hooks": [
+    {
+      "name": "driver",
+      "kind": "driver",
+      "digest": "[DIGEST]",
+      "grants": [],
+      "ungranted": []
+    },
+    {
+      "name": "aw-tools-fs",
+      "kind": "tools",
+      "digest": "[DIGEST]",
+      "grants": [],
+      "ungranted": [
+        "fs /work (read-write)"
+      ]
+    },
+    {
+      "name": "files",
+      "kind": "tools",
+      "digest": "[DIGEST]",
+      "grants": [
+        "fs /work = . (read-write)"
+      ],
+      "ungranted": []
+    }
+  ]
+}
+--- stderr

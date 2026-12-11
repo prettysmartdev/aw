@@ -1,0 +1,76 @@
+//! What answers a call that runs off the end of a stack.
+
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+
+use crate::bindings::types::{
+    CallOutcome, Decision, HookError, LifecycleEvent, Message, ModelEvent, Question, Rendered, Request, ToolActivity,
+    ToolCall, ToolSpec,
+};
+
+/// Answers calls that reach the end of a stack: a middleware hook calls the
+/// next hook and there is none, or a hook calls a kind no hook implements.
+///
+/// Every method has the kind's terminal default, as the manifest
+/// documentation lists them; a session uses [`TerminalDefaults`]. The hook
+/// test harness supplies its own ends to script and record a hook's
+/// neighbours.
+pub trait StackEnds: Send + Sync + 'static {
+    /// `input.next`: no more input.
+    fn next(self: Arc<Self>) -> BoxFuture<'static, Result<Option<Message>, HookError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// `context.prepare`: the request unchanged.
+    fn prepare(self: Arc<Self>, request: Request) -> BoxFuture<'static, Result<Request, HookError>> {
+        Box::pin(async { Ok(request) })
+    }
+
+    /// `model.complete`: unsupported. The events are streamed to the caller.
+    fn complete(self: Arc<Self>, _request: Request) -> BoxFuture<'static, Result<Vec<ModelEvent>, HookError>> {
+        Box::pin(async { Err(HookError::Unsupported) })
+    }
+
+    /// `tools.list`: no tools.
+    fn list(self: Arc<Self>) -> BoxFuture<'static, Result<Vec<ToolSpec>, HookError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// `tools.call`: not this stack's tool.
+    fn call(self: Arc<Self>, _call: ToolCall) -> BoxFuture<'static, Result<CallOutcome, HookError>> {
+        Box::pin(async { Ok(CallOutcome::NotMine) })
+    }
+
+    /// `gate.check`: denied.
+    fn check(self: Arc<Self>, _call: ToolCall) -> BoxFuture<'static, Result<Decision, HookError>> {
+        Box::pin(async { Ok(Decision::Deny("no gate allowed the call".to_string())) })
+    }
+
+    /// `prompt.ask`: unsupported.
+    fn ask(self: Arc<Self>, _question: Question) -> BoxFuture<'static, Result<String, HookError>> {
+        Box::pin(async { Err(HookError::Unsupported) })
+    }
+
+    /// `output.render`: unsupported. The caller's stream is read to its end
+    /// first.
+    fn render(self: Arc<Self>, _events: Vec<ModelEvent>) -> BoxFuture<'static, Result<Rendered, HookError>> {
+        Box::pin(async { Err(HookError::Unsupported) })
+    }
+
+    /// `output.show-tool`: nothing shown.
+    fn show_tool(self: Arc<Self>, _activity: ToolActivity) -> BoxFuture<'static, Result<(), HookError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// `lifecycle.notify`: ignored.
+    fn notify(self: Arc<Self>, _event: LifecycleEvent) -> BoxFuture<'static, Result<(), HookError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The terminal default of every kind.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TerminalDefaults;
+
+impl StackEnds for TerminalDefaults {}

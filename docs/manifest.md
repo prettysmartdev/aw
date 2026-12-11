@@ -1,0 +1,161 @@
+# Manifests
+
+A manifest (`aw.toml`) lists the hooks of an agent: which component runs each step of the loop, what each may touch, and how they stack.
+
+```toml
+[aw]
+manifest = 1
+
+[[hook]]
+name = "fs"
+kind = "tools"
+source = "aw:tools-fs@0.1"
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+
+[[hook]]
+name = "anthropic"
+kind = "model"
+source = "aw:model-anthropic@0.1"
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { http = ["api.anthropic.com:443"] }
+limits = { memory_mb = 128, call_timeout_ms = 60000 }
+
+[[hook]]
+name = "no-rm"
+kind = "gate"
+path = "hooks/no_rm.wasm"
+```
+
+The release's default hooks (below) supply the driver, input, context, gate, prompt and output.
+
+`aw init` writes a manifest like this one into the aw home by asking which model to use and whether the agent may edit files in the current directory; `aw init --global <name>` writes `manifests/<name>.toml`, which `aw run <name>` runs and `aw ls` lists. `aw add <component>` appends a hook for a file or a registry source, pins its digest and offers the permissions the component asks for.
+
+## `[aw]`
+
+| Field | Meaning |
+|---|---|
+| `manifest` | Format version. Required; this release reads `1`. |
+| `defaults` | `false` drops the release's default hooks. Default `true`. |
+| `log` | `{ level, stderr, file }`: the lowest level written to the session log (default `info`), the lowest level also shown on stderr (default `warn`), and a log file replacing the default one. Levels are `trace`, `debug`, `info`, `warn`, `error`. |
+| `paths` | `{ state, data, cache }`: move these directories for this manifest. See [commands.md](commands.md#files-and-locations). |
+
+## `[[hook]]`
+
+| Field | Meaning |
+|---|---|
+| `name` | Unique name: lowercase letters, digits, `-` and `_`, at most 64 characters. A hook named like a default hook replaces it in place. |
+| `kind` | `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output` or `lifecycle`. A manifest has exactly one driver. |
+| `source` | The component in a registry: `aw:<name>@<version>` for aw's own, or `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>` for any OCI artifact with one `application/wasm` layer. See [Sources](#sources). |
+| `path` | Instead of `source`, a component file, relative to the manifest's directory. |
+| `sha256` | Optional digest the component must match, as 64 hex digits. |
+| `stack` | The named stack the hook belongs to within its kind. Default `main`. |
+| `uses` | Binds the hook's imports of other kinds to named stacks, e.g. `uses = { model = "cheap" }`. |
+| `config` | Values the component reads through `wasi:config`. |
+| `permissions` | What the component may touch. Nothing by default. |
+| `limits` | `{ memory_mb, call_timeout_ms }`. |
+
+### Sources
+
+A hook names its component with exactly one of `source` and `path`; either must be a WASI 0.3 component built for `wasm32-wasip3`.
+
+- `aw:tools-fs@0.1` is shorthand for `oci://ghcr.io/prettysmartdev/aw-tools-fs:0.1`. Each release publishes its components at their full version (`0.1.0`) and at their series (`0.1`), which moves to the latest patch release.
+- aw fetches a registry component the first time a manifest needs it, pins its digest in the lock file and caches it under the aw home's cache, shared by every manifest. Later runs use the cache and need no network. `aw update` fetches the tag again and pins whatever it names now.
+- Private registries need a token in `AW_REGISTRY_AUTH`; see [capabilities.md](capabilities.md#fetching).
+
+### Stacks
+
+Hooks of one kind stack in manifest order. A middleware component imports and exports its kind's interface: aw links its import to the next hook of the same stack. When a stack runs out, a built-in terminal answers:
+
+| Kind | Terminal answer |
+|---|---|
+| `input` | no more input: the session ends |
+| `context` | the request unchanged |
+| `model`, `prompt`, `output` | `unsupported` |
+| `tools` | no tools; every call is not handled |
+| `gate` | deny: no gate allowed the call |
+| `lifecycle` | nothing |
+
+A hook's imports of other kinds go to the head of that kind's `main` stack, or to the stack `uses` names. For example, a context hook that summarises with a cheaper model:
+
+```toml
+[[hook]]
+name = "summarise"
+kind = "context"
+path = "summarise.wasm"
+uses = { model = "cheap" }
+
+[[hook]]
+name = "haiku"
+kind = "model"
+stack = "cheap"
+path = "model.wasm"
+```
+
+The release's default hooks sit at the bottom of their stacks, below the manifest's own entries.
+
+## Default hooks
+
+Unless `[aw] defaults = false`, every manifest gets these hooks, so a manifest only needs a model and the tools it wants. [`examples/aw.toml`](../examples/aw.toml) is a complete agent.
+
+| Name | Kind | Component | Does |
+|---|---|---|---|
+| `driver` | driver | `aw-driver-default` | Reads a message, asks the model, runs the tools it calls (each checked by the gate) and repeats until the model answers without tools. |
+| `input` | input | `aw-input-stdin` | Reads messages at the `›` prompt. |
+| `context` | context | `aw-context-basic` | Adds the system prompt. |
+| `gate` | gate | `aw-gate-ask` | Asks before each tool call. |
+| `output` | output | `aw-output-cli` | Renders the chat: streamed Markdown, the thinking spinner and tool lines. |
+| `prompt` | prompt | `aw-output-cli` | Asks questions with a single keypress. |
+
+A hook with the same name replaces a default in place, with its own config. Each release of aw pins its defaults by digest, so they are verified against the release, not the lock file, and change only when aw is upgraded. A development build with `AW_DEV_COMPONENTS` set loads them from that directory instead, unpinned.
+
+### Settings of aw's components
+
+| Component | `config` | Default |
+|---|---|---|
+| `aw-driver-default` | `max_steps`: model calls in one turn before it stops | `100` |
+| `aw-context-basic` | `system`: the system prompt; `max_tokens`: a cap on each answer | a short assistant prompt; none |
+| `aw-gate-ask` | `allow`: tool names allowed without asking, e.g. `["read_file", "list_dir"]` | `[]` |
+| `aw-output-cli` | `show_thinking`: stream the model's thinking dim instead of `thought for 6s` | `false` |
+| `aw-model-anthropic` | `model`, `api_key` (required); `max_tokens`; `effort` (`low` … `max`); `base_url` | `64000`; the model's default; `https://api.anthropic.com` |
+| `aw-model-retry` | `attempts`; `delay_ms`, doubled after each retry. Stack it above a model. | `3`; `1000` |
+| `aw-tools-fs` | `root`: the guest directory paths are relative to. Tools: `read_file`, `write_file`, `list_dir`, `edit_file`. | the first directory granted |
+
+aw also ships components that are not defaults; add them as hooks. [`examples/`](../examples) has a manifest for each.
+
+| Component | `config` | Default |
+|---|---|---|
+| `aw-model-openai` | `model` (required); `api_key`; `base_url`, ending in `/v1`; `max_tokens`; `reasoning_effort` (`minimal` … `high`). Speaks the Chat Completions API of OpenAI and of compatible servers such as Ollama, vLLM and LM Studio. | no key; `https://api.openai.com/v1`; the server's limit; the model's default |
+| `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
+| `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
+| `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses`. | `100000`; `2` |
+
+#### Ollama
+
+`aw-model-openai` reaches Ollama at `base_url = "http://localhost:11434/v1"` with `permissions = { http = ["localhost:11434"] }` and no key. Ollama differs from OpenAI in ways to know:
+
+- It cuts requests longer than its context length, a few thousand tokens by default, without an error. Start it with a larger `OLLAMA_CONTEXT_LENGTH` and add `aw-context-compact` with a `threshold` below it.
+- A model that is not pulled fails with the `ollama pull` command to run; a server that is not running fails with `ollama serve`.
+- Only models trained for tool calls (such as Qwen 3 and Llama 3.1) can use tools.
+
+#### MCP servers
+
+`aw-mcp` reads server entries in the Agent Plugins `mcp.json` format: `{ type = "stdio", command, args, env, cwd }` or `{ type = "streamable-http", url, headers }`. Values may be secrets, such as `headers = { Authorization = { env = "MCP_TOKEN" } }`. A stdio server's `command` must be granted in `permissions.process` and an HTTP server's host in `permissions.http`. An entry with an unknown field or type, or a server that does not start, is skipped with a warning and the others work.
+
+### `config`
+
+Each key becomes one `wasi:config` value. Strings are passed as they are; other values (numbers, booleans, arrays, tables) are passed as JSON. A value written `{ env = "NAME" }`, at any depth, is replaced by the environment variable `NAME` when aw starts. The hook fails to load if it is unset. Secrets are passed only to the hook whose config names them, never to its environment, the lock file or error messages.
+
+### `permissions` and `limits`
+
+What a hook may touch and how much it may use. Nothing is granted by default. [capabilities.md](capabilities.md) has every grant, limit and what a component gets without any.
+
+```toml
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"] }
+limits = { memory_mb = 128, call_timeout_ms = 60000 }
+```
+
+A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself.
+
+## The lock file
+
+The lock file sits beside its manifest: `aw.toml` keeps `aw.lock`, `manifests/work.toml` keeps `manifests/work.lock`. It records the source and SHA-256 of each of the manifest's hooks the first time it loads; the default hooks are pinned by the release instead. On every later load the component must match ([AW0301](errors.md#aw0301)), and a registry component is fetched by that digest even if its tag has moved. Run `aw update` after changing a component on purpose or to move tags to what they name now. Commit the lock file with the manifest.

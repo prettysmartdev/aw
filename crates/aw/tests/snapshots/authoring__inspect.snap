@@ -1,0 +1,39 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"inspect\", fs.to_str().unwrap()]))"
+---
+exit: 0
+--- stdout
+[REPO]/crates/aw-test/../../target/wasm32-wasip3/release/aw_tools_fs.wasm
+  sha256     [DIGEST]
+  size       [SIZE] bytes
+  world      aw:hooks@0.1.0
+  hooks      tools (middleware)
+  requests   fs /work (read-write)
+  tools
+    read_file   Reads a text file.
+    write_file  Creates or replaces a file with the given content, creating its directory if needed.
+    list_dir    Lists a directory: one entry per line, directories ending in `/`.
+    edit_file   Replaces one exact piece of text in a file.
+  imports
+    aw:hooks/types@0.1.0
+    aw:hooks/tools@0.1.0
+    wasi:clocks/types@0.3.0
+    wasi:clocks/monotonic-clock@0.3.0
+    wasi:clocks/system-clock@0.3.0
+    wasi:filesystem/types@0.3.0
+    wasi:filesystem/preopens@0.3.0
+    wasi:config/store@0.2.0-rc.1
+    wasi:cli/environment@0.3.0
+    wasi:cli/exit@0.3.0
+    wasi:cli/types@0.3.0
+    wasi:cli/stdin@0.3.0
+    wasi:cli/stdout@0.3.0
+    wasi:cli/stderr@0.3.0
+    wasi:cli/terminal-input@0.3.0
+    wasi:cli/terminal-output@0.3.0
+    wasi:cli/terminal-stdin@0.3.0
+    wasi:cli/terminal-stdout@0.3.0
+    wasi:cli/terminal-stderr@0.3.0
+    wasi:random/insecure-seed@0.3.0
+--- stderr

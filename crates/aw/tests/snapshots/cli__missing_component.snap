@@ -1,0 +1,14 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args(&args))"
+---
+exit: 4
+--- stdout
+--- stderr
+error[AW0403]: component [TMP]/work/gone.wasm of hook `driver` does not exist
+ --> aw.toml:4:1
+  |
+4 | [[hook]]
+5 | name = "driver"
+  |
+help: build the component, or fix `path` in the manifest

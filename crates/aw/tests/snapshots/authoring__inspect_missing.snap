@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, aw(&home).args([\"inspect\", \"nope.wasm\"]))"
+---
+exit: 4
+--- stdout
+--- stderr
+error[AW0403]: component [TMP]/work/nope.wasm does not exist
+help: check the path, or build the component first

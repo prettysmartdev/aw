@@ -48,12 +48,12 @@ Welcome to aw. Let's set up your first agent.
 ? Let the agent read and edit files in the current directory? › Yes
 
 ✓ Saved ~/.aw/manifests/default.toml
-  Fetching components ━━━━━━━━━━━━━━━━━━━━ 6/6  4.1 MB  1.8s
+✓ Ready  7 fetched, 7 compiled  3.8s
 
 ›
 ```
 
-- At most three questions, each with a sensible preselected default. Providers whose API key variable is already set, or that are reachable locally, are listed first and marked.
+- At most three questions, each with a sensible preselected default. Providers whose API key variable is already set, or that are reachable locally, are listed first and marked. A question with only one possible answer, such as the provider while aw ships one, is not asked.
 - If the chosen provider's key is missing, setup says which variable to set and how, and exits with code 2 instead of asking for the secret.
 - The result is a normal named manifest in the aw home; `aw init` runs the same flow on demand, and `aw init --global <name>` creates further named manifests.
 - Without a terminal, first run does not prompt: it fails with exit code 2 and tells the user to run `aw init`.
@@ -71,6 +71,8 @@ Welcome to aw. Let's set up your first agent.
 
 - Without a terminal: one line when each component starts and finishes, no bars.
 - Interrupted downloads resume; retries are shown as a dim `retrying (2/3)` on the row, not as errors.
+- A row is named by the source as written (`aw:tools-fs@0.1`), or by the hook for a local file.
+- A registry that cannot be reached, refuses access or sends bytes that do not match their digest ends the command with an error naming the registry, the source and the hook, and a fix: check the network, set `AW_REGISTRY_AUTH=<registry>=<token>` for a private component, or `aw update` when a pinned component is gone.
 
 ## Errors
 

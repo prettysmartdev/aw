@@ -1,0 +1,85 @@
+# Checks too slow or too dependent on the outside world for the PR gate
+# (aspec/devops/cicd.md): the binary-size report, a dependency audit and a
+# pull of the published components from ghcr.io.
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  size:
+    name: Binary size
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-bloat
+      - name: Report
+        run: |
+          cargo build --locked --profile dist -p aw --bin aw
+          {
+            echo "## aw binary size"
+            echo
+            echo "dist profile, x86_64-unknown-linux-gnu: $(stat -c %s target/dist/aw) bytes"
+            echo
+            echo '```'
+            cargo bloat --release -p aw --bin aw --crates -n 25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+      - run: cd guest && cargo audit
+
+  registry:
+    name: Published components
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - run: rustup toolchain install
+      - name: Pull and inspect the released components
+        run: |
+          cargo build --locked -p aw --bin aw
+          series=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"/\1/p' Cargo.toml)
+          export AW_HOME="$RUNNER_TEMP/aw-home"
+          for dir in guest/components/aw-*; do
+            target/debug/aw inspect "aw:${dir##*/aw-}@$series"
+          done

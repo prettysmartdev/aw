@@ -1,0 +1,8 @@
+# Each line of input is the next message.
+input = ["hello", "bye"]
+
+[[call]]
+next = true
+
+[[call]]
+next = true

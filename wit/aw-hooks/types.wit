@@ -1,0 +1,205 @@
+package aw:hooks@0.1.0;
+
+/// Types shared by every hook interface.
+///
+/// Every type a hook interface uses is defined here, so that a hook importing
+/// and exporting the same interface sees one set of types.
+interface types {
+    /// Who a message is from.
+    enum role {
+        system,
+        user,
+        assistant,
+        tool,
+    }
+
+    /// A tool offered to the model.
+    record tool-spec {
+        name: string,
+        description: string,
+        /// JSON Schema of the tool's arguments.
+        input-schema: string,
+    }
+
+    /// A tool call requested by the model.
+    record tool-call {
+        id: string,
+        name: string,
+        /// The arguments, as a JSON object.
+        arguments: string,
+    }
+
+    /// The outcome of a tool call.
+    record tool-result {
+        call-id: string,
+        content: string,
+        is-error: bool,
+        /// How the call ended, in a few words for the user, such as
+        /// `exit 101`. Output hooks show it beside the call; models never
+        /// see it.
+        status: option<string>,
+    }
+
+    /// Binary content such as an image.
+    record blob {
+        mime: string,
+        data: list<u8>,
+    }
+
+    /// The model's reasoning before it answered.
+    record thinking {
+        text: string,
+        /// The provider's signature over the text, which some providers need
+        /// to see again in later requests.
+        signature: option<string>,
+    }
+
+    /// One piece of a message.
+    variant part {
+        text(string),
+        tool-call(tool-call),
+        tool-result(tool-result),
+        blob(blob),
+        thinking(thinking),
+    }
+
+    record message {
+        role: role,
+        parts: list<part>,
+    }
+
+    /// Everything a model needs for one completion.
+    record request {
+        system: list<string>,
+        messages: list<message>,
+        tools: list<tool-spec>,
+        /// Model parameters such as `max-tokens`, as name and value.
+        params: list<tuple<string, string>>,
+    }
+
+    /// Token and cost accounting for one completion.
+    record usage {
+        input-tokens: u64,
+        output-tokens: u64,
+        cache-read-tokens: option<u64>,
+        cache-write-tokens: option<u64>,
+        /// The model that served the request.
+        model: option<string>,
+        /// The cost in US dollars, when the provider reports it.
+        cost-usd: option<f64>,
+    }
+
+    /// Why the model stopped.
+    enum stop-reason {
+        end-turn,
+        tool-use,
+        max-tokens,
+        other,
+    }
+
+    /// One event in a streamed completion.
+    variant model-event {
+        text-delta(string),
+        thinking-delta(string),
+        tool-call(tool-call),
+        usage(usage),
+        stop(stop-reason),
+        /// The signature that closes the thinking streamed so far.
+        thinking-signature(string),
+        /// The completion failed; no events follow.
+        error(hook-error),
+    }
+
+    /// What a tools hook did with a call.
+    variant call-outcome {
+        /// The hook ran the tool.
+        handled(tool-result),
+        /// The tool is not this hook's; offer it to the next hook.
+        not-mine,
+    }
+
+    /// A gate's verdict on a tool call. The first decision other than `pass`
+    /// wins; when every gate passes, the call is denied.
+    variant decision {
+        /// No opinion; ask the next gate.
+        pass,
+        /// Run the call, possibly rewritten.
+        allow(tool-call),
+        /// Refuse the call, with the reason shown to the model.
+        deny(string),
+    }
+
+    /// One answer the user can pick.
+    record choice {
+        /// What the hook gets back, and the key the user presses.
+        key: string,
+        label: string,
+    }
+
+    /// A question for the user.
+    record question {
+        text: string,
+        choices: list<choice>,
+        /// The key taken when the user just presses Enter.
+        default-key: option<string>,
+    }
+
+    /// A tool call that ran, and how long it took.
+    record tool-run {
+        call: tool-call,
+        %result: tool-result,
+        duration-ms: u64,
+    }
+
+    /// A tool call that was refused before it ran.
+    record tool-refusal {
+        call: tool-call,
+        /// Why, as told to the model.
+        reason: string,
+    }
+
+    /// What happened to a tool call, for output hooks to show.
+    variant tool-activity {
+        /// A gate allowed the call and it is about to run.
+        started(tool-call),
+        /// The call ran, successfully or not.
+        finished(tool-run),
+        /// A gate denied the call, or the model asked for a tool it was not
+        /// offered.
+        refused(tool-refusal),
+    }
+
+    /// The message an output hook assembled from a completion, and the tool
+    /// calls in it.
+    record rendered {
+        message: message,
+        calls: list<tool-call>,
+    }
+
+    /// Something that happened in the session.
+    variant lifecycle-event {
+        session-start,
+        turn-end,
+        session-end,
+        /// An error the session continued after, as shown to the user.
+        error(string),
+    }
+
+    /// Why a hook call failed.
+    variant hook-error {
+        /// The hook does not support this call.
+        unsupported,
+        /// The call's input was not acceptable.
+        invalid-input(string),
+        /// A backend such as a model provider failed.
+        backend(string),
+        /// A capability or policy refused the call.
+        denied(string),
+        /// The hook that should have answered trapped, ran out of memory or
+        /// exceeded its deadline. Reported by the host.
+        failed(string),
+        /// A backend is temporarily unavailable: rate limited, overloaded or
+        /// unreachable. Trying again later may succeed.
+        unavailable(string),
+    }
+}

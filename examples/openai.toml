@@ -1,0 +1,38 @@
+# A coding assistant on OpenAI: reads, writes and edits files in the
+# directory aw is started in, and runs shell commands there, asking before
+# each change or command.
+#
+#   make guest                       # build the components
+#   export OPENAI_API_KEY=...
+#   aw -m examples/openai.toml
+#
+# Commands run natively with your rights through `sh`; the gate asks before
+# each one. A command is killed after `call_timeout_ms`.
+
+[aw]
+manifest = 1
+
+[[hook]]
+name = "retry"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_retry.wasm"
+
+[[hook]]
+name = "openai"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_openai.wasm"
+config = { model = "gpt-6.2-astra", api_key = { env = "OPENAI_API_KEY" } }
+permissions = { http = ["api.openai.com:443"] }
+
+[[hook]]
+name = "fs"
+kind = "tools"
+path = "../target/wasm32-wasip3/release/aw_tools_fs.wasm"
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+
+[[hook]]
+name = "shell"
+kind = "tools"
+path = "../target/wasm32-wasip3/release/aw_tools_shell.wasm"
+permissions = { process = ["sh"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+limits = { call_timeout_ms = 120000 }

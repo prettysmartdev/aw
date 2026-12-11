@@ -1,0 +1,7 @@
+call next
+ok {"role":"User","parts":[{"Text":"hello"}]}
+call next
+ok {"role":"User","parts":[{"Text":"bye"}]}
+--- screen
+⎋[1m›⎋[0m hello
+⎋[1m›⎋[0m bye
