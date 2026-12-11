@@ -203,9 +203,11 @@ impl SessionBuilder<'_> {
         let session_dir = paths.session_dir(&id);
         let (sender, events) = mpsc::unbounded_channel();
         let (abort_sender, aborts) = mpsc::unbounded_channel();
+        let lock = session::SessionLock::acquire(&session_dir)?;
         let services = Arc::new(Services {
+            _lock: lock,
             state: StateStore::new(session_dir.clone()),
-            conversation: ConversationStore::new(session_dir.clone(), self.conversation)?,
+            conversation: ConversationStore::new(&session_dir, self.conversation)?,
             log: LogSink::new(
                 paths.log_file(self.manifest.label(), &id),
                 id.clone(),
@@ -261,9 +263,6 @@ impl SessionOutcome {
 
     /// The conversation as the session left it; empty if nothing was said.
     pub fn conversation(&self) -> Result<Vec<session::Message>, session::ConversationError> {
-        match std::fs::read(self.session_dir.join(session::CONVERSATION_FILE)) {
-            Ok(bytes) => Ok(session::Conversation::parse(&bytes)?.messages),
-            Err(_) => Ok(Vec::new()),
-        }
+        session::ConversationLog::read(&self.session_dir)
     }
 }

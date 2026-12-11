@@ -269,6 +269,7 @@ fn a_session_writes_only_inside_the_aw_home_and_the_lock() {
         .filter(|file| {
             !(file.starts_with("home/cache/compiled/") && file.ends_with(".cwasm")
                 || *file == &format!("home/state/sessions/{id}/hooks/driver/trace")
+                || *file == &format!("home/state/sessions/{id}/lock")
                 || *file == &format!("home/state/logs/aw/{id}.jsonl")
                 || *file == "work/aw.toml"
                 || *file == "work/aw.lock")

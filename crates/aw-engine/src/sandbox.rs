@@ -20,6 +20,8 @@ use crate::session::SessionEvent;
 
 /// What every hook of one session shares.
 pub(crate) struct Services {
+    /// Keeps other aw processes out of the session's files while it runs.
+    pub(crate) _lock: aw_data::session::SessionLock,
     pub(crate) state: StateStore,
     pub(crate) conversation: ConversationStore,
     pub(crate) log: LogSink,

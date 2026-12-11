@@ -158,6 +158,16 @@ pub enum EngineError {
         #[source]
         source: io::Error,
     },
+    /// The session's conversation log is not what aw writes: a corrupt
+    /// line, a bad header, or a blob that is missing or changed.
+    #[error(transparent)]
+    Conversation(aw_data::session::ConversationError),
+    /// Another aw process is using the session.
+    #[error("another aw is using the session in {}", dir.display())]
+    SessionInUse {
+        /// The session directory.
+        dir: PathBuf,
+    },
     /// The driver hook trapped or broke a limit, ending the session.
     #[error(transparent)]
     HookFailed(HookFailure),
@@ -366,6 +376,24 @@ impl fmt::Display for Denial {
             DeniedCapability::ConversationWrite => {
                 write!(f, "hook {} was denied writing the conversation", self.hook)
             }
+        }
+    }
+}
+
+impl From<aw_data::session::ConversationError> for EngineError {
+    fn from(error: aw_data::session::ConversationError) -> Self {
+        match error {
+            aw_data::session::ConversationError::Io { path, source, .. } => Self::Write { path, source },
+            error => Self::Conversation(error),
+        }
+    }
+}
+
+impl From<aw_data::session::SessionLockError> for EngineError {
+    fn from(error: aw_data::session::SessionLockError) -> Self {
+        match error {
+            aw_data::session::SessionLockError::Held { dir } => Self::SessionInUse { dir },
+            aw_data::session::SessionLockError::Io { path, source } => Self::Write { path, source },
         }
     }
 }
