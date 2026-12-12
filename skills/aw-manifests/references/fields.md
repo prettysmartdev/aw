@@ -10,6 +10,7 @@
 | `remove` | Names of hooks from lower layers (today the defaults) to drop, e.g. `["gate"]`. A name no lower layer has is AW0119. |
 | `log` | `{ level, stderr, file }`: session log level (default `info`), the level also shown on stderr (default `warn`), a log file. |
 | `paths` | `{ state, data, cache }`: move these directories for this manifest. |
+| `aliases` | `[aw.aliases]`: `name = "hook.key"` gives a setting's flag and command `name`; `name = "hook:command"` gives a hook's command `/name`. Resolves collisions (AW0134). |
 
 ## `[[hook]]`
 
@@ -24,6 +25,7 @@
 | `stack` | A named stack within the kind; default `main`. Drivers have no stacks. |
 | `uses` | Named stacks this hook's calls of other kinds go to: `uses = { model = "cheap" }`. |
 | `config` | Values passed to the component through `wasi:config`; `{ env = "NAME" }` reads a variable when aw starts. |
+| `settings` | `settings.<key> = { flag, runtime, command }` for a setting the component declares: `flag`/`command` `false` hides, `true` keeps, a string renames; `runtime = false` locks it for the session. An undeclared key is AW0133. |
 | `permissions` | `fs = [{ host, guest, mode }]`, `http = ["host:port"]`, `env = ["NAME"]`, `process = ["program"]` (exact names or absolute paths the hook may start, outside the sandbox), `conversation = "write"` (append to and replace the conversation, which every hook reads and only the driver writes otherwise), `status = N` (1 to 8 status lines kept on screen under the input; more than granted is refused whole, AW0222), `terminal = true` (read the user's lines and keys and write to the terminal; the default `input` and `ui` hooks have it, AW0223 without it). |
 | `limits` | `{ memory_mb, call_timeout_ms }`; defaults 256 MB and 30 s. |
 

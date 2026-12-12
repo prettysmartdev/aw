@@ -12,7 +12,8 @@ exit: 0
       "kind": "driver",
       "digest": "[DIGEST]",
       "grants": [],
-      "ungranted": []
+      "ungranted": [],
+      "settings": []
     },
     {
       "name": "aw-tools-fs",
@@ -21,7 +22,8 @@ exit: 0
       "grants": [],
       "ungranted": [
         "fs /work (read-write)"
-      ]
+      ],
+      "settings": []
     },
     {
       "name": "files",
@@ -30,7 +32,8 @@ exit: 0
       "grants": [
         "fs /work = . (read-write)"
       ],
-      "ungranted": []
+      "ungranted": [],
+      "settings": []
     }
   ]
 }

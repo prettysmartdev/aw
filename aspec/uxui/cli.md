@@ -120,9 +120,10 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Input
 - Prompt marker `› ` in bold. Line editing, history (persisted per manifest in the aw home), and bracketed paste come from the host line editor.
 - Enter sends. Alt-Enter or Ctrl-J inserts a newline; pasted multi-line text stays one message.
-- Tab completes slash commands and file paths; completing a command's arguments is planned (#17). The slash commands are the ones the main input hook declares in its metadata, never a list in the host.
-- The line editor returns each line as typed, and the input hook dispatches slash commands. `aw-input-stdin` handles `/help`, which lists every slash command with a one-line summary, and `/quit`; it answers any other `/word` with `unknown command /word; /help lists the commands`, and sends a line such as `/etc/hosts: what is it?` as a message.
-- Pickers read single keys: characters, Enter, Escape, Tab, the arrows, and named keys such as `page-up` or `f1`.
+- Tab completes slash commands and file paths; completing a command's arguments is planned (no issue yet). The slash commands are the session's registry (`aw:host/commands`): the main input hook's own, the built-in `/set`, each setting's command and each hook's commands, never a list in the host's frontend.
+- The line editor returns each line as typed, and the input hook dispatches slash commands. `aw-input-stdin` handles `/help`, which lists every slash command with its arguments, a one-line summary and where it comes from, and `/quit`; it sends any other `/word` line to the registry. A command's text is shown as it returns; a command that submits a message starts a turn with it; a command that asks a question shows the picker, then runs with the answer. The input hook answers a name no one offers with `unknown command /word; /help lists the commands`, and sends a line such as `/etc/hosts: what is it?` as a message.
+- A refused command (a value of the wrong type, a reference, an unknown setting, a failing hook command) is shown as an error, with its code and fix, and the chat goes on. A setting changed with `/set <hook>.<key> <value>` or its command (`/model claude-sonnet-5-5`) answers `llm.model is now claude-sonnet-5-5, from the next turn`; `/set` alone lists the settings that may change, their values and where each comes from. A setting command without a value, such as `/model`, opens a picker of its values with the current one marked and chosen by Enter; `/model` lists the models the hook's backend offers, else its preset's suggestions.
+- Pickers read single keys: characters, Enter, Escape, Tab, the arrows, and named keys such as `page-up` or `f1`. A question whose answers have one-character keys takes the key; a longer list is one line, `? The model to use.  ‹ Claude Opus 5.5 (current) ›  2/4  ↑↓ enter`, the setting's doc as the question, that the arrows and Tab move through, Enter picks and Escape cancels.
 
 ### Status lines
 - Hooks granted `status = N` keep up to N lines each on screen, for example usage, cost and context fill updated after each turn. Each hook has its own slot; slots are drawn in manifest order.
@@ -133,7 +134,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Output
 - While waiting for the first token: a dim spinner with elapsed time, `⠼ thinking 3s`. It disappears when text arrives.
 - Assistant text streams as it arrives, wrapped to the terminal. Light, streaming-safe Markdown: headings and **bold** emphasised, inline code highlighted, fenced code blocks set off with a dim rule and language label. No full-screen redraws.
-- Thinking text is hidden by default and summarised as `thought for 6s`; the `ui` hook's `show_thinking` config shows it dim, and a run-time setting for it is planned (#17).
+- Thinking text is hidden by default and summarised as `thought for 6s`; the `ui` hook's `show_thinking` config shows it dim.
 - Tool calls are one line each with a live spinner, then a result mark and duration:
   ```
   ● read_file  src/main.rs                 ✓ 0.1s
@@ -174,6 +175,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - `aw --help` fits on one screen: the five most-used commands first, then the rest.
 - Every command's help starts with one sentence, then usage, then flags, then one or two examples.
 - Flags use `--kebab-case`; boolean flags have no value; every flag with an environment variable shows it.
+- Flags a manifest's hooks declare (settings, such as `--model`) apply to `aw` and `aw run` only. `aw --help` and `aw run --help` list them after aw's own, under "From your manifest:", each with its doc, its choices and the hook that declares it; they come from the components' metadata (local files, the cache, or the published table for default components), so an uncached registry component adds none until it is fetched. A switch (`bool`) takes no value, or `--flag=false`. A flag's value is checked against its type before anything starts (AW0138), and a flag no hook declares is the unknown-flag usage error.
 - `aw --version` (`-V`) prints `aw <version>`; like every flag it comes from the catalogue.
 - A command line aw cannot read is AW0500 with one sentence naming what is wrong (an unknown command or flag, a missing value or argument, a value outside its choices, listing them) and a fix pointing at `aw --help` or the command's own help. The parser's own words are never shown.
 - `docs/commands.md` lists every environment variable aw reads, from the catalogue.

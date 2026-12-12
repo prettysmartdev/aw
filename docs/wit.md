@@ -4,8 +4,8 @@ Hooks and the host meet only at the WIT packages in [`wit/`](../wit). Components
 
 | Package | Where | What |
 |---|---|---|
-| `aw:hooks@0.1.0` | [`wit/aw-hooks`](../wit/aw-hooks) | the shared types and one interface per hook kind |
-| `aw:host@0.1.0` | [`wit/aw-host`](../wit/aw-host) | what only the host can provide: `state`, `conversation`, `log`, `process`, `terminal`, `status` |
+| `aw:hooks@0.1.0` | [`wit/aw-hooks`](../wit/aw-hooks) | the shared types, one interface per hook kind, and `commands` |
+| `aw:host@0.1.0` | [`wit/aw-host`](../wit/aw-host) | what only the host can provide: `state`, `conversation`, `log`, `process`, `terminal`, `status`, `commands` |
 | `aw:worlds@0.1.0` | [`wit/aw-worlds`](../wit/aw-worlds) | the worlds components target |
 | WASI 0.3 | [`wit/deps`](../wit/deps) | `wasi:http`, `wasi:filesystem`, `wasi:clocks`, `wasi:random`, `wasi:cli`, `wasi:sockets`, and `wasi:config/store@0.2.0-rc.1`, the one interface from before 0.3 |
 
@@ -23,6 +23,12 @@ Every function is `async`. Each returns `result<_, hook-error>` except `model.co
 | `gate` | `check(check-request) -> decision` (`allow(tool-call)` or `deny(reason)`); a middleware with no opinion returns what the gates below decide, and the end of the stack denies |
 | `prompt` | `ask(question) -> string`: the key of the chosen answer |
 | `output` | `render(stream<model-event>)`: shows a completion while the driver assembles the message from the same events; a stream that ends without `stop` or `error` was interrupted. `notify(event)`: `session-start`, `session-end`, `turn-start`, `turn-end`, `tool(tool-activity)`, `error(hook-error)` for a failure that ended a turn, and `custom`. Output only observes, and the end of the stack shows nothing. |
+
+A component may also export `commands`, beside its kinds or alone. It is not a kind and joins no stack: each hook answers only for its own commands.
+
+| Interface | Functions |
+|---|---|
+| `commands` | `list() -> list<command-spec>`: the slash commands the hook offers now, each a `name` without `/`, a one-line `summary`, an optional `args-hint` and `ext`; it may change between calls. `invoke(name, args) -> outcome`: runs one, `args` being the rest of the line, trimmed. An `outcome` is `done(option<string>)`, text to show; `submit(message)`, the user's next turn; `choose(command-choice)`, a `question` to ask, then `/<command> <key>` to run with the answer; or `exit`. |
 
 `hook-error` is `unsupported`, `invalid-input`, `backend`, `denied`, `failed` or `unavailable`, each but the first with a message. The main types, in [`types.wit`](../wit/aw-hooks/types.wit):
 
@@ -54,6 +60,7 @@ A component may import any kind's interface but `driver` to call the head of tha
 | `aw:host/terminal` | terminal capabilities, `read-line`, `read-key`, and writes to stdout and stderr. `read-line` returns the line as typed, slash commands included, or none at Ctrl-D and at the end of a one-shot or piped input; the input hook dispatches slash commands. `read-key` returns a `key`: `char(c)`, `enter`, `escape`, `tab`, `up`, `down`, `left`, `right`, or `named(name)` with `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert` or `f1` to `f12`. Reading and writing need `permissions = { terminal = true }`, without which they return `io` naming the grant; `get-info` and `interrupted` need none. Written text keeps newlines, tabs, `\r`, styling (`ESC [ … m`) and erase-line (`ESC [ 2K`); every other control character and escape sequence is removed. |
 | `aw:host/status` | `set(lines)`: replaces the calling hook's status lines, kept on screen under the input and the spinner; an empty list removes them. A line is a list of `span`s, each `text` with a `color` (`default`, `accent`, `success`, `warning`, `error`, `muted`) and `bold`. Needs `permissions = { status = N }`; more than N lines, or any without the grant, returns `denied` and shows nothing. |
 | `aw:host/process` | `spawn` of a granted program, with its standard streams, `wait` and `kill` |
+| `aw:host/commands` | the session's slash commands, for the input hook. `list() -> list<command-info>`: every command, sorted, each with its `name` (`<hook>:<name>` when two hooks offer it), `summary`, `args-hint` and `source` (`aw` or the hook's name); needs no grant. `run(line) -> option<outcome>`: runs a slash line through aw's `/set`, a setting's command such as `/model`, or the hook that offers it, which runs it with its own grants; none when the line is not a command, such as `/etc/hosts: what is it?`. Its `error` is `unknown(name)`, `failed(message)`, already shown to the user, or `denied`: `run` needs `permissions = { terminal = true }`. |
 
 ## Metadata
 
@@ -79,11 +86,20 @@ A model component may also carry `setup`: presets that `aw init` and `aw add` se
 
 `id` is a lowercase name, `label` what setup shows. `key` writes `{ env = "<env>" }` to config key `config`: aw never reads or writes the key itself, only checks that the variable is set. `endpoint` writes its URL to config key `config`; when the variable `env` is set, its scheme, host and port (and path, if it has one) replace the default's, and an address it cannot read is [AW0130](errors.md#aw0130). The hook is offered an `http` grant for the endpoint's host and port, and for each `host:port` in `http`. `config` holds literal strings, numbers and booleans only: no tables, so no secret references. aw refuses a component with invalid presets or commands with [AW0309](errors.md#aw0309). The presets of aw's default model components are copied into each release, pinned with their digests, so first-run setup needs nothing fetched.
 
-An input component may carry `commands`: the slash commands its input hook dispatches, each a `name` without the `/` and a one-line `summary`. The chat completes and lists them:
+An input component may carry `commands`: the slash commands its input hook answers itself, each a `name` without the `/` and a one-line `summary`. The chat completes and lists them:
 
 ```json
 {"commands": [{"name": "help", "summary": "list these commands"}, {"name": "quit", "summary": "end the chat"}]}
 ```
+
+Any component may carry `settings`: config keys users may change with a flag, such as `--model`, or during a session, with `/set <hook>.<key>` or a command such as `/model`:
+
+```json
+{"settings": [{"key": "model", "doc": "The model to use", "type": "string", "flag": true, "runtime": true, "command": true, "values": "models"},
+  {"key": "effort", "doc": "How much effort", "type": {"enum": ["low", "high"]}, "default": "low", "flag": true, "runtime": true, "command": true}]}
+```
+
+`type` is `string`, `bool`, `int`, `float`, `json` or `{"enum": [...]}`, and `default` must be of it. `flag` and `command` are `true` (named after the key, with `-` for `_` in a flag), a name, or `false`, the default; a command needs `runtime`, which lets the setting change during a session. `values` is what a picker offers: a list, or `"models"` for the hook's own `models()`, else its presets' models. `secret` marks a key holding a secret, which can have no flag or command and is never `runtime`. aw refuses a component with an invalid setting with [AW0320](errors.md#aw0320). A changed setting starts a new instance of the hook at the end of the turn, with the new config and the same state and grants.
 
 ## Session files
 

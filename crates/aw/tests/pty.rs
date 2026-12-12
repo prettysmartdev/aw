@@ -221,3 +221,69 @@ fn a_granted_hook_draws_status_lines_under_the_input() {
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&aw), 0);
 }
+
+#[test]
+fn model_flag_overrides_config_and_the_model_picker_changes_it_with_the_arrows() {
+    let home = TestHome::new();
+    let models = serde_json::json!({
+        "data": [
+            {"type": "model", "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5"},
+            {"type": "model", "id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"},
+            {"type": "model", "id": "claude-haiku-5-5", "display_name": "Claude Haiku 5.5"},
+        ],
+        "has_more": false,
+    });
+    let fake = FakeAnthropic::start([
+        Reply::fixture("done"),
+        Reply::Status(200, models.to_string()),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    let mut aw = spawn(&home, &["--model", "claude-haiku-5-5"]);
+
+    expect(&mut aw, "› ");
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("/model\r").unwrap();
+    expect(&mut aw, "Claude Haiku 5.5 (current)");
+    aw.send("\x1b[A").unwrap();
+    expect(&mut aw, "Claude Sonnet 5.5");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "anthropic.model is now claude-sonnet-5-5, from the next turn");
+    expect(&mut aw, "› ");
+    aw.send("again\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+
+    let requests = fake.requests();
+    assert_eq!(
+        requests[0].body["model"], "claude-haiku-5-5",
+        "--model overrides the config"
+    );
+    assert!(requests[1].path.starts_with("/v1/models"), "{}", requests[1].path);
+    assert_eq!(requests[2].body["model"], "claude-sonnet-5-5");
+    assert_eq!(
+        requests[2].body["messages"].as_array().unwrap().len(),
+        3,
+        "the conversation carries over"
+    );
+}
+
+#[test]
+fn help_lists_the_flags_of_the_manifest() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, "");
+    let mut aw = spawn(&home, &["--help"]);
+    expect(&mut aw, "From your manifest:");
+    expect_re(
+        &mut aw,
+        r"--effort <EFFORT>\s+How much effort the model spends: low, medium, high, xhigh, max \[hook: anthropic\]",
+    );
+    expect_re(&mut aw, r"--model <MODEL>\s+The model to use: claude-");
+    assert_eq!(exit_code(&aw), 0);
+}

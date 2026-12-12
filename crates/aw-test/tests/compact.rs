@@ -79,3 +79,49 @@ permissions = {{ conversation = "write" }}
         "messages appended after the replace follow the summary"
     );
 }
+
+#[test]
+fn slash_compact_summarises_older_turns_now() {
+    let home = TestHome::new();
+    let main = FakeAnthropic::start([Reply::fixture("hello"), Reply::fixture("done"), Reply::fixture("done")]);
+    let summariser = FakeAnthropic::start([Reply::fixture("summary")]);
+    let manifest = format!(
+        r#"{}
+[[hook]]
+name = "compact"
+kind = "context"
+path = '{}'
+config = {{ keep_turns = 1 }}
+uses = {{ model = "summary" }}
+permissions = {{ conversation = "write" }}
+{}{}"#,
+        MANIFEST_HEADER.replace("defaults = false\n", ""),
+        component("aw-context-compact").display(),
+        model("main", "main", &main),
+        model("summariser", "summary", &summariser),
+    );
+    let env = home.env().with_var("ANTHROPIC_API_KEY", "sk-test");
+    let manifest = home.resolve_with_builtin(&manifest, &env);
+    let terminal = ScriptedTerminal::chat(["hi", "thanks", "/compact", "bye"]);
+    let run = home.run_on(&manifest, &env, &terminal);
+    run.outcome();
+    assert_eq!(
+        summariser.requests().len(),
+        1,
+        "/compact summarises once, below the threshold"
+    );
+    let screen = terminal.screen();
+    assert!(
+        screen.contains("summarised 2 earlier messages; the conversation is now 3 messages"),
+        "{screen}"
+    );
+    let last = &main.requests()[2];
+    let first = &last.body["messages"][0]["content"][0]["text"];
+    assert!(
+        first
+            .as_str()
+            .unwrap()
+            .starts_with("Summary of the earlier conversation:"),
+        "{first}"
+    );
+}
