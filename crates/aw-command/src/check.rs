@@ -209,7 +209,8 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
         .grants
         .http
         .iter()
-        .map(|grant| format!("http {}:{}", grant.host, grant.port));
+        .map(|grant| PermissionRequest::Http(grant.clone()).to_string());
+    let schemes = hook.grants.schemes.iter().map(|scheme| format!("scheme {scheme}"));
     let vars = hook.grants.env.iter().map(|name| format!("env {name}"));
     let programs = hook.grants.process.iter().map(|program| format!("process {program}"));
     let conversation =
@@ -218,6 +219,7 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
     let terminal = hook.grants.terminal.then(|| PermissionRequest::Terminal.to_string());
     let manifest = hook.grants.manifest.then(|| PermissionRequest::Manifest.to_string());
     fs.chain(http)
+        .chain(schemes)
         .chain(vars)
         .chain(programs)
         .chain(conversation)
