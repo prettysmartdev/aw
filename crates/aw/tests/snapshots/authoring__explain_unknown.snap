@@ -6,4 +6,4 @@ exit: 4
 --- stdout
 --- stderr
 error[AW0406]: `AW9999` is not an aw error code
-help: codes look like AW0213; see docs/errors.md for every code
+help: codes look like AW0213; see docs/08-error-reference.md for every code

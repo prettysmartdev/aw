@@ -220,7 +220,7 @@ fn case(kind: HookKind, middleware: bool) -> String {
         }
     };
     format!(
-        "# A test case: `aw test` runs it and compares the calls with hello.golden,\n# which it writes the first time. See docs/writing-hooks.md#testing.\n{body}"
+        "# A test case: `aw test` runs it and compares the calls with hello.golden,\n# which it writes the first time. See docs/05-writing-hooks.md#testing.\n{body}"
     )
 }
 

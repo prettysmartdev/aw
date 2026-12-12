@@ -36,7 +36,7 @@ The manifest exists but could not be read. Check that it is a readable file.
 The manifest is not valid TOML. The pointer marks where parsing stopped.
 
 ## AW0102
-A field is unknown, missing or has the wrong type, for example `nmae = "x"` or `limits = 5`. See [manifest.md](manifest.md) for every field.
+A field is unknown, missing or has the wrong type, for example `nmae = "x"` or `limits = 5`. See [03-manifests.md](03-manifests.md) for every field.
 
 ## AW0103
 `[aw] manifest` names a format version this aw cannot read. This release reads `manifest = 1`. aw checks the version before any other field, so a manifest written for a newer aw gets this message rather than an unknown-field error; update aw to read it.
@@ -90,7 +90,7 @@ A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. Se
 `[aw] requires` says which aw versions the manifest is written for, as a version requirement such as `">=0.2"`, and this aw is not one of them. aw checks it before anything else in the manifest, so a manifest that uses fields a newer aw added gets this message rather than an unknown-field error. Update aw, or change `requires` if the manifest works with this version.
 
 ## AW0118
-Hooks come together in layers: the release's defaults, then the manifest (and, later, bases, plugins and agent overrides). A hook named like a hook of a layer below would replace it, so aw asks you to say so: add `replace = true` to the entry to replace that hook in its place. To keep both, give the new hook another name. To drop the hook below, list it in `[aw] remove`. See the layers in [manifest.md](manifest.md#layers).
+Hooks come together in layers: the release's defaults, then the manifest (and, later, bases, plugins and agent overrides). A hook named like a hook of a layer below would replace it, so aw asks you to say so: add `replace = true` to the entry to replace that hook in its place. To keep both, give the new hook another name. To drop the hook below, list it in `[aw] remove`. See the layers in [03-manifests.md](03-manifests.md#layers).
 
 ## AW0119
 `replace = true` replaces a hook of a layer below, and `[aw] remove` drops one, by name. The name given is not the name of any hook below the manifest, for example because of a typo, or because `defaults = false` left the defaults out. The message lists the names there are.
@@ -111,7 +111,7 @@ The provider chosen during setup reads its API key from an environment variable 
 `aw add` names the new hook after the component file, and the manifest already has a hook with that name. Pick another with `--name`.
 
 ## AW0125
-A test case file in a hook crate's `tests/` directory is not valid TOML or has a field `aw test` does not know. The pointer marks the field. See [writing-hooks.md](writing-hooks.md#testing) for the format.
+A test case file in a hook crate's `tests/` directory is not valid TOML or has a field `aw test` does not know. The pointer marks the field. See [05-writing-hooks.md](05-writing-hooks.md#testing) for the format.
 
 ## AW0126
 `aw test --record` sends the test's model requests to the model hooks of the selected manifest, and that manifest has none. Select one that has, with `-m <path>` or a name.
@@ -334,7 +334,7 @@ The artifact the source names is not a WebAssembly component: it has no single `
 aw's default hooks come from the registry, pinned by digests built into each release. This build was not made by the release workflow and has no digests, so it will not fetch them. Install a release, or build the components with `make guest` and point `AW_DEV_COMPONENTS` at `target/wasm32-wasip3/release`, which `cargo run` in the repository does for you.
 
 ## AW0314
-The session's `conversation.jsonl` is not what aw writes: its first line is not the `{"version":1}` header, a newer aw wrote it, or a complete line in it is not a message. aw only appends whole lines and replaces the file by renaming, so this means the file was changed outside aw. (A last line that a crash cut short is not an error: aw ignores it.) The message names the line; restore it, or start a new session. See the session files in docs/wit.md.
+The session's `conversation.jsonl` is not what aw writes: its first line is not the `{"version":1}` header, a newer aw wrote it, or a complete line in it is not a message. aw only appends whole lines and replaces the file by renaming, so this means the file was changed outside aw. (A last line that a crash cut short is not an error: aw ignores it.) The message names the line; restore it, or start a new session. See the session files in docs/06-wit-interfaces.md.
 
 ## AW0315
 Blob parts of the conversation keep their bytes in `sessions/<id>/blobs/`, in a file named by the bytes' SHA-256. The file a message names is gone, or its bytes no longer hash to its name, so the files were changed outside aw. Restore the file, or start a new session.
@@ -407,3 +407,5 @@ A test case without `[[call]]` makes the default call of one kind, and the compo
 
 ## AW0600
 aw was interrupted with Ctrl-C.
+
+[← Command reference](07-command-reference.md) · [Back to contents](contents.md) · [Next: How aw compares →](09-comparisons.md)
