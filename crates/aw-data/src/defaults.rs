@@ -44,9 +44,6 @@ pub const STARTER_MODELS: [&str; 2] = ["model-anthropic", "model-openai"];
 /// The component of the file tools `aw init` offers.
 pub const STARTER_FILES: &str = "tools-fs";
 
-/// Where the file tools `aw init` offers see the current directory.
-pub const STARTER_FILES_GUEST: &str = "/work";
-
 impl Components {
     /// The local directory in [`DEV_COMPONENTS_VAR`] when it is set, else
     /// the published components. A build that no release pinned has none
