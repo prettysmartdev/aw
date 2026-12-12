@@ -195,6 +195,70 @@ pub enum ManifestError {
         /// The second driver's entry, when it is in the manifest.
         location: Option<Location>,
     },
+    /// `settings.<key>` names a setting the hook's component does not
+    /// declare.
+    #[error("hook `{hook}` has no setting `{key}`")]
+    UnknownSetting {
+        /// The hook.
+        hook: String,
+        /// The key as written.
+        key: String,
+        /// The settings its component declares.
+        declared: Vec<String>,
+        /// The `settings` entry.
+        location: Box<Location>,
+    },
+    /// `settings.<key>` lets a setting do what its component does not
+    /// allow.
+    #[error("hook `{hook}`'s setting `{key}` cannot {what}")]
+    SettingWidened {
+        /// The hook.
+        hook: String,
+        /// The key.
+        key: String,
+        /// What it may not do.
+        what: String,
+        /// The `settings` entry.
+        location: Box<Location>,
+    },
+    /// Two hooks claim one flag or command name and no alias picks one.
+    #[error("{kind} `{name}` is claimed by both {first} and {second}")]
+    SettingCollision {
+        /// `flag` or `command`.
+        kind: &'static str,
+        /// The shared name.
+        name: String,
+        /// The first claim, described.
+        first: String,
+        /// The second claim, described.
+        second: String,
+        /// What an alias could name to pick the second, as `hook.key`.
+        target: Box<str>,
+        /// The second claimant's entry, when it is in the manifest.
+        location: Option<Box<Location>>,
+    },
+    /// A setting or alias takes a flag or command the host keeps.
+    #[error("{owner} takes {kind} `{name}`, which is aw's own")]
+    ShadowsBuiltin {
+        /// `flag` or `command`.
+        kind: &'static str,
+        /// The name.
+        name: String,
+        /// Who takes it, described.
+        owner: String,
+        /// Where, when it is in the manifest.
+        location: Option<Box<Location>>,
+    },
+    /// An `[aw.aliases]` entry names nothing it can reach.
+    #[error("alias `{name}` is invalid: {reason}")]
+    InvalidAlias {
+        /// The alias.
+        name: String,
+        /// What is wrong.
+        reason: String,
+        /// The entry.
+        location: Location,
+    },
     /// A `{ env = "NAME" }` config value names an unset variable.
     #[error("hook `{hook}` reads its config from {var}, which is not set")]
     MissingSecret {
@@ -216,6 +280,12 @@ impl ManifestError {
                 location.as_ref()
             }
             ManifestError::NotBelow { location, .. } => location.as_deref(),
+            ManifestError::SettingCollision { location, .. } | ManifestError::ShadowsBuiltin { location, .. } => {
+                location.as_deref()
+            }
+            ManifestError::UnknownSetting { location, .. } | ManifestError::SettingWidened { location, .. } => {
+                Some(location)
+            }
             ManifestError::Syntax { location, .. }
             | ManifestError::Invalid { location, .. }
             | ManifestError::UnsupportedVersion { location, .. }
@@ -232,6 +302,7 @@ impl ManifestError {
             | ManifestError::InvalidLimit { location, .. }
             | ManifestError::UnknownStack { location, .. }
             | ManifestError::DriverStack { location, .. }
+            | ManifestError::InvalidAlias { location, .. }
             | ManifestError::MissingSecret { location, .. } => Some(location),
         }
     }

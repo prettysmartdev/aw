@@ -20,6 +20,7 @@ mod paths;
 mod published;
 mod resolve;
 pub mod session;
+pub mod settings;
 mod setup;
 mod source;
 pub mod vars;
@@ -35,7 +36,10 @@ pub use fs::{create_private_dir, write_atomic};
 pub use home::{AwHome, HomeError};
 pub use locate::{LocateError, LocatedManifest, ManifestLocator};
 pub use lock::{LockError, Lockfile, Pin, lock_path};
-pub use manifest::{ConversationAccess, HookKind, LogLevel, Manifest, ManifestError, StackName};
+pub use manifest::{
+    Alias, AliasTarget, ConversationAccess, Exposure, HookKind, LogLevel, Manifest, ManifestError, SettingOverride,
+    StackName,
+};
 pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
 pub use oci::{
     AW_NAMESPACE, AW_REGISTRY, Credential, InvalidReference, OciReference, REGISTRY_AUTH_VAR, Reference, RegistryAuth,
@@ -44,6 +48,9 @@ pub use paths::{PathOverrides, RolePaths};
 pub use resolve::{
     DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ResolvedHook, ResolvedManifest,
     ResolvedManifestBuilder, merged_names,
+};
+pub use settings::{
+    CurrentValue, Reserved, Setting, SettingDecl, SettingError, SettingLayer, SettingType, SettingValues, Settings,
 };
 pub use setup::{CommandDecl, Endpoint, InvalidEndpoint, ModelSetup, SetupEndpoint, SetupKey};
 pub use source::{Location, SourceFile};

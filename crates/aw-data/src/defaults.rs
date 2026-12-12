@@ -71,8 +71,8 @@ impl Components {
             Components::Published => {
                 let digest = published::COMPONENTS
                     .iter()
-                    .find(|(component, _, _)| *component == name)
-                    .and_then(|(_, digest, _)| digest.and_then(|digest| digest.parse().ok()));
+                    .find(|(component, _, _, _)| *component == name)
+                    .and_then(|(_, digest, _, _)| digest.and_then(|digest| digest.parse().ok()));
                 (aw_source(name, published::VERSION), digest)
             }
             Components::Local(dir) => (local_source(dir, name), None),
@@ -87,11 +87,37 @@ impl Components {
         match self {
             Components::Published => published::COMPONENTS
                 .iter()
-                .find(|(component, _, _)| *component == name)
-                .and_then(|(_, _, setup)| *setup)
+                .find(|(component, _, _, _)| *component == name)
+                .and_then(|(_, _, setup, _)| *setup)
                 .map(ComponentMetadata::parse_setup),
             Components::Local(_) => None,
         }
+    }
+
+    /// The metadata this release copied of the published component `source`
+    /// names, `aw:<name>@<version>`: its setup presets and settings, so
+    /// reading a manifest's flags needs no fetch. None for any other source,
+    /// for local components and for a component the table does not know.
+    pub fn published_metadata(&self, source: &SourceRef) -> Option<ComponentMetadata> {
+        let (Components::Published, SourceRef::Oci { reference, .. }) = (self, source) else {
+            return None;
+        };
+        let name = reference
+            .repository
+            .strip_prefix(&format!("{AW_NAMESPACE}/aw-"))
+            .filter(|_| reference.registry == AW_REGISTRY)?;
+        let (_, _, setup, settings) = published::COMPONENTS
+            .iter()
+            .find(|(component, _, _, _)| *component == name)?;
+        let mut json = serde_json::Map::new();
+        if let Some(setup) = setup {
+            json.insert("setup".to_string(), serde_json::from_str(setup).ok()?);
+        }
+        if let Some(settings) = settings {
+            json.insert("settings".to_string(), serde_json::from_str(settings).ok()?);
+        }
+        let text = serde_json::Value::Object(json).to_string();
+        ComponentMetadata::parse([text.as_bytes()]).ok()
     }
 
     /// The file of component `name`, for local components.
@@ -159,7 +185,7 @@ fn local_source(dir: &Path, name: &str) -> SourceRef {
 /// from, when no release pinned this build. The repository's
 /// `.cargo/config.toml` sets [`DEV_COMPONENTS_VAR`] at build time.
 fn unreleased_checkout() -> Option<&'static Path> {
-    let released = published::COMPONENTS.iter().any(|(_, digest, _)| digest.is_some());
+    let released = published::COMPONENTS.iter().any(|(_, digest, _, _)| digest.is_some());
     option_env!("AW_DEV_COMPONENTS").filter(|_| !released).map(Path::new)
 }
 
@@ -296,9 +322,13 @@ mod tests {
             .filter_map(|name| name.strip_prefix("aw-").map(str::to_string))
             .collect();
         built.sort();
-        let listed: Vec<&str> = published::COMPONENTS.iter().map(|(name, _, _)| *name).collect();
+        let listed: Vec<&str> = published::COMPONENTS.iter().map(|(name, _, _, _)| *name).collect();
         assert_eq!(listed, built);
-        for (name, digest, setup) in published::COMPONENTS {
+        for (name, digest, setup, settings) in published::COMPONENTS {
+            if let Some(settings) = settings {
+                let json = format!("{{\"settings\":{settings}}}");
+                assert!(ComponentMetadata::parse([json.as_bytes()]).is_ok(), "{name}");
+            }
             assert!(digest.is_none_or(|digest| digest.parse::<Digest>().is_ok()), "{name}");
             assert!(
                 setup.is_none_or(|setup| ComponentMetadata::parse_setup(setup).is_ok()),
@@ -317,5 +347,9 @@ mod tests {
         }
         assert!(listed.contains(&STARTER_FILES));
         assert_eq!(published::VERSION, env!("CARGO_PKG_VERSION"));
+        let (source, _) = Components::Published.pinned("model-anthropic");
+        let metadata = Components::Published.published_metadata(&source).unwrap();
+        assert!(!metadata.setup.is_empty());
+        assert!(Components::Local("/x".into()).published_metadata(&source).is_none());
     }
 }

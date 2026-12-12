@@ -135,7 +135,7 @@ const MAX_TEXT: usize = 200;
 
 /// Checks one line of text shown to the user: not empty, no control
 /// characters, at most [`MAX_TEXT`] characters.
-fn line(text: &str, what: &str) -> Result<(), String> {
+pub(crate) fn line(text: &str, what: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         Err(format!("{what} is empty"))
     } else if text.chars().any(char::is_control) {

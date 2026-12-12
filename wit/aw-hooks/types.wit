@@ -202,6 +202,37 @@ interface types {
         ext: ext,
     }
 
+    /// A slash command a hook offers, as `commands.list` returns it.
+    record command-spec {
+        /// The name, without the `/`: lowercase letters, digits, `-` and
+        /// `_`, starting with a letter.
+        name: string,
+        /// One line saying what it does.
+        summary: string,
+        /// What its arguments are, for help, such as `<model>`.
+        args-hint: option<string>,
+        ext: ext,
+    }
+
+    /// A question to ask the user, then the command to run with the answer:
+    /// the host runs `/<command> <key>` with the key of the chosen answer.
+    record command-choice {
+        question: question,
+        command: string,
+    }
+
+    /// What running a slash command did.
+    variant outcome {
+        /// It is done; the text, if any, is shown to the user.
+        done(option<string>),
+        /// The message becomes the user's turn, as if they had typed it.
+        submit(message),
+        /// Ask the user, then run a command with the answer, as pickers do.
+        choose(command-choice),
+        /// End the session.
+        exit,
+    }
+
     /// A tool call that ran, and how long it took.
     record tool-run {
         call: tool-call,
