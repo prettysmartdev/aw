@@ -149,6 +149,32 @@ pub enum ManifestError {
         /// The grant.
         location: Location,
     },
+    /// A filesystem grant without `guest` names a host directory whose path
+    /// cannot also be the path the hook sees.
+    #[error(
+        "hook `{hook}` is granted {} without a `guest` path, and the hook cannot see it at the same path: {}",
+        path.display(),
+        if path.to_str().is_some() { "it does not start with `/`" } else { "its path is not UTF-8" }
+    )]
+    GrantGuestPath {
+        /// The host directory, resolved: not UTF-8, or not starting with
+        /// `/`.
+        path: PathBuf,
+        /// The hook.
+        hook: String,
+        /// The grant.
+        location: Location,
+    },
+    /// Two filesystem grants of one hook map to the same guest path.
+    #[error("hook `{hook}` is granted two directories at the guest path {guest}")]
+    DuplicateGuestPath {
+        /// The hook.
+        hook: String,
+        /// The guest path both grants map to.
+        guest: String,
+        /// The second grant.
+        location: Location,
+    },
     /// A limit is out of range.
     #[error("hook `{hook}` has an invalid limit: {message}")]
     InvalidLimit {
@@ -319,6 +345,8 @@ impl ManifestError {
             | ManifestError::InvalidDigest { location, .. }
             | ManifestError::InvalidGrant { location, .. }
             | ManifestError::GrantPathMissing { location, .. }
+            | ManifestError::GrantGuestPath { location, .. }
+            | ManifestError::DuplicateGuestPath { location, .. }
             | ManifestError::InvalidLimit { location, .. }
             | ManifestError::UnknownStack { location, .. }
             | ManifestError::DriverStack { location, .. }

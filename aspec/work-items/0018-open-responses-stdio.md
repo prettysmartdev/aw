@@ -43,7 +43,7 @@ expose an agent to a program safely.
 ## Security
 - `stdio` is a new grant, widening, never a default (`security.md` rule 16). Only `write-line` writes stdout in stdio mode.
 - A client cannot change grants, settings or the manifest: widening reloads and edits are refused without a chat (AW0230); `model` is only checked against what runs; `instructions` reach the system prompt for one turn and never the conversation.
-- Gate questions are declined unless the hook's config says `approvals = "client"`; that config change is to a prompt hook, which is widening (rule 22).
+- Gate questions are declined unless the hook's config says `approvals = "client"`; that config change is to a prompt hook, which is widening (rule 23).
 
 ## Edge cases
 - A line not JSON, not UTF-8 or over 16 MiB: error envelope, next line read.

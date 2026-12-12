@@ -403,8 +403,10 @@ pub struct FsGrant {
     /// The host directory as written; `{cwd}` stands for the directory aw was
     /// started in, and relative paths resolve against the manifest.
     pub host: String,
-    /// The absolute path the hook sees.
-    pub guest: String,
+    /// The absolute path the hook sees, as written; when left out, the hook
+    /// sees the directory at its own host path, so the paths it reports are
+    /// the ones the user's programs use.
+    pub guest: Option<String>,
     /// Whether the hook may write.
     pub mode: FsMode,
     /// Where the grant is written.

@@ -10,4 +10,4 @@ system: You are a helpful assistant working in the user's terminal through aw. A
 user: text "read ../secret.txt"
 assistant: text "Let me look."
 assistant: tool_use read_file {"path":"../secret.txt"}
-user: tool_result error "could not read ../secret.txt: it does not exist"
+user: tool_result error "could not read [TMP]/secret.txt: it does not exist"

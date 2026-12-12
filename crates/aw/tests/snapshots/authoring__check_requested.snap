@@ -6,9 +6,9 @@ exit: 0
 --- stdout
 driver       driver  sha256:[DIGEST]
 aw-tools-fs  tools   sha256:[DIGEST]
-                     fs /work (read-write) (asked for, not granted)
+                     fs a directory (read-write) (asked for, not granted)
 files        tools   sha256:[DIGEST]
-                     fs /work = . (read-write)
+                     fs . (read-write)
 --- stderr
   driver  compiling
   driver  compiled  [TIME]

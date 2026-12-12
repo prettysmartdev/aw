@@ -2,7 +2,7 @@
 //! the one on disk, after both are merged through [`crate::layers`], and
 //! says whether the change narrows, keeps or widens what the agent can do.
 //!
-//! The rule it serves (`security.md` rule 22): a running agent's
+//! The rule it serves (`security.md` rule 23): a running agent's
 //! capabilities never widen without a direct decision by the user at the
 //! terminal, whatever wrote the manifest. So the class depends only on the
 //! merged result, hook by hook, never on how the file was written: removing
@@ -1005,11 +1005,18 @@ path = "second.wasm"
         for case in cases {
             let after = fixture.resolve(case.aw, &case.body);
             let classification = classify(&before, &after);
+            // Grants name their directory with symbolic links resolved, as
+            // macOS's temporary directory needs.
             let dir = fixture.dir.path().display().to_string();
+            let resolved = fixture
+                .dir
+                .path()
+                .canonicalize()
+                .map_or_else(|_| dir.clone(), |path| path.display().to_string());
             let lines: Vec<String> = classification
                 .changes
                 .iter()
-                .map(|change| change.to_string().replace(&dir, "DIR"))
+                .map(|change| change.to_string().replace(&resolved, "DIR").replace(&dir, "DIR"))
                 .collect();
             assert_eq!(
                 classification.class, case.class,
@@ -1172,9 +1179,9 @@ path = "second.wasm"
             ),
             case(
                 "a new fs grant",
-                grant("fs = [{ host = \"/etc\", guest = \"/etc\", mode = \"ro\" }]"),
+                grant("fs = [{ host = \"/usr\", guest = \"/usr\", mode = \"ro\" }]"),
                 Class::Widening,
-                "llm: fs /etc read-only (new)",
+                "llm: fs /usr read-only (new)",
             ),
             case(
                 "a wider fs grant",
