@@ -6,7 +6,9 @@
 //! redraws them with the input. Otherwise they are drawn below the cursor:
 //! each write erases them, writes its text and draws them again in the same
 //! burst, and changes to the lines are drawn at most every
-//! [`REDRAW_INTERVAL`], however often they come.
+//! [`REDRAW_INTERVAL`], however often they come. Every write to the screen
+//! happens while the block's lock is held, so writes from the redraw thread
+//! and the session never interleave.
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -93,7 +95,6 @@ impl StatusBlock {
             .map_or(Duration::ZERO, |last| REDRAW_INTERVAL.saturating_sub(last.elapsed()));
         if wait.is_zero() {
             let text = format!("{}{}", erase(&mut state), self.redraw(&mut state, Self::columns()));
-            drop(state);
             write_stderr(&text);
             return;
         }
@@ -108,7 +109,6 @@ impl StatusBlock {
                 state.pending = false;
                 if !state.reading {
                     let text = format!("{}{}", erase(&mut state), block.redraw(&mut state, Self::columns()));
-                    drop(state);
                     write_stderr(&text);
                 }
             });
@@ -152,7 +152,6 @@ impl StatusBlock {
         let mut state = self.lock();
         state.reading = true;
         let erase = erase(&mut state);
-        drop(state);
         write_stderr(erase);
     }
 
@@ -167,8 +166,15 @@ impl StatusBlock {
         state.column = 0;
         state.drawn = 0;
         let text = format!("{ERASE_BELOW}{}", self.redraw(&mut state, Self::columns()));
-        drop(state);
         write_stderr(&text);
+    }
+
+    /// Writes `sequence`, which moves no cursor, such as a terminal's state,
+    /// to standard error between the block's own writes, so it never lands
+    /// inside one.
+    pub(crate) fn report(&self, sequence: &str) {
+        let _state = self.lock();
+        write_stderr(sequence);
     }
 
     /// The editor's hint: the lines under the input, each on its own row.

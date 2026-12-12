@@ -31,6 +31,11 @@ impl<T: Send + 'static> Bridged<T> {
         Self(stream::iter(items).boxed())
     }
 
+    /// The same items, each shown to `inspect` as it passes.
+    pub(crate) fn inspect(self, inspect: impl FnMut(&T) + Send + 'static) -> Self {
+        Self(self.0.inspect(inspect).boxed())
+    }
+
     /// Waits for every item.
     pub(crate) async fn collect(self) -> Vec<T> {
         self.0.collect().await

@@ -162,6 +162,22 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Lines are styled spans: `accent` cyan, `success` green, `warning` yellow, `error` red, `muted` dim, and bold. Control characters are removed and each line is cut to the terminal width with `…` (`~` without Unicode). Redraws are coalesced to at most one every 50 ms.
 - Without a terminal, nothing is drawn, and the lines are cleared when the session ends.
 
+### Terminal state
+- In a chat, aw tells the terminal what the session is doing, so a tab, taskbar or window title shows it without looking:
+
+  | State | When | OSC 9;4 progress | Title (OSC 2) |
+  |---|---|---|---|
+  | working | from the driver's `turn-start` until its `turn-end` or `error` | `ESC]9;4;3;0 ST` (busy) | `aw · working` |
+  | waiting | a hook reads a key through `aw:host/terminal` (a gate approval, a question, a picker), or aw asks to approve a reload or a manifest edit | `9;4;4;0` (paused) | `aw · needs you` |
+  | idle | the input hook waits for the next line | `9;4;0;0` (clear) | `aw` |
+  | error | the turn failed (the driver's `error`, or the completion's own error); holds until the next turn starts | `9;4;2;0` | `aw · error` |
+  | done | every way out: exit, an error, Ctrl-C twice, a panic | `9;4;0;0` | restored |
+
+- Sequences end with `ST` (`ESC \`). The title aw replaces is saved with `CSI 22;0t` before its first title and restored with `CSI 23;0t` when it is done; titles are written only to terminals known to keep that stack, elsewhere aw sends progress alone. Desktop notifications are not sent.
+- `[aw.terminal]` sets it: `osc = "auto"` (default), `"on"` or `"off"`, and `title`, a template using `{state}` (`working`, `needs you`, `error`, nothing when idle; a separator next to an empty `{state}` goes with it) and `{manifest}` (the manifest's name); `title = ""` leaves the title alone. An unknown mode or placeholder is AW0145. The title is stripped of control characters and cut to 80 characters. Changing the table is a neutral reload, applied from the next state.
+- `auto` writes only when the run is a chat (no `-p`, stdin a terminal), stderr is a terminal, `TERM` is not `dumb`, and the environment names a terminal aw knows: `WT_SESSION` (Windows Terminal); `TERM` `xterm-kitty` or `xterm-ghostty`, or `KITTY_WINDOW_ID`; `TERM_PROGRAM` `ghostty` or `WezTerm`; `TERM_PROGRAM=vscode` (progress only); `TERM_PROGRAM=iTerm.app` (title, and progress when `TERM_FEATURES` has `P`); `VTE_VERSION` 5000 or later. `on` skips the terminal check and sends progress alone to a terminal aw does not know; `off` never writes. `NO_COLOR` does not turn it off. aw sends no query to the terminal.
+- Components cannot write these sequences: the sanitizer still removes them. The state comes from what the host observes: the driver's calls to the output stack and key reads.
+
 ### Output
 - While waiting for the first token: a dim spinner with elapsed time, `⠼ thinking 3s`. It disappears when text arrives.
 - Assistant text streams as it arrives, wrapped to the terminal. Light, streaming-safe Markdown: headings and **bold** emphasised, inline code highlighted, fenced code blocks set off with a dim rule and language label. No full-screen redraws.
