@@ -56,6 +56,31 @@ impl LayerKind {
     }
 }
 
+/// The layers that are the user's own, and so may replace and remove hooks
+/// below them: every [`LayerKind`] but the defaults and plugins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UserLayer {
+    /// A base the manifest `extends`.
+    Base,
+    /// The manifest's own entries.
+    Manifest,
+    /// An `[[agent]]`'s overrides.
+    Agent,
+    /// Changes made while the session runs.
+    Runtime,
+}
+
+impl From<UserLayer> for LayerKind {
+    fn from(layer: UserLayer) -> Self {
+        match layer {
+            UserLayer::Base => LayerKind::Base,
+            UserLayer::Manifest => LayerKind::Manifest,
+            UserLayer::Agent => LayerKind::Agent,
+            UserLayer::Runtime => LayerKind::Runtime,
+        }
+    }
+}
+
 /// One hook a layer adds or replaces.
 #[derive(Debug, Clone)]
 pub struct LayerHook<T> {
@@ -114,9 +139,14 @@ impl<T> Layer<T> {
     }
 
     /// One of the user's own layers, which may also replace and remove.
-    /// Plugins and defaults have constructors of their own.
-    pub fn user(kind: LayerKind, hooks: Vec<LayerHook<T>>, remove: Vec<Removal>) -> Self {
-        Self { kind, hooks, remove }
+    /// Plugins and defaults have constructors of their own, so `kind` names
+    /// none of them.
+    pub fn user(kind: UserLayer, hooks: Vec<LayerHook<T>>, remove: Vec<Removal>) -> Self {
+        Self {
+            kind: kind.into(),
+            hooks,
+            remove,
+        }
     }
 
     /// Where the layer sits.
@@ -200,7 +230,7 @@ mod tests {
 
     fn user(names: &[(&str, bool)], remove: &[&str]) -> Layer<&'static str> {
         Layer::user(
-            LayerKind::Manifest,
+            UserLayer::Manifest,
             names
                 .iter()
                 .map(|(name, replace)| LayerHook {
@@ -295,7 +325,7 @@ mod tests {
     #[test]
     fn layers_apply_in_stack_order_whatever_order_they_are_given() {
         let base = Layer::user(
-            LayerKind::Base,
+            UserLayer::Base,
             vec![LayerHook {
                 name: "shell".into(),
                 replace: false,

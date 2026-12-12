@@ -17,4 +17,4 @@ pub(crate) use state::StateStore;
 pub(crate) use status::StatusBoard;
 pub use status::{StatusColor, StatusLine, StatusSpan};
 pub(crate) use terminal::NoTerminal;
-pub use terminal::{Key, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+pub use terminal::{Key, NamedKey, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};

@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::env::ProcessEnv;
+use crate::vars;
 
 /// The four directories of the aw home.
 ///
@@ -31,7 +32,7 @@ pub enum HomeError {
 impl AwHome {
     /// Resolves the aw home from the environment.
     pub fn resolve(env: &ProcessEnv) -> Result<Self, HomeError> {
-        if let Some(root) = env.path_var("AW_HOME") {
+        if let Some(root) = env.path_var(vars::AW_HOME) {
             return Ok(Self::single(&root));
         }
         let user_home = env.home_dir().ok_or(HomeError::NoHome)?;
@@ -63,10 +64,10 @@ impl AwHome {
                 .join("aw")
         };
         Self {
-            config: base("XDG_CONFIG_HOME", ".config"),
-            cache: base("XDG_CACHE_HOME", ".cache"),
-            data: base("XDG_DATA_HOME", ".local/share"),
-            state: base("XDG_STATE_HOME", ".local/state"),
+            config: base(vars::XDG_CONFIG_HOME, ".config"),
+            cache: base(vars::XDG_CACHE_HOME, ".cache"),
+            data: base(vars::XDG_DATA_HOME, ".local/share"),
+            state: base(vars::XDG_STATE_HOME, ".local/state"),
         }
     }
 

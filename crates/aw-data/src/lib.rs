@@ -20,17 +20,21 @@ mod paths;
 mod published;
 mod resolve;
 pub mod session;
+mod setup;
 mod source;
+pub mod vars;
 mod version;
 
 pub use config::ResolvedConfig;
-pub use defaults::{Components, DEV_COMPONENTS_VAR, DefaultHook, Defaults};
+pub use defaults::{
+    Components, DEV_COMPONENTS_VAR, DefaultHook, Defaults, STARTER_FILES, STARTER_FILES_GUEST, STARTER_MODELS,
+};
 pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;
 pub use fs::{create_private_dir, write_atomic};
 pub use home::{AwHome, HomeError};
 pub use locate::{LocateError, LocatedManifest, ManifestLocator};
-pub use lock::{LockError, Lockfile, Pin};
+pub use lock::{LockError, Lockfile, Pin, lock_path};
 pub use manifest::{ConversationAccess, HookKind, LogLevel, Manifest, ManifestError, StackName};
 pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
 pub use oci::{
@@ -39,7 +43,8 @@ pub use oci::{
 pub use paths::{PathOverrides, RolePaths};
 pub use resolve::{
     DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ResolvedHook, ResolvedManifest,
-    ResolvedManifestBuilder,
+    ResolvedManifestBuilder, merged_names,
 };
+pub use setup::{CommandDecl, Endpoint, InvalidEndpoint, ModelSetup, SetupEndpoint, SetupKey};
 pub use source::{Location, SourceFile};
 pub use version::{AW_VERSION, RequiresError, check_requires};

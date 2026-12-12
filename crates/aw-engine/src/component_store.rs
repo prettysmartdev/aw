@@ -84,6 +84,15 @@ pub struct FetchedComponent {
     pub downloaded: bool,
 }
 
+/// What [`ComponentStore::prune`] or [`ComponentStore::clean`] removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// Files removed.
+    pub files: usize,
+    /// Their size in bytes.
+    pub bytes: u64,
+}
+
 /// The components of a manifest, ready to link.
 pub struct Prepared {
     components: BTreeMap<String, Component>,
@@ -135,6 +144,54 @@ impl ComponentStore {
             blobs: BlobCache::new(paths.blobs_dir()),
             auth: RegistryAuth::default(),
         }
+    }
+
+    /// Removes compiled code this engine cannot load, which other versions
+    /// of aw compiled, and downloads that never finished. Fetched components
+    /// stay: they are still usable.
+    pub fn prune(&self) -> Result<Removed, EngineError> {
+        let usable = format!("-{}.cwasm", self.runtime.engine_hash());
+        self.remove(|name| (name.ends_with(".cwasm") && !name.ends_with(&usable)) || name.ends_with(".partial"))
+    }
+
+    /// Removes every compiled component and every fetched one; the next run
+    /// fetches and compiles what it needs again.
+    pub fn clean(&self) -> Result<Removed, EngineError> {
+        self.remove(|_| true)
+    }
+
+    /// Removes the files of the compiled and fetched caches whose names
+    /// `removed` picks.
+    fn remove(&self, removed: impl Fn(&str) -> bool) -> Result<Removed, EngineError> {
+        let mut outcome = Removed::default();
+        for dir in [self.compiled_dir.as_path(), self.blobs.dir()] {
+            let entries = match std::fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    return Err(EngineError::Read {
+                        path: dir.to_path_buf(),
+                        source,
+                    });
+                }
+            };
+            for entry in entries {
+                let entry = entry.map_err(|source| EngineError::Read {
+                    path: dir.to_path_buf(),
+                    source,
+                })?;
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !entry.file_type().is_ok_and(|kind| kind.is_file()) || !removed(&name) {
+                    continue;
+                }
+                let bytes = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+                std::fs::remove_file(&path).map_err(|source| EngineError::Write { path, source })?;
+                outcome.files += 1;
+                outcome.bytes += bytes;
+            }
+        }
+        Ok(outcome)
     }
 
     /// Sends `auth`'s credentials to their registries.

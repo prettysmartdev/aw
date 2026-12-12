@@ -24,6 +24,7 @@
 // Generated from the WIT packages; their documentation is the WIT's.
 #[allow(missing_docs)]
 mod bindings;
+mod catalog;
 mod component_store;
 mod ends;
 mod error;
@@ -41,13 +42,14 @@ mod wit;
 
 /// The values of the `aw:hooks` contracts, as hooks send and receive them.
 pub use bindings::types as hooks;
-pub use component_store::{ComponentStore, FetchObserver, FetchedComponent, LockPolicy, Prepared};
+pub use catalog::{CatalogEntry, CatalogError, CatalogFuture, EngineCatalog, ListedModel, ModelCatalog};
+pub use component_store::{ComponentStore, FetchObserver, FetchedComponent, LockPolicy, Prepared, Removed};
 pub use ends::{StackEnds, TerminalDefaults};
 pub use error::{
     Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, HookRef, PinnedBy,
 };
 pub use host::{
-    Key, LogRecord, StatusColor, StatusLine, StatusSpan, StreamInfo, Terminal, TerminalError, TerminalInfo,
+    Key, LogRecord, NamedKey, StatusColor, StatusLine, StatusSpan, StreamInfo, Terminal, TerminalError, TerminalInfo,
     TerminalStream,
 };
 pub use inspect::{ComponentInfo, ExportedHook, InspectError};

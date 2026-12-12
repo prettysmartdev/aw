@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::hooks::{
-    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Part, Question, Request, ResultPart, Role,
-    ToolActivity, ToolCall, ToolResult, ToolSpec,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, ModelInfo, Part, Question, Request, ResultPart,
+    Role, ToolActivity, ToolCall, ToolResult, ToolSpec,
 };
 use crate::{LiveHook, StackEnds};
 use futures::future::BoxFuture;
@@ -138,6 +138,14 @@ impl StackEnds for Neighbours {
             self.record.push(format!("  > model.complete {params}"));
             self.record.push(format!("  < {}", json(&events)));
             events
+        })
+    }
+
+    fn models(self: Arc<Self>) -> BoxFuture<'static, Result<Vec<ModelInfo>, HookError>> {
+        Box::pin(async move {
+            let answer = Err(HookError::Unsupported);
+            self.record.neighbour("model.models", None, &answer);
+            answer
         })
     }
 

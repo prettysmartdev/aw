@@ -142,7 +142,10 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, target: Target) -> wa
         HookKind::Driver => Ok(()),
         HookKind::Input => route.forward(&mut instance, "next", |ends, ()| ends.next()),
         HookKind::Context => route.forward(&mut instance, "prepare", |ends, (request,)| ends.prepare(request)),
-        HookKind::Model => route.complete(&mut instance),
+        HookKind::Model => {
+            route.complete(&mut instance)?;
+            route.forward(&mut instance, "models", |ends, ()| ends.models())
+        }
         HookKind::Tools => {
             route.forward(&mut instance, "list", |ends, ()| ends.list())?;
             route.forward(&mut instance, "call", |ends, (call,)| ends.call(call))

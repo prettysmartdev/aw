@@ -322,6 +322,7 @@ struct RawCall {
     next: Option<bool>,
     prepare: Option<RawRequest>,
     complete: Option<RawRequest>,
+    models: Option<bool>,
     list: Option<bool>,
     call: Option<RawToolCall>,
     check: Option<RawToolCall>,
@@ -449,6 +450,7 @@ impl RawCall {
             self.next.is_some(),
             self.prepare.is_some(),
             self.complete.is_some(),
+            self.models.is_some(),
             self.list.is_some(),
             self.call.is_some(),
             self.check.is_some(),
@@ -458,7 +460,7 @@ impl RawCall {
             self.notify_tool.is_some(),
         ];
         if given.iter().filter(|given| **given).count() != 1 {
-            return Err("each [[call]] sets exactly one of run, next, prepare, complete, list, call, check, ask, render, notify, notify-tool".to_string());
+            return Err("each [[call]] sets exactly one of run, next, prepare, complete, models, list, call, check, ask, render, notify, notify-tool".to_string());
         }
         let request = |raw: &RawRequest| Request {
             system: raw.system.clone(),
@@ -487,6 +489,8 @@ impl RawCall {
             let _ = hook.prepare(request(raw)).await;
         } else if let Some(raw) = &self.complete {
             let _ = hook.complete(request(raw)).await;
+        } else if self.models.is_some() {
+            let _ = hook.models().await;
         } else if self.list.is_some() {
             let _ = hook.list().await;
         } else if let Some(raw) = &self.call {
@@ -575,7 +579,7 @@ mod tests {
         assert_eq!(parse_key("y"), Some(Key::Char('y')));
         assert_eq!(parse_key("enter"), Some(Key::Enter));
         assert_eq!(parse_key("down"), Some(Key::Down));
-        assert_eq!(parse_key("backspace"), Some(Key::Named("backspace".into())));
+        assert_eq!(parse_key("backspace"), Some(Key::Named(crate::NamedKey::Backspace)));
         assert_eq!(parse_key("yes"), None);
     }
 

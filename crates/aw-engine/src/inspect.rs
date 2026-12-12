@@ -10,7 +10,7 @@ use crate::wit;
 
 /// A component as aw sees it: which hooks it exports, what it imports and
 /// what it asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ComponentInfo {
     /// The file.
     pub path: PathBuf,

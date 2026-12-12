@@ -9,7 +9,7 @@ use crate::defaults::{DefaultHook, Defaults};
 use crate::digest::Digest;
 use crate::env::ProcessEnv;
 use crate::home::AwHome;
-use crate::layers::{Layer, LayerHook, LayerKind, merge};
+use crate::layers::{Layer, LayerHook, UserLayer, merge};
 use crate::manifest::{
     ConversationAccess, FsMode, HookEntry, HookKind, HttpGrant, LogSettings, Manifest, ManifestError, SourceRef,
     StackName,
@@ -204,7 +204,7 @@ impl ResolvedManifest {
     /// The lock file beside the manifest: `<stem>.lock`, so `aw.toml` keeps
     /// `aw.lock` and `manifests/default.toml` keeps `manifests/default.lock`.
     pub fn lock_path(&self) -> PathBuf {
-        self.manifest_path.with_extension("lock")
+        crate::lock::lock_path(&self.manifest_path)
     }
 
     /// A short label for logs: the manifest's name, else its file stem.
@@ -343,7 +343,7 @@ impl ResolvedManifestBuilder<'_> {
                 })
             })
             .collect::<Result<_, ManifestError>>()?;
-        layers.push(Layer::user(LayerKind::Manifest, entries, manifest.remove.clone()));
+        layers.push(Layer::user(UserLayer::Manifest, entries, manifest.remove.clone()));
         let hooks = merge(layers)?.into_iter().map(|merged| merged.value).collect();
         let label = self.name.clone().unwrap_or_else(|| {
             manifest
@@ -476,6 +476,30 @@ fn check_uses(hooks: &[ResolvedHook]) -> Result<(), ManifestError> {
         }
     }
     Ok(())
+}
+
+/// The names of the hooks `manifest` runs, merged over `defaults` as
+/// [`ResolvedManifest`] merges them but without resolving their config or
+/// grants: how `aw add` checks a new entry's name against every layer.
+pub fn merged_names(manifest: &Manifest, defaults: &Defaults) -> Result<Vec<String>, ManifestError> {
+    let mut layers = Vec::new();
+    if manifest.defaults {
+        layers.push(Layer::defaults(
+            defaults.hooks().iter().map(|default| (default.name.clone(), ())),
+        ));
+    }
+    let entries = manifest
+        .hooks
+        .iter()
+        .map(|entry| LayerHook {
+            name: entry.name.clone(),
+            replace: entry.replace,
+            location: Some(entry.location.clone()),
+            value: (),
+        })
+        .collect();
+    layers.push(Layer::user(UserLayer::Manifest, entries, manifest.remove.clone()));
+    Ok(merge(layers)?.into_iter().map(|merged| merged.name).collect())
 }
 
 #[cfg(test)]

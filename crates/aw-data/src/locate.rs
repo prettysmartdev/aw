@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::env::ProcessEnv;
 use crate::home::AwHome;
 use crate::manifest::validate_name;
+use crate::vars;
 
 /// Finds the manifest for a command.
 ///
@@ -80,7 +81,7 @@ impl ManifestLocator {
         if let Some(name) = &self.name {
             return named(name, home);
         }
-        if let Some(value) = env.var("AW_MANIFEST") {
+        if let Some(value) = env.var(vars::AW_MANIFEST) {
             return if value.contains('/') || value.ends_with(".toml") {
                 existing(env.absolute(value), None)
             } else {
