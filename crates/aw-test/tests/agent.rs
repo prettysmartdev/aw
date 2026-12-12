@@ -149,17 +149,6 @@ fn an_approved_tool_call_runs_and_its_result_goes_back() {
     snapshot!("approved_requests", requests(&fake));
 }
 
-/// The activity the session reported, in order.
-fn activity(run: &Run) -> Vec<Activity> {
-    run.events
-        .iter()
-        .filter_map(|event| match event {
-            SessionEvent::Activity(activity) => Some(*activity),
-            _ => None,
-        })
-        .collect()
-}
-
 #[test]
 fn the_session_reports_turns_questions_and_failures_as_activity() {
     let home = TestHome::new();
@@ -170,7 +159,7 @@ fn the_session_reports_turns_questions_and_failures_as_activity() {
     run.outcome();
     use Activity::*;
     assert_eq!(
-        activity(&run),
+        run.activity,
         [Reading, TurnStarted, Asking, Answered, TurnEnded, Reading]
     );
 
@@ -178,10 +167,12 @@ fn the_session_reports_turns_questions_and_failures_as_activity() {
     let terminal = ScriptedTerminal::chat(["hi"]);
     let run = agent(&home, &fake, "", &terminal);
     run.outcome();
-    let seen = activity(&run);
-    assert!(seen.contains(&TurnFailed), "{seen:?}");
-    let failed = seen.iter().position(|a| *a == TurnFailed).unwrap();
-    assert!(seen[..failed].contains(&TurnStarted), "{seen:?}");
+    let seen = &run.activity;
+    let failed = seen.iter().position(|a| *a == TurnFailed);
+    assert!(
+        failed.is_some_and(|failed| seen[..failed].contains(&TurnStarted)),
+        "{seen:?}"
+    );
 }
 
 #[test]

@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use aw_data::{AwHome, Defaults, Lockfile, Manifest, ProcessEnv, ResolvedManifest};
 use aw_engine::{
-    ComponentStore, EngineError, LockPolicy, Prepared, Runtime, Session, SessionEvent, SessionFrontend, SessionOutcome,
+    Activity, ComponentStore, EngineError, LockPolicy, Prepared, Runtime, Session, SessionEvent, SessionFrontend,
+    SessionOutcome,
 };
 use tempfile::TempDir;
 
@@ -205,7 +206,8 @@ impl TestHome {
             });
         Run {
             result,
-            events: recorder.0,
+            events: recorder.events,
+            activity: recorder.activity,
         }
     }
 
@@ -220,8 +222,11 @@ impl TestHome {
 pub struct Run {
     /// How the session ended.
     pub result: Result<SessionOutcome, EngineError>,
-    /// What the frontend was shown, in order.
+    /// What the frontend was shown, in order, but the session's activity.
     pub events: Vec<SessionEvent>,
+    /// The session's activity, in order: what the terminal's state is made
+    /// of.
+    pub activity: Vec<Activity>,
 }
 
 impl Run {
@@ -242,10 +247,16 @@ impl Run {
 }
 
 #[derive(Default)]
-struct Recorder(Vec<SessionEvent>);
+struct Recorder {
+    events: Vec<SessionEvent>,
+    activity: Vec<Activity>,
+}
 
 impl SessionFrontend for Recorder {
     fn event(&mut self, event: SessionEvent) {
-        self.0.push(event);
+        match event {
+            SessionEvent::Activity(activity) => self.activity.push(activity),
+            event => self.events.push(event),
+        }
     }
 }
