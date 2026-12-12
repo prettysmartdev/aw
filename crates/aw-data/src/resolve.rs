@@ -147,6 +147,8 @@ pub struct Grants {
     pub status: u8,
     /// Whether the hook may read from and write to the user's terminal.
     pub terminal: bool,
+    /// Whether the hook may read and edit the running agent's manifest.
+    pub manifest: bool,
 }
 
 /// A directory preopened for a hook.
@@ -489,6 +491,7 @@ impl ResolvedManifestBuilder<'_> {
             conversation: entry.permissions.conversation,
             status: entry.permissions.status,
             terminal: entry.permissions.terminal,
+            manifest: entry.permissions.manifest,
         })
     }
 }

@@ -1,7 +1,9 @@
 //! The `aw.toml` manifest: its model, parser and validation.
 
 mod classify;
+mod edit;
 mod error;
+mod history;
 mod kind;
 mod parse;
 mod write;
@@ -12,7 +14,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 pub use classify::{Change, Class, Classification, HookDelta, classify, unified_diff};
+pub use edit::{Edit, Edited, Position, edit};
 pub use error::ManifestError;
+pub use history::{Backup, HISTORY_DIR, ManifestHistory, ManifestLock};
 pub use kind::{HookKind, UnknownKind};
 pub use write::{NEW_MANIFEST_HEADER, NewHook, REQUESTED_FS_HOST};
 
@@ -319,6 +323,9 @@ pub struct Permissions {
     /// Whether the hook may read from and write to the user's terminal
     /// through `aw:host/terminal`.
     pub terminal: bool,
+    /// Whether the hook may read and edit the running agent's manifest
+    /// through `aw:host/manifest`.
+    pub manifest: bool,
 }
 
 /// The most status lines one hook may be granted.

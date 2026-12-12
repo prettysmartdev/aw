@@ -269,13 +269,25 @@ pub enum ManifestError {
         /// The `config` field.
         location: Location,
     },
+    /// A manifest edit names a hook the manifest file has no entry for.
+    #[error("{edit} names hook `{hook}`, {}", if *below { "which comes from aw's defaults, not the manifest file" } else { "which the manifest file does not have" })]
+    NotInFile {
+        /// The edit: `set-config`.
+        edit: &'static str,
+        /// The hook named.
+        hook: String,
+        /// Whether a layer below the file has the hook.
+        below: bool,
+        /// The hooks the file has, in file order.
+        known: Vec<String>,
+    },
 }
 
 impl ManifestError {
     /// Where in the manifest the error is, when it is in one place.
     pub fn location(&self) -> Option<&Location> {
         match self {
-            ManifestError::Read { .. } | ManifestError::NoDriver { .. } => None,
+            ManifestError::Read { .. } | ManifestError::NoDriver { .. } | ManifestError::NotInFile { .. } => None,
             ManifestError::MultipleDrivers { location, .. } | ManifestError::NameTaken { location, .. } => {
                 location.as_ref()
             }

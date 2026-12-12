@@ -1,0 +1,10 @@
+call call {"id":"call-1","name":"manifest_show","arguments":"{}"}
+  denied: hook `hook` was denied the manifest
+ok {"call_id":"call-1","content":[{"Text":"Refused: hook `hook` was denied the manifest; grant it with `permissions = { manifest = true }`"}],"is_error":true,"status":"denied","ext":[]}
+call call {"id":"call-1","name":"manifest_set_config","arguments":"{\"hook\":\"llm\",\"key\":\"model\",\"value\":\"claude-sonnet-5-5\"}"}
+  denied: hook `hook` was denied the manifest
+ok {"call_id":"call-1","content":[{"Text":"Refused: hook `hook` was denied the manifest; grant it with `permissions = { manifest = true }`"}],"is_error":true,"status":"denied","ext":[]}
+call call {"id":"call-1","name":"manifest_move_hook","arguments":"{\"hook\":\"llm\",\"position\":\"middle\"}"}
+ok {"call_id":"call-1","content":[{"Text":"invalid arguments for manifest_move_hook: position `middle` is not one of `first`, `last`, `before <hook>` or `after <hook>`"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"manifest_bind","arguments":"{\"hook\":\"llm\"}"}
+ok {"call_id":"call-1","content":[{"Text":"invalid arguments for manifest_bind: give `stack`, `uses` or both"}],"is_error":true,"status":null,"ext":[]}

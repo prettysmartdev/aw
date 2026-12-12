@@ -244,6 +244,35 @@ pub enum AwError {
         /// Why.
         cause: Box<AwError>,
     },
+    /// A hook asked to edit a manifest entry no hook may edit through
+    /// `aw:host/manifest`: its own, or one that holds the `manifest`
+    /// grant. Nothing changed.
+    #[error(
+        "hook `{hook}` may not edit `{target}`: {reason}, and no hook edits an entry that holds the manifest grant"
+    )]
+    ManifestEditDenied {
+        /// The hook that asked.
+        hook: String,
+        /// The entry it would change.
+        target: String,
+        /// Why: `it is its own entry`.
+        reason: &'static str,
+    },
+    /// The manifest file is not the one the session runs, or another aw
+    /// is editing it. Nothing changed.
+    #[error("{} {}, so the edit was not made", path.display(), if *held { "is being edited by another aw" } else { "changed on disk since the session loaded it" })]
+    ManifestConflict {
+        /// The manifest file.
+        path: PathBuf,
+        /// Whether another process holds its edit lock.
+        held: bool,
+    },
+    /// `undo` found no edit of this manifest to undo.
+    #[error("there is no manifest edit to undo for {}", path.display())]
+    NothingToUndo {
+        /// The manifest file.
+        path: PathBuf,
+    },
     /// The manifest file could not be watched for changes. `/reload` still
     /// works.
     #[error("could not watch {} for changes", path.display())]
@@ -361,6 +390,7 @@ impl AwError {
                 DeniedCapability::Status { .. } => ("AW0222", Runtime),
                 DeniedCapability::Terminal => ("AW0223", Runtime),
                 DeniedCapability::ProcessDirectory { .. } => ("AW0224", Runtime),
+                DeniedCapability::Manifest => ("AW0233", Runtime),
             },
             AwError::Io { action: "read", .. } => ("AW0225", Runtime),
             AwError::Io { .. } => ("AW0205", Runtime),
@@ -395,6 +425,9 @@ impl AwError {
             AwError::ReloadRefused { .. } => ("AW0230", Runtime),
             AwError::ReloadFailed { .. } => ("AW0231", Runtime),
             AwError::WatchFailed { .. } => ("AW0232", Runtime),
+            AwError::ManifestEditDenied { .. } => ("AW0234", Runtime),
+            AwError::ManifestConflict { .. } => ("AW0235", Runtime),
+            AwError::NothingToUndo { .. } => ("AW0236", Runtime),
             AwError::Usage(_) => ("AW0500", Usage),
             AwError::Terminal(_) => ("AW0226", Runtime),
             AwError::CurrentDir(_) => ("AW0210", Runtime),
@@ -443,6 +476,10 @@ impl AwError {
                 }
                 DeniedCapability::ProcessDirectory { .. } => {
                     "grant the hook the directory its programs should run in:\npermissions = { fs = [{ host = \"{cwd}\", guest = \"/work\" }] }"
+                        .to_string()
+                }
+                DeniedCapability::Manifest => {
+                    "if the hook should change the agent's manifest, grant it in the hook's permissions:\npermissions = { manifest = true }"
                         .to_string()
                 }
             },
@@ -521,6 +558,14 @@ impl AwError {
                     .or_else(|| Some("fix the manifest and save it again, or type /reload".to_string()));
             }
             AwError::WatchFailed { .. } => "type /reload after you change the manifest".to_string(),
+            AwError::ManifestEditDenied { .. } => {
+                "edit that entry in the manifest file yourself; aw reloads it and asks before anything widens".to_string()
+            }
+            AwError::ManifestConflict { held: true, .. } => "wait for the other edit to finish, then try again".to_string(),
+            AwError::ManifestConflict { .. } => {
+                "send your next message so the changed file reloads, then make the edit again".to_string()
+            }
+            AwError::NothingToUndo { .. } => "edit the manifest file to change it back".to_string(),
             AwError::Usage(error) => error.help(),
             AwError::Terminal(_) => {
                 "run aw in a terminal it can read keys from, or give the manifest to use with -m <path>".to_string()
@@ -634,6 +679,7 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::InvalidAlias { .. } => ("AW0135", Usage),
         ManifestError::ShadowsBuiltin { .. } => ("AW0136", Usage),
         ManifestError::SettingWidened { .. } => ("AW0137", Usage),
+        ManifestError::NotInFile { .. } => ("AW0142", Usage),
     }
 }
 
@@ -798,6 +844,13 @@ const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a loc
 
 fn manifest_help(error: &ManifestError) -> String {
     match error {
+        ManifestError::NotInFile { hook, below: true, .. } => format!(
+            "add an entry that replaces it, with `replace = true`, or remove it with remove-hook:\n[[hook]]\nname = \"{hook}\"\nreplace = true"
+        ),
+        ManifestError::NotInFile { known, .. } if known.is_empty() => {
+            "the manifest file has no hooks yet; add one with add-hook".to_string()
+        }
+        ManifestError::NotInFile { known, .. } => format!("name one of the file's hooks: {}", known.join(", ")),
         ManifestError::Read { path, .. } => format!("check that {} is a readable file", path.display()),
         ManifestError::Syntax { .. } => "fix the TOML syntax at the marked position".to_string(),
         ManifestError::Invalid { .. } => "see docs/manifest.md for the fields a manifest accepts".to_string(),
@@ -1146,6 +1199,28 @@ mod tests {
                 "AW0102",
                 Usage,
                 "docs/manifest.md",
+            ),
+            (
+                m(ManifestError::NotInFile {
+                    edit: "set-config",
+                    hook: "context".into(),
+                    below: true,
+                    known: vec!["llm".into()],
+                }),
+                "AW0142",
+                Usage,
+                "replace = true",
+            ),
+            (
+                m(ManifestError::NotInFile {
+                    edit: "set-config",
+                    hook: "nope".into(),
+                    below: false,
+                    known: vec!["llm".into(), "fs".into()],
+                }),
+                "AW0142",
+                Usage,
+                "name one of the file's hooks: llm, fs",
             ),
             (
                 m(ManifestError::UnsupportedVersion {
@@ -1573,6 +1648,49 @@ mod tests {
                 "AW0224",
                 Runtime,
                 "permissions = { fs = [{ host = \"{cwd}\", guest = \"/work\" }] }",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::Manifest,
+                }),
+                "AW0233",
+                Runtime,
+                "permissions = { manifest = true }",
+            ),
+            (
+                AwError::ManifestEditDenied {
+                    hook: "manifest".into(),
+                    target: "manifest".into(),
+                    reason: "it is its own entry",
+                },
+                "AW0234",
+                Runtime,
+                "edit that entry in the manifest file yourself",
+            ),
+            (
+                AwError::ManifestConflict {
+                    path: "aw.toml".into(),
+                    held: false,
+                },
+                "AW0235",
+                Runtime,
+                "make the edit again",
+            ),
+            (
+                AwError::ManifestConflict {
+                    path: "aw.toml".into(),
+                    held: true,
+                },
+                "AW0235",
+                Runtime,
+                "wait for the other edit to finish",
+            ),
+            (
+                AwError::NothingToUndo { path: "aw.toml".into() },
+                "AW0236",
+                Runtime,
+                "edit the manifest file",
             ),
             (
                 e(EngineError::DigestMismatch {

@@ -144,6 +144,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   ```
   Widening lines are marked, removals red, additions green. `y` applies; any other key, Enter included, declines with `manifest reload declined; the agent runs as before`. The file is not changed back.
 - Without a chat (`-p`, piped input) a widening reload is refused with AW0230; a manifest that cannot be read, resolved, fetched or started, or a change the session cannot take (the driver, `[aw.paths]`, `[aw.log]`), is AW0231. Both keep the agent as it was. A manifest that cannot be watched is the warning AW0232.
+- A hook granted `manifest = true` (such as `aw-tools-manifest`) changes the manifest through aw, which writes the file and reloads it before the next message with the same line. When the edit widens what the agent can do, the same prompt opens with `? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:` and declining answers `manifest edit declined; nothing changed`; the file is written only after `y`, and the reload that follows does not ask again. Without a chat the edit is refused with AW0230 and the file is not touched. An edit of the hook's own entry or of an entry holding `manifest` (AW0234), over a file changed on disk (AW0235), or naming a hook the file lacks (AW0142) is shown as an error and nothing changes. `/manifest` shows the file and the default hooks below it; `/manifest undo` restores the file as it was before the last edit a hook made, asking first when that widens (`? Undoing the last manifest edit widens what the agent can do:`), and answers `undid the last manifest edit (narrowing change)` with the diff, or AW0236 when there is nothing to undo.
 
 ### Status lines
 - Hooks granted `status = N` keep up to N lines each on screen, for example usage, cost and context fill updated after each turn. Each hook has its own slot; slots are drawn in manifest order.
@@ -164,9 +165,11 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   ```
   ● read_file  src/main.rs                 ✓ 0.1s
   ● write_file src/lib.rs (+12 −3)         ✓ 0.2s
+  ● manifest_add_hook retry                ✓ neutral · 0.1s
   ● shell      cargo test                  ✗ exit 101 · 4.2s
   ```
   The first lines of a failing result are shown dim beneath it; successful results stay collapsed.
+  A result's status, when the tool gives one, sits after the mark: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`).
 - Errors inside the session (provider error, component trap, timeout) are shown inline in the standard error shape, and the prompt returns.
 
 ### Approvals

@@ -132,6 +132,8 @@ struct RawPermissions {
     status: Option<Spanned<i64>>,
     #[serde(default)]
     terminal: bool,
+    #[serde(default)]
+    manifest: bool,
 }
 
 #[derive(Deserialize)]
@@ -655,6 +657,7 @@ impl Parser<'_> {
             conversation,
             status,
             terminal: raw.terminal,
+            manifest: raw.manifest,
         })
     }
 

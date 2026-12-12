@@ -42,7 +42,7 @@ impl Model for Example { /* … */ }
 impl Files { /* … */ }
 ```
 
-An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`). A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it; a program started without a working directory runs in the hook's first granted directory, so a hook that starts programs usually asks for an `fs` grant too. `terminal` asks to read and write the terminal. `requires = [">=0.2"]` names the aw versions the component needs; an older aw refuses it (AW0316) instead of ignoring a permission it does not know.
+An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`). A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it; a program started without a working directory runs in the hook's first granted directory, so a hook that starts programs usually asks for an `fs` grant too. `terminal` asks to read and write the terminal, `manifest` to change the agent's manifest. `requires = [">=0.2"]` names the aw versions the component needs; an older aw refuses it (AW0316) instead of ignoring a permission it does not know.
 
 ## The hook's value and its config
 
@@ -194,6 +194,23 @@ fn show_usage() -> aw::Result<()> {
     Ok(())
 }
 ```
+
+## Changing the manifest
+
+A hook granted `manifest = true`, and declaring it with `#[aw::tools(permissions(manifest))]`, reads and changes the running agent's manifest through `aw::manifest`. Each batch is written with the file's comments and order kept and runs from the next turn; aw asks the user first when it widens what the agent can do, and refuses it without a chat (`ManifestError::NeedsApproval`). No hook may edit its own entry or one that holds `manifest` (`ManifestError::Denied`). `guest/components/aw-tools-manifest` is a complete example.
+
+```rust
+use aw::manifest::{self, Edit, Position};
+
+/// Puts a retry middleware above the model and switches the model.
+async fn tune() -> Result<String, manifest::ManifestError> {
+    let retry = Edit::add_hook("name = \"retry\"\nkind = \"model\"\nsource = \"aw:model-retry@0.1\"").at(Position::First);
+    let applied = manifest::apply(&[retry, Edit::set_config("llm", "model", "claude-sonnet-5-5")]).await?;
+    Ok(format!("a {} change:\n{}", applied.class, applied.diff))
+}
+```
+
+`manifest::preview(&edits)` says what a batch would change without changing anything, `manifest::current()` returns the file, and `manifest::undo()` restores it as it was before the last batch.
 
 ## Calling other hooks
 

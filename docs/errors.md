@@ -161,6 +161,9 @@ Values given with a flag or `/set` are literal: aw never reads `{ env = "NAME" }
 ## AW0141
 The setting is fixed for the session: its component does not let it change while the session runs, the manifest locks it with `runtime = false`, or it belongs to the driver, which keeps running through the whole session. Set it before the session starts, in the hook's `config` or with its flag.
 
+## AW0142
+A hook granted `manifest = true` edits the running agent's manifest through `aw:host/manifest`, one structured edit at a time. Edits that change an entry (its config, permissions, limits, place or binding) need the entry to be in the manifest file. A hook from aw's defaults is not: replace it with an entry of the same name and `replace = true`, which the edit can then change, or remove it, which adds it to `[aw] remove`.
+
 ## Runtime
 
 ## AW0200
@@ -261,6 +264,18 @@ aw reloads the manifest at the start of the next turn after it changes. The chan
 
 ## AW0232
 aw watches the manifest it runs, and its lock file, so changes apply at the next turn. It could not read the file to watch it. This is a warning: the session goes on, and `/reload` reloads the manifest when you ask.
+
+## AW0233
+Hooks read and change the running agent's manifest through `aw:host/manifest`, and only with `permissions = { manifest = true }`, which `aw add` offers when the component asks for it (`aw-tools-manifest` does). Without it, the call fails inside the hook and the session continues. Even with the grant, every change goes through the same classification as a reload: anything that widens what the agent can do asks you first.
+
+## AW0234
+A hook granted `manifest = true` changes the manifest, but never its own entry nor any entry that holds the `manifest` grant, whatever the change and even when you would approve it: otherwise a hook could raise its own grants or limits, or those of another hook that edits the manifest. Nothing was changed. Edit that entry in the manifest file yourself; aw reloads it at the next turn and asks before anything widens.
+
+## AW0235
+A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Once you send your next message, the changed file reloads (asking you first if it widens what the agent can do); then the edit can be made again.
+
+## AW0236
+`/manifest undo` restores the manifest file as it was before the last edit a hook made through `aw:host/manifest`. aw keeps a backup of each edit under the state directory, in `manifest-history/`. There is none for this manifest, or the last was already undone. A backup is restored only over the file its edit wrote; edit the file yourself to change it back.
 
 ## Integrity
 

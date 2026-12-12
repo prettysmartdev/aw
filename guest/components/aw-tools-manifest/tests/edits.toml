@@ -1,0 +1,14 @@
+# Without the manifest grant every call is refused, and arguments the
+# tools cannot make into edits are invalid before aw is asked.
+
+[[call]]
+call = { name = "manifest_show", arguments = '{}' }
+
+[[call]]
+call = { name = "manifest_set_config", arguments = '{"hook":"llm","key":"model","value":"claude-sonnet-5-5"}' }
+
+[[call]]
+call = { name = "manifest_move_hook", arguments = '{"hook":"llm","position":"middle"}' }
+
+[[call]]
+call = { name = "manifest_bind", arguments = '{"hook":"llm"}' }

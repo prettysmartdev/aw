@@ -235,6 +235,11 @@ impl Console for ChatConsole {
     }
 
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+        // A spinner's frames, while aw asks the user something, are
+        // dropped: the next frame redraws the line.
+        if stream == TerminalStream::Status && self.block.held() {
+            return Ok(());
+        }
         self.block
             .write(stream, text)
             .map_err(|error| TerminalError::Io(error.to_string()))
