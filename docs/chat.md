@@ -166,3 +166,5 @@ echo "summarise notes.txt" | aw run
 ```
 
 `-p`, or piped stdin, runs one prompt to completion and exits. Only the final answer goes to stdout, as plain text, so it can be piped on; tool lines go to stderr. A failed turn ends the run with exit code 1. Nobody is there to approve tool calls, so a call the gate would ask about fails with [AW0501](errors.md#aw0501); allow the tools the run needs in the gate's config instead.
+
+To serve the agent to another program rather than a person, see [stdio.md](stdio.md) (`aw -s`).

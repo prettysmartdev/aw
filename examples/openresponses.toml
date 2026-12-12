@@ -1,0 +1,40 @@
+# A coding assistant served to another program over stdin and stdout with
+# Open Responses: each stdin line is a `response.create` request, each
+# stdout line a streaming event. Claude reads the files in the directory aw
+# is started in.
+#
+#   make guest                       # build the components
+#   export ANTHROPIC_API_KEY=...
+#   printf '%s\n' '{"type":"response.create","input":"what is here?"}' \
+#     | aw -s -m examples/openresponses.toml
+#
+# There is no chat: the protocol hook takes the place of the terminal input
+# and chat output, and declines the gate's questions unless its config says
+# `approvals = "client"`.
+
+[aw]
+manifest = 1
+remove = ["input", "ui"]
+
+[[hook]]
+name = "openresponses"
+path = "../target/wasm32-wasip3/release/aw_openresponses.wasm"
+permissions = { stdio = true, conversation = "write" }
+
+[[hook]]
+name = "retry"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_retry.wasm"
+
+[[hook]]
+name = "anthropic"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_anthropic.wasm"
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { http = ["api.anthropic.com:443"] }
+
+[[hook]]
+name = "fs"
+kind = "tools"
+path = "../target/wasm32-wasip3/release/aw_tools_fs.wasm"
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }

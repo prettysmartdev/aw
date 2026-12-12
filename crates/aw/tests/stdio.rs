@@ -1,7 +1,7 @@
-//! End-to-end tests of stdio mode (`aw -s`) with `aw-openresponses`: a
-//! client holding a session over the binary's stdin and stdout, against a
-//! fake Anthropic API. Every stdout line is checked against the Open
-//! Responses schema, and stderr is JSONL.
+//! End-to-end tests of stdio mode (`aw -s`) with
+//! `examples/openresponses.toml`: a client holding a session over the
+//! binary's stdin and stdout, against a fake Anthropic API. Every stdout
+//! line is checked against the Open Responses schema, and stderr is JSONL.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -14,22 +14,16 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use aw_test::openresponses::check_line;
-use aw_test::{FakeAnthropic, Reply, TestHome, component};
+use aw_test::{FakeAnthropic, Reply, TestHome};
 use common::{aw, example_file};
 use serde_json::{Value, json};
 
-/// `examples/aw.toml` talking to `fake`, with `aw-openresponses` in place
-/// of the terminal input and chat.
+/// `examples/openresponses.toml` talking to `fake`.
 fn manifest(home: &TestHome, fake: &FakeAnthropic) {
-    let hook = format!(
-        "\n[[hook]]\nname = \"openresponses\"\npath = '{}'\npermissions = {{ stdio = true, conversation = \"write\" }}\n",
-        component("aw-openresponses").display()
-    );
     example_file(
         home,
-        "aw.toml",
+        "openresponses.toml",
         &[
-            ("manifest = 1", "manifest = 1\nremove = [\"input\", \"ui\"]".to_string()),
             ("api.anthropic.com:443", fake.address().to_string()),
             (
                 "api_key = { env = \"ANTHROPIC_API_KEY\" } }",
@@ -39,7 +33,7 @@ fn manifest(home: &TestHome, fake: &FakeAnthropic) {
                 ),
             ),
         ],
-        &hook,
+        "",
     );
 }
 

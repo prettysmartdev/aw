@@ -769,4 +769,25 @@ mod tests {
         drop(block_on(terminal.read_line(String::new())));
         assert!(interrupts.0.borrow().turn.is_none(), "a new turn starts clean");
     }
+
+    #[test]
+    fn stdio_mode_is_live_without_a_chat_and_stops_cleanly() {
+        use futures::FutureExt;
+        let script = Arc::new(Script::default());
+        let interrupts = Interrupts::default();
+        let terminal = ChatTerminal::stdio(script.clone(), interrupts.clone());
+        let info = terminal.info();
+        assert!(info.live && info.stdio && !info.chat && !info.interactive);
+        assert_eq!(info.output, script.info().status);
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(None));
+        assert_eq!(block_on(terminal.read_key()), Err(TerminalError::Unavailable));
+        // The console reads stdin until the session is stopped.
+        assert_eq!(block_on(terminal.read_data_line()), Err(StdioError::Unavailable));
+        interrupts.terminate();
+        assert_eq!(block_on(terminal.read_data_line()), Ok(None));
+        assert!(interrupts.forced().now_or_never().is_none());
+        // A second stop ends aw.
+        interrupts.press();
+        assert!(interrupts.forced().now_or_never().is_some());
+    }
 }
