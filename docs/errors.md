@@ -283,6 +283,12 @@ A hook edits the manifest file the session runs, so each edit starts from that f
 ## AW0237
 A hook suggests what you might send next through `aw:host/terminal.suggest`: aw shows it dim in the input line, and it becomes your message only if you press Tab and then Enter. Even so, a suggestion can steer you, so a hook makes one only with `permissions = { suggest = true }`, which `aw add` offers when the component asks for it. Without it, the call fails inside the hook and the session continues.
 
+## AW0240
+In stdio mode (`aw -s`) stdin and stdout are a line protocol, such as Open Responses, that one hook speaks through `aw:host/stdio`. Only a hook granted `stdio = true` may read or write them; the call fails inside the hook and the session continues. Grant it to the hook that speaks the protocol, and to no other.
+
+## AW0241
+`aw:host/stdio` works only in stdio mode (`aw -s`), where stdin and stdout belong to the hook's protocol. In a chat or a one-shot run they belong to the terminal, so the call fails inside the hook. Run the agent with `aw -s`, or use a hook that talks to the terminal.
+
 ## Integrity
 
 ## AW0301

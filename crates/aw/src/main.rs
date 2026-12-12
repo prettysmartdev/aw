@@ -1,6 +1,7 @@
 //! aw layer 4: the `aw` binary. It owns the process: it captures the
 //! environment, starts the async runtime, turns Ctrl-C (and, on Unix,
-//! `SIGHUP`, which reloads the manifest) into [`Interrupts`] and hands the
+//! `SIGHUP`, which reloads the manifest, and `SIGTERM`, which ends a stdio
+//! session cleanly) into [`Interrupts`] and hands the
 //! arguments to the terminal frontend. A panic first puts back the
 //! terminal state aw changed (progress, title).
 //! Diagnostics go to each session's log, which the engine writes; the
@@ -29,6 +30,8 @@ fn main() -> ExitCode {
     runtime.spawn(watch_ctrl_c(interrupts.clone()));
     #[cfg(unix)]
     runtime.spawn(watch_hang_up(interrupts.clone()));
+    #[cfg(unix)]
+    runtime.spawn(watch_terminate(interrupts.clone()));
     let code = runtime.block_on(aw_cli::run(std::env::args_os().collect(), env, interrupts));
     // A line editor or key read may still wait on the terminal.
     runtime.shutdown_background();
@@ -39,6 +42,20 @@ fn main() -> ExitCode {
 async fn watch_ctrl_c(interrupts: Interrupts) {
     while tokio::signal::ctrl_c().await.is_ok() {
         interrupts.press();
+    }
+}
+
+/// Feeds every `SIGTERM` to `interrupts`: a stdio session (`aw -s`) ends
+/// cleanly, as at the end of its input; any other run ends as on Ctrl-C,
+/// with the terminal put back.
+#[cfg(unix)]
+async fn watch_terminate(interrupts: Interrupts) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(mut terms) = signal(SignalKind::terminate()) else {
+        return;
+    };
+    while terms.recv().await.is_some() {
+        interrupts.terminate();
     }
 }
 

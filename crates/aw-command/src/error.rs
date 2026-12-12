@@ -392,6 +392,8 @@ impl AwError {
                 DeniedCapability::ProcessDirectory { .. } => ("AW0224", Runtime),
                 DeniedCapability::Manifest => ("AW0233", Runtime),
                 DeniedCapability::Suggest => ("AW0237", Runtime),
+                DeniedCapability::Stdio => ("AW0240", Runtime),
+                DeniedCapability::StdioUnavailable => ("AW0241", Runtime),
             },
             AwError::Io { action: "read", .. } => ("AW0225", Runtime),
             AwError::Io { .. } => ("AW0205", Runtime),
@@ -486,6 +488,13 @@ impl AwError {
                 DeniedCapability::Suggest => {
                     "if the hook should suggest your next message, grant it in the hook's permissions:\npermissions = { suggest = true }"
                         .to_string()
+                }
+                DeniedCapability::Stdio => {
+                    "if the hook speaks a protocol over stdin and stdout, grant it in the hook's permissions:\npermissions = { stdio = true }"
+                        .to_string()
+                }
+                DeniedCapability::StdioUnavailable => {
+                    "run the agent in stdio mode, where stdin and stdout are the hook's protocol:\naw -s".to_string()
                 }
             },
             AwError::Io { action: "read", path, .. } => format!("check that {} exists and is readable", path.display()),
@@ -1689,6 +1698,24 @@ mod tests {
                 "AW0237",
                 Runtime,
                 "permissions = { suggest = true }",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::Stdio,
+                }),
+                "AW0240",
+                Runtime,
+                "permissions = { stdio = true }",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::StdioUnavailable,
+                }),
+                "AW0241",
+                Runtime,
+                "aw -s",
             ),
             (
                 AwError::ManifestEditDenied {

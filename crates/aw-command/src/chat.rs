@@ -8,7 +8,7 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use aw_engine::{Key, StatusLine, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+use aw_engine::{Key, StatusLine, StdioError, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
 use futures::future::BoxFuture;
 use tokio::sync::watch;
 
@@ -130,6 +130,10 @@ pub struct ConsoleSettings {
     pub history_size: usize,
     /// The slash commands to complete.
     pub commands: SlashCommands,
+    /// Stdio mode (`aw -s`): stdin and stdout are a hook's line protocol,
+    /// nothing is drawn, and aw's own diagnostics go to stderr as JSON
+    /// lines.
+    pub stdio: bool,
 }
 
 /// The user's terminal as the frontend provides it.
@@ -171,6 +175,20 @@ pub trait Console: Send + Sync {
     fn commands(&self, commands: SlashCommands) {
         let _ = commands;
     }
+
+    /// Reads the next line of stdin, without its line ending, in stdio
+    /// mode; `None` at the end of input. Reads are served one at a time,
+    /// and a line longer than [`aw_engine::MAX_STDIO_LINE`] or not UTF-8
+    /// is skipped with [`StdioError::Invalid`].
+    fn read_data_line(&self) -> BoxFuture<'static, Result<Option<String>, StdioError>> {
+        Box::pin(async { Err(StdioError::Unavailable) })
+    }
+
+    /// Writes `line` and a newline to stdout in stdio mode, and flushes it.
+    fn write_data_line(&self, line: &str) -> Result<(), StdioError> {
+        let _ = line;
+        Err(StdioError::Unavailable)
+    }
 }
 
 /// What a [`Console`] supports.
@@ -197,6 +215,10 @@ pub struct Interrupts(Arc<watch::Sender<Presses>>);
 #[derive(Debug, Clone, Copy, Default)]
 struct Presses {
     chatting: bool,
+    /// Stdio mode: a press stops the input, and the turn running.
+    stdio: bool,
+    /// Whether the input of a stdio session was stopped.
+    stopped: bool,
     turn: Option<Instant>,
     forced: bool,
     /// How many times the process was told to reload (`SIGHUP`).
@@ -217,7 +239,27 @@ impl Interrupts {
             match presses.turn {
                 Some(first) if presses.chatting && now.duration_since(first) <= DOUBLE_PRESS => presses.forced = true,
                 _ if presses.chatting => presses.turn = Some(now),
+                // A stdio session ends cleanly: the turn stops and no more
+                // input is read. A second press ends aw.
+                _ if presses.stdio && !presses.stopped => {
+                    presses.stopped = true;
+                    presses.turn = Some(now);
+                }
                 _ => presses.forced = true,
+            }
+        });
+    }
+
+    /// The process was asked to stop (`SIGTERM` on Unix): in stdio mode the
+    /// session ends cleanly, as at the end of input; otherwise aw ends as
+    /// on Ctrl-C.
+    pub fn terminate(&self) {
+        self.0.send_modify(|presses| {
+            if presses.stdio && !presses.stopped {
+                presses.stopped = true;
+                presses.turn = Some(Instant::now());
+            } else {
+                presses.forced = true;
             }
         });
     }
@@ -244,6 +286,18 @@ impl Interrupts {
 
     fn chatting(&self, chatting: bool) {
         self.0.send_modify(|presses| presses.chatting = chatting);
+    }
+
+    fn stdio(&self, stdio: bool) {
+        self.0.send_modify(|presses| presses.stdio = stdio);
+    }
+
+    /// Completes when a stdio session's input was stopped.
+    fn stopped(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut presses = self.0.subscribe();
+        async move {
+            let _ = presses.wait_for(|presses| presses.stopped).await;
+        }
     }
 
     fn new_turn(&self) {
@@ -286,6 +340,8 @@ enum Input {
     OneShot(Option<String>),
     /// All of stdin as one prompt, read when the first message is asked for.
     Piped,
+    /// Stdio mode: no terminal input; a hook reads stdin as lines.
+    Stdio,
 }
 
 /// The terminal hooks see: the console, with aw's chat behaviour.
@@ -320,9 +376,31 @@ impl ChatTerminal {
     }
 }
 
+impl ChatTerminal {
+    /// The terminal of stdio mode (`aw -s`): it reads no lines or keys,
+    /// writes to stderr only, and serves stdin and stdout as lines to the
+    /// hook granted `stdio`.
+    pub fn stdio(console: Arc<dyn Console>, interrupts: Interrupts) -> Self {
+        interrupts.chatting(false);
+        interrupts.stdio(true);
+        Self {
+            console,
+            interrupts,
+            input: Arc::new(Mutex::new(Input::Stdio)),
+            chat: false,
+            suggestion: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn is_stdio(&self) -> bool {
+        matches!(*self.input.lock().unwrap_or_else(PoisonError::into_inner), Input::Stdio)
+    }
+}
+
 impl Drop for ChatTerminal {
     fn drop(&mut self) {
         self.interrupts.chatting(false);
+        self.interrupts.stdio(false);
     }
 }
 
@@ -338,12 +416,26 @@ fn info_line(text: String) -> Status {
 impl Terminal for ChatTerminal {
     fn info(&self) -> TerminalInfo {
         let info = self.console.info();
+        if self.is_stdio() {
+            // Writes go to stderr, plain: stdout is the protocol's.
+            return TerminalInfo {
+                output: info.status,
+                status: info.status,
+                unicode: info.unicode,
+                interactive: false,
+                chat: false,
+                live: true,
+                stdio: true,
+            };
+        }
         TerminalInfo {
             output: info.output,
             status: info.status,
             unicode: info.unicode,
             interactive: info.input_terminal,
             chat: self.chat,
+            live: self.chat,
+            stdio: false,
         }
     }
 
@@ -363,6 +455,7 @@ impl Terminal for ChatTerminal {
                 let mut input = input.lock().unwrap_or_else(PoisonError::into_inner);
                 match &mut *input {
                     Input::OneShot(prompt) => return Ok(prompt.take()),
+                    Input::Stdio => return Ok(None),
                     Input::Piped => {
                         *input = Input::OneShot(None);
                         true
@@ -401,7 +494,7 @@ impl Terminal for ChatTerminal {
     }
 
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
-        if !self.console.info().input_terminal {
+        if !self.console.info().input_terminal || self.is_stdio() {
             return Box::pin(async { Err(TerminalError::Unavailable) });
         }
         let console = Arc::clone(&self.console);
@@ -416,7 +509,32 @@ impl Terminal for ChatTerminal {
     }
 
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+        if self.is_stdio() {
+            return self.console.write(TerminalStream::Status, text);
+        }
         self.console.write(stream, text)
+    }
+
+    fn read_data_line(&self) -> BoxFuture<'static, Result<Option<String>, StdioError>> {
+        if !self.is_stdio() {
+            return Box::pin(async { Err(StdioError::Unavailable) });
+        }
+        let read = self.console.read_data_line();
+        let stopped = self.interrupts.stopped();
+        Box::pin(async move {
+            // Ctrl-C or SIGTERM ends the input, also while a read waits.
+            match futures::future::select(Box::pin(stopped), read).await {
+                futures::future::Either::Left(((), _)) => Ok(None),
+                futures::future::Either::Right((line, _)) => line,
+            }
+        })
+    }
+
+    fn write_data_line(&self, line: &str) -> Result<(), StdioError> {
+        if !self.is_stdio() {
+            return Err(StdioError::Unavailable);
+        }
+        self.console.write_data_line(line)
     }
 
     fn interrupted(&self) -> BoxFuture<'static, ()> {

@@ -32,12 +32,18 @@ pub(crate) struct Terminal<O, E> {
     /// The console of the session that is running, which reads the answer
     /// to a reload's approval.
     pub(crate) console: Option<Arc<dyn Console>>,
+    /// Stdio mode: aw's own diagnostics go to stderr as JSON lines.
+    pub(crate) jsonl: bool,
 }
 
 impl<O: Write, E: Write> Terminal<O, E> {
     /// Shows an error in the standard shape on stderr.
     pub(crate) fn error(&mut self, error: &AwError) {
         self.end_live();
+        if self.jsonl {
+            let line = aw_command::error_line(error, &self.env);
+            return self.err(&line);
+        }
         let text = self.err_painter.report(&error.report(&self.env), self.verbose);
         self.err(&text);
     }
@@ -66,6 +72,12 @@ impl<O, E> Terminal<O, E> {
 
 impl<O: Write, E: Write> Frontend for Terminal<O, E> {
     fn status(&mut self, status: Status) {
+        if self.jsonl {
+            if let Some(line) = aw_command::status_line(&status) {
+                self.err(&line);
+            }
+            return;
+        }
         if self.err_painter.style().terminal {
             match status.kind {
                 StatusKind::Working | StatusKind::Transfer { .. } => {
@@ -93,6 +105,10 @@ impl<O: Write, E: Write> Frontend for Terminal<O, E> {
 
     fn notice(&mut self, notice: Notice) {
         self.end_live();
+        if self.jsonl {
+            let line = aw_command::notice_line(&notice, &self.env);
+            return self.err(&line);
+        }
         match notice {
             Notice::Error(error) => self.error(&error),
             Notice::Warning(text) => {
@@ -170,6 +186,12 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
 impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
     fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console> {
         self.end_live();
+        if settings.stdio {
+            self.stdio_mode();
+            let console: Arc<dyn Console> = Arc::new(crate::stdio::StdioConsole::new());
+            self.console = Some(Arc::clone(&console));
+            return console;
+        }
         let block = StatusBlock::new(self.err_painter.style(), self.out_painter.style().terminal);
         self.block = Some(Arc::clone(&block));
         let console: Arc<dyn Console> = Arc::new(ChatConsole::new(
@@ -180,6 +202,11 @@ impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
         ));
         self.console = Some(Arc::clone(&console));
         console
+    }
+
+    fn stdio_mode(&mut self) {
+        self.end_live();
+        self.jsonl = true;
     }
 
     fn terminal_state(&mut self, signal: &TerminalSignal) {

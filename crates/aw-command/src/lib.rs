@@ -35,6 +35,7 @@ mod frontend;
 mod help;
 mod init;
 mod inspect;
+mod jsonl;
 mod ls;
 mod models;
 mod new;
@@ -51,7 +52,10 @@ mod usage;
 
 pub use add::{AddCommand, AddCommandBuilder, AddFrontend, Added};
 pub use aw_data::{HookKind, LogLevel, ProcessEnv};
-pub use aw_engine::{Key, NamedKey, StatusColor, StatusLine, StatusSpan, StreamInfo, TerminalError, TerminalStream};
+pub use aw_engine::{
+    Key, MAX_STDIO_LINE, NamedKey, StatusColor, StatusLine, StatusSpan, StdioError, StreamInfo, TerminalError,
+    TerminalStream,
+};
 pub use cache::{CacheAction, CacheCommand, CacheCommandBuilder, CacheOutcome};
 pub use catalogue::{
     ArgId, ArgSpec, CACHE_ACTIONS, COLOR_CHOICES, CommandCatalogue, CommandId, CommandSpec, EnvVarSpec, FlagId,
@@ -70,6 +74,7 @@ pub use init::{DEFAULT_MANIFEST, InitCommand, InitCommandBuilder, InitFrontend, 
 pub use inspect::{
     InspectCommand, InspectCommandBuilder, InspectFrontend, InspectedHook, InspectedSetting, InspectedTool, Inspection,
 };
+pub use jsonl::{error_line, notice_line, status_line};
 pub use ls::{ListedManifest, LsCommand, LsCommandBuilder, LsFrontend, ManifestList};
 pub use new::{Created, NewCommand, NewCommandBuilder, SCAFFOLD_KINDS};
 pub use reload::{ApprovalLine, ApprovalRequest, ReloadApproval};
@@ -272,10 +277,14 @@ impl Command {
                 let run = RunCommand::builder(env.clone())
                     .target(target.clone())
                     .prompt(invocation.text(FlagId::Prompt).map(str::to_string))
+                    .stdio(invocation.switch(FlagId::Stdio))
                     .flags(invocation.settings.clone())
                     .interrupts(interrupts.clone());
                 match run.clone().build() {
-                    Err(AwError::Locate(aw_data::LocateError::NoManifest { .. })) if !invocation.named => {
+                    // Stdio mode never asks: without a manifest it fails.
+                    Err(AwError::Locate(aw_data::LocateError::NoManifest { .. }))
+                        if !invocation.named && !invocation.switch(FlagId::Stdio) =>
+                    {
                         Command::FirstRun(FirstRunCommand::new(
                             InitCommand::builder(env)
                                 .first_run(true)
