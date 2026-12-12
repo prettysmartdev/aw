@@ -77,8 +77,9 @@ impl Driver for Loop {
 }
 
 impl Loop {
-    /// Runs turns until the input ends. In a chat a failed turn is shown and
-    /// the chat goes on; otherwise it ends the session.
+    /// Runs turns until the input ends. In a live session (a chat, or stdio
+    /// mode) a failed turn is shown and the session goes on; otherwise it
+    /// ends the session.
     async fn turns(&self) -> Result<(), Failure> {
         while let Some(message) = input::next().await? {
             Conversation::append(&message)?;
@@ -89,7 +90,7 @@ impl Loop {
             };
             output::notify(Event::TurnEnd).await?;
             if let Some(failure) = turn
-                && !terminal::info().chat
+                && !terminal::info().live
             {
                 return Err(failure);
             }

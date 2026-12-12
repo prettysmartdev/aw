@@ -45,6 +45,10 @@ pub struct Info {
     /// Whether the user chats: [`read_line`] reads from the person at the
     /// terminal. False for a one-shot run, where a failed turn ends the run.
     pub chat: bool,
+    /// Whether the session runs until its input ends, a failed turn shown
+    /// and the next one read: in a chat and in stdio mode (`aw -s`); false
+    /// for a one-shot run.
+    pub live: bool,
 }
 
 /// A key the user pressed. Give a `match` on it a `_` arm: later versions
@@ -120,6 +124,7 @@ impl From<host::Info> for Info {
             unicode: info.unicode,
             interactive: info.interactive,
             chat: info.chat,
+            live: info.live,
         }
     }
 }
