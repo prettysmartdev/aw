@@ -274,6 +274,38 @@ pub mod __private {
     pub use crate::bindings::types as wit;
 }
 
+/// Exports a hand-written [`Commands`] implementation: for commands known
+/// only at run time, such as one per file in a directory, which
+/// [`macro@commands`] cannot list. A component exports one set of commands.
+///
+/// ```
+/// use aw::commands::{CommandSpec, Outcome};
+///
+/// #[derive(serde::Deserialize)]
+/// struct Notes;
+///
+/// impl aw::Commands for Notes {
+///     async fn list(&self) -> aw::Result<Vec<CommandSpec>> {
+///         Ok(vec![CommandSpec::new("today", "Shows today's notes")])
+///     }
+///
+///     async fn invoke(&self, name: &str, _args: &str) -> aw::Result<Outcome> {
+///         match name {
+///             "today" => Ok(Outcome::done("no notes yet")),
+///             _ => Err(aw::Error::InvalidInput(format!("there is no command /{name}"))),
+///         }
+///     }
+/// }
+///
+/// aw::export_commands!(Notes);
+/// ```
+#[macro_export]
+macro_rules! export_commands {
+    ($hook:ty) => {
+        $crate::__export!(Commands, $hook);
+    };
+}
+
 /// Exports `$hook` as a hook of kind `$kind`, or its slash commands for
 /// `Commands`. `#[aw::hook]`, `#[aw::tools]` and `#[aw::commands]` expand
 /// to it.
