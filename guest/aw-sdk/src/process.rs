@@ -12,7 +12,7 @@
 //! # async fn demo() -> aw::Result<()> {
 //! use aw::process::Command;
 //!
-//! let output = Command::new("git").args(["status", "--short"]).cwd("/work").output().await?;
+//! let output = Command::new("git").args(["status", "--short"]).output().await?;
 //! if output.status.success() {
 //!     aw::log!(info, "{}", String::from_utf8_lossy(&output.stdout));
 //! }

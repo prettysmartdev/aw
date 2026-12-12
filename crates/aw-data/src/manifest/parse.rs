@@ -140,7 +140,7 @@ struct RawPermissions {
 #[serde(deny_unknown_fields)]
 struct RawFsGrant {
     host: String,
-    guest: String,
+    guest: Option<String>,
     mode: Option<String>,
 }
 
@@ -575,9 +575,9 @@ impl Parser<'_> {
                         return Err(invalid(format!("fs mode `{other}` must be `ro` or `rw`"), span));
                     }
                 };
-                if !grant.guest.starts_with('/') {
+                if let Some(guest) = grant.guest.as_deref().filter(|guest| !guest.starts_with('/')) {
                     return Err(invalid(
-                        format!("fs guest path `{}` must be absolute, as in `/work`", grant.guest),
+                        format!("fs guest path `{guest}` must be absolute, as in `/work`, or left out"),
                         span,
                     ));
                 }
@@ -724,7 +724,7 @@ name = "compact"
 kind = "context"
 path = "/abs/compact.wasm"
 uses = { model = "cheap" }
-permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
+permissions.fs = [{ host = "{cwd}", mode = "rw" }, { host = "docs", guest = "/docs" }]
 permissions.conversation = "write"
 permissions.status = 2
 permissions.terminal = true
@@ -765,7 +765,10 @@ permissions.terminal = true
         assert_eq!(compact.stack, StackName::main());
         assert_eq!(compact.uses[&HookKind::Model].as_str(), "cheap");
         assert_eq!(compact.permissions.fs[0].host, "{cwd}");
+        assert_eq!(compact.permissions.fs[0].guest, None, "the guest path is optional");
         assert_eq!(compact.permissions.fs[0].mode, FsMode::ReadWrite);
+        assert_eq!(compact.permissions.fs[1].guest.as_deref(), Some("/docs"));
+        assert_eq!(compact.permissions.fs[1].mode, FsMode::ReadOnly);
         assert_eq!(compact.permissions.conversation, ConversationAccess::Write);
         assert_eq!(compact.permissions.status, 2);
         assert_eq!(local.permissions.status, 0);
@@ -904,6 +907,7 @@ permissions.terminal = true
             "permissions.fs = [{ host = \".\", guest = \"work\" }]",
             "permissions.fs = [{ host = \".\", guest = \"/work\", mode = \"rwx\" }]",
             "permissions.fs = [{ host = \"\", guest = \"/work\" }]",
+            "permissions.fs = [{ host = \"\" }]",
             "permissions = { process = [\"\"] }",
             "permissions = { process = [\"./bin/server\"] }",
             "permissions = { process = [\"/usr/../bin/sh\"] }",

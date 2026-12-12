@@ -69,7 +69,7 @@ impl aw::Tools for Hide {
 ## Kind-specific guidance
 
 - Name tools `snake_case`, describe them in one sentence the model can act on, and make every argument field's doc comment say what a valid value is.
-- Files: request `fs = [{ guest = "/work", mode = "rw" }]`; inside the component `std::fs` works under the granted guest paths, and `aw::fs::granted_dirs()` lists them. Resolve paths against the grant and refuse `..` escapes.
+- Files: request `fs = [{ mode = "rw" }]`, without a `guest` path, so the hook sees the granted directory at its host path, the one the shell uses; inside the component `std::fs` works under the granted paths, and `aw::fs::granted_dirs()` lists them. Resolve relative paths against the first one, report absolute paths, and refuse `..` escapes.
 - Return failures the model can fix (bad path, missing file) as `Err` text, not `aw::Error`; keep `aw::Error` for failures of the hook itself.
 - Programs: request `process = ["git"]` and start them with `aw::process::Command::new("git").args(["status"]).output().await`. Only exactly granted programs start, with no shell, under the hook's call deadline; an ungranted one is `ProcessError::NotAllowed`. `Child` gives streamed `stdout`, `stderr` and `stdin` instead.
 - For a short outcome next to the call (an exit code), implement `aw::Tools` by hand and return a result with a status, `ToolResult::error(&call.id, text).with_status("exit 1")`. Output hooks show it beside the call; the model never sees it.

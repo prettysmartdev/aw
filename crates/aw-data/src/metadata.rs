@@ -45,10 +45,11 @@ pub enum PermissionRequest {
     Http(HttpGrant),
     /// An environment variable.
     Env(String),
-    /// A directory at a guest path; the user picks the host directory.
+    /// A directory; the user picks the host directory.
     Fs {
-        /// The absolute path the component expects.
-        guest: String,
+        /// The absolute path the component expects to see it at; none when
+        /// it uses whatever directory it is granted, at its host path.
+        guest: Option<String>,
         /// The access it needs.
         mode: FsMode,
     },
@@ -173,7 +174,8 @@ struct RawPermissions {
 
 #[derive(Deserialize)]
 struct RawFs {
-    guest: String,
+    #[serde(default)]
+    guest: Option<String>,
     #[serde(default)]
     mode: Option<String>,
 }
@@ -259,11 +261,8 @@ impl ComponentMetadata {
                 .map_err(MetadataError::Invalid)
         });
         let fs = raw.fs.into_iter().map(|fs| {
-            if !fs.guest.starts_with('/') {
-                return Err(MetadataError::Invalid(format!(
-                    "fs path `{}` is not absolute",
-                    fs.guest
-                )));
+            if let Some(guest) = fs.guest.as_deref().filter(|guest| !guest.starts_with('/')) {
+                return Err(MetadataError::Invalid(format!("fs path `{guest}` is not absolute")));
             }
             let mode = match fs.mode.as_deref() {
                 None | Some("ro") => FsMode::ReadOnly,
@@ -347,7 +346,8 @@ impl PermissionRequest {
             PermissionRequest::Http(http) => grants.http.contains(http),
             PermissionRequest::Env(name) => grants.env.contains(name),
             PermissionRequest::Fs { guest, mode } => grants.fs.iter().any(|preopen| {
-                preopen.guest == *guest && (preopen.mode == FsMode::ReadWrite || *mode == FsMode::ReadOnly)
+                guest.as_ref().is_none_or(|guest| preopen.guest == *guest)
+                    && (preopen.mode == FsMode::ReadWrite || *mode == FsMode::ReadOnly)
             }),
             PermissionRequest::Process(program) => grants.process.contains(program),
             PermissionRequest::ConversationWrite => grants.conversation == ConversationAccess::Write,
@@ -368,7 +368,10 @@ impl fmt::Display for PermissionRequest {
                     FsMode::ReadOnly => "read-only",
                     FsMode::ReadWrite => "read-write",
                 };
-                write!(f, "fs {guest} ({mode})")
+                match guest {
+                    Some(guest) => write!(f, "fs {guest} ({mode})"),
+                    None => write!(f, "fs a directory ({mode})"),
+                }
             }
             PermissionRequest::Process(program) => write!(f, "process {program}"),
             PermissionRequest::ConversationWrite => f.write_str("conversation write"),
@@ -392,7 +395,7 @@ mod tests {
     #[test]
     fn sections_merge_without_duplicates() {
         let first = br#"{"permissions":{"http":["API.example.com:443"],"env":["LANG"],"fs":[]}}"#;
-        let second = br#"{"aw":1,"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"],"conversation":"write","status":2,"terminal":true},"settings":[]}"#;
+        let second = br#"{"aw":1,"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"},{"mode":"rw"}],"process":["git"],"conversation":"write","status":2,"terminal":true},"settings":[]}"#;
         let metadata = ComponentMetadata::parse([&first[..], &second[..]]).unwrap();
         assert_eq!(
             metadata.permissions,
@@ -400,7 +403,11 @@ mod tests {
                 http("api.example.com:443"),
                 PermissionRequest::Env("LANG".into()),
                 PermissionRequest::Fs {
-                    guest: "/work".into(),
+                    guest: Some("/work".into()),
+                    mode: FsMode::ReadWrite
+                },
+                PermissionRequest::Fs {
+                    guest: None,
                     mode: FsMode::ReadWrite
                 },
                 PermissionRequest::Process("git".into()),
@@ -416,6 +423,7 @@ mod tests {
                 "http api.example.com:443",
                 "env LANG",
                 "fs /work (read-write)",
+                "fs a directory (read-write)",
                 "process git",
                 "conversation write",
                 "status 2 lines",
@@ -459,11 +467,22 @@ mod tests {
             manifest: false,
         };
         let fs = |mode| PermissionRequest::Fs {
-            guest: "/work".into(),
+            guest: Some("/work".into()),
             mode,
         };
         assert!(fs(FsMode::ReadOnly).is_granted(&grants));
         assert!(!fs(FsMode::ReadWrite).is_granted(&grants));
+        let any = |mode| PermissionRequest::Fs { guest: None, mode };
+        assert!(
+            any(FsMode::ReadOnly).is_granted(&grants),
+            "any granted directory will do"
+        );
+        assert!(!any(FsMode::ReadWrite).is_granted(&grants));
+        let elsewhere = PermissionRequest::Fs {
+            guest: Some("/docs".into()),
+            mode: FsMode::ReadOnly,
+        };
+        assert!(!elsewhere.is_granted(&grants));
         assert!(http("api.example.com:443").is_granted(&grants));
         assert!(!PermissionRequest::Env("HOME".into()).is_granted(&grants));
         assert!(PermissionRequest::Process("git".into()).is_granted(&grants));

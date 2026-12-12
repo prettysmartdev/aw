@@ -19,7 +19,11 @@ use aw_test::{
 macro_rules! snapshot {
     ($name:expr, $text:expr) => {
         insta::with_settings!({
-            filters => vec![(r"\d+m \d+s|\d+\.\ds", "[TIME]")],
+            filters => vec![
+                (r"\d+m \d+s|\d+\.\ds", "[TIME]"),
+                // A test's directory, at its host path.
+                (r"(/[^\s\x22]*)?/\.tmp[A-Za-z0-9]+", "[TMP]"),
+            ],
         }, {
             insta::assert_snapshot!($name, $text);
         });
@@ -51,7 +55,7 @@ fn retry_hook() -> String {
 
 fn fs_hook() -> String {
     format!(
-        "\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ fs = [{{ host = \"{{cwd}}\", guest = \"/work\", mode = \"rw\" }}] }}\n",
+        "\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ fs = [{{ host = \"{{cwd}}\", mode = \"rw\" }}] }}\n",
         component("aw-tools-fs").display()
     )
 }
@@ -613,4 +617,54 @@ fn a_tools_hook_cannot_reach_the_gates_state_or_write_the_conversation() {
         .unwrap();
     assert_eq!(denial.hook.name, "sandbox");
     assert_eq!(denial.capability, DeniedCapability::ConversationWrite);
+}
+
+/// The file tools and the shell, both granted the working directory without
+/// a guest path, name a file by the same absolute path.
+#[test]
+fn file_tools_and_the_shell_name_files_by_the_same_path() {
+    let home = TestHome::new();
+    let work = home.work_dir().canonicalize().unwrap();
+    let outside = home.user_home().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "not granted").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, work.join("out")).unwrap();
+    let calls = r#"[{"name": "write_file", "arguments": {"path": "src/x.rs", "content": "fn main() {}\n"}}, {"name": "list_dir", "arguments": {"path": "src"}}, {"name": "shell", "arguments": {"command": "pwd && ls \"$(pwd)/src/x.rs\""}}, {"name": "read_file", "arguments": {"path": "out/secret.txt"}}]"#;
+    let grant = r#"permissions = { process = ["sh", "ls"], env = ["PATH"], fs = [{ host = "{cwd}", mode = "rw" }] }"#;
+    let manifest = format!(
+        "{MANIFEST_HEADER}{}\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = '{}'\n{grant}\n\n[[hook]]\nname = \"shell\"\nkind = \"tools\"\npath = '{}'\n{grant}\n",
+        hook(
+            "driver",
+            "driver",
+            "driver",
+            &format!("config = {{ tool_calls = '{calls}' }}")
+        ),
+        component("aw-tools-fs").display(),
+        component("aw-tools-shell").display(),
+    );
+    let env = home.env().with_var("PATH", "/usr/bin:/bin");
+    let manifest = home.resolve_with(&manifest, Default::default(), &env);
+    let trace = home.run_in(&manifest, &env).trace().join("\n");
+    let file = work.join("src/x.rs");
+    assert!(
+        trace.contains(&format!("call write_file: ok: wrote 1 lines to {}", file.display())),
+        "the file tools report the host path:\n{trace}"
+    );
+    assert!(
+        trace.contains(&format!("{}\n{}", work.display(), file.display())),
+        "pwd and ls in the shell print the same paths:\n{trace}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.work_dir().join("src/x.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    assert!(
+        trace.contains(&format!(
+            "call read_file: error: could not read {}: it is outside the directories this hook may use",
+            work.join("out/secret.txt").display()
+        )),
+        "a symbolic link out of the grant is refused:\n{trace}"
+    );
+    assert!(!trace.contains("not granted"), "{trace}");
 }

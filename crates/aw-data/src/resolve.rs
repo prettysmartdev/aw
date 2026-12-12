@@ -154,9 +154,10 @@ pub struct Grants {
 /// A directory preopened for a hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preopen {
-    /// The host directory, absolute.
+    /// The host directory, absolute, symbolic links resolved.
     pub host: PathBuf,
-    /// The path the hook sees.
+    /// The path the hook sees: the grant's `guest`, or else the host path
+    /// itself.
     pub guest: String,
     /// Read only or read-write.
     pub mode: FsMode,
@@ -463,26 +464,41 @@ impl ResolvedManifestBuilder<'_> {
 
     fn grants(&self, entry: &HookEntry) -> Result<Grants, ManifestError> {
         let cwd = self.env.cwd().to_string_lossy();
-        let fs = entry
-            .permissions
-            .fs
-            .iter()
-            .map(|grant| {
-                let host = self.manifest.dir().join(grant.host.replace("{cwd}", &cwd));
-                if !host.is_dir() {
-                    return Err(ManifestError::GrantPathMissing {
-                        hook: entry.name.clone(),
-                        path: host,
-                        location: grant.location.clone(),
-                    });
-                }
-                Ok(Preopen {
-                    host,
-                    guest: grant.guest.clone(),
-                    mode: grant.mode,
-                })
-            })
-            .collect::<Result<_, _>>()?;
+        let mut fs: Vec<Preopen> = Vec::new();
+        for grant in &entry.permissions.fs {
+            let host = self.manifest.dir().join(grant.host.replace("{cwd}", &cwd));
+            let missing = |path: PathBuf| ManifestError::GrantPathMissing {
+                hook: entry.name.clone(),
+                path,
+                location: grant.location.clone(),
+            };
+            if !host.is_dir() {
+                return Err(missing(host));
+            }
+            // Symbolic links resolved, as the working directory of a
+            // program started there is: `pwd` in it prints this path.
+            let host = host.canonicalize().map_err(|_| missing(host.clone()))?;
+            let guest = match &grant.guest {
+                Some(guest) => guest.clone(),
+                None => same_path(&host).ok_or_else(|| ManifestError::GrantGuestPath {
+                    path: host.clone(),
+                    hook: entry.name.clone(),
+                    location: grant.location.clone(),
+                })?,
+            };
+            if fs.iter().any(|preopen| preopen.guest == guest) {
+                return Err(ManifestError::DuplicateGuestPath {
+                    hook: entry.name.clone(),
+                    guest,
+                    location: grant.location.clone(),
+                });
+            }
+            fs.push(Preopen {
+                host,
+                guest,
+                mode: grant.mode,
+            });
+        }
         Ok(Grants {
             fs,
             http: entry.permissions.http.clone(),
@@ -494,6 +510,12 @@ impl ResolvedManifestBuilder<'_> {
             manifest: entry.permissions.manifest,
         })
     }
+}
+
+/// The guest path of a directory granted without one: its host path, which
+/// must be absolute in the `/` form WASI paths take, and UTF-8.
+fn same_path(host: &Path) -> Option<String> {
+    host.to_str().filter(|text| text.starts_with('/')).map(str::to_string)
 }
 
 fn from_default(default: &DefaultHook) -> ResolvedHook {
@@ -882,9 +904,12 @@ mod tests {
             .resolve(&format!("{}{tools}", hook("driver", "driver")), Defaults::default())
             .unwrap();
         let fs = &resolved.hook("fs").unwrap().grants.fs;
-        assert_eq!(fs[0].host, f.dir.path());
+        let dir = f.dir.path().canonicalize().unwrap();
+        assert_eq!(fs[0].host, dir);
+        assert_eq!(fs[0].guest, "/work");
         assert_eq!(fs[0].mode, FsMode::ReadWrite);
-        assert_eq!(fs[1].host, f.dir.path().join("data"));
+        assert_eq!(fs[1].host, dir.join("data"));
+        assert_eq!(fs[1].guest, "/data");
         assert_eq!(fs[1].mode, FsMode::ReadOnly);
 
         let missing = format!(
@@ -895,6 +920,103 @@ mod tests {
             f.resolve(&format!("{}{missing}", hook("driver", "driver")), Defaults::default()),
             Err(ManifestError::GrantPathMissing { .. })
         ));
+    }
+
+    #[test]
+    fn grants_without_a_guest_path_are_seen_at_their_host_path() {
+        let f = Fixture::new();
+        std::fs::create_dir(f.dir.path().join("data")).unwrap();
+        let tools = format!(
+            "{}permissions.fs = [{{ host = \"{{cwd}}\", mode = \"rw\" }}, {{ host = \"data/../data\" }}]\n",
+            hook("fs", "tools")
+        );
+        let resolved = f
+            .resolve(&format!("{}{tools}", hook("driver", "driver")), Defaults::default())
+            .unwrap();
+        let fs = &resolved.hook("fs").unwrap().grants.fs;
+        let dir = f.dir.path().canonicalize().unwrap();
+        assert_eq!(fs[0].host, dir);
+        assert_eq!(fs[0].guest, dir.to_str().unwrap());
+        assert_eq!(fs[1].host, dir.join("data"));
+        assert_eq!(fs[1].guest, dir.join("data").to_str().unwrap(), "`..` is resolved");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_grant_is_seen_at_the_path_it_resolves_to() {
+        let f = Fixture::new();
+        std::fs::create_dir(f.dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink(f.dir.path().join("real"), f.dir.path().join("link")).unwrap();
+        let tools = format!("{}permissions.fs = [{{ host = \"link\" }}]\n", hook("fs", "tools"));
+        let resolved = f
+            .resolve(&format!("{}{tools}", hook("driver", "driver")), Defaults::default())
+            .unwrap();
+        let real = f.dir.path().canonicalize().unwrap().join("real");
+        let preopen = &resolved.hook("fs").unwrap().grants.fs[0];
+        assert_eq!(preopen.host, real);
+        assert_eq!(preopen.guest, real.to_str().unwrap(), "what `pwd` prints there");
+    }
+
+    #[test]
+    fn two_grants_at_one_guest_path_are_an_error() {
+        let f = Fixture::new();
+        std::fs::create_dir(f.dir.path().join("data")).unwrap();
+        for grants in [
+            r#"{ host = "{cwd}", guest = "/work" }, { host = "data", guest = "/work" }"#,
+            r#"{ host = "{cwd}" }, { host = "." }"#,
+        ] {
+            let tools = format!("{}permissions.fs = [{grants}]\n", hook("fs", "tools"));
+            match f.resolve(&format!("{}{tools}", hook("driver", "driver")), Defaults::default()) {
+                Err(ManifestError::DuplicateGuestPath { hook, location, .. }) => {
+                    assert_eq!(hook, "fs");
+                    assert!(location.line > 0);
+                }
+                other => panic!("{grants}: unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_utf8_absolute_paths_can_be_guest_paths() {
+        assert_eq!(same_path(Path::new("/home/me/proj")).as_deref(), Some("/home/me/proj"));
+        let error = |path: &Path| {
+            ManifestError::GrantGuestPath {
+                path: path.to_path_buf(),
+                hook: "fs".into(),
+                location: SourceFile::new("/m/aw.toml", String::new()).location(0..0),
+            }
+            .to_string()
+        };
+        let windows = Path::new("C:\\Users\\me");
+        assert_eq!(same_path(windows), None);
+        assert!(error(windows).contains("does not start with `/`"), "{}", error(windows));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let path = Path::new(std::ffi::OsStr::from_bytes(b"/home/\xff"));
+            assert_eq!(same_path(path), None);
+            assert!(error(path).contains("not UTF-8"), "{}", error(path));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_grant_whose_path_is_not_utf8_needs_a_guest_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let f = Fixture::new();
+        let name = std::ffi::OsStr::from_bytes(b"d\xff");
+        if std::fs::create_dir(f.dir.path().join(name)).is_err() {
+            return; // A file system that refuses such names cannot have one granted.
+        }
+        // A manifest is UTF-8, so only a symbolic link can name such a
+        // directory.
+        std::os::unix::fs::symlink(f.dir.path().join(name), f.dir.path().join("link")).unwrap();
+        let tools = format!("{}permissions.fs = [{{ host = \"link\" }}]\n", hook("fs", "tools"));
+        let error = f
+            .resolve(&format!("{}{tools}", hook("driver", "driver")), Defaults::default())
+            .unwrap_err();
+        assert!(matches!(error, ManifestError::GrantGuestPath { .. }), "{error:?}");
+        assert!(error.to_string().contains("not UTF-8"), "{error}");
     }
 
     #[test]

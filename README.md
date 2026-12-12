@@ -37,7 +37,7 @@ permissions = { http = ["api.anthropic.com:443"] }
 name = "files"
 kind = "tools"
 source = "aw:tools-fs@0.1"
-permissions.fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
+permissions.fs = [{ host = "{cwd}", mode = "rw" }]
 ```
 
 Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component. Hooks of the same kind **stack** in manifest order, so a `model` entry above `claude` can wrap it to retry, cache, redact or route. 

@@ -475,7 +475,7 @@ impl AwError {
                         .to_string()
                 }
                 DeniedCapability::ProcessDirectory { .. } => {
-                    "grant the hook the directory its programs should run in:\npermissions = { fs = [{ host = \"{cwd}\", guest = \"/work\" }] }"
+                    "grant the hook the directory its programs should run in:\npermissions = { fs = [{ host = \"{cwd}\" }] }"
                         .to_string()
                 }
                 DeniedCapability::Manifest => {
@@ -680,6 +680,8 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::ShadowsBuiltin { .. } => ("AW0136", Usage),
         ManifestError::SettingWidened { .. } => ("AW0137", Usage),
         ManifestError::NotInFile { .. } => ("AW0142", Usage),
+        ManifestError::GrantGuestPath { .. } => ("AW0143", Usage),
+        ManifestError::DuplicateGuestPath { .. } => ("AW0144", Usage),
     }
 }
 
@@ -890,7 +892,7 @@ fn manifest_help(error: &ManifestError) -> String {
             format!("add a {kind} hook with `stack = \"{stack}\"`, or remove `{kind}` from `uses`")
         }
         ManifestError::InvalidName { .. } => "rename it, for example `my-hook`".to_string(),
-        ManifestError::InvalidGrant { .. } => "grants look like:\npermissions = { fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"ro\" }], http = [\"api.example.com:443\"], env = [\"NAME\"] }".to_string(),
+        ManifestError::InvalidGrant { .. } => "grants look like:\npermissions = { fs = [{ host = \"{cwd}\", mode = \"ro\" }], http = [\"api.example.com:443\"], env = [\"NAME\"] }\nan fs grant may add `guest = \"/path\"`, an absolute path the hook sees the directory at".to_string(),
         ManifestError::InvalidLimit { .. } => {
             "use `memory_mb` from 1 to 4096 and `call_timeout_ms` from 1 to 3600000".to_string()
         }
@@ -907,6 +909,12 @@ fn manifest_help(error: &ManifestError) -> String {
                 .to_string()
         }
         ManifestError::GrantPathMissing { .. } => "create the directory, or fix `host` in the grant".to_string(),
+        ManifestError::GrantGuestPath { .. } => {
+            "give the grant the absolute path the hook should see the directory at:\nfs = [{ host = \"{cwd}\", guest = \"/work\" }]".to_string()
+        }
+        ManifestError::DuplicateGuestPath { .. } => {
+            "remove one of the grants, or give one a different `guest` path".to_string()
+        }
         ManifestError::UnknownSetting { declared, .. } if declared.is_empty() => {
             "its component declares no settings: remove the `settings` entry".to_string()
         }
@@ -1413,6 +1421,26 @@ mod tests {
                 "create the directory",
             ),
             (
+                m(ManifestError::GrantGuestPath {
+                    path: path(),
+                    hook: "a".into(),
+                    location: location(),
+                }),
+                "AW0143",
+                Usage,
+                "guest = \"/work\"",
+            ),
+            (
+                m(ManifestError::DuplicateGuestPath {
+                    hook: "a".into(),
+                    guest: "/work".into(),
+                    location: location(),
+                }),
+                "AW0144",
+                Usage,
+                "different `guest` path",
+            ),
+            (
                 AwError::Locate(LocateError::NoManifest { searched: vec![] }),
                 "AW0120",
                 Usage,
@@ -1647,7 +1675,7 @@ mod tests {
                 }),
                 "AW0224",
                 Runtime,
-                "permissions = { fs = [{ host = \"{cwd}\", guest = \"/work\" }] }",
+                "permissions = { fs = [{ host = \"{cwd}\" }] }",
             ),
             (
                 AwError::Denied(Denial {

@@ -21,7 +21,7 @@ permissions = { http = ["api.anthropic.com:443"] }
 [[hook]]
 name = "fs"
 source = "aw:tools-fs@0.1"
-permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
 ```
 
 `source` names a component in a registry (`aw:<name>@<version>` for aw's own, `oci://<registry>/<repository>:<tag>` for any other); `path` names a local file, relative to the manifest. A hook joins every kind its component exports, as one instance; `kind` is optional and narrows it to a kind or a list of kinds. Unless `[aw] defaults = false`, the release's default hooks (`driver`, `input`, `context`, `gate`, and `ui` for the terminal's output and prompt) sit at the bottom of their stacks, so a working agent needs only a model hook.
@@ -44,7 +44,7 @@ Prefer `aw add` over writing an entry by hand: it pins the digest in the lock fi
 
 - Grant the least that works. Every capability comes only from `permissions`; a component's own requests grant nothing. `aw check` lists requests that are not granted.
 - Never write a secret into a manifest: use `{ env = "NAME" }` in `config`.
-- `fs` grants mount a host directory at an absolute guest path; `{cwd}` is the directory aw runs in. Use `mode = "ro"` unless the hook must write.
+- `fs` grants mount a host directory; `{cwd}` is the directory aw runs in. Leave out `guest` so the hook sees the directory at its host path, the one the shell uses; set `guest = "/path"` only when the hook needs a fixed path. Use `mode = "ro"` unless the hook must write. Symbolic links out of a granted directory are refused: grant their target too.
 - `http` grants are exact `host:port` pairs, never wildcards.
 - `conversation = "write"` lets a hook other than the driver rewrite what the model is told; grant it only to hooks that need it, such as `aw-context-compact`.
 - After changing a component, run `aw update`; a digest that differs from the lock file is an error, never a warning.
