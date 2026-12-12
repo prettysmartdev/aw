@@ -89,6 +89,7 @@ fn terminal(
         verbose,
         live: None,
         block: None,
+        console: None,
     }
 }
 

@@ -200,6 +200,9 @@ pub(crate) struct Actor {
     pub(crate) inbox: Inbox,
 }
 
+/// An instance made before its hook's task started.
+pub(crate) type Ready = (Store<HookCtx>, Instance);
+
 /// Why [`serve`] returned without a trap.
 enum Served {
     /// Every handle is gone.
@@ -212,8 +215,9 @@ impl Actor {
     /// Serves calls until every handle is dropped. Each instance lives until
     /// it traps, or until it is re-created with new config; the next call
     /// after a trap gets a fresh one.
-    pub(crate) async fn run(mut self) {
-        let mut live: Option<(Store<HookCtx>, Instance)> = None;
+    /// `ready`, if given, serves the first calls.
+    pub(crate) async fn run(mut self, ready: Option<Ready>) {
+        let mut live: Option<(Store<HookCtx>, Instance)> = ready;
         let mut first: Option<Job> = None;
         loop {
             if live.is_none() && first.is_none() {
@@ -254,6 +258,12 @@ impl Actor {
                 }
             }
         }
+    }
+
+    /// Makes the hook's first instance now rather than at its first call,
+    /// so a hook that cannot start is known before it joins a graph.
+    pub(crate) async fn start(&self) -> Result<Ready, FailureReason> {
+        self.instantiate(None).await
     }
 
     /// A new store and instance, with `config` or the sandbox's own.

@@ -32,15 +32,77 @@ use crate::sandbox::{HookCtx, Sandbox, Services};
 use crate::wit;
 
 pub(crate) use actor::HookHandle;
-use actor::{Actor, Inbox, export};
+use actor::{Actor, export};
 pub(crate) use bridge::Bridged;
 use bridge::{bridge, into_stream};
 
-/// The linked hooks of one session, ready to run. A hook that joins several
-/// kinds is one instance in every stack it joins.
+/// Where each hook's imports go: by hook and kind, the hook that answers
+/// them. A missing entry goes to the stack ends. Routes are looked up at
+/// call time, so a reload swaps them in one step without relinking the
+/// hooks it keeps.
+#[derive(Default)]
+pub(crate) struct Routes {
+    table: std::sync::RwLock<BTreeMap<(String, HookKind), HookHandle>>,
+}
+
+impl Routes {
+    /// The hook answering `hook`'s import of `kind`, if any.
+    fn get(&self, hook: &str, kind: HookKind) -> Option<HookHandle> {
+        let table = self.table.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        table.get(&(hook.to_string(), kind)).cloned()
+    }
+
+    /// Replaces every route at once.
+    fn replace(&self, table: BTreeMap<(String, HookKind), HookHandle>) {
+        *self.table.write().unwrap_or_else(std::sync::PoisonError::into_inner) = table;
+    }
+
+    /// The routes of every hook of `manifest`, to the hooks in `handles`.
+    fn of(
+        manifest: &ResolvedManifest,
+        handles: &BTreeMap<String, HookHandle>,
+    ) -> BTreeMap<(String, HookKind), HookHandle> {
+        let mut table = BTreeMap::new();
+        for hook in manifest.hooks() {
+            for kind in HookKind::ALL.into_iter().filter(|kind| *kind != HookKind::Driver) {
+                if let Some(handle) = route(manifest, hook, kind).and_then(|target| handles.get(&target.name)) {
+                    table.insert((hook.name.clone(), kind), handle.clone());
+                }
+            }
+        }
+        table
+    }
+}
+
+/// What a reload did to the session's hooks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reconfigured {
+    /// Hooks that were not there before, now running.
+    pub added: Vec<String>,
+    /// Hooks with a new instance: their component, config, grants, limits
+    /// or kinds changed.
+    pub replaced: Vec<String>,
+    /// Hooks that are gone. Their state stays on disk.
+    pub removed: Vec<String>,
+    /// Hooks that keep their instance, though their place may change.
+    pub kept: Vec<String>,
+}
+
+/// The linked hooks of one session. A hook that joins several kinds is one
+/// instance in every stack it joins.
 pub(crate) struct Graph {
-    actors: Vec<Actor>,
+    engine: Engine,
+    env: ProcessEnv,
+    services: Arc<Services>,
+    ends: Arc<dyn StackEnds>,
+    routes: Arc<Routes>,
     handles: BTreeMap<String, HookHandle>,
+    /// Hooks linked but not yet started.
+    idle: Vec<Actor>,
+    /// What each hook runs: the manifest, settings applied, and each
+    /// component's digest.
+    manifest: ResolvedManifest,
+    digests: BTreeMap<String, Option<aw_data::Digest>>,
 }
 
 impl Graph {
@@ -53,45 +115,67 @@ impl Graph {
         services: &Arc<Services>,
         ends: &Arc<dyn StackEnds>,
     ) -> Result<Self, EngineError> {
+        let mut graph = Self {
+            engine: engine.clone(),
+            env: env.clone(),
+            services: Arc::clone(services),
+            ends: Arc::clone(ends),
+            routes: Arc::new(Routes::default()),
+            handles: BTreeMap::new(),
+            idle: Vec::new(),
+            manifest: manifest.clone(),
+            digests: digests(manifest, prepared),
+        };
         let base = base_linker(engine).map_err(EngineError::Runtime)?;
-        let mut handles = BTreeMap::new();
-        let mut inboxes: Vec<Inbox> = Vec::new();
         for hook in manifest.hooks() {
-            let (handle, inbox) = HookHandle::new(HookRef::of(hook));
-            handles.insert(hook.name.clone(), handle);
-            inboxes.push(inbox);
+            let (handle, actor) = graph.actor(&base, hook, prepared)?;
+            graph.handles.insert(hook.name.clone(), handle);
+            graph.idle.push(actor);
         }
-        let mut actors = Vec::new();
-        for (hook, inbox) in manifest.hooks().iter().zip(inboxes) {
-            let link_error = |source| EngineError::Link {
-                hook: HookRef::of(hook),
-                source,
+        graph.routes.replace(Routes::of(manifest, &graph.handles));
+        Ok(graph)
+    }
+
+    /// Links one hook, its imports routed through the graph's routes.
+    fn actor(
+        &self,
+        base: &Linker<HookCtx>,
+        hook: &ResolvedHook,
+        prepared: &Prepared,
+    ) -> Result<(HookHandle, Actor), EngineError> {
+        let link_error = |source| EngineError::Link {
+            hook: HookRef::of(hook),
+            source,
+        };
+        let component = prepared
+            .component(&hook.name)
+            .ok_or_else(|| link_error(wasmtime::format_err!("its component was not prepared")))?;
+        let sandbox = Sandbox::new(hook, &self.env)?;
+        let mut linker = base.clone();
+        for kind in HookKind::ALL.into_iter().filter(|kind| *kind != HookKind::Driver) {
+            // The driver's call to the head of `input` ends a turn: what
+            // waits for the turn boundary applies when it returns.
+            let turn = (kind == HookKind::Input && hook.joins(HookKind::Driver)).then(|| Arc::clone(&self.services));
+            let route = Route {
+                interface: wit::interface(kind),
+                hook: hook.name.clone(),
+                kind,
+                routes: Arc::clone(&self.routes),
+                ends: Arc::clone(&self.ends),
+                turn,
             };
-            let component = prepared
-                .component(&hook.name)
-                .ok_or_else(|| link_error(wasmtime::format_err!("its component was not prepared")))?;
-            let sandbox = Sandbox::new(hook, env)?;
-            let mut linker = base.clone();
-            for kind in HookKind::ALL.into_iter().filter(|kind| *kind != HookKind::Driver) {
-                let target = match route(manifest, hook, kind).and_then(|target| handles.get(&target.name)) {
-                    Some(handle) => Target::Hook(handle.clone()),
-                    None => Target::End(Arc::clone(ends)),
-                };
-                // The driver's call to the head of `input` ends a turn: what
-                // waits for the turn boundary applies when it returns.
-                let turn = (kind == HookKind::Input && hook.joins(HookKind::Driver)).then(|| Arc::clone(services));
-                link_kind(&mut linker, kind, target, turn).map_err(link_error)?;
-            }
-            let pre = linker.instantiate_pre(component).map_err(link_error)?;
-            actors.push(Actor {
-                engine: engine.clone(),
-                sandbox,
-                pre,
-                services: Arc::clone(services),
-                inbox,
-            });
+            link_kind(&mut linker, kind, route).map_err(link_error)?;
         }
-        Ok(Self { actors, handles })
+        let pre = linker.instantiate_pre(component).map_err(link_error)?;
+        let (handle, inbox) = HookHandle::new(HookRef::of(hook));
+        let actor = Actor {
+            engine: self.engine.clone(),
+            sandbox,
+            pre,
+            services: Arc::clone(&self.services),
+            inbox,
+        };
+        Ok((handle, actor))
     }
 
     /// Every hook's handle, by hook name.
@@ -99,17 +183,110 @@ impl Graph {
         &self.handles
     }
 
-    /// Starts every hook's task and returns their handles, by hook name.
-    pub(crate) fn spawn(self, tasks: &mut JoinSet<()>) -> BTreeMap<String, HookHandle> {
-        for actor in self.actors {
-            tasks.spawn(actor.run());
+    /// Starts the task of every hook not started yet.
+    pub(crate) fn spawn(&mut self, tasks: &mut JoinSet<()>) {
+        for actor in self.idle.drain(..) {
+            tasks.spawn(actor.run(None));
         }
-        self.handles
+    }
+
+    /// Replaces the graph with `manifest`'s, whose components `prepared`
+    /// holds: links and starts each hook that is new or whose component,
+    /// config, grants, limits or kinds change, then swaps the routes and
+    /// stops the instances of hooks removed or replaced, in one step.
+    /// Hooks that stay as they were keep their instance and their linked
+    /// component; only where their imports go changes. If anything fails
+    /// before the swap, the graph is untouched.
+    ///
+    /// Call it at the turn boundary, when no call is in flight. The driver
+    /// runs the whole session, so a manifest that changes it is refused.
+    pub(crate) async fn reconfigure(
+        &mut self,
+        manifest: &ResolvedManifest,
+        prepared: &Prepared,
+        tasks: &mut JoinSet<()>,
+    ) -> Result<Reconfigured, EngineError> {
+        let digests = digests(manifest, prepared);
+        let same = |hook: &ResolvedHook| {
+            self.manifest.hook(&hook.name).is_some_and(|was| {
+                was.source == hook.source
+                    && self.digests.get(&hook.name) == digests.get(&hook.name)
+                    && was.config == hook.config
+                    && was.grants == hook.grants
+                    && was.limits == hook.limits
+                    && was.kinds == hook.kinds
+            })
+        };
+        let driver = |manifest: &ResolvedManifest| manifest.driver().map(|driver| driver.name.clone());
+        let driver_kept = match manifest.driver() {
+            Some(new) => driver(&self.manifest) == Some(new.name.clone()) && same(new),
+            None => self.manifest.driver().is_none(),
+        };
+        if !driver_kept {
+            return Err(EngineError::NeedsRestart {
+                reasons: vec!["the driver changes, and it runs the whole session".to_string()],
+            });
+        }
+        let base = base_linker(&self.engine).map_err(EngineError::Runtime)?;
+        let mut outcome = Reconfigured::default();
+        let mut handles = BTreeMap::new();
+        let mut started = Vec::new();
+        for hook in manifest.hooks() {
+            if same(hook)
+                && let Some(handle) = self.handles.get(&hook.name)
+            {
+                handles.insert(hook.name.clone(), handle.clone());
+                outcome.kept.push(hook.name.clone());
+                continue;
+            }
+            let (handle, actor) = self.actor(&base, hook, prepared)?;
+            let ready = actor.start().await.map_err(|reason| {
+                EngineError::Start(HookFailure {
+                    hook: HookRef::of(hook),
+                    reason,
+                })
+            })?;
+            if self.manifest.hook(&hook.name).is_some() {
+                outcome.replaced.push(hook.name.clone());
+            } else {
+                outcome.added.push(hook.name.clone());
+            }
+            handles.insert(hook.name.clone(), handle);
+            started.push((actor, ready));
+        }
+        outcome.removed = self
+            .manifest
+            .hooks()
+            .iter()
+            .filter(|hook| manifest.hook(&hook.name).is_none())
+            .map(|hook| hook.name.clone())
+            .collect();
+        self.routes.replace(Routes::of(manifest, &handles));
+        // Dropping the last handles of removed and replaced hooks ends
+        // their tasks once their calls return.
+        self.handles = handles;
+        self.idle
+            .retain(|actor| outcome.kept.contains(&actor.sandbox.hook().name));
+        for (actor, ready) in started {
+            tasks.spawn(actor.run(Some(ready)));
+        }
+        self.manifest = manifest.clone();
+        self.digests = digests;
+        Ok(outcome)
     }
 }
 
+/// Each hook's component digest.
+fn digests(manifest: &ResolvedManifest, prepared: &Prepared) -> BTreeMap<String, Option<aw_data::Digest>> {
+    manifest
+        .hooks()
+        .iter()
+        .map(|hook| (hook.name.clone(), prepared.digest(&hook.name).copied()))
+        .collect()
+}
+
 /// The hook that answers `hook`'s import of `kind`, if any.
-fn route<'m>(manifest: &'m ResolvedManifest, hook: &'m ResolvedHook, kind: HookKind) -> Option<&'m ResolvedHook> {
+fn route<'m>(manifest: &'m ResolvedManifest, hook: &ResolvedHook, kind: HookKind) -> Option<&'m ResolvedHook> {
     if hook.joins(kind) {
         return manifest
             .stack(kind, &hook.stack)
@@ -138,20 +315,9 @@ fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
     Ok(linker)
 }
 
-/// Defines the interface of `kind`, forwarding to `target`.
-fn link_kind(
-    linker: &mut Linker<HookCtx>,
-    kind: HookKind,
-    target: Target,
-    turn: Option<Arc<Services>>,
-) -> wasmtime::Result<()> {
-    let name = wit::interface(kind);
-    let mut instance = linker.instance(&name)?;
-    let route = Route {
-        interface: name,
-        target,
-        turn,
-    };
+/// Defines the interface of `kind`, forwarding along `route`.
+fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasmtime::Result<()> {
+    let mut instance = linker.instance(&route.interface)?;
     match kind {
         HookKind::Driver => Ok(()),
         HookKind::Input => route.forward(&mut instance, "next", |ends, ()| ends.next()),
@@ -173,11 +339,16 @@ fn link_kind(
     }
 }
 
-/// Where one imported interface's calls go.
+/// Where one imported interface's calls go: looked up in the graph's
+/// routes at each call.
 #[derive(Clone)]
 struct Route {
     interface: String,
-    target: Target,
+    /// The importing hook.
+    hook: String,
+    kind: HookKind,
+    routes: Arc<Routes>,
+    ends: Arc<dyn StackEnds>,
     /// Set on the driver's `input` route: after each call, the changes
     /// that wait for the turn boundary apply.
     turn: Option<Arc<Services>>,
@@ -199,6 +370,14 @@ fn failed(failure: &HookFailure) -> HookError {
 }
 
 impl Route {
+    /// The hook that answers now, or the stack ends.
+    fn target(&self) -> Target {
+        match self.routes.get(&self.hook, self.kind) {
+            Some(handle) => Target::Hook(handle),
+            None => Target::End(Arc::clone(&self.ends)),
+        }
+    }
+
     /// Defines `function`, forwarding calls to the target hook or the stack
     /// ends.
     fn forward<P, T>(
@@ -215,7 +394,7 @@ impl Route {
         instance.func_wrap_concurrent(function, move |_, params: P| {
             let route = route.clone();
             Box::pin(async move {
-                let result = match &route.target {
+                let result = match &route.target() {
                     Target::End(ends) => end(Arc::clone(ends), params).await,
                     Target::Hook(target) => target
                         .call::<P, (Result<T, HookError>,)>(&route.interface, function, params)
@@ -237,7 +416,7 @@ impl Route {
         instance.func_wrap_concurrent("complete", move |accessor, (request,): (Request,)| {
             let route = route.clone();
             Box::pin(async move {
-                let events = match route.target {
+                let events = match route.target() {
                     Target::End(ends) => Bridged::from_items(ends.complete(request).await),
                     Target::Hook(target) => complete(&target, route.interface, request)
                         .await
@@ -256,7 +435,7 @@ impl Route {
             let route = route.clone();
             Box::pin(async move {
                 let events = bridge(accessor, events)?;
-                let shown = match route.target {
+                let shown = match route.target() {
                     Target::End(ends) => ends.render(events.collect().await).await,
                     Target::Hook(target) => render(&target, route.interface, events)
                         .await

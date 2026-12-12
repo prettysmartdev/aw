@@ -892,6 +892,24 @@ impl Settings {
         Ok((before != after).then_some(hook))
     }
 
+    /// Keeps the run-time values `from` holds for settings this one has
+    /// too, as a reload does for hooks that are still there: same hook and
+    /// key, still `runtime`, and the value still of its type. Others are
+    /// dropped.
+    pub fn keep_runtime(&mut self, from: &Settings) {
+        for setting in self.entries.iter_mut().filter(|setting| setting.runtime) {
+            let kept = from
+                .entries
+                .iter()
+                .find(|old| old.hook == setting.hook && old.decl.key == setting.decl.key)
+                .and_then(|old| old.runtime_value.clone())
+                .filter(|value| setting.decl.ty.check(value).is_ok());
+            if kept.is_some() {
+                setting.runtime_value = kept;
+            }
+        }
+    }
+
     /// The settings that may change while the session runs, as `hook.key`.
     pub fn runtime_names(&self) -> Vec<String> {
         self.entries
@@ -1173,6 +1191,36 @@ mod tests {
         )
         .as_bytes()])
         .unwrap()
+    }
+
+    #[test]
+    fn a_reload_keeps_run_time_values_of_hooks_still_there() {
+        let f = Fixture::new();
+        let meta = model_metadata();
+        let (_, mut running) = build(&f, &hook("llm", "model", ""), &[("llm", &meta)]).unwrap();
+        running.set_runtime("llm.model", "m4").unwrap();
+        running.set_runtime("llm.effort", "high").unwrap();
+        let (_, mut reloaded) = build(
+            &f,
+            &hook(
+                "llm",
+                "model",
+                "config = { model = \"m2\" }\nsettings.effort = { runtime = false }",
+            ),
+            &[("llm", &meta)],
+        )
+        .unwrap();
+        reloaded.keep_runtime(&running);
+        let config = reloaded.config_for("llm").unwrap();
+        assert_eq!(
+            config.get("model"),
+            Some("m4"),
+            "a run-time value outranks the new config"
+        );
+        assert_eq!(config.get("effort"), None, "a setting the manifest now locks drops it");
+        let (_, mut renamed) = build(&f, &hook("other", "model", ""), &[("other", &meta)]).unwrap();
+        renamed.keep_runtime(&running);
+        assert_eq!(renamed.config_for("other").unwrap().get("model"), Some("m1"));
     }
 
     #[test]

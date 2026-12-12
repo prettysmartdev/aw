@@ -9,7 +9,7 @@
 //! [`SessionEvent::Rejected`] and the caller as an error.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use aw_data::{CommandDecl, ResolvedConfig, SettingError, SettingValues, Settings};
 
@@ -25,16 +25,19 @@ use crate::wit;
 pub enum Builtin {
     /// `/set [<hook>.<key> [<value>]]`: lists or changes run-time settings.
     Set,
+    /// `/reload`: reloads the manifest at the next turn boundary.
+    Reload,
 }
 
 impl Builtin {
     /// Every built-in, in the order help lists them.
-    pub const ALL: [Builtin; 1] = [Builtin::Set];
+    pub const ALL: [Builtin; 2] = [Builtin::Reload, Builtin::Set];
 
     /// The name, without `/`.
     pub fn name(self) -> &'static str {
         match self {
             Builtin::Set => "set",
+            Builtin::Reload => "reload",
         }
     }
 
@@ -42,6 +45,7 @@ impl Builtin {
     pub fn summary(self) -> &'static str {
         match self {
             Builtin::Set => "list the settings, or change one for the rest of the session",
+            Builtin::Reload => "reload the manifest before your next message",
         }
     }
 
@@ -49,6 +53,7 @@ impl Builtin {
     pub fn args_hint(self) -> Option<&'static str> {
         match self {
             Builtin::Set => Some("[<hook>.<key> [<value>]]"),
+            Builtin::Reload => None,
         }
     }
 
@@ -88,22 +93,57 @@ pub enum CommandError {
     Failed(String),
 }
 
+/// What asked for a reload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReloadTrigger {
+    /// The manifest file or its lock changed on disk.
+    Watcher,
+    /// The user typed `/reload`.
+    Command,
+    /// aw received `SIGHUP`.
+    Signal,
+}
+
+/// A reload that reached the turn boundary, for the session to carry out.
+pub(crate) struct ReloadRequest {
+    pub(crate) trigger: ReloadTrigger,
+    /// Answered once the reload is done or refused.
+    pub(crate) done: tokio::sync::oneshot::Sender<()>,
+}
+
 /// Changes that wait for the next turn boundary: the hooks to re-create,
-/// with the config each runs with next.
+/// with the config each runs with next, and a reload of the manifest.
 ///
 /// The boundary is the moment the driver's call to the head of the `input`
 /// stack returns (`wit.md` rule 10): no other call is in flight, so no hook
 /// is torn down mid-call. Each hook is re-created on its own; one that
 /// fails keeps its old instance and config, and the failure is reported.
+/// A reload applies after the re-creations, through the running session,
+/// which swaps the whole graph or keeps it.
 #[derive(Default)]
 pub struct TurnBoundary {
     pending: Mutex<BTreeMap<String, ResolvedConfig>>,
-    handles: OnceLock<BTreeMap<String, HookHandle>>,
+    handles: Mutex<BTreeMap<String, HookHandle>>,
+    reload: Mutex<Option<ReloadTrigger>>,
+    reloads: Mutex<Option<tokio::sync::mpsc::UnboundedSender<ReloadRequest>>>,
 }
 
 impl TurnBoundary {
     pub(crate) fn attach(&self, handles: BTreeMap<String, HookHandle>) {
-        let _ = self.handles.set(handles);
+        *lock(&self.handles) = handles;
+    }
+
+    /// Sends reloads that reach the boundary to `reloads`. Without it, as
+    /// in the hook test harness, they are dropped.
+    pub(crate) fn serve_reloads(&self, reloads: tokio::sync::mpsc::UnboundedSender<ReloadRequest>) {
+        *lock(&self.reloads) = Some(reloads);
+    }
+
+    /// Reloads the manifest at the next turn boundary. Several requests
+    /// before it make one reload.
+    pub fn reload(&self, trigger: ReloadTrigger) {
+        lock(&self.reload).get_or_insert(trigger);
     }
 
     /// Re-creates `hook` with `config` at the next turn boundary. A later
@@ -115,7 +155,7 @@ impl TurnBoundary {
 
     /// Whether a change waits for the next boundary.
     pub fn is_pending(&self) -> bool {
-        !lock(&self.pending).is_empty()
+        !lock(&self.pending).is_empty() || lock(&self.reload).is_some()
     }
 
     /// Applies what waits: re-creates each hook, in name order. Returns the
@@ -125,7 +165,7 @@ impl TurnBoundary {
         let pending = std::mem::take(&mut *lock(&self.pending));
         let mut failed = Vec::new();
         for (hook, config) in pending {
-            let Some(handle) = self.handles.get().and_then(|handles| handles.get(&hook)) else {
+            let Some(handle) = lock(&self.handles).get(&hook).cloned() else {
                 continue;
             };
             let config = config
@@ -138,69 +178,97 @@ impl TurnBoundary {
         }
         failed
     }
+
+    /// Carries out a reload that waits, through the session, and returns
+    /// once it is done or refused.
+    async fn apply_reload(&self) {
+        let Some(trigger) = lock(&self.reload).take() else {
+            return;
+        };
+        let Some(reloads) = lock(&self.reloads).clone() else {
+            return;
+        };
+        let (done, receiver) = tokio::sync::oneshot::channel();
+        if reloads.send(ReloadRequest { trigger, done }).is_ok() {
+            let _ = receiver.await;
+        }
+    }
 }
 
 /// Applies what waits for the turn boundary, reporting each hook that
-/// could not be re-created.
+/// could not be re-created, then a reload.
 pub(crate) async fn end_turn(services: &Services) {
     for (hook, reason) in services.registry.boundary.apply().await {
         let _ = services
             .events
             .send(SessionEvent::Rejected(Rejection::Recreate { hook, reason }));
     }
+    services.registry.boundary.apply_reload().await;
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Which hooks of a session the registry routes commands to.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CommandHooks {
+    /// Hooks that export `aw:hooks/commands`, in manifest order.
+    pub(crate) commands: Vec<String>,
+    /// Hooks that export `aw:hooks/model`, whose `models` a picker lists.
+    pub(crate) models: Vec<String>,
+    /// The main input hooks' own commands, head first.
+    pub(crate) input: Vec<(String, CommandDecl)>,
+}
+
 /// The session's slash commands.
 pub(crate) struct Registry {
     settings: Mutex<Settings>,
-    /// Hooks that export `aw:hooks/commands`, in manifest order.
-    command_hooks: Vec<String>,
-    /// Hooks that export `aw:hooks/model`, whose `models` a picker lists.
-    model_hooks: Vec<String>,
-    /// The main input hooks' own commands, head first.
-    input_commands: Vec<(String, CommandDecl)>,
+    hooks: Mutex<CommandHooks>,
     /// What each command hook listed last.
     listed: Mutex<Vec<(String, CommandSpec)>>,
-    handles: OnceLock<BTreeMap<String, HookHandle>>,
+    handles: Mutex<BTreeMap<String, HookHandle>>,
     pub(crate) boundary: Arc<TurnBoundary>,
 }
 
 impl Registry {
-    pub(crate) fn new(
-        settings: Settings,
-        command_hooks: Vec<String>,
-        model_hooks: Vec<String>,
-        input_commands: Vec<(String, CommandDecl)>,
-    ) -> Self {
+    pub(crate) fn new(settings: Settings, hooks: CommandHooks) -> Self {
         Self {
             settings: Mutex::new(settings),
-            command_hooks,
-            model_hooks,
-            input_commands,
+            hooks: Mutex::new(hooks),
             listed: Mutex::new(Vec::new()),
-            handles: OnceLock::new(),
+            handles: Mutex::new(BTreeMap::new()),
             boundary: Arc::new(TurnBoundary::default()),
         }
     }
 
     pub(crate) fn attach(&self, handles: BTreeMap<String, HookHandle>) {
         self.boundary.attach(handles.clone());
-        let _ = self.handles.set(handles);
+        *lock(&self.handles) = handles;
     }
 
-    fn handle(&self, hook: &str) -> Option<&HookHandle> {
-        self.handles.get().and_then(|handles| handles.get(hook))
+    /// Routes to the hooks of a reloaded manifest from now on, with its
+    /// settings.
+    pub(crate) fn reconfigure(&self, settings: Settings, hooks: CommandHooks, handles: BTreeMap<String, HookHandle>) {
+        *lock(&self.settings) = settings;
+        *lock(&self.hooks) = hooks;
+        lock(&self.listed).clear();
+        self.attach(handles);
+    }
+
+    fn handle(&self, hook: &str) -> Option<HookHandle> {
+        lock(&self.handles).get(hook).cloned()
+    }
+
+    fn command_hooks(&self) -> Vec<String> {
+        lock(&self.hooks).commands.clone()
     }
 
     /// Asks each command hook but `caller` for its commands. A hook is not
     /// asked while it is the one calling, so no instance is entered twice.
     async fn refresh(&self, caller: &str) {
         let mut listed = Vec::new();
-        for hook in self.command_hooks.iter().filter(|hook| *hook != caller) {
+        for hook in self.command_hooks().iter().filter(|hook| *hook != caller) {
             let Some(handle) = self.handle(hook) else { continue };
             let answer = handle
                 .call::<(), (Result<Vec<CommandSpec>, HookError>,)>(&wit::commands_interface(), "list", ())
@@ -257,7 +325,7 @@ impl Registry {
                 source: hook.to_string(),
             });
         }
-        for (hook, decl) in &self.input_commands {
+        for (hook, decl) in &lock(&self.hooks).input {
             if !commands.iter().any(|known| known.name == decl.name) {
                 commands.push(CommandInfo {
                     name: decl.name.clone(),
@@ -305,6 +373,12 @@ impl Registry {
         if let Some(builtin) = Builtin::named(name) {
             return match builtin {
                 Builtin::Set => self.set(args).await.map(Some).map_err(reject),
+                Builtin::Reload => {
+                    self.boundary.reload(ReloadTrigger::Command);
+                    Ok(Some(Outcome::Done(Some(
+                        "the manifest reloads before your next message".to_string(),
+                    ))))
+                }
             };
         }
         let setting = lock(&self.settings).by_command(name).map(aw_data::Setting::name);
@@ -340,7 +414,7 @@ impl Registry {
                     .map(Some)
                     .map_err(reject);
             }
-            if self.command_hooks.iter().any(|known| known == hook) {
+            if self.command_hooks().iter().any(|known| known == hook) {
                 return self.invoke(hook, command, args, caller).await.map(Some).map_err(reject);
             }
             return Err(CommandError::Unknown(name.to_string()));
@@ -351,7 +425,7 @@ impl Registry {
             .filter(|(_, spec)| spec.name == name)
             .map(|(hook, _)| hook.clone())
             .collect();
-        let input_own = self.input_commands.iter().any(|(_, decl)| decl.name == name);
+        let input_own = lock(&self.hooks).input.iter().any(|(_, decl)| decl.name == name);
         match owners.as_slice() {
             [hook] if !input_own => self.invoke(hook, name, args, caller).await.map(Some).map_err(reject),
             [] => Err(CommandError::Unknown(name.to_string())),
@@ -445,7 +519,7 @@ impl Registry {
                 settings.current(known).map(|current| current.text),
             )
         };
-        if values == Some(SettingValues::Models) && self.model_hooks.contains(&hook) {
+        if values == Some(SettingValues::Models) && lock(&self.hooks).models.contains(&hook) {
             let listed = match self.handle(&hook) {
                 Some(handle) => handle
                     .call::<(), (Result<Vec<ModelInfo>, HookError>,)>(
@@ -585,6 +659,7 @@ mod tests {
     #[test]
     fn built_ins_are_known_by_name() {
         assert_eq!(Builtin::named("set"), Some(Builtin::Set));
+        assert_eq!(Builtin::named("reload"), Some(Builtin::Reload));
         assert_eq!(Builtin::named("model"), None);
         assert!(Builtin::ALL.iter().all(|builtin| !builtin.summary().is_empty()));
     }

@@ -227,6 +227,33 @@ pub enum AwError {
     /// session continued.
     #[error(transparent)]
     Rejected(Rejection),
+    /// A reload widens what the agent can do, and no one is at the
+    /// terminal to approve it. The agent runs on unchanged.
+    #[error(
+        "the manifest changed in a way that needs your approval, but aw is not chatting with you, so the agent runs as before: {}",
+        changes.join("; ")
+    )]
+    ReloadRefused {
+        /// The changes that widen, one line each.
+        changes: Vec<String>,
+    },
+    /// The changed manifest could not be read, loaded or started. The
+    /// agent runs on unchanged.
+    #[error("the changed manifest was not loaded, so the agent runs as before: {cause}")]
+    ReloadFailed {
+        /// Why.
+        cause: Box<AwError>,
+    },
+    /// The manifest file could not be watched for changes. `/reload` still
+    /// works.
+    #[error("could not watch {} for changes", path.display())]
+    WatchFailed {
+        /// The manifest file.
+        path: PathBuf,
+        /// The I/O error.
+        #[source]
+        source: io::Error,
+    },
     /// The command line is invalid.
     #[error(transparent)]
     Usage(#[from] UsageError),
@@ -365,6 +392,9 @@ impl AwError {
                 Rejection::Ambiguous { .. } => ("AW0229", Runtime),
                 _ => ("AW0228", Runtime),
             },
+            AwError::ReloadRefused { .. } => ("AW0230", Runtime),
+            AwError::ReloadFailed { .. } => ("AW0231", Runtime),
+            AwError::WatchFailed { .. } => ("AW0232", Runtime),
             AwError::Usage(_) => ("AW0500", Usage),
             AwError::Terminal(_) => ("AW0226", Runtime),
             AwError::CurrentDir(_) => ("AW0210", Runtime),
@@ -484,6 +514,13 @@ impl AwError {
                 ),
                 _ => "see the session log".to_string(),
             },
+            AwError::ReloadRefused { .. } => "restart aw to load the changed manifest".to_string(),
+            AwError::ReloadFailed { cause } => {
+                return cause
+                    .help()
+                    .or_else(|| Some("fix the manifest and save it again, or type /reload".to_string()));
+            }
+            AwError::WatchFailed { .. } => "type /reload after you change the manifest".to_string(),
             AwError::Usage(error) => error.help(),
             AwError::Terminal(_) => {
                 "run aw in a terminal it can read keys from, or give the manifest to use with -m <path>".to_string()
@@ -508,6 +545,7 @@ impl AwError {
             AwError::Lock(LockError::Invalid { location, .. }) => Some(location),
             AwError::Engine(error) => engine_location(error),
             AwError::Denied(denial) => denial.hook.location.as_deref(),
+            AwError::ReloadFailed { cause } => cause.location(),
             _ => None,
         }
     }
@@ -690,6 +728,7 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
             FetchFailure::TooLarge { .. } => ("AW0317", Integrity),
         },
         EngineError::UnpinnedDefault { .. } => ("AW0313", Integrity),
+        EngineError::NeedsRestart { .. } | EngineError::Start(_) => ("AW0231", Runtime),
     }
 }
 
@@ -868,12 +907,13 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::InvalidMetadata { hook, .. }
         | EngineError::NeedsTerminal { hook }
         | EngineError::UnpinnedDefault { hook } => Some(hook),
-        EngineError::HookFailed(failure) => Some(&failure.hook),
+        EngineError::HookFailed(failure) | EngineError::Start(failure) => Some(&failure.hook),
         EngineError::Fetch(error) => error.hook.as_ref(),
         EngineError::Runtime(_)
         | EngineError::Read { .. }
         | EngineError::Write { .. }
         | EngineError::NoDriver
+        | EngineError::NeedsRestart { .. }
         | EngineError::SessionInUse { .. }
         | EngineError::Conversation(_)
         | EngineError::Manifest(_)
@@ -985,6 +1025,13 @@ fn engine_help(error: &EngineError) -> Option<String> {
             "install a release of aw, or build the default components and point aw at them:\nmake guest && export AW_DEV_COMPONENTS=$PWD/target/wasm32-wasip3/release"
                 .to_string()
         }
+        EngineError::NeedsRestart { .. } => "restart aw to load the changed manifest".to_string(),
+        EngineError::Start(failure) => match failure.reason {
+            FailureReason::Trap { .. } => {
+                "fix what keeps the hook from starting, then save the manifest again; run with -v to see why".to_string()
+            }
+            _ => "raise the hook's limits in the manifest, then save it again".to_string(),
+        },
     };
     Some(help)
 }
@@ -2073,6 +2120,44 @@ mod tests {
                 "AW0229",
                 Runtime,
                 "dream = \"a:dream\"",
+            ),
+            (
+                AwError::ReloadRefused {
+                    changes: vec!["mcp: http api.github.com:443 (new)".into()],
+                },
+                "AW0230",
+                Runtime,
+                "restart aw to load the changed manifest",
+            ),
+            (
+                AwError::ReloadFailed {
+                    cause: Box::new(e(EngineError::Start(HookFailure {
+                        hook: hook(),
+                        reason: FailureReason::Trap {
+                            detail: "unreachable".into(),
+                        },
+                    }))),
+                },
+                "AW0231",
+                Runtime,
+                "fix what keeps the hook from starting",
+            ),
+            (
+                e(EngineError::NeedsRestart {
+                    reasons: vec!["the driver `driver` changes".into()],
+                }),
+                "AW0231",
+                Runtime,
+                "restart aw",
+            ),
+            (
+                AwError::WatchFailed {
+                    path: "aw.toml".into(),
+                    source: io::Error::other("gone"),
+                },
+                "AW0232",
+                Runtime,
+                "/reload",
             ),
             (
                 e(EngineError::InvalidMetadata {

@@ -5,15 +5,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aw_data::{HookKind, ProcessEnv, ResolvedManifest, SettingError, Settings, StackName, session};
+use futures::future::LocalBoxFuture;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::bindings::types::{HookError, Message};
-use crate::commands::{Builtin, Registry, TurnBoundary};
+use crate::commands::{Builtin, CommandHooks, Registry, ReloadRequest, ReloadTrigger, TurnBoundary};
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
 use crate::error::{Denial, EngineError, FailureReason, HookFailure, HookRef};
-use crate::graph::Graph;
+use crate::graph::{Graph, Reconfigured};
 use crate::host::{ConversationStore, LogRecord, LogSink, NoTerminal, StateStore, StatusBoard, Terminal};
 use crate::live::{LiveHook, LiveHooks};
 use crate::runtime::Runtime;
@@ -92,10 +93,26 @@ impl fmt::Display for Rejection {
     }
 }
 
-/// Shows what happens in a session.
+/// Shows what happens in a session, and supplies the manifest it reloads
+/// to.
 pub trait SessionFrontend {
     /// Called for each event, in order, while the session runs.
     fn event(&mut self, event: SessionEvent);
+
+    /// A reload was asked for (`trigger`) and the session reached a turn
+    /// boundary: the manifest to run from now on, or none to keep running
+    /// as it is. Nothing else happens in the session until it answers, so
+    /// it may ask the user. By default, reloads are ignored.
+    fn reload(&mut self, trigger: ReloadTrigger) -> LocalBoxFuture<'_, Option<Reload>> {
+        let _ = trigger;
+        Box::pin(async { None })
+    }
+
+    /// What came of the reload [`reload`](Self::reload) returned: what it
+    /// did to the hooks, or why the session runs on unchanged.
+    fn reloaded(&mut self, result: Result<Reconfigured, EngineError>) {
+        let _ = result;
+    }
 }
 
 /// Ignores every event.
@@ -103,15 +120,64 @@ impl SessionFrontend for () {
     fn event(&mut self, _event: SessionEvent) {}
 }
 
+/// A manifest to reload a running session to.
+pub struct Reload {
+    /// The manifest, resolved, its kinds bound.
+    pub manifest: ResolvedManifest,
+    /// Its components.
+    pub prepared: Prepared,
+    /// Its settings, flags applied. Run-time values of hooks still there
+    /// carry over.
+    pub settings: Settings,
+}
+
 /// A session, linked and ready to run.
 pub struct Session {
     id: String,
     driver: Option<HookRef>,
+    core: Core,
+    receivers: Receivers,
+    session_dir: PathBuf,
+}
+
+/// The hooks of a session and what they share.
+struct Core {
     graph: Graph,
     services: Arc<Services>,
+    tasks: JoinSet<()>,
+}
+
+impl Core {
+    async fn reconfigure(
+        &mut self,
+        new: ResolvedManifest,
+        prepared: &Prepared,
+        mut settings: Settings,
+    ) -> Result<Reconfigured, EngineError> {
+        settings.keep_runtime(&self.services.registry.settings());
+        let mut manifest = new;
+        manifest.apply_settings(&settings);
+        let reconfigured = self.graph.reconfigure(&manifest, prepared, &mut self.tasks).await?;
+        self.services.registry.reconfigure(
+            settings,
+            command_hooks(&manifest, prepared),
+            self.graph.handles().clone(),
+        );
+        let shown = self.services.status.lines();
+        self.services.status.reconfigure(&manifest);
+        let lines = self.services.status.lines();
+        if lines != shown {
+            self.services.terminal.status(lines);
+        }
+        Ok(reconfigured)
+    }
+}
+
+/// What the session's run loop listens to.
+struct Receivers {
     events: mpsc::UnboundedReceiver<SessionEvent>,
     aborts: mpsc::UnboundedReceiver<EngineError>,
-    session_dir: PathBuf,
+    reloads: mpsc::UnboundedReceiver<ReloadRequest>,
 }
 
 /// How a session that ran to completion ended.
@@ -162,12 +228,12 @@ impl Session {
     /// Where changed settings wait for the next turn boundary. Re-creating
     /// a hook there with new config keeps its state and the conversation.
     pub fn boundary(&self) -> Arc<TurnBoundary> {
-        Arc::clone(&self.services.registry.boundary)
+        Arc::clone(&self.core.services.registry.boundary)
     }
 
     /// The session's settings, with every value set so far.
     pub fn settings(&self) -> Settings {
-        self.services.registry.settings()
+        self.core.services.registry.settings()
     }
 
     /// The session's id, a UUIDv7.
@@ -175,38 +241,79 @@ impl Session {
         &self.id
     }
 
+    /// Where reloads wait for the next turn boundary. Ask for one with
+    /// [`TurnBoundary::reload`]; the session asks its frontend for the
+    /// manifest when the boundary comes.
+    pub fn reloads(&self) -> Arc<TurnBoundary> {
+        self.boundary()
+    }
+
+    /// Replaces the session's hooks with those of `new`, whose components
+    /// `prepared` holds, with `settings`: run-time values of hooks still
+    /// there carry over, and `new` runs with the config they give.
+    ///
+    /// Hooks that are new, or whose component, config, grants, limits or
+    /// kinds change, get new instances, made before anything is swapped;
+    /// the others keep theirs. Then the routes between hooks swap in one
+    /// step, and instances of removed and replaced hooks stop. The
+    /// conversation and every hook's state stay: they live in the host. If
+    /// a new hook cannot be linked or started, or the driver would change,
+    /// the session is left as it was and the error says why.
+    ///
+    /// A running session calls this at its turn boundary when its frontend
+    /// answers [`SessionFrontend::reload`]; call it directly only on a
+    /// session that is not running.
+    pub async fn reconfigure(
+        &mut self,
+        new: ResolvedManifest,
+        prepared: &Prepared,
+        settings: Settings,
+    ) -> Result<Reconfigured, EngineError> {
+        self.core.reconfigure(new, prepared, settings).await
+    }
+
     /// Starts every hook without running the driver, so the caller can call
     /// hooks directly, as the hook test harness does.
     pub fn start(self) -> LiveHooks {
-        let mut tasks = JoinSet::new();
-        let handles = self.graph.spawn(&mut tasks);
+        let Session {
+            mut core,
+            receivers,
+            session_dir,
+            ..
+        } = self;
+        core.graph.spawn(&mut core.tasks);
         LiveHooks::new(
-            handles,
-            tasks,
-            self.events,
-            self.aborts,
-            self.session_dir,
-            self.services,
+            core.graph.handles().clone(),
+            core.tasks,
+            receivers.events,
+            receivers.aborts,
+            session_dir,
+            core.services,
         )
     }
 
     /// Runs the driver to completion, passing events to `frontend` as they
-    /// happen.
+    /// happen, and reloading at turn boundaries as it answers.
     pub async fn run_with_frontend(self, frontend: &mut dyn SessionFrontend) -> Result<SessionOutcome, EngineError> {
         let Session {
             id,
             driver,
-            graph,
-            services,
-            mut events,
-            mut aborts,
+            mut core,
+            receivers:
+                Receivers {
+                    mut events,
+                    mut aborts,
+                    mut reloads,
+                },
             session_dir,
         } = self;
         let driver = driver.ok_or(EngineError::NoDriver)?;
-        let mut tasks = JoinSet::new();
-        let mut handles = graph.spawn(&mut tasks);
-        let handle = handles
-            .remove(&driver.name)
+        core.graph.spawn(&mut core.tasks);
+        let handle = core
+            .graph
+            .handles()
+            .get(&driver.name)
+            .cloned()
             .map(LiveHook::new)
             .ok_or(EngineError::NoDriver)?;
         let run = handle.run();
@@ -216,9 +323,25 @@ impl Session {
                 biased;
                 Some(event) = events.recv() => dispatch(frontend, &driver, event),
                 Some(error) = aborts.recv() => break Err(error),
+                Some(request) = reloads.recv() => {
+                    while let Ok(event) = events.try_recv() {
+                        dispatch(frontend, &driver, event);
+                    }
+                    if let Some(reload) = frontend.reload(request.trigger).await {
+                        let result = core.reconfigure(reload.manifest, &reload.prepared, reload.settings).await;
+                        frontend.reloaded(result);
+                    }
+                    let _ = request.done.send(());
+                }
                 result = &mut run => break Ok(result),
             }
         };
+        let Core {
+            graph,
+            services,
+            mut tasks,
+        } = core;
+        drop(graph);
         tasks.shutdown().await;
         if !services.status.lines().is_empty() {
             services.terminal.status(Vec::new());
@@ -238,6 +361,35 @@ impl Session {
             }),
             Err(failure) => Err(EngineError::HookFailed(failure)),
         }
+    }
+}
+
+/// The hooks the registry routes commands to.
+fn command_hooks(manifest: &ResolvedManifest, prepared: &Prepared) -> CommandHooks {
+    CommandHooks {
+        commands: manifest
+            .hooks()
+            .iter()
+            .filter(|hook| prepared.exports_commands(&hook.name))
+            .map(|hook| hook.name.clone())
+            .collect(),
+        models: manifest
+            .hooks()
+            .iter()
+            .filter(|hook| hook.joins(HookKind::Model))
+            .map(|hook| hook.name.clone())
+            .collect(),
+        input: manifest
+            .stack(HookKind::Input, &StackName::main())
+            .flat_map(|hook| {
+                prepared
+                    .metadata(&hook.name)
+                    .map(|metadata| metadata.commands.clone())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|decl| (hook.name.clone(), decl))
+            })
+            .collect(),
     }
 }
 
@@ -297,32 +449,7 @@ impl SessionBuilder<'_> {
         let mut manifest = self.manifest.clone();
         manifest.apply_settings(&settings);
         let manifest = &manifest;
-        let registry = Registry::new(
-            settings,
-            manifest
-                .hooks()
-                .iter()
-                .filter(|hook| self.prepared.exports_commands(&hook.name))
-                .map(|hook| hook.name.clone())
-                .collect(),
-            manifest
-                .hooks()
-                .iter()
-                .filter(|hook| hook.joins(HookKind::Model))
-                .map(|hook| hook.name.clone())
-                .collect(),
-            manifest
-                .stack(HookKind::Input, &StackName::main())
-                .flat_map(|hook| {
-                    self.prepared
-                        .metadata(&hook.name)
-                        .map(|metadata| metadata.commands.clone())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|decl| (hook.name.clone(), decl))
-                })
-                .collect(),
-        );
+        let registry = Registry::new(settings, command_hooks(manifest, self.prepared));
         let id = uuid::Uuid::now_v7().to_string();
         let paths = manifest.paths();
         let log = manifest.log();
@@ -356,13 +483,21 @@ impl SessionBuilder<'_> {
             &self.ends,
         )?;
         services.registry.attach(graph.handles().clone());
+        let (reload_sender, reloads) = mpsc::unbounded_channel();
+        services.registry.boundary.serve_reloads(reload_sender);
         Ok(Session {
             id,
             driver: manifest.driver().map(HookRef::of),
-            graph,
-            services,
-            events,
-            aborts,
+            core: Core {
+                graph,
+                services,
+                tasks: JoinSet::new(),
+            },
+            receivers: Receivers {
+                events,
+                aborts,
+                reloads,
+            },
             session_dir,
         })
     }

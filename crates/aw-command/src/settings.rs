@@ -116,6 +116,6 @@ mod tests {
             assert!(reserved.flags.iter().any(|known| known == flag), "{flag}");
         }
         assert!(!reserved.flags.iter().any(|known| known == "model"));
-        assert_eq!(reserved.commands, ["set"]);
+        assert_eq!(reserved.commands, ["reload", "set"]);
     }
 }

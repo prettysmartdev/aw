@@ -569,8 +569,8 @@ fn delta_hook(delta: &HookDelta) -> &str {
     }
 }
 
-/// Registries and paths outside the manifest's directory that `after`
-/// reads and `before` did not: the host would fetch or read a location the
+/// Registries, and directories outside the manifest's, that `after` reads
+/// and `before` did not: the host would fetch or read a location the
 /// manifest's writer chose, and a reference can carry data out.
 fn sources(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifest) {
     let registries = |manifest: &ResolvedManifest| {
@@ -588,27 +588,25 @@ fn sources(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifes
         out.push(None, Class::Widening, format!("registry {registry} (new)"));
     }
     let dir = after.manifest_path().parent().unwrap_or(Path::new(""));
-    let paths: BTreeSet<&Path> = before
+    let dirs: BTreeSet<std::path::PathBuf> = before
         .hooks()
         .iter()
         .filter_map(|hook| match &hook.source {
-            SourceRef::Path { resolved, .. } => Some(resolved.as_path()),
+            SourceRef::Path { resolved, .. } => normal(resolved).parent().map(Path::to_path_buf),
             SourceRef::Oci { .. } => None,
         })
         .collect();
     for hook in after.hooks() {
-        if let SourceRef::Path { resolved, .. } = &hook.source
-            && !inside(resolved, dir)
-            && !paths.contains(resolved.as_path())
-        {
-            out.push(
-                Some(&hook.name),
-                Class::Widening,
-                format!(
-                    "path {} outside the manifest's directory (new)",
-                    normal(resolved).display()
-                ),
-            );
+        if let SourceRef::Path { resolved, .. } = &hook.source {
+            let path = normal(resolved);
+            let known = path.parent().is_some_and(|parent| dirs.contains(parent));
+            if !inside(&path, dir) && !known {
+                out.push(
+                    Some(&hook.name),
+                    Class::Widening,
+                    format!("path {} outside the manifest's directory (new)", path.display()),
+                );
+            }
         }
     }
 }

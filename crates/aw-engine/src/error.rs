@@ -219,6 +219,17 @@ pub enum EngineError {
     /// A component could not be fetched from its registry.
     #[error(transparent)]
     Fetch(Box<FetchError>),
+    /// A reload changes what a running session cannot take on, such as its
+    /// driver. The session runs on with the graph it had.
+    #[error("the changed manifest cannot apply while aw runs: {}", reasons.join("; "))]
+    NeedsRestart {
+        /// What changes, one sentence fragment each.
+        reasons: Vec<String>,
+    },
+    /// A hook of a reloaded manifest could not start. The session runs on
+    /// with the graph it had.
+    #[error("hook {} could not start: it {}", .0.hook, start_reason(&.0.reason))]
+    Start(HookFailure),
     /// A default hook's component comes from the registry, but this build of
     /// aw pins no digest for it.
     #[error("default hook {hook} has no digest pinned by this build of aw")]
@@ -360,6 +371,14 @@ pub enum FailureReason {
         /// Wasmtime's description, for verbose output.
         detail: String,
     },
+}
+
+/// Why a hook could not start, with a trap's detail.
+fn start_reason(reason: &FailureReason) -> String {
+    match reason {
+        FailureReason::Trap { detail } => format!("trapped: {detail}"),
+        reason => reason.to_string(),
+    }
 }
 
 impl fmt::Display for FailureReason {
