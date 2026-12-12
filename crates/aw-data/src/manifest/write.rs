@@ -54,6 +54,7 @@ impl NewHook {
     fn permissions(&self) -> toml::Table {
         let mut fs = Vec::new();
         let mut http = Vec::new();
+        let mut schemes = Vec::new();
         let mut env = Vec::new();
         let mut process = Vec::new();
         let mut conversation = None;
@@ -63,6 +64,7 @@ impl NewHook {
         for grant in &self.grants {
             match grant {
                 PermissionRequest::Http(grant) => http.push(toml::Value::from(grant.to_string())),
+                PermissionRequest::Scheme(scheme) => schemes.push(toml::Value::from(scheme.as_str())),
                 PermissionRequest::Env(name) => env.push(toml::Value::from(name.as_str())),
                 // Each grant maps `{cwd}`, so requests for the same guest
                 // path, or for none, become one grant with the wider mode.
@@ -90,11 +92,17 @@ impl NewHook {
                 toml::Value::Table(table)
             })
             .collect();
-        let mut table: toml::Table = [("fs", fs), ("http", http), ("env", env), ("process", process)]
-            .into_iter()
-            .filter(|(_, values)| !values.is_empty())
-            .map(|(key, values)| (key.to_string(), toml::Value::Array(values)))
-            .collect();
+        let mut table: toml::Table = [
+            ("fs", fs),
+            ("http", http),
+            ("schemes", schemes),
+            ("env", env),
+            ("process", process),
+        ]
+        .into_iter()
+        .filter(|(_, values)| !values.is_empty())
+        .map(|(key, values)| (key.to_string(), toml::Value::Array(values)))
+        .collect();
         if let Some(access) = conversation {
             table.insert("conversation".into(), access.as_str().into());
         }

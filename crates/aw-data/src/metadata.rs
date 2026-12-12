@@ -41,8 +41,10 @@ pub struct ComponentMetadata {
 /// One capability a component asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionRequest {
-    /// HTTP requests to a `host:port`.
+    /// HTTP requests to a `host:port`, or a pattern of them.
     Http(HttpGrant),
+    /// A URL scheme besides `https`, such as `http`.
+    Scheme(String),
     /// An environment variable.
     Env(String),
     /// A directory; the user picks the host directory.
@@ -157,6 +159,8 @@ struct RawPermissions {
     #[serde(default)]
     http: Vec<String>,
     #[serde(default)]
+    schemes: Vec<String>,
+    #[serde(default)]
     env: Vec<String>,
     #[serde(default)]
     fs: Vec<RawFs>,
@@ -255,6 +259,11 @@ impl ComponentMetadata {
                 .map(PermissionRequest::Http)
                 .map_err(MetadataError::Invalid)
         });
+        let schemes = raw.schemes.into_iter().map(|scheme| {
+            crate::manifest::validate_scheme(&scheme)
+                .map(|()| PermissionRequest::Scheme(scheme))
+                .map_err(MetadataError::Invalid)
+        });
         let env = raw.env.into_iter().map(|name| {
             crate::manifest::validate_env_name(&name)
                 .map(|()| PermissionRequest::Env(name))
@@ -292,6 +301,7 @@ impl ComponentMetadata {
         let terminal = raw.terminal.then_some(Ok(PermissionRequest::Terminal));
         let manifest = raw.manifest.then_some(Ok(PermissionRequest::Manifest));
         for request in http
+            .chain(schemes)
             .chain(env)
             .chain(fs)
             .chain(process)
@@ -343,7 +353,12 @@ impl PermissionRequest {
     /// covers a read-only request.
     pub fn is_granted(&self, grants: &Grants) -> bool {
         match self {
-            PermissionRequest::Http(http) => grants.http.contains(http),
+            PermissionRequest::Http(http) => {
+                grants.http.contains(http)
+                    || matches!(&http.host, crate::manifest::HttpHost::Name(host)
+                        if http.port.is_some_and(|port| grants.http.iter().any(|grant| grant.allows(host, port))))
+            }
+            PermissionRequest::Scheme(scheme) => scheme == "https" || grants.schemes.contains(scheme),
             PermissionRequest::Env(name) => grants.env.contains(name),
             PermissionRequest::Fs { guest, mode } => grants.fs.iter().any(|preopen| {
                 guest.as_ref().is_none_or(|guest| preopen.guest == *guest)
@@ -361,7 +376,9 @@ impl PermissionRequest {
 impl fmt::Display for PermissionRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            PermissionRequest::Http(http) if http.is_pattern() => write!(f, "http {http} (pattern)"),
             PermissionRequest::Http(http) => write!(f, "http {http}"),
+            PermissionRequest::Scheme(scheme) => write!(f, "scheme {scheme}"),
             PermissionRequest::Env(name) => write!(f, "env {name}"),
             PermissionRequest::Fs { guest, mode } => {
                 let mode = match mode {
@@ -459,6 +476,7 @@ mod tests {
                 mode: FsMode::ReadOnly,
             }],
             http: vec!["api.example.com:443".parse().unwrap()],
+            schemes: vec![],
             env: vec![],
             process: vec!["git".into()],
             conversation: ConversationAccess::Read,

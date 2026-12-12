@@ -377,6 +377,8 @@ pub struct Permissions {
     pub fs: Vec<FsGrant>,
     /// Hosts the hook may send HTTP requests to.
     pub http: Vec<HttpGrant>,
+    /// URL schemes the hook may use besides `https`, which every hook has.
+    pub schemes: Vec<String>,
     /// Environment variables passed to the hook and to the processes it
     /// starts.
     pub env: Vec<String>,
@@ -489,18 +491,90 @@ impl fmt::Display for FsMode {
     }
 }
 
-/// A `host:port` a hook may send HTTP requests to.
+/// A host a hook may send HTTP requests to, with its port: `host:port`
+/// exactly, or a pattern (`*.example.com:443`, `*:443`, `example.com:*`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HttpGrant {
-    /// Lowercase host name or address.
-    pub host: String,
-    /// Port.
-    pub port: u16,
+    /// The host or hosts.
+    pub host: HttpHost,
+    /// The port; `None` for any port (`:*`).
+    pub port: Option<u16>,
+}
+
+/// The host part of an [`HttpGrant`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum HttpHost {
+    /// Exactly this host name or address, lowercase.
+    Name(String),
+    /// Any subdomain of this domain (`*.example.com`), not the domain
+    /// itself.
+    Subdomains(String),
+    /// Any public host (`*`).
+    Any,
+}
+
+impl HttpGrant {
+    /// An exact `host:port` grant.
+    pub fn exact(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: HttpHost::Name(host.into().to_ascii_lowercase()),
+            port: Some(port),
+        }
+    }
+
+    /// Whether the grant is a pattern: a wildcard host or port.
+    pub fn is_pattern(&self) -> bool {
+        !matches!(self.host, HttpHost::Name(_)) || self.port.is_none()
+    }
+
+    /// Whether the grant names `host` exactly, whatever its port. Only such
+    /// a grant reaches an address that is not public.
+    pub fn names(&self, host: &str) -> bool {
+        matches!(&self.host, HttpHost::Name(name) if name == host)
+    }
+
+    /// Whether the grant allows `host` (lowercase) on `port`. A wildcard
+    /// host never matches an IP address or `localhost`.
+    pub fn allows(&self, host: &str, port: u16) -> bool {
+        if self.port.is_some_and(|granted| granted != port) {
+            return false;
+        }
+        match &self.host {
+            HttpHost::Name(name) => name == host,
+            HttpHost::Subdomains(domain) => {
+                !is_local_name(host)
+                    && host
+                        .strip_suffix(domain.as_str())
+                        .is_some_and(|sub| sub.len() > 1 && sub.ends_with('.'))
+            }
+            HttpHost::Any => !is_local_name(host),
+        }
+    }
+}
+
+/// Whether `host` is an IP address or a `localhost` name, which only an
+/// exact grant reaches.
+fn is_local_name(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<std::net::IpAddr>().is_ok() || bare == "localhost" || bare.ends_with(".localhost")
+}
+
+impl fmt::Display for HttpHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HttpHost::Name(name) => f.write_str(name),
+            HttpHost::Subdomains(domain) => write!(f, "*.{domain}"),
+            HttpHost::Any => f.write_str("*"),
+        }
+    }
 }
 
 impl fmt::Display for HttpGrant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.host, self.port)
+        match self.port {
+            Some(port) => write!(f, "{}:{port}", self.host),
+            None => write!(f, "{}:*", self.host),
+        }
     }
 }
 
@@ -511,20 +585,72 @@ impl FromStr for HttpGrant {
         let (host, port) = s
             .rsplit_once(':')
             .ok_or_else(|| format!("`{s}` needs a port, as in `{s}:443`"))?;
-        let port = port
-            .parse()
-            .map_err(|_| format!("`{port}` in `{s}` is not a port number"))?;
-        let valid_host = !host.is_empty()
-            && host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'));
-        if !valid_host {
-            return Err(format!("`{host}` in `{s}` is not a host name"));
-        }
-        Ok(Self {
-            host: host.to_ascii_lowercase(),
-            port,
-        })
+        let port = match port {
+            "*" => None,
+            port => Some(
+                port.parse()
+                    .map_err(|_| format!("`{port}` in `{s}` is not a port number or `*`"))?,
+            ),
+        };
+        let host = host.to_ascii_lowercase();
+        let pattern = |why: &str| {
+            format!(
+                "`{s}` is not a valid pattern: {why}; use `host:port`, `*.example.com:443`, `*:443` or `example.com:*`"
+            )
+        };
+        let host = if host == "*" {
+            if port.is_none() {
+                return Err(pattern("`*:*` would be any host on any port"));
+            }
+            HttpHost::Any
+        } else if let Some(domain) = host.strip_prefix("*.") {
+            if domain.contains('*') {
+                return Err(pattern("`*` may stand only for the whole leftmost label"));
+            }
+            if !domain.contains('.') || domain.parse::<std::net::IpAddr>().is_ok() || !valid_name(domain) {
+                return Err(pattern(
+                    "the part after `*.` must be a domain name, such as `example.com`",
+                ));
+            }
+            HttpHost::Subdomains(domain.to_string())
+        } else if host.contains('*') {
+            return Err(pattern(
+                "`*` may stand only for the whole leftmost label or the whole host",
+            ));
+        } else {
+            let valid_host = !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'));
+            if !valid_host {
+                return Err(format!("`{host}` in `{s}` is not a host name"));
+            }
+            HttpHost::Name(host)
+        };
+        Ok(Self { host, port })
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .split('.')
+            .all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+/// Checks a scheme name for `permissions.schemes`: lowercase, as in
+/// `http`.
+pub fn validate_scheme(scheme: &str) -> Result<(), String> {
+    let valid = scheme.starts_with(|c: char| c.is_ascii_lowercase())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.'));
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{scheme}` is not a URL scheme; write it in lowercase without `:`, as in `http`"
+        ))
     }
 }
 
@@ -621,4 +747,88 @@ pub struct ManifestPaths {
     pub data: Option<PathBuf>,
     /// The shared cache.
     pub cache: Option<PathBuf>,
+}
+
+#[cfg(test)]
+mod http_grant_tests {
+    use super::*;
+
+    fn grant(text: &str) -> HttpGrant {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn grants_parse_as_hosts_and_patterns() {
+        assert_eq!(grant("API.example.com:443"), HttpGrant::exact("api.example.com", 443));
+        assert_eq!(
+            grant("*.example.com:443"),
+            HttpGrant {
+                host: HttpHost::Subdomains("example.com".into()),
+                port: Some(443)
+            }
+        );
+        assert_eq!(grant("*:443").host, HttpHost::Any);
+        assert_eq!(grant("example.com:*").port, None);
+        for text in [
+            "api.example.com:443",
+            "*.example.com:443",
+            "*:443",
+            "example.com:*",
+            "[::1]:8080",
+        ] {
+            assert_eq!(grant(text).to_string(), text);
+        }
+        assert!(!grant("a.com:443").is_pattern());
+        assert!(grant("a.com:*").is_pattern());
+        assert!(grant("*:443").is_pattern());
+    }
+
+    #[test]
+    fn invalid_grants_say_why() {
+        for (text, why) in [
+            ("*:*", "any host on any port"),
+            ("ex*.com:443", "whole leftmost label"),
+            ("*.*.com:443", "whole leftmost label"),
+            ("a.*.com:443", "whole leftmost label"),
+            ("*.com:443", "domain name"),
+            ("*.10.0.0.1:443", "domain name"),
+            ("example.com", "needs a port"),
+            ("example.com:http", "not a port number"),
+            ("exa mple.com:443", "not a host name"),
+        ] {
+            let error = text.parse::<HttpGrant>().unwrap_err();
+            assert!(error.contains(why), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn patterns_match_subdomains_ports_and_never_local_names() {
+        let sub = grant("*.example.com:443");
+        assert!(sub.allows("api.example.com", 443));
+        assert!(sub.allows("a.b.example.com", 443));
+        assert!(!sub.allows("example.com", 443), "the apex is not a subdomain");
+        assert!(!sub.allows("evilexample.com", 443));
+        assert!(!sub.allows("api.example.com", 80));
+        let any = grant("*:443");
+        assert!(any.allows("docs.rs", 443));
+        for local in ["127.0.0.1", "[::1]", "localhost", "db.localhost", "10.0.0.5"] {
+            assert!(!any.allows(local, 443), "{local}");
+        }
+        let ports = grant("example.com:*");
+        assert!(ports.allows("example.com", 8443));
+        assert!(!ports.allows("api.example.com", 443));
+        assert!(grant("localhost:11434").allows("localhost", 11434));
+        assert!(grant("localhost:11434").names("localhost"));
+        assert!(!any.names("docs.rs"));
+    }
+
+    #[test]
+    fn schemes_are_lowercase_names() {
+        for scheme in ["http", "file", "data", "ftp", "svn+ssh"] {
+            assert_eq!(validate_scheme(scheme), Ok(()));
+        }
+        for scheme in ["HTTP", "http:", "", "1http", "ht tp"] {
+            assert!(validate_scheme(scheme).is_err(), "{scheme}");
+        }
+    }
 }

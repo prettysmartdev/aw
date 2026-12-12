@@ -149,6 +149,28 @@ pub enum ManifestError {
         /// The grant.
         location: Location,
     },
+    /// An `http` grant has a wildcard where none may be, or is `*:*`.
+    #[error("hook `{hook}` has an invalid http pattern `{grant}`: {reason}")]
+    InvalidHttpPattern {
+        /// The hook.
+        hook: Box<str>,
+        /// The grant as written.
+        grant: Box<str>,
+        /// What is wrong.
+        reason: Box<str>,
+        /// The grant.
+        location: Location,
+    },
+    /// A `schemes` grant is not a lowercase URL scheme name.
+    #[error("hook `{hook}` is granted `{scheme}`, which is not a URL scheme name")]
+    InvalidScheme {
+        /// The hook.
+        hook: String,
+        /// The scheme as written.
+        scheme: String,
+        /// The grant.
+        location: Location,
+    },
     /// A filesystem grant names `{home}`, and the user has no home
     /// directory.
     #[error("hook `{hook}` is granted a path under {{home}}, and there is no home directory")]
@@ -446,6 +468,8 @@ impl ManifestError {
             | ManifestError::InvalidGrant { location, .. }
             | ManifestError::GrantPathMissing { location, .. }
             | ManifestError::UnknownPlaceholder { location, .. }
+            | ManifestError::InvalidHttpPattern { location, .. }
+            | ManifestError::InvalidScheme { location, .. }
             | ManifestError::NoHomeForGrant { location, .. }
             | ManifestError::GrantGuestPath { location, .. }
             | ManifestError::DuplicateGuestPath { location, .. }
