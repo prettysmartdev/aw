@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::hooks::{
-    CheckRequest, Decision, Event, Message, ModelEvent, ModelInfo, Question, Request, ToolCall, ToolResult, ToolSpec,
+    CheckRequest, CommandSpec, Decision, Event, Message, ModelEvent, ModelInfo, Outcome, Question, Request, ToolCall,
+    ToolResult, ToolSpec,
 };
 use crate::{
-    ComponentInfo, ComponentStore, HookCall, HookFailure, LiveHook, LiveHooks, LockPolicy, Runtime, Session,
-    SessionEvent, StatusLine,
+    CommandError, CommandInfo, ComponentInfo, ComponentStore, HookCall, HookFailure, LiveHook, LiveHooks, LockPolicy,
+    Runtime, Session, SessionEvent, StatusLine,
 };
 use aw_data::{
     AwHome, Defaults, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest, SourceFile, StackName,
@@ -198,7 +199,7 @@ impl Harness {
         let exported: Vec<HookKind> = self.info.hooks.iter().map(|hook| hook.kind).collect();
         match self.kind {
             Some(kind) if !exported.contains(&kind) => Err(HarnessError::KindNotExported { path: path(), kind }),
-            _ if exported.is_empty() => Err(HarnessError::NoHook { path: path() }),
+            _ if exported.is_empty() && !self.info.commands => Err(HarnessError::NoHook { path: path() }),
             _ => Ok(()),
         }
     }
@@ -418,11 +419,24 @@ impl Running {
         let params = params.map(|params| format!(" {params}")).unwrap_or_default();
         self.record.push(format!("call {call}{params}"));
         let result = run.await;
+        self.observe();
+        self.record.push(match &result {
+            Ok(Ok(value)) => format!("ok {}", json(value)),
+            Ok(Err(error)) => format!("error {}", json(error)),
+            Err(failure) => format!("failed: {failure}"),
+        });
+        result
+    }
+
+    /// Records the events since the last call, and the conversation and
+    /// status lines if they changed.
+    fn observe(&mut self) {
         for event in self.live.take_events() {
             self.record.push(match event {
                 SessionEvent::Log(record) => format!("  log {}: {}", record.level, record.message),
                 SessionEvent::Denied(denial) => format!("  denied: {denial}"),
                 SessionEvent::HookFailed(failure) => format!("  failed: {failure}"),
+                SessionEvent::Rejected(rejection) => format!("  rejected: {rejection}"),
             });
         }
         let conversation = self.live.conversation();
@@ -435,12 +449,58 @@ impl Running {
             self.record.push(format!("  status {}", json(&status)));
             self.status = status;
         }
+    }
+
+    /// Ends the turn, as the driver does when its call to the input stack
+    /// returns: hooks whose settings changed are re-created now.
+    async fn end_turn(&mut self) {
+        self.live.end_turn().await;
+        self.observe();
+    }
+
+    /// Runs `line` as if the user typed it, through the session's command
+    /// registry, then ends the turn so changed settings apply.
+    pub async fn command(&mut self, line: &str) -> Result<Option<Outcome>, CommandError> {
+        self.record.push(format!("command {line}"));
+        let result = self.live.command(line).await;
+        self.observe();
         self.record.push(match &result {
-            Ok(Ok(value)) => format!("ok {}", json(value)),
-            Ok(Err(error)) => format!("error {}", json(error)),
-            Err(failure) => format!("failed: {failure}"),
+            Ok(Some(outcome)) => format!("ok {}", json(outcome)),
+            Ok(None) => "not a command".to_string(),
+            Err(error) => format!("error: {error}"),
         });
+        self.end_turn().await;
         result
+    }
+
+    /// Every command the user can run now, as `/help` lists them.
+    pub async fn commands(&mut self) -> Vec<CommandInfo> {
+        self.record.push("commands".to_string());
+        let commands = self.live.commands().await;
+        self.observe();
+        for command in &commands {
+            let args = command
+                .args_hint
+                .as_deref()
+                .map(|hint| format!(" {hint}"))
+                .unwrap_or_default();
+            self.record.push(format!(
+                "  /{}{args}  {} ({})",
+                command.name, command.summary, command.source
+            ));
+        }
+        commands
+    }
+
+    /// The session's settings, with every value set so far.
+    pub fn settings(&self) -> aw_data::Settings {
+        self.live.settings()
+    }
+
+    /// `commands.list` of the hook itself.
+    pub async fn command_specs(&mut self) -> HookCall<Vec<CommandSpec>> {
+        let hook = self.hook.clone();
+        self.traced("commands", None, hook.command_specs()).await
     }
 
     /// `driver.run`.
@@ -449,10 +509,13 @@ impl Running {
         self.traced("run", None, hook.run()).await
     }
 
-    /// `input.next`.
+    /// `input.next`, called as the driver calls it: the turn ends when it
+    /// returns, so settings it changed apply.
     pub async fn next(&mut self) -> HookCall<Option<Message>> {
         let hook = self.hook.clone();
-        self.traced("next", None, hook.next()).await
+        let result = self.traced("next", None, hook.next()).await;
+        self.end_turn().await;
+        result
     }
 
     /// `context.prepare`.

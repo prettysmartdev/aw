@@ -3,6 +3,8 @@
 //! the last `keep_turns` are summarised by a model, and the conversation is
 //! replaced by the summary followed by the turns it kept.
 //!
+//! `/compact` summarises the earlier turns now, whatever the size.
+//!
 //! Replacing the conversation needs a write grant, which the component asks
 //! for. Bind the summariser to a cheaper model stack with `uses`:
 //!
@@ -68,12 +70,40 @@ impl Context for Compact {
         if tokens(&req) <= self.threshold {
             return Ok(req);
         }
+        if let Some(compacted) = self.compact_conversation().await? {
+            req.messages = compacted;
+        }
+        Ok(req)
+    }
+}
+
+#[aw::commands]
+impl Compact {
+    /// Summarises the earlier turns now, keeping the latest ones word for word.
+    async fn compact(&self) -> aw::Result<aw::commands::Outcome> {
+        let before = Conversation::load().into_messages().len();
+        Ok(aw::commands::Outcome::done(match self.compact_conversation().await? {
+            Some(compacted) => format!(
+                "summarised {} earlier messages; the conversation is now {} messages",
+                before + 1 - compacted.len(),
+                compacted.len()
+            ),
+            None => "nothing to summarise yet".to_string(),
+        }))
+    }
+}
+
+impl Compact {
+    /// Replaces the turns before the last `keep_turns` with a summary, and
+    /// returns the new conversation; `None` when there is nothing to
+    /// summarise.
+    async fn compact_conversation(&self) -> aw::Result<Option<Vec<Message>>> {
         let messages = Conversation::load().into_messages();
         let previous = summary(&messages);
         let start = usize::from(previous.is_some());
         let cut = cut(&messages[start..], self.keep_turns) + start;
         if cut <= start {
-            return Ok(req);
+            return Ok(None);
         }
         let text = summarise(previous, &messages[start..cut]).await?;
         aw::log!(info, "summarised {} earlier messages", cut - start);
@@ -81,8 +111,7 @@ impl Context for Compact {
             .chain(messages[cut..].iter().cloned())
             .collect();
         Conversation::replace(&compacted)?;
-        req.messages = compacted;
-        Ok(req)
+        Ok(Some(compacted))
     }
 }
 

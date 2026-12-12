@@ -27,7 +27,7 @@ use crate::statusline::StatusBlock;
 
 /// The process's terminal.
 pub(crate) struct ChatConsole {
-    settings: Arc<ConsoleSettings>,
+    settings: Arc<std::sync::Mutex<ConsoleSettings>>,
     out_style: OutputStyle,
     err_style: OutputStyle,
     painter: Painter,
@@ -44,7 +44,7 @@ impl ChatConsole {
         block: Arc<StatusBlock>,
     ) -> Self {
         Self {
-            settings: Arc::new(settings),
+            settings: Arc::new(std::sync::Mutex::new(settings)),
             out_style,
             err_style,
             painter: Painter::new(err_style),
@@ -152,7 +152,9 @@ fn key_of(code: KeyCode, control: bool) -> Option<Key> {
     let named = |key: NamedKey| Some(Key::Named(key));
     match code {
         KeyCode::Char(c) if !control => Some(Key::Char(c)),
-        KeyCode::Enter => Some(Key::Enter),
+        // Raw mode is off between reads, so an Enter typed then reaches
+        // the terminal as a line feed, which reads as Ctrl-J.
+        KeyCode::Enter | KeyCode::Char('j') => Some(Key::Enter),
         KeyCode::Esc => Some(Key::Escape),
         KeyCode::Tab => Some(Key::Tab),
         KeyCode::Up => Some(Key::Up),
@@ -195,7 +197,11 @@ impl Console for ChatConsole {
     }
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
-        let settings = Arc::clone(&self.settings);
+        let settings = self
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let block = Arc::clone(&self.block);
         Box::pin(async move {
             block.begin_read();
@@ -240,6 +246,13 @@ impl Console for ChatConsole {
 
     fn status_lines(&self, lines: Vec<StatusLine>) {
         self.block.set(lines);
+    }
+
+    fn commands(&self, commands: SlashCommands) {
+        self.settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .commands = commands;
     }
 }
 
@@ -334,6 +347,7 @@ mod tests {
     fn keys_for_pickers() {
         assert_eq!(key_of(KeyCode::Char('y'), false), Some(Key::Char('y')));
         assert_eq!(key_of(KeyCode::Char('y'), true), None);
+        assert_eq!(key_of(KeyCode::Char('j'), true), Some(Key::Enter));
         assert_eq!(key_of(KeyCode::Tab, false), Some(Key::Tab));
         assert_eq!(key_of(KeyCode::Down, false), Some(Key::Down));
         assert_eq!(key_of(KeyCode::Backspace, false), Some(Key::Named(NamedKey::Backspace)));

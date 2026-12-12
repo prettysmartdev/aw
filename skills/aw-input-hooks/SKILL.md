@@ -50,8 +50,39 @@ impl aw::Input for Trim {
 
 - Return `Ok(None)` to end the session cleanly; an error ends it with that error.
 - Read the terminal only through `aw::terminal`, which keeps line editing and history in the host. Reading and writing it needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant each call fails with `TerminalError::Io` (AW0223). `aw::terminal::info()` needs no grant. Style the prompt and hints with `aw::terminal::Style` (`Style::from(info.output).bold("›")`), which writes only the styling the host keeps.
-- `read_line` returns the line as typed: slash commands are yours to dispatch. Handle `/help` and `/quit` as `aw-input-stdin` does, answer an unknown `/word` with a hint through `write_status`, and send a line like `/etc/hosts: …` as a message. `Ok(None)` means Ctrl-D or the end of a one-shot input; `TerminalError::Interrupted` means Ctrl-C cleared the line, so read again.
-- Declare the slash commands you dispatch in the attribute, `#[aw::hook(permissions(terminal), commands(help = "list these commands", quit = "end the chat"))]`, names without the `/`. The chat completes them on Tab; aw never dispatches them itself.
+- `read_line` returns the line as typed: slash commands are yours to dispatch. Answer your own (`/help`, `/quit`) yourself, and send every other `/word` line to the session's registry with `aw::commands::run(line).await`, which routes it to aw's `/set`, a setting's command such as `/model`, or the hook that offers it. It returns `Ok(None)` for a line that is not a command, such as `/etc/hosts: …`, which you send as a message; otherwise act on the `Outcome`: `Done(text)` shows the text and reads again, `Submit(message)` returns that message as the turn, `Choose(choice)` asks `choice.question` with `aw::prompt::ask` and runs `/<choice.command> <key>`, `Exit` returns `Ok(None)`. `CommandError::Unknown` means no one offers it: answer with a hint; `CommandError::Failed` was already shown to the user. `/help` lists `aw::commands::list().await` beside your own. `Ok(None)` from `read_line` means Ctrl-D or the end of a one-shot input; `TerminalError::Interrupted` means Ctrl-C cleared the line, so read again.
+- Declare the slash commands you answer yourself in the attribute, `#[aw::hook(permissions(terminal), commands(help = "list these commands", quit = "end the chat"))]`, names without the `/`. The chat completes them, and every command in the registry, on Tab.
+
+```rust
+use aw::commands::{CommandError, Outcome};
+use aw::prelude::*;
+
+/// What one line typed at the prompt does.
+async fn dispatch(line: &str) -> aw::Result<Option<Option<Message>>> {
+    match aw::commands::run(line).await {
+        Ok(None) => Ok(Some(Some(Message::user(line)))),
+        Ok(Some(Outcome::Submit(message))) => Ok(Some(Some(message))),
+        Ok(Some(Outcome::Exit)) => Ok(Some(None)),
+        Ok(Some(Outcome::Done(text))) => {
+            if let Some(text) = text {
+                aw::terminal::write(&format!("{text}\n")).await?;
+            }
+            Ok(None)
+        }
+        Ok(Some(Outcome::Choose(choice))) => {
+            let key = aw::prompt::ask(choice.question).await?;
+            Box::pin(dispatch(&format!("/{} {key}", choice.command))).await
+        }
+        Ok(Some(_)) | Err(CommandError::Failed(_)) => Ok(None),
+        Err(CommandError::Unknown(name)) => {
+            aw::terminal::write(&format!("unknown command /{name}\n")).await?;
+            Ok(None)
+        }
+        Err(error) => Err(aw::Error::Denied(error.to_string())),
+    }
+}
+```
+
 - Keep anything that must outlive the component instance, such as a read position, in `aw::State<T>`.
 
 ## Build, test and add

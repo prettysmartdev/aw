@@ -5,10 +5,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use aw_data::session::ConversationError;
-use aw_data::{HomeError, HookKind, InvalidEndpoint, LocateError, Location, LockError, ManifestError, ProcessEnv};
+use aw_data::{
+    HomeError, HookKind, InvalidEndpoint, LocateError, Location, LockError, ManifestError, MetadataError, ProcessEnv,
+    SettingError,
+};
 use aw_engine::harness::HarnessError;
 use aw_engine::{
-    Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, InspectError, PinnedBy,
+    Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, InspectError,
+    PinnedBy, Rejection,
 };
 
 use crate::usage::UsageError;
@@ -17,6 +21,7 @@ impl From<EngineError> for AwError {
     fn from(error: EngineError) -> Self {
         match error {
             EngineError::Manifest(error) => AwError::Manifest(*error),
+            EngineError::Settings(error) => AwError::Manifest(*error),
             error => AwError::Engine(error),
         }
     }
@@ -215,6 +220,13 @@ pub enum AwError {
         /// What is wrong with it, naming the variable.
         message: String,
     },
+    /// A flag's value was refused by the setting it sets.
+    #[error(transparent)]
+    Setting(#[from] SettingError),
+    /// A slash command, or the change it asked for, did not happen. The
+    /// session continued.
+    #[error(transparent)]
+    Rejected(Rejection),
     /// The command line is invalid.
     #[error(transparent)]
     Usage(#[from] UsageError),
@@ -345,6 +357,14 @@ impl AwError {
             AwError::FirstRunNeedsTerminal => ("AW0502", Usage),
             AwError::InvalidSource { .. } => ("AW0107", Usage),
             AwError::InvalidRegistryAuth { .. } => ("AW0128", Usage),
+            AwError::Setting(error) => setting_code(error),
+            AwError::Rejected(rejection) => match rejection {
+                Rejection::Setting(error) => setting_code(error),
+                Rejection::Recreate { .. } => ("AW0227", Runtime),
+                Rejection::Command { .. } => ("AW0228", Runtime),
+                Rejection::Ambiguous { .. } => ("AW0229", Runtime),
+                _ => ("AW0228", Runtime),
+            },
             AwError::Usage(_) => ("AW0500", Usage),
             AwError::Terminal(_) => ("AW0226", Runtime),
             AwError::CurrentDir(_) => ("AW0210", Runtime),
@@ -445,6 +465,25 @@ impl AwError {
                 "list each registry and its token, separated by commas:\nexport AW_REGISTRY_AUTH=ghcr.io=<token>"
                     .to_string()
             }
+            AwError::Setting(error) => setting_help(error, false),
+            AwError::Rejected(rejection) => match rejection {
+                Rejection::Setting(error) => setting_help(error, true),
+                Rejection::Recreate { reason, .. } => match reason {
+                    FailureReason::Trap { .. } => {
+                        "fix what keeps the hook from starting, such as a granted directory that is gone, then change the setting again; run with -v to see why"
+                            .to_string()
+                    }
+                    _ => "raise the hook's limits, or change the setting back:\n/set".to_string(),
+                },
+                Rejection::Command { hook, .. } => {
+                    format!("check the command's arguments with /help, or the session log for what hook `{hook}` said")
+                }
+                Rejection::Ambiguous { command, hooks } => format!(
+                    "type it with the hook's name, or pick one for the bare name in the manifest:\n[aw.aliases]\n{command} = \"{}:{command}\"",
+                    hooks.first().map_or("<hook>", String::as_str)
+                ),
+                _ => "see the session log".to_string(),
+            },
             AwError::Usage(error) => error.help(),
             AwError::Terminal(_) => {
                 "run aw in a terminal it can read keys from, or give the manifest to use with -m <path>".to_string()
@@ -552,6 +591,47 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::InvalidDigest { .. } => ("AW0115", Usage),
         ManifestError::DriverStack { .. } => ("AW0116", Usage),
         ManifestError::GrantPathMissing { .. } => ("AW0404", NotFound),
+        ManifestError::UnknownSetting { .. } => ("AW0133", Usage),
+        ManifestError::SettingCollision { .. } => ("AW0134", Usage),
+        ManifestError::InvalidAlias { .. } => ("AW0135", Usage),
+        ManifestError::ShadowsBuiltin { .. } => ("AW0136", Usage),
+        ManifestError::SettingWidened { .. } => ("AW0137", Usage),
+    }
+}
+
+/// The codes of a refused flag or `/set` value. They are usage errors
+/// whether a flag or a command gave the value.
+fn setting_code(error: &SettingError) -> (&'static str, ExitClass) {
+    match error {
+        SettingError::InvalidValue { .. } => ("AW0138", ExitClass::Usage),
+        SettingError::Reference { .. } => ("AW0139", ExitClass::Usage),
+        SettingError::Unknown { .. } => ("AW0140", ExitClass::Usage),
+        SettingError::Locked { .. } => ("AW0141", ExitClass::Usage),
+    }
+}
+
+/// The fix for a refused value, given with `/set` when `chatting`, else
+/// with a flag.
+fn setting_help(error: &SettingError, chatting: bool) -> String {
+    match error {
+        SettingError::InvalidValue { setting, .. } if chatting => {
+            format!("give a value it takes, or pick one:\n/set {setting}")
+        }
+        SettingError::InvalidValue { .. } => {
+            "give a value it takes; `aw --help` lists each flag's values".to_string()
+        }
+        SettingError::Reference { .. } => {
+            "flags and /set take literal values; put a secret in the hook's config in the manifest:\nconfig = { api_key = { env = \"NAME\" } }"
+                .to_string()
+        }
+        SettingError::Unknown { known, .. } if known.is_empty() => {
+            "no setting can change now; see each hook's settings with aw inspect <component>".to_string()
+        }
+        SettingError::Unknown { known, .. } => format!("use one of: {}", known.join(", ")),
+        SettingError::Locked { setting, .. } => {
+            let (hook, _) = setting.split_once('.').unwrap_or((setting, ""));
+            format!("set it before the session starts, in hook `{hook}`'s config or with its flag")
+        }
     }
 }
 
@@ -570,10 +650,14 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
         EngineError::Wasi02 { .. } => ("AW0304", Integrity),
         EngineError::MissingExport { .. } => ("AW0305", Integrity),
         EngineError::NoHookExport { .. } => ("AW0310", Integrity),
-        EngineError::Manifest(error) => manifest_code(error),
+        EngineError::Manifest(error) | EngineError::Settings(error) => manifest_code(error),
         EngineError::UnsupportedImport { .. } => ("AW0306", Integrity),
         EngineError::InvalidComponent { .. } => ("AW0307", Integrity),
         EngineError::InvalidMetadata { source, .. } if source.needs_newer_aw() => ("AW0316", Integrity),
+        EngineError::InvalidMetadata {
+            source: MetadataError::InvalidSetting { .. },
+            ..
+        } => ("AW0320", Integrity),
         EngineError::InvalidMetadata { .. } => ("AW0309", Integrity),
         EngineError::Link { .. } => ("AW0208", Runtime),
         EngineError::Preopen { .. } => ("AW0209", Runtime),
@@ -618,6 +702,10 @@ fn inspect_code(error: &InspectError) -> (&'static str, ExitClass) {
         InspectError::Wasi02 { .. } => ("AW0304", Integrity),
         InspectError::Invalid { .. } => ("AW0307", Integrity),
         InspectError::Metadata { source, .. } if source.needs_newer_aw() => ("AW0316", Integrity),
+        InspectError::Metadata {
+            source: MetadataError::InvalidSetting { .. },
+            ..
+        } => ("AW0320", Integrity),
         InspectError::Metadata { .. } => ("AW0309", Integrity),
     }
 }
@@ -727,6 +815,23 @@ fn manifest_help(error: &ManifestError) -> String {
                 .to_string()
         }
         ManifestError::GrantPathMissing { .. } => "create the directory, or fix `host` in the grant".to_string(),
+        ManifestError::UnknownSetting { declared, .. } if declared.is_empty() => {
+            "its component declares no settings: remove the `settings` entry".to_string()
+        }
+        ManifestError::UnknownSetting { declared, .. } => format!("use one of: {}", declared.join(", ")),
+        ManifestError::SettingWidened { .. } => {
+            "the manifest can hide, rename or lock a setting, never allow more than its component declares: remove the entry"
+                .to_string()
+        }
+        ManifestError::SettingCollision { kind, name, target, .. } => format!(
+            "pick the one the {kind} reaches:\n[aw.aliases]\n{name} = \"{target}\"\nor rename the other in its hook's entry:\nsettings.<key> = {{ {kind} = \"<new-name>\" }}"
+        ),
+        ManifestError::ShadowsBuiltin { kind, .. } => format!(
+            "rename it in its hook's entry, or hide it:\nsettings.<key> = {{ {kind} = \"<new-name>\" }}"
+        ),
+        ManifestError::InvalidAlias { .. } => {
+            "alias a setting as `<hook>.<key>` or a command as `<hook>:<command>`:\n[aw.aliases]\nmodel = \"router.model\"".to_string()
+        }
     }
 }
 
@@ -771,7 +876,8 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::NoDriver
         | EngineError::SessionInUse { .. }
         | EngineError::Conversation(_)
-        | EngineError::Manifest(_) => None,
+        | EngineError::Manifest(_)
+        | EngineError::Settings(_) => None,
     }
 }
 
@@ -779,7 +885,7 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
 /// manifest error's own location.
 fn engine_location(error: &EngineError) -> Option<&Location> {
     match error {
-        EngineError::Manifest(error) => error.location(),
+        EngineError::Manifest(error) | EngineError::Settings(error) => error.location(),
         error => engine_hook(error).and_then(|hook| hook.location.as_deref()),
     }
 }
@@ -819,7 +925,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
         EngineError::NoHookExport { .. } => {
             "build it with aw-sdk and #[aw::hook] or #[aw::tools], against aw:hooks@0.1.0".to_string()
         }
-        EngineError::Manifest(error) => manifest_help(error),
+        EngineError::Manifest(error) | EngineError::Settings(error) => manifest_help(error),
         EngineError::UnsupportedImport { .. } => "rebuild it against the WIT worlds in aw:hooks@0.1.0".to_string(),
         EngineError::InvalidMetadata { source, .. } if source.needs_newer_aw() => NEWER_AW.to_string(),
         EngineError::InvalidMetadata { .. } => {
@@ -1846,8 +1952,171 @@ mod tests {
                 Integrity,
                 "AW_DEV_COMPONENTS",
             ),
+            (
+                m(ManifestError::UnknownSetting {
+                    hook: "llm".into(),
+                    key: "modle".into(),
+                    declared: vec!["model".into(), "effort".into()],
+                    location: Box::new(location()),
+                }),
+                "AW0133",
+                Usage,
+                "use one of: model, effort",
+            ),
+            (
+                m(ManifestError::SettingCollision {
+                    kind: "flag",
+                    name: "model".into(),
+                    first: "setting `llm.model`".into(),
+                    second: "setting `router.model`".into(),
+                    target: "router.model".into(),
+                    location: Some(Box::new(location())),
+                }),
+                "AW0134",
+                Usage,
+                "model = \"router.model\"",
+            ),
+            (
+                m(ManifestError::InvalidAlias {
+                    name: "model".into(),
+                    reason: "it names no hook".into(),
+                    location: location(),
+                }),
+                "AW0135",
+                Usage,
+                "<hook>.<key>",
+            ),
+            (
+                m(ManifestError::ShadowsBuiltin {
+                    kind: "command",
+                    name: "set".into(),
+                    owner: "setting `llm.set`".into(),
+                    location: None,
+                }),
+                "AW0136",
+                Usage,
+                "command = \"<new-name>\"",
+            ),
+            (
+                m(ManifestError::SettingWidened {
+                    hook: "llm".into(),
+                    key: "model".into(),
+                    what: "change while the session runs".into(),
+                    location: Box::new(location()),
+                }),
+                "AW0137",
+                Usage,
+                "remove the entry",
+            ),
+            (
+                AwError::Setting(SettingError::InvalidValue {
+                    setting: "llm.effort".into(),
+                    value: "max".into(),
+                    expected: "one of low, high".into(),
+                }),
+                "AW0138",
+                Usage,
+                "aw --help",
+            ),
+            (
+                AwError::Rejected(Rejection::Setting(SettingError::Reference {
+                    setting: "llm.model".into(),
+                })),
+                "AW0139",
+                Usage,
+                "literal values",
+            ),
+            (
+                AwError::Rejected(Rejection::Setting(SettingError::Unknown {
+                    name: "modle".into(),
+                    known: vec!["llm.model".into()],
+                })),
+                "AW0140",
+                Usage,
+                "use one of: llm.model",
+            ),
+            (
+                AwError::Setting(SettingError::Locked {
+                    setting: "agent.max_turns".into(),
+                    reason: "it belongs to the driver".into(),
+                }),
+                "AW0141",
+                Usage,
+                "hook `agent`'s config",
+            ),
+            (
+                AwError::Rejected(Rejection::Recreate {
+                    hook: hook(),
+                    reason: FailureReason::Trap {
+                        detail: "no dir".into(),
+                    },
+                }),
+                "AW0227",
+                Runtime,
+                "change the setting again",
+            ),
+            (
+                AwError::Rejected(Rejection::Command {
+                    hook: "compact".into(),
+                    command: "compact".into(),
+                    message: "nothing to compact".into(),
+                }),
+                "AW0228",
+                Runtime,
+                "hook `compact`",
+            ),
+            (
+                AwError::Rejected(Rejection::Ambiguous {
+                    command: "dream".into(),
+                    hooks: vec!["a".into(), "b".into()],
+                }),
+                "AW0229",
+                Runtime,
+                "dream = \"a:dream\"",
+            ),
+            (
+                e(EngineError::InvalidMetadata {
+                    hook: hook(),
+                    source: aw_data::MetadataError::InvalidSetting {
+                        key: "model".into(),
+                        reason: "its default is not a string".into(),
+                    },
+                }),
+                "AW0320",
+                Integrity,
+                "rebuild",
+            ),
             (AwError::Interrupted, "AW0600", Interrupted, ""),
         ]
+    }
+
+    #[test]
+    fn setting_messages_say_what_was_refused() {
+        let error = AwError::Rejected(Rejection::Setting(SettingError::InvalidValue {
+            setting: "llm.effort".into(),
+            value: "max".into(),
+            expected: "one of low, high".into(),
+        }));
+        assert_eq!(
+            error.to_string(),
+            "setting `llm.effort` cannot be `max`: it takes one of low, high"
+        );
+        let error = AwError::Rejected(Rejection::Ambiguous {
+            command: "dream".into(),
+            hooks: vec!["a".into(), "b".into()],
+        });
+        assert_eq!(
+            error.to_string(),
+            "/dream is a command of a and b; type /a:dream or /b:dream"
+        );
+        let error = AwError::Rejected(Rejection::Recreate {
+            hook: hook(),
+            reason: FailureReason::MemoryLimit { limit_mb: 64 },
+        });
+        assert_eq!(
+            error.to_string(),
+            "hook `model` could not start with its new settings: it exceeded its memory limit of 64 MiB, so it keeps its old ones"
+        );
     }
 
     fn fetch(failure: FetchFailure) -> AwError {

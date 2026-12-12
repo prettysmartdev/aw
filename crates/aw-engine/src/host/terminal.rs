@@ -208,6 +208,13 @@ pub trait Terminal: Send + Sync {
     fn status(&self, lines: Vec<StatusLine>) {
         let _ = lines;
     }
+
+    /// Every slash command the user can run now, given before each
+    /// [`read_line`](Terminal::read_line) so the line editor can complete
+    /// them. A terminal that completes nothing ignores them.
+    fn commands(&self, commands: Vec<crate::CommandInfo>) {
+        let _ = commands;
+    }
 }
 
 /// No terminal: nothing to read, writes are dropped and nobody can answer.
@@ -277,13 +284,13 @@ fn wit_stream_info(info: StreamInfo) -> WitStreamInfo {
 }
 
 /// A granted call's terminal, the calling hook and the session services.
-type Granted = (Arc<dyn Terminal>, HookRef, Arc<Services>);
+pub(super) type Granted = (Arc<dyn Terminal>, HookRef, Arc<Services>);
 
 /// The session's terminal and what a call needs to report through it, if
 /// the hook is granted the terminal. A hook without the grant is refused
 /// with an error naming the grant; the user is told once per instance, so a
 /// hook that writes every token does not repeat the same error.
-fn terminal_of<T>(accessor: &Accessor<T, HasSelf<HookCtx>>) -> Result<Granted, Error> {
+pub(super) fn terminal_of<T>(accessor: &Accessor<T, HasSelf<HookCtx>>) -> Result<Granted, Error> {
     accessor.with(|mut access| {
         let ctx = access.get();
         if !ctx.terminal {
@@ -325,7 +332,8 @@ impl terminal::Host for HookCtx {
 
 impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
     async fn read_line(accessor: &Accessor<T, Self>, prompt: String) -> Result<Option<String>, Error> {
-        let (terminal, _, _) = terminal_of(accessor)?;
+        let (terminal, hook, services) = terminal_of(accessor)?;
+        terminal.commands(services.registry.list(&hook.name).await);
         terminal
             .read_line(sanitize(&prompt, Keep::Styled))
             .await

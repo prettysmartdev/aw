@@ -29,6 +29,8 @@ pub(crate) struct Services {
     pub(crate) terminal: Arc<dyn Terminal>,
     pub(crate) events: UnboundedSender<SessionEvent>,
     pub(crate) aborts: UnboundedSender<EngineError>,
+    /// The session's slash commands and the changes they wait to apply.
+    pub(crate) registry: crate::commands::Registry,
 }
 
 impl Services {
@@ -132,8 +134,20 @@ impl Sandbox {
         &self.limits
     }
 
-    /// A fresh store for one instance of the hook.
-    pub(crate) fn store(&self, engine: &Engine, services: Arc<Services>) -> Result<Store<HookCtx>, EngineError> {
+    /// Keeps `config` for every later instance, once an instance made with
+    /// it has started.
+    pub(crate) fn set_config(&mut self, config: Vec<(String, String)>) {
+        self.config = config;
+    }
+
+    /// A fresh store for one instance of the hook, with `config` in place of
+    /// the hook's own when given.
+    pub(crate) fn store(
+        &self,
+        engine: &Engine,
+        services: Arc<Services>,
+        config: Option<&[(String, String)]>,
+    ) -> Result<Store<HookCtx>, EngineError> {
         let ctx = HookCtx {
             hook: self.hook.clone(),
             budget: ComputeBudget::new(self.limits.call_timeout_ms),
@@ -151,7 +165,7 @@ impl Sandbox {
             status_lines: self.grants.status,
             terminal: self.grants.terminal,
             terminal_denied: false,
-            config: self.config.iter().cloned().collect(),
+            config: config.unwrap_or(&self.config).iter().cloned().collect(),
             services,
         };
         let mut store = Store::new(engine, ctx);

@@ -134,6 +134,33 @@ The test case's `kind` names a kind the hook crate's component does not export. 
 ## AW0132
 `aw init --model <source>` and `aw add` set a model hook up from the setup presets its component declares in its `aw:metadata`: the model to use, where its API key comes from and the hosts it talks to. This component declares none. Build it with a preset, `#[aw::hook(setup(id = "...", label = "...", model = "..."))]` in aw-sdk, or add it with `aw add` and write its `config` by hand.
 
+## AW0133
+A hook's `settings.<key>` entry names a setting its component does not declare. A component declares its settings in its `aw:metadata`; `aw inspect <component>` lists them. Fix the key, or remove the entry.
+
+## AW0134
+Settings and commands from different hooks would take the same flag, such as `--model`, or the same slash command, such as `/model`. aw does not pick one for you. Pick the one the bare name reaches in `[aw.aliases]`, as `model = "router.model"`, or rename one in its hook's entry with `settings.<key> = { flag = "<new-name>" }` or `command = "<new-name>"`. A hidden or renamed flag or command frees the name. `aw check` reports every collision.
+
+## AW0135
+An `[aw.aliases]` entry names a hook's setting as `<hook>.<key>` or a hook's command as `<hook>:<command>`. This one names a hook the manifest does not have, a setting its component does not declare, or is not written in either form.
+
+## AW0136
+aw's own flags, such as `--manifest` and `--prompt`, and its own slash commands, such as `/set`, cannot be taken by a hook's setting or an alias. Rename the setting's flag or command in its hook's entry, as `settings.<key> = { flag = "<new-name>" }`, or hide it with `flag = false`.
+
+## AW0137
+A manifest can hide, rename or lock what a component declares: `settings.<key> = { flag = false, runtime = false, command = "e" }`. It cannot let a setting change while the session runs when the component does not allow it, and a setting that holds a secret can never be a flag or command. Remove the entry, or the part of it that widens the setting.
+
+## AW0138
+Each setting takes one type: a string, `true` or `false`, a whole number, a number, one of a fixed set of values, or JSON. The value given is not one it takes, so nothing changed. `/set <hook>.<key>` without a value shows the values a setting takes, and `aw --help` lists each flag's values.
+
+## AW0139
+Values given with a flag or `/set` are literal: aw never reads `{ env = "NAME" }` or any other reference from them, so a command line or chat cannot make a hook read a secret it was not given. Put secrets in the hook's `config` in the manifest, where `{ env = "NAME" }` is read when the session starts.
+
+## AW0140
+`/set` takes a setting as `<hook>.<key>`, or as `<key>` when only one hook has it. Only settings that may change while the session runs can be set; `/set` without arguments lists them with their values.
+
+## AW0141
+The setting is fixed for the session: its component does not let it change while the session runs, the manifest locks it with `runtime = false`, or it belongs to the driver, which keeps running through the whole session. Set it before the session starts, in the hook's `config` or with its flag.
+
 ## Runtime
 
 ## AW0200
@@ -217,6 +244,15 @@ A file aw reads outside a session, such as a component given on the command line
 ## AW0226
 aw asked a question, such as which model to use during first-run setup, but could not read the answer from the terminal or write the question to it. Run aw in a terminal it can read keys from, or write a manifest and pass it with `-m <path>`.
 
+## AW0227
+A setting changed with a slash command applies at the next turn: aw starts a new instance of the hook with the new value, keeping its state and the conversation. The new instance could not start, for example because a directory the hook is granted is gone or it ran out of memory, so the hook keeps running as it was, with its old settings. Fix the cause and change the setting again; `-v` shows why it failed.
+
+## AW0228
+A hook's slash command returned an error or failed. The session goes on. The message says what the hook reported; the session log has the rest.
+
+## AW0229
+More than one hook offers a slash command of this name, so the bare name reaches none of them. Type it with the hook's name, as `/<hook>:<command>`, or pick the one the bare name reaches in the manifest: `[aw.aliases]` then `<command> = "<hook>:<command>"`.
+
 ## Integrity
 
 ## AW0301
@@ -275,6 +311,9 @@ The component given to `aw add`, `aw init --model` or `aw test` is a valid WASI 
 
 ## AW0319
 The registry's manifest gives the component a size, and the registry sent more bytes than that. aw discards them and caches nothing. A one-off can be a broken transfer; if it repeats, the registry or something between it and you is serving modified content.
+
+## AW0320
+A component's `aw:metadata` declares a setting aw cannot use: two settings share a key, flag or command, a type or default is invalid, a flag or command name is not a lowercase word, a command is given to a setting that cannot change while the session runs, or a setting that holds a secret is a flag or command. Rebuild the component; with aw-sdk, `#[derive(aw::Settings)]` checks these when it compiles.
 
 ## Not found
 

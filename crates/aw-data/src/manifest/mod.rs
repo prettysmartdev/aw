@@ -36,6 +36,68 @@ pub struct Manifest {
     pub paths: ManifestPaths,
     /// The hooks, in file order.
     pub hooks: Vec<HookEntry>,
+    /// Names given to settings and commands that more than one hook claims
+    /// (`[aw.aliases]`), in name order.
+    pub aliases: Vec<Alias>,
+}
+
+/// One `[aw.aliases]` entry: a flag or command name and the setting or
+/// hook command it reaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alias {
+    /// The flag or command name, without `--` or `/`.
+    pub name: String,
+    /// What it reaches.
+    pub target: AliasTarget,
+    /// Where it is written.
+    pub location: Location,
+}
+
+/// What an alias reaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AliasTarget {
+    /// A setting, written `hook.key`: its flag and its command.
+    Setting {
+        /// The hook.
+        hook: String,
+        /// The setting's key.
+        key: String,
+    },
+    /// A command a hook offers, written `hook:command`.
+    Command {
+        /// The hook.
+        hook: String,
+        /// The command's name.
+        command: String,
+    },
+}
+
+/// How the manifest exposes one of a hook's settings
+/// (`settings.<key> = { flag = false, runtime = false, command = "e" }`).
+/// It may hide, rename or lock what the component declares, never let a
+/// setting change at run time that the component does not allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingOverride {
+    /// The flag: hidden, the declared one, or renamed.
+    pub flag: Option<Exposure>,
+    /// `runtime = false` locks the setting for the session.
+    pub runtime: Option<bool>,
+    /// The command: hidden, the declared one, or renamed.
+    pub command: Option<Exposure>,
+    /// Where it is written.
+    pub location: Location,
+}
+
+/// Whether a setting has a flag or command, and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exposure {
+    /// `false`: none.
+    Hidden,
+    /// `true`: the one the component declares, else one named after the
+    /// key.
+    Shown,
+    /// This name.
+    Named(String),
 }
 
 impl Manifest {
@@ -109,6 +171,8 @@ pub struct HookEntry {
     pub permissions: Permissions,
     /// Limit overrides.
     pub limits: LimitOverrides,
+    /// How the hook's settings are exposed, by key.
+    pub settings: BTreeMap<String, SettingOverride>,
     /// The entry's `[[hook]]` header and name.
     pub location: Location,
 }

@@ -29,9 +29,11 @@ pub struct SlashCommand {
     pub summary: String,
 }
 
-/// The slash commands of a session: those its input stack's hooks declare,
-/// head first, for the line editor to complete. The hooks dispatch them;
-/// `read-line` returns them as typed, like any other line.
+/// The slash commands of a session, for the line editor to complete: at
+/// first those its input stack's hooks declare, head first, then every
+/// command the session's registry has, as the input hook reads each line.
+/// The input hook dispatches them; `read-line` returns them as typed, like
+/// any other line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SlashCommands(Vec<SlashCommand>);
 
@@ -73,6 +75,18 @@ impl SlashCommands {
         self.0
             .iter()
             .filter(|command| command.name.starts_with(typed))
+            .collect()
+    }
+}
+
+impl From<Vec<aw_engine::CommandInfo>> for SlashCommands {
+    fn from(commands: Vec<aw_engine::CommandInfo>) -> Self {
+        commands
+            .into_iter()
+            .map(|command| SlashCommand {
+                name: format!("/{}", command.name),
+                summary: command.summary,
+            })
             .collect()
     }
 }
@@ -120,6 +134,13 @@ pub trait Console: Send + Sync {
     /// before: under the input while a line is read, and under the last
     /// line written otherwise. None removes them.
     fn status_lines(&self, lines: Vec<StatusLine>);
+
+    /// Completes `commands` from now on, in place of those of
+    /// [`ConsoleSettings::commands`]: every slash command the session has
+    /// now, given before each line is read.
+    fn commands(&self, commands: SlashCommands) {
+        let _ = commands;
+    }
 }
 
 /// What a [`Console`] supports.
@@ -326,6 +347,10 @@ impl Terminal for ChatTerminal {
 
     fn interrupted(&self) -> BoxFuture<'static, ()> {
         Box::pin(self.interrupts.turn_interrupted())
+    }
+
+    fn commands(&self, commands: Vec<aw_engine::CommandInfo>) {
+        self.console.commands(commands.into());
     }
 
     fn status(&self, lines: Vec<StatusLine>) {

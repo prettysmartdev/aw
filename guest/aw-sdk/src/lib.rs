@@ -97,6 +97,7 @@ mod state;
 mod time;
 mod types;
 
+pub mod commands;
 pub mod context;
 pub mod driver;
 pub mod fs;
@@ -114,6 +115,52 @@ pub mod status;
 pub mod terminal;
 pub mod tools;
 
+/// `#[derive(aw::Settings)]` on a hook's config struct declares the fields
+/// marked `#[setting(…)]` as settings, which flags and slash commands can
+/// set:
+///
+/// ```
+/// #[derive(serde::Deserialize, aw::Settings)]
+/// struct Llm {
+///     /// The model to use.
+///     #[setting(flag, runtime, command = "model", values = models)]
+///     model: String,
+///     /// How hard the model thinks.
+///     #[setting(flag, runtime, one_of = ["low", "high"], default = "low")]
+///     effort: String,
+///     api_key: aw::Secret<String>,
+/// }
+/// ```
+///
+/// A [`Secret`] field cannot be a setting: it is read from the manifest
+/// only.
+///
+/// ```compile_fail
+/// #[derive(serde::Deserialize, aw::Settings)]
+/// struct Leaky {
+///     #[setting(flag)]
+///     api_key: aw::Secret<String>,
+/// }
+/// ```
+pub use aw_sdk_macros::Settings;
+/// `#[aw::commands]` on an impl block whose methods are slash commands:
+///
+/// ```
+/// use aw::commands::Outcome;
+///
+/// #[derive(serde::Deserialize)]
+/// struct Dream;
+///
+/// #[aw::commands]
+/// impl Dream {
+///     /// Asks the agent to think freely about a topic.
+///     #[command(args = "<topic>")]
+///     async fn dream(&self, args: &str) -> aw::Result<Outcome> {
+///         Ok(Outcome::submit(format!("Think freely about {args}.")))
+///     }
+/// }
+/// ```
+pub use aw_sdk_macros::commands;
 /// `#[aw::hook]` on a hook that asks for permissions:
 ///
 /// ```
@@ -172,6 +219,7 @@ pub use aw_sdk_macros::hook;
 /// }
 /// ```
 pub use aw_sdk_macros::tools;
+pub use commands::Commands;
 pub use config::{Secret, config};
 pub use context::Context;
 pub use conversation::Conversation;
@@ -225,8 +273,9 @@ pub mod __private {
     pub use crate::bindings::types as wit;
 }
 
-/// Exports `$hook` as a hook of kind `$kind`. `#[aw::hook]` and
-/// `#[aw::tools]` expand to it.
+/// Exports `$hook` as a hook of kind `$kind`, or its slash commands for
+/// `Commands`. `#[aw::hook]`, `#[aw::tools]` and `#[aw::commands]` expand
+/// to it.
 ///
 /// The `Guest` impl type-checks the hook against its kind in every build;
 /// the export glue wit-bindgen generates, which is `unsafe` code, is emitted
@@ -237,6 +286,26 @@ pub mod __private {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __export {
+    (Commands, $hook:ty) => {
+        const _: () = {
+            struct Export;
+            impl $crate::__private::exports::commands::exports::aw::hooks::commands::Guest for Export {
+                async fn list() -> $crate::Result<::std::vec::Vec<$crate::__private::wit::CommandSpec>> {
+                    $crate::commands::export::list::<$hook>().await
+                }
+                async fn invoke(
+                    name: ::std::string::String,
+                    args: ::std::string::String,
+                ) -> $crate::Result<$crate::__private::wit::Outcome> {
+                    $crate::commands::export::invoke::<$hook>(name, args).await
+                }
+            }
+            #[cfg(all(target_family = "wasm", not(test)))]
+            $crate::__private::exports::commands::export_commands!(Export with_types_in $crate::__private::exports::commands);
+            #[cfg(not(all(target_family = "wasm", not(test))))]
+            let _ = Export;
+        };
+    };
     (Driver, $hook:ty) => {
         const _: () = {
             struct Export;

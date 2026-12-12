@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::manifest::{ConversationAccess, FsMode, HttpGrant, MAX_STATUS_LINES};
 use crate::resolve::Grants;
+use crate::settings::{SettingDecl, parse_settings};
 use crate::setup::{CommandDecl, ModelSetup, RawCommand, RawSetup};
 use crate::version::{RequiresError, check_requires};
 
@@ -32,6 +33,9 @@ pub struct ComponentMetadata {
     /// The slash commands an input hook of this component dispatches, each
     /// name once.
     pub commands: Vec<CommandDecl>,
+    /// The settings the component declares: config keys that flags and
+    /// run-time commands may change, each key once.
+    pub settings: Vec<SettingDecl>,
 }
 
 /// One capability a component asks for.
@@ -82,6 +86,14 @@ pub enum MetadataError {
         /// What is wrong with it.
         reason: String,
     },
+    /// A declared setting is invalid.
+    #[error("its `aw:metadata` setting `{key}` is invalid: {reason}")]
+    InvalidSetting {
+        /// The setting's key, as written.
+        key: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// A declared slash command is invalid.
     #[error("its `aw:metadata` command `{name}` is invalid: {reason}")]
     InvalidCommand {
@@ -114,6 +126,8 @@ struct RawMetadata {
     setup: Vec<serde_json::Value>,
     #[serde(default)]
     commands: Vec<serde_json::Value>,
+    #[serde(default)]
+    settings: Vec<serde_json::Value>,
 }
 
 /// `"requires": [">=0.2"]`, as `wit.md` defines it, or one requirement as a
@@ -201,6 +215,7 @@ impl ComponentMetadata {
                     }
                     metadata.commands.push(command);
                 }
+                parse_settings(raw.settings, &mut metadata.settings)?;
             }
         }
         Ok(metadata)
@@ -368,7 +383,7 @@ mod tests {
     #[test]
     fn sections_merge_without_duplicates() {
         let first = br#"{"permissions":{"http":["API.example.com:443"],"env":["LANG"],"fs":[]}}"#;
-        let second = br#"{"aw":1,"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"],"conversation":"write","status":2,"terminal":true},"settings":{}}"#;
+        let second = br#"{"aw":1,"permissions":{"http":["api.example.com:443"]}}{"permissions":{"fs":[{"guest":"/work","mode":"rw"}],"process":["git"],"conversation":"write","status":2,"terminal":true},"settings":[]}"#;
         let metadata = ComponentMetadata::parse([&first[..], &second[..]]).unwrap();
         assert_eq!(
             metadata.permissions,

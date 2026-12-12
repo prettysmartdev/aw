@@ -39,6 +39,7 @@ mod models;
 mod new;
 mod prepare;
 mod run;
+mod settings;
 mod style;
 mod target;
 mod test;
@@ -63,10 +64,13 @@ pub use error::{AwError, ExitClass, Report, ReportLocation};
 pub use explain::{ERRORS, ErrorDoc, ExplainCommand, ExplainCommandBuilder, error_doc};
 pub use frontend::{Answer, Ask, Frontend, Notice, Question, Status, StatusKind};
 pub use init::{DEFAULT_MANIFEST, InitCommand, InitCommandBuilder, InitFrontend, Initialised};
-pub use inspect::{InspectCommand, InspectCommandBuilder, InspectFrontend, InspectedHook, InspectedTool, Inspection};
+pub use inspect::{
+    InspectCommand, InspectCommandBuilder, InspectFrontend, InspectedHook, InspectedSetting, InspectedTool, Inspection,
+};
 pub use ls::{ListedManifest, LsCommand, LsCommandBuilder, LsFrontend, ManifestList};
 pub use new::{Created, NewCommand, NewCommandBuilder, SCAFFOLD_KINDS};
 pub use run::{RunCommand, RunCommandBuilder, RunFrontend, RunOutcome};
+pub use settings::{ComponentFlag, component_flags};
 pub use style::{ColorChoice, OutputStyle};
 pub use target::ManifestTarget;
 pub use test::{TestCommand, TestCommandBuilder, TestOutcome};
@@ -129,14 +133,22 @@ pub struct HelpCommand {
 impl HelpCommand {
     /// Help for `invocation`'s command when it was named, else for aw.
     pub fn help(invocation: &Invocation) -> Self {
+        Self::help_with(invocation, &[])
+    }
+
+    /// Help for `invocation`'s command when it was named, else for aw,
+    /// with the flags the selected manifest's hooks add to `aw run`.
+    pub fn help_with(invocation: &Invocation, flags: &[ComponentFlag]) -> Self {
         let catalogue = CommandCatalogue::get();
-        Self {
-            text: if invocation.named {
-                catalogue.command_help(invocation.command)
-            } else {
-                catalogue.help()
-            },
+        let mut text = if invocation.named {
+            catalogue.command_help(invocation.command)
+        } else {
+            catalogue.help()
+        };
+        if invocation.command == CommandId::Run && !flags.is_empty() {
+            text.push_str(&help::component_flag_table(flags));
         }
+        Self { text }
     }
 
     /// aw's version.
@@ -222,7 +234,10 @@ impl Command {
         interrupts: &Interrupts,
     ) -> Result<Self, AwError> {
         if invocation.switch(FlagId::Help) {
-            return Ok(Command::Help(HelpCommand::help(invocation)));
+            // The manifest's flags are extra help: a manifest that cannot be
+            // read now shows its error when it runs.
+            let flags = component_flags(invocation, env).unwrap_or_default();
+            return Ok(Command::Help(HelpCommand::help_with(invocation, &flags)));
         }
         if invocation.switch(FlagId::Version) {
             return Ok(Command::Help(HelpCommand::version()));
@@ -240,6 +255,7 @@ impl Command {
                 let run = RunCommand::builder(env.clone())
                     .target(target.clone())
                     .prompt(invocation.text(FlagId::Prompt).map(str::to_string))
+                    .flags(invocation.settings.clone())
                     .interrupts(interrupts.clone());
                 match run.clone().build() {
                     Err(AwError::Locate(aw_data::LocateError::NoManifest { .. })) if !invocation.named => {

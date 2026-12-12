@@ -630,6 +630,9 @@ pub struct Invocation {
     pub args: BTreeMap<ArgId, String>,
     /// The flags given.
     pub flags: BTreeMap<FlagId, FlagValue>,
+    /// The flags the manifest's hooks add that were given, by long name,
+    /// with their values as typed; a switch given alone is `true`.
+    pub settings: BTreeMap<String, String>,
 }
 
 impl Invocation {
@@ -640,6 +643,7 @@ impl Invocation {
             named: true,
             args: BTreeMap::new(),
             flags: BTreeMap::new(),
+            settings: BTreeMap::new(),
         }
     }
 
@@ -660,6 +664,12 @@ impl Invocation {
     /// Returns this invocation with `flag` set to `value`.
     pub fn with_flag(mut self, flag: FlagId, value: FlagValue) -> Self {
         self.flags.insert(flag, value);
+        self
+    }
+
+    /// Returns this invocation with the hooks' flag `long` set to `value`.
+    pub fn with_setting(mut self, long: impl Into<String>, value: impl Into<String>) -> Self {
+        self.settings.insert(long.into(), value.into());
         self
     }
 

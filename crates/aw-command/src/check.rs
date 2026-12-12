@@ -2,8 +2,11 @@
 //! and compare what each component asks for with what it is granted.
 
 use aw_data::manifest::FsMode;
+use std::collections::BTreeMap;
+
 use aw_data::{
     ConversationAccess, Defaults, Digest, Lockfile, PermissionRequest, ProcessEnv, ResolvedHook, ResolvedManifest,
+    Setting, Settings,
 };
 use aw_engine::{LockPolicy, Runtime};
 use serde::Serialize;
@@ -11,6 +14,7 @@ use serde::Serialize;
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Status, StatusKind, count};
 use crate::prepare::prepare;
+use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 
 /// What `aw check` shows.
@@ -59,6 +63,9 @@ pub struct CheckedHook {
     pub grants: Vec<String>,
     /// What its component asks for and the manifest does not grant.
     pub ungranted: Vec<String>,
+    /// Its settings, one each: `key = value (where from)`, with the flag
+    /// and command that change it.
+    pub settings: Vec<String>,
 }
 
 impl CheckedHook {
@@ -101,6 +108,8 @@ impl CheckCommand {
             frontend,
         )
         .await?;
+        // Two hooks claiming one flag or command fail the check here.
+        let settings = settings_of(&self.manifest, &prepared, &BTreeMap::new())?;
         let hooks = self
             .manifest
             .hooks()
@@ -129,6 +138,12 @@ impl CheckCommand {
                             .collect()
                     })
                     .unwrap_or_default(),
+                settings: settings
+                    .all()
+                    .iter()
+                    .filter(|setting| setting.hook == hook.name)
+                    .map(|setting| setting_line(&settings, setting))
+                    .collect(),
             })
             .collect();
         let report = CheckReport {
@@ -148,6 +163,22 @@ impl CheckCommand {
         });
         Ok(report)
     }
+}
+
+/// `key = value (where from)  --flag  /command`, a secret's value hidden.
+fn setting_line(settings: &Settings, setting: &Setting) -> String {
+    let value = settings.current(setting).map_or_else(
+        || "(unset)".to_string(),
+        |current| format!("{} ({})", current.text, current.layer),
+    );
+    let mut line = format!("setting {} = {value}", setting.decl.key);
+    if let Some(flag) = &setting.flag {
+        line.push_str(&format!("  --{flag}"));
+    }
+    if let Some(command) = setting.command.as_ref().filter(|_| setting.runtime) {
+        line.push_str(&format!("  /{command}"));
+    }
+    line
 }
 
 fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {

@@ -21,14 +21,29 @@ The first run compiles each component, one spinner line per component, then a si
 | Ctrl-C | Clears the line; on an empty line, shows `Press Ctrl-C again to exit`, and a second Ctrl-C within two seconds exits. |
 | Ctrl-D | Exits. |
 
-Slash commands are handled by the input hook and never sent to the model. The default input hook, `aw-input-stdin`, has these:
+Slash commands are never sent to the model. The input hook answers its own and sends the rest to the session's command registry, which routes each to whoever offers it. With the default hooks you have:
 
-| Command | Does |
-|---|---|
-| `/help` | Lists the commands. |
-| `/quit` | Ends the chat. |
+| Command | Comes from | Does |
+|---|---|---|
+| `/help` | the input hook | Lists every command, with its arguments and where it comes from. |
+| `/quit` | the input hook | Ends the chat. |
+| `/set [<hook>.<key> [<value>]]` | aw | Alone, lists the settings that may change now, their values and where each comes from. With a setting, changes it from the next turn; without a value, offers its values. |
+| `/model [<id>]` | the model hook | Changes the model from the next turn. Alone, lists the models the provider offers, the current one marked, to pick with the arrow keys and Enter. |
+| `/effort [<level>]` | the model hook | Changes how much the model thinks, from the next turn. |
+| `/compact` | `aw-context-compact`, when you add it | Summarises older turns now. |
 
-Any other `/word` is answered with `unknown command /word; /help lists the commands`. A line that only starts with `/`, such as `/etc/hosts: what is it?`, is a message. Tab completes the commands the input hook declares in its metadata (see [WIT interfaces](wit.md#metadata)), so an input hook with other commands gets them completed too. History keeps the last 1000 messages.
+Other hooks add their own: a setting a component lets change during a session gets a command, and a component can offer commands of its own (see [Writing a hook](writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](errors.md#aw0227)).
+
+```
+› /model claude-sonnet-5-5
+anthropic.model is now claude-sonnet-5-5, from the next turn
+› /set anthropic.effort huge
+error[AW0138]: setting `anthropic.effort` cannot be `huge`: it takes one of low, medium, high, xhigh, max
+```
+
+Values are typed as they are, never `{ env = "NAME" }`: a setting changed in the chat or by a flag never reads the environment ([AW0139](errors.md#aw0139)). Changes last for the session and are not written to the manifest. When two hooks offer a command of the same name, type it with the hook's name, such as `/compact:compact` for the `compact` hook's `/compact`.
+
+Any other `/word` is answered with `unknown command /word; /help lists the commands`. A line that only starts with `/`, such as `/etc/hosts: what is it?`, is a message. Tab completes every command in the registry. History keeps the last 1000 messages.
 
 ## What you see
 

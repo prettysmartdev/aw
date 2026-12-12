@@ -20,6 +20,8 @@ pub struct ComponentInfo {
     pub size: u64,
     /// The hook interfaces it exports, in kind order.
     pub hooks: Vec<ExportedHook>,
+    /// Whether it exports `aw:hooks/commands`, offering slash commands.
+    pub commands: bool,
     /// Every interface it imports, in order.
     pub imports: Vec<String>,
     /// Its `aw:metadata`.
@@ -134,6 +136,7 @@ impl ComponentInfo {
             })
             .collect();
         Ok(Self {
+            commands: contents.exports.contains(&wit::commands_interface()),
             path,
             digest: Digest::of(bytes),
             size: bytes.len() as u64,

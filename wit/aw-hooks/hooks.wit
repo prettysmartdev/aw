@@ -76,3 +76,20 @@ interface output {
     /// Shows something that happened in the session.
     notify: async func(event: event) -> result<_, hook-error>;
 }
+
+/// Slash commands a hook adds to the chat, such as `/compact`. A component
+/// exports it beside its other kinds, from the same instance; it is not a
+/// stack, so a hook answers only for its own commands. The host's registry
+/// (`aw:host/commands`) routes each command to the hook that offers it, and
+/// a command runs with only that hook's grants.
+interface commands {
+    use types.{command-spec, outcome, hook-error};
+
+    /// The commands the hook offers now. The list may change between calls,
+    /// as skills and prompts appear and disappear.
+    %list: async func() -> result<list<command-spec>, hook-error>;
+
+    /// Runs command `name`, one the hook listed, with `args`, the rest of
+    /// the line, trimmed.
+    invoke: async func(name: string, args: string) -> result<outcome, hook-error>;
+}

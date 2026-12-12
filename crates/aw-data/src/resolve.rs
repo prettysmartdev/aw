@@ -11,8 +11,8 @@ use crate::env::ProcessEnv;
 use crate::home::AwHome;
 use crate::layers::{Layer, LayerHook, UserLayer, merge};
 use crate::manifest::{
-    ConversationAccess, FsMode, HookEntry, HookKind, HttpGrant, LogSettings, Manifest, ManifestError, SourceRef,
-    StackName,
+    Alias, ConversationAccess, FsMode, HookEntry, HookKind, HttpGrant, LogSettings, Manifest, ManifestError,
+    SettingOverride, SourceRef, StackName,
 };
 use crate::paths::{PathOverrides, RolePaths};
 use crate::source::Location;
@@ -34,6 +34,7 @@ pub struct ResolvedManifest {
     bound: bool,
     log: LogSettings,
     paths: RolePaths,
+    aliases: Vec<Alias>,
 }
 
 /// One hook, ready to load.
@@ -67,6 +68,8 @@ pub struct ResolvedHook {
     pub origin: HookOrigin,
     /// Where `stack` and `uses` are written, for errors.
     pub written: WrittenAt,
+    /// How the manifest exposes the hook's settings, by key.
+    pub settings: BTreeMap<String, SettingOverride>,
 }
 
 /// Where fields of a hook's manifest entry are written, for errors found
@@ -290,6 +293,22 @@ impl ResolvedManifest {
     pub fn paths(&self) -> &RolePaths {
         &self.paths
     }
+
+    /// The manifest's `[aw.aliases]`, in name order.
+    pub fn aliases(&self) -> &[Alias] {
+        &self.aliases
+    }
+
+    /// Runs each hook with the config `settings` gives it: its own, with
+    /// declared defaults and flags applied. Only config changes: grants,
+    /// limits, kinds, stacks and sources stay as they are.
+    pub fn apply_settings(&mut self, settings: &crate::Settings) {
+        for hook in &mut self.hooks {
+            if let Some(config) = settings.config_for(&hook.name) {
+                hook.config = config;
+            }
+        }
+    }
 }
 
 impl ResolvedManifestBuilder<'_> {
@@ -361,6 +380,7 @@ impl ResolvedManifestBuilder<'_> {
             bound: false,
             log: manifest.log.clone(),
             paths,
+            aliases: manifest.aliases.clone(),
         })
     }
 
@@ -385,6 +405,7 @@ impl ResolvedManifestBuilder<'_> {
                 stack: entry.stack_location.clone(),
                 uses: Some(entry.uses_location.clone().unwrap_or_else(|| entry.location.clone())),
             },
+            settings: entry.settings.clone(),
         })
     }
 
@@ -439,6 +460,7 @@ fn from_default(default: &DefaultHook) -> ResolvedHook {
         limits: Limits::default(),
         origin: HookOrigin::Default,
         written: WrittenAt::default(),
+        settings: BTreeMap::new(),
     }
 }
 

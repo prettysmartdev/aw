@@ -40,6 +40,7 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 | `remove` | Names of hooks from the layers below to drop, such as `remove = ["gate"]` to run without the default gate. See [Layers](#layers). |
 | `log` | `{ level, stderr, file }`: the lowest level written to the session log (default `info`), the lowest level also shown on stderr (default `warn`), and a log file replacing the default one. Levels are `trace`, `debug`, `info`, `warn`, `error`. |
 | `paths` | `{ state, data, cache }`: move these directories for this manifest. See [commands.md](commands.md#files-and-locations). |
+| `aliases` | `[aw.aliases]`: which hook owns a flag or command name that several claim. See [`settings` and flags](#settings-and-flags). |
 
 ## `[[hook]]`
 
@@ -54,6 +55,7 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 | `stack` | The named stack the hook belongs to within its kind. Default `main`. |
 | `uses` | Binds the hook's imports of other kinds to named stacks, e.g. `uses = { model = "cheap" }`. |
 | `config` | Values the component reads through `wasi:config`. |
+| `settings` | How the component's settings are exposed: `settings.<key> = { flag, runtime, command }`. See [`settings` and flags](#settings-and-flags). |
 | `permissions` | What the component may touch. Nothing by default. |
 | `limits` | `{ memory_mb, call_timeout_ms }`. |
 
@@ -148,6 +150,40 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 
 Each key becomes one `wasi:config` value. Strings are passed as they are; other values (numbers, booleans, arrays, tables) are passed as JSON. A value written `{ env = "NAME" }`, at any depth, is replaced by the environment variable `NAME` when aw starts. The hook fails to load if it is unset. Secrets are passed only to the hook whose config names them, never to its environment, the lock file or error messages.
 
+### `settings` and flags
+
+Some config keys are *settings*: the component declares them (`aw inspect` lists them under `settings`), and they get a flag, such as `--model`, and, when they may change during a session, a slash command, such as `/model` (see [chatting](chat.md#typing)). The defaults declare these:
+
+| Component | Setting | Flag | Command |
+|---|---|---|---|
+| `aw-model-anthropic` | `model`; `effort` (`low` … `max`) | `--model`; `--effort` | `/model`; `/effort` |
+| `aw-model-openai` | `model`; `reasoning_effort` (`minimal` … `high`) | `--model`; `--effort` | `/model`; `/effort` |
+
+A setting's value comes from, lowest first: the component's default, the manifest's `config`, a flag, and a change made in the chat. Flags apply to `aw` and `aw run`, and `aw --help` lists those of your manifest under "From your manifest". A value from a flag or the chat is checked against the setting's type before anything starts ([AW0138](errors.md#aw0138)), and is always literal: `--model '{ env = "X" }'` is refused ([AW0139](errors.md#aw0139)). `aw check` lists each hook's settings, their values, and where each comes from.
+
+A hook's `settings` table changes how one of its settings is exposed:
+
+```toml
+[[hook]]
+name = "llm"
+source = "aw:model-anthropic@0.1"
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+settings.model = { flag = false }                    # no --model
+settings.effort = { runtime = false, command = "e" } # fixed for the session; /e
+```
+
+`flag` and `command` take `false` to hide, `true` for the component's own name, or another name. `runtime = false` locks a setting for the session; a manifest can lock, but never let a setting change at run time that its component does not allow ([AW0137](errors.md#aw0137)). Naming a key the component does not declare is [AW0133](errors.md#aw0133).
+
+A hook in a named stack, such as a model only a summariser `uses`, gets no flags or commands unless its `settings` entry names them; `/set <hook>.<key>` still changes it. Two hooks that claim the same flag or command, such as two model hooks in the main stack both offering `--model`, are an error that `aw check` reports ([AW0134](errors.md#aw0134)). `[aw.aliases]` gives the name to one: `name = "hook.key"` for a setting's flag and command, `name = "hook:command"` for a hook's own command.
+
+```toml
+[aw.aliases]
+model = "llm.model"       # --model and /model change llm's model
+dream = "tone:dream"      # /dream runs the tone hook's
+```
+
+The other hook keeps its setting as `/set <hook>.<key>` and its command as `/<hook>:<command>`. No setting or alias may take a name aw uses itself, such as `--manifest` or `/set` ([AW0136](errors.md#aw0136)). Settings never change what a hook may touch: they are config only.
+
 ### `permissions` and `limits`
 
 What a hook may touch and how much it may use. Nothing is granted by default. [capabilities.md](capabilities.md) has every grant, limit and what a component gets without any.
@@ -166,7 +202,7 @@ A manifest is the top of a stack of layers, each adding hooks to the ones below 
 1. the release's default hooks (unless `defaults = false`);
 2. the manifest.
 
-Bases a manifest `extends`, plugins, an agent's overrides and settings changed while the agent runs are not available yet; they will be layers of the same stack, between the defaults and the manifest (bases, plugins) and above it (overrides, settings), with the same rules.
+Bases a manifest `extends`, plugins and an agent's overrides are not available yet; they will be layers of the same stack, between the defaults and the manifest (bases, plugins) and above it (overrides), with the same rules. Settings changed by flags or in the chat are not a layer of hooks: they change only the config of hooks already there.
 
 Each layer changes the ones below in only three ways:
 

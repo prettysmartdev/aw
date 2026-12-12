@@ -1,0 +1,44 @@
+/// The session's slash commands, in one registry, for the input hook to
+/// dispatch the lines the user types.
+///
+/// The registry routes a command to where it is answered: a host built-in
+/// such as `/set`, a setting's alias such as `/model`, or a hook that exports
+/// `aw:hooks/commands`. Only the host sees every hook, so only it can keep
+/// one list and route each command to its hook; it has no policy and shows
+/// nothing.
+///
+/// `run` needs the hook's `terminal = true` grant: dispatching a command
+/// acts for the user at the terminal. `list` needs no grant.
+interface commands {
+    use aw:hooks/types@0.1.0.{outcome};
+
+    /// One command, as `/help` lists it.
+    record command-info {
+        /// The name to type, without the `/`: the bare name when it is
+        /// unique, else `<hook>:<name>`.
+        name: string,
+        summary: string,
+        args-hint: option<string>,
+        /// Where it comes from: `aw` for a built-in, else the hook's name.
+        source: string,
+    }
+
+    /// Why `run` failed.
+    variant error {
+        /// The line names no command; the string is the name typed.
+        unknown(string),
+        /// The command failed or its arguments were refused. The host has
+        /// shown the user why; the string says it again, for logs.
+        failed(string),
+        /// This hook may not dispatch commands: it lacks the terminal grant.
+        denied(string),
+    }
+
+    /// Every command reachable now, sorted by name.
+    %list: async func() -> list<command-info>;
+
+    /// Runs a slash line such as `/model claude-sonnet-5-5`. Returns none
+    /// when the line is not a command, such as `/etc/hosts: what is it?`,
+    /// so the caller sends it as a message.
+    run: async func(line: string) -> result<option<outcome>, error>;
+}

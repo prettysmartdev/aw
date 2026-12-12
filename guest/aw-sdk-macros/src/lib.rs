@@ -3,14 +3,15 @@
 
 mod metadata;
 mod permissions;
+mod settings;
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Error, Expr, FnArg, ImplItem, ImplItemFn, ItemImpl, Lit, Meta, Pat, PathArguments, ReturnType, Type,
-    parse_macro_input, parse_quote,
+    Attribute, DeriveInput, Error, Expr, FnArg, ImplItem, ImplItemFn, ItemImpl, Lit, LitStr, Meta, Pat, PathArguments,
+    ReturnType, Token, Type, parse_macro_input, parse_quote,
 };
 
 use crate::metadata::Args;
@@ -139,6 +140,250 @@ fn add_models(item: &mut ItemImpl, args: &Args) {
         }
     };
     item.items.push(ImplItem::Fn(models));
+}
+
+/// Declares the fields of a hook's config struct marked `#[setting(…)]` as
+/// settings: config keys that flags and slash commands can set. Each takes
+/// `flag` (or `flag = "name"`), `runtime`, `command` (or
+/// `command = "name"`, with `runtime`), `values = models` or
+/// `values = ["a", "b"]` for a picker, `one_of = ["a", "b"]` or `json` for
+/// its type when the field's type does not say, `default = <literal>`,
+/// `doc = "…"` (else the doc comment) and `key = "…"` (else the field's
+/// serde name). A `Secret` field cannot be a setting.
+///
+/// The examples are on `aw::Settings`, where they compile against the SDK.
+#[proc_macro_derive(Settings, attributes(setting))]
+pub fn derive_settings(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    settings::expand(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Turns the methods of an impl block into slash commands, and exports them
+/// as the component's `aw:hooks/commands`.
+///
+/// Each method is a command: its name is the method's, and its summary the
+/// first line of its doc comment. It takes `&self` and, optionally,
+/// `args: &str`, the rest of the line; it returns `aw::Result<Outcome>`.
+/// `#[command(name = "…", summary = "…", args = "<hint>")]` overrides the
+/// name and summary and shows the arguments in help. The hook's value is
+/// the one its other kinds share, made by `Init`.
+///
+/// The example is on `aw::commands`, where it compiles against the SDK.
+#[proc_macro_attribute]
+pub fn commands(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = TokenStream2::from(attr);
+    let item = parse_macro_input!(item as ItemImpl);
+    if !attr.is_empty() {
+        return Error::new(attr.span(), "#[aw::commands] takes no arguments")
+            .into_compile_error()
+            .into();
+    }
+    expand_commands(item).unwrap_or_else(Error::into_compile_error).into()
+}
+
+struct Command {
+    name: String,
+    summary: String,
+    args_hint: Option<String>,
+    method: syn::Ident,
+    takes_args: bool,
+    is_async: bool,
+    span: Span,
+}
+
+/// `#[command(…)]` on a command method.
+#[derive(Default)]
+struct CommandMarks {
+    name: Option<String>,
+    summary: Option<String>,
+    args: Option<String>,
+}
+
+impl syn::parse::Parse for CommandMarks {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        let mut marks = CommandMarks::default();
+        while !input.is_empty() {
+            let key: syn::Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            let value = input.parse::<LitStr>()?.value();
+            match key.to_string().as_str() {
+                "name" => marks.name = Some(value),
+                "summary" => marks.summary = Some(value),
+                "args" => marks.args = Some(value),
+                _ => {
+                    return Err(Error::new(
+                        key.span(),
+                        "expected `name`, `summary` or `args`, as in `#[command(args = \"<model>\")]`",
+                    ));
+                }
+            }
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        Ok(marks)
+    }
+}
+
+fn expand_commands(mut item: ItemImpl) -> syn::Result<TokenStream2> {
+    if let Some((_, path, _)) = &item.trait_ {
+        return Err(Error::new(
+            path.span(),
+            "#[aw::commands] goes on an inherent impl block, such as `impl MyHook { … }`",
+        ));
+    }
+    if !item.generics.params.is_empty() {
+        return Err(Error::new(
+            item.generics.span(),
+            "#[aw::commands] does not support generic hooks",
+        ));
+    }
+    let mut commands = Vec::new();
+    for item in &mut item.items {
+        if let ImplItem::Fn(method) = item {
+            commands.push(command(method)?);
+        }
+    }
+    if commands.is_empty() {
+        return Err(Error::new(
+            item.self_ty.span(),
+            "#[aw::commands] found no methods to offer as commands",
+        ));
+    }
+    for (index, command) in commands.iter().enumerate() {
+        if commands[..index].iter().any(|other| other.name == command.name) {
+            return Err(Error::new(
+                command.span,
+                format!("command `{}` is given twice", command.name),
+            ));
+        }
+    }
+    let specs = commands.iter().map(|command| {
+        let Command {
+            name,
+            summary,
+            args_hint,
+            span,
+            ..
+        } = command;
+        let hint = args_hint.as_ref().map(|hint| quote!(.args_hint(#hint)));
+        quote_spanned!(*span=> ::aw::commands::CommandSpec::new(#name, #summary) #hint)
+    });
+    let arms = commands.iter().map(|command| {
+        let Command {
+            name,
+            method,
+            takes_args,
+            is_async,
+            span,
+            ..
+        } = command;
+        let wait = is_async.then(|| quote!(.await));
+        let call = if *takes_args {
+            quote_spanned!(*span=> self.#method(args) #wait)
+        } else {
+            quote_spanned!(*span=> self.#method() #wait)
+        };
+        quote!(#name => #call,)
+    });
+    let self_ty = &item.self_ty;
+    Ok(quote! {
+        #item
+
+        impl ::aw::Commands for #self_ty {
+            async fn list(&self) -> ::aw::Result<::std::vec::Vec<::aw::commands::CommandSpec>> {
+                ::core::result::Result::Ok(::std::vec![#(#specs),*])
+            }
+
+            async fn invoke(&self, name: &str, args: &str) -> ::aw::Result<::aw::commands::Outcome> {
+                let _ = args;
+                match name {
+                    #(#arms)*
+                    _ => ::core::result::Result::Err(::aw::commands::export::unknown(name)),
+                }
+            }
+        }
+
+        ::aw::__export!(Commands, #self_ty);
+    })
+}
+
+/// A command method, with its `#[command(…)]` removed.
+fn command(method: &mut ImplItemFn) -> syn::Result<Command> {
+    let mut marks = CommandMarks::default();
+    let mut kept = Vec::new();
+    for attr in std::mem::take(&mut method.attrs) {
+        if attr.path().is_ident("command") {
+            marks = attr.parse_args()?;
+        } else {
+            kept.push(attr);
+        }
+    }
+    method.attrs = kept;
+    let sig = &method.sig;
+    let mut inputs = sig.inputs.iter();
+    match inputs.next() {
+        Some(FnArg::Receiver(receiver)) if receiver.reference.is_some() && receiver.mutability.is_none() => {}
+        _ => {
+            return Err(Error::new(
+                sig.ident.span(),
+                "a command method takes `&self`; put helpers that do not in another impl block",
+            ));
+        }
+    }
+    let takes_args = match inputs.next() {
+        None => false,
+        Some(FnArg::Typed(arg)) if matches!(&*arg.ty, Type::Reference(reference) if matches!(&*reference.elem, Type::Path(path) if path.path.is_ident("str"))) => {
+            true
+        }
+        Some(arg) => {
+            return Err(Error::new(
+                arg.span(),
+                "a command takes the rest of the line as `args: &str`",
+            ));
+        }
+    };
+    if let Some(extra) = inputs.next() {
+        return Err(Error::new(extra.span(), "a command takes only `args: &str`"));
+    }
+    if !returns_result(&sig.output) {
+        return Err(Error::new(sig.output.span(), "a command returns `aw::Result<Outcome>`"));
+    }
+    let ident = sig.ident.to_string();
+    let name = marks
+        .name
+        .unwrap_or_else(|| ident.strip_prefix("r#").unwrap_or(&ident).to_string());
+    if !(name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'))
+    {
+        return Err(Error::new(
+            sig.ident.span(),
+            format!("`{name}` is not a command name: use lowercase letters, digits, `-` and `_`"),
+        ));
+    }
+    let summary = match marks.summary {
+        Some(summary) => summary,
+        None => doc(&method.attrs).lines().next().unwrap_or_default().to_string(),
+    };
+    if summary.is_empty() {
+        return Err(Error::new(
+            sig.ident.span(),
+            "a command needs a doc comment, or `#[command(summary = \"…\")]`: it is what /help shows",
+        ));
+    }
+    Ok(Command {
+        name,
+        summary,
+        args_hint: marks.args,
+        method: sig.ident.clone(),
+        takes_args,
+        is_async: sig.asyncness.is_some(),
+        span: sig.span(),
+    })
 }
 
 /// Whether the method's last parameter is a `&Next<…>`.
@@ -572,6 +817,75 @@ mod tests {
         ];
         for (input, message) in cases {
             let out = expand(expand_tools, input);
+            assert!(out.contains(message), "{out}");
+        }
+    }
+
+    fn expand_commands_of(item: TokenStream2) -> String {
+        match expand_commands(syn::parse2(item).expect("test input parses")) {
+            Ok(tokens) => tokens.to_string(),
+            Err(error) => format!("error: {error}"),
+        }
+    }
+
+    #[test]
+    fn commands_come_from_methods() {
+        let out = expand_commands_of(quote! {
+            impl Compact {
+                /// Compacts the conversation now.
+                ///
+                /// Keeps the last turns.
+                async fn compact(&self, args: &str) -> aw::Result<Outcome> { todo!() }
+                #[command(name = "dream-on", summary = "Dreams.", args = "<topic>")]
+                fn dream(&self) -> aw::Result<Outcome> { todo!() }
+            }
+        });
+        assert!(
+            out.contains(r#":: aw :: commands :: CommandSpec :: new ("compact" , "Compacts the conversation now.")"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"CommandSpec :: new ("dream-on" , "Dreams.") . args_hint ("<topic>")"#),
+            "{out}"
+        );
+        assert!(out.contains(r#""compact" => self . compact (args) . await"#), "{out}");
+        assert!(out.contains(r#""dream-on" => self . dream ()"#), "{out}");
+        assert!(!out.contains("# [command"), "{out}");
+        assert!(out.contains(":: aw :: __export ! (Commands , Compact)"), "{out}");
+    }
+
+    #[test]
+    fn commands_explain_their_rules() {
+        let cases = [
+            (
+                quote! { impl C { async fn c(&self) -> aw::Result<Outcome> {} } },
+                "needs a doc comment",
+            ),
+            (
+                quote! { impl C { /// D.
+                fn c(&self, n: u32) -> aw::Result<Outcome> {} } },
+                "`args: &str`",
+            ),
+            (
+                quote! { impl C { /// D.
+                fn c(&self) -> Outcome {} } },
+                "returns `aw::Result<Outcome>`",
+            ),
+            (
+                quote! { impl C { /// D.
+                fn Cmd(&self) -> aw::Result<Outcome> {} } },
+                "not a command name",
+            ),
+            (quote! { impl C {} }, "found no methods"),
+            (quote! { impl Commands for C {} }, "inherent impl block"),
+            (
+                quote! { impl C { /// D.
+                #[command(alias = "x")] fn c(&self) -> aw::Result<Outcome> {} } },
+                "expected `name`",
+            ),
+        ];
+        for (input, message) in cases {
+            let out = expand_commands_of(input);
             assert!(out.contains(message), "{out}");
         }
     }

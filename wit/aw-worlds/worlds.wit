@@ -15,6 +15,7 @@ world hook {
     import aw:host/terminal@0.1.0;
     import aw:host/process@0.1.0;
     import aw:host/status@0.1.0;
+    import aw:host/commands@0.1.0;
 
     import aw:hooks/input@0.1.0;
     import aw:hooks/context@0.1.0;
@@ -67,4 +68,10 @@ world prompt {
 world output {
     include hook;
     export aw:hooks/output@0.1.0;
+}
+
+/// Slash commands, exported beside a component's other kinds.
+world commands {
+    include hook;
+    export aw:hooks/commands@0.1.0;
 }

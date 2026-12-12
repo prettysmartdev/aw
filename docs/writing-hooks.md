@@ -271,6 +271,73 @@ impl Model for Example {
 
 `aw::model::complete(req)` always returns the events: a completion that fails, also before it starts, ends with a `ModelEvent::Error`. A hook that asks a model something and needs only the answer reads it with `aw::model::complete(req).await.text().await?`, which returns that error, as `aw-context-compact` does.
 
+## Settings and slash commands
+
+A config field can be a *setting*: the user changes it with a flag (`--tone pirate`) and, if you allow it, during a session with a command (`/tone pirate`) or `/set <hook>.tone pirate`. Derive `aw::Settings` on the config and mark each setting with `#[setting(…)]`; the derive writes the declarations into the component's metadata, and nothing else is needed:
+
+```rust
+use aw::prelude::*;
+
+/// Adds a tone to every system prompt.
+#[derive(serde::Deserialize, aw::Settings)]
+#[serde(deny_unknown_fields)]
+struct Tone {
+    /// The tone the agent answers in.
+    #[setting(flag, runtime, command, one_of = ["plain", "pirate"], default = "plain")]
+    #[serde(default = "plain")]
+    tone: String,
+}
+
+fn plain() -> String {
+    "plain".to_string()
+}
+
+#[aw::hook]
+impl Context for Tone {
+    async fn prepare(&self, mut req: Request, next: &Next<Self>) -> aw::Result<Request> {
+        req.system.push(format!("Answer in a {} tone.", self.tone));
+        next.prepare(req).await
+    }
+}
+```
+
+The field's doc comment is the setting's help (or `doc = "…"`). `flag` adds `--<key>` (`flag = "name"` renames it), `runtime` lets it change during a session, and `command` (which needs `runtime`) adds `/<key>` (`command = "name"`). The type comes from the field: `String`, `bool`, integers, floats, or `Option` of one; for others, say `one_of = [...]` or `json`. `values = ["a", "b"]` or `values = models` says what the command's picker offers, `models` being the hook's own `models()`. A field of type `aw::Secret<T>` can never be a setting: the derive refuses it. A changed setting takes effect at the next turn: aw starts a new instance of the hook with the new config, so read config only through `&self`; what the hook keeps in `aw::State` and the conversation carry over.
+
+Commands that run code are methods of an `#[aw::commands]` impl on the hook's type. Each becomes `/<method name>`; the doc comment is its summary, and `#[command(name = "…", summary = "…", args = "<topic>")]` overrides them. A method takes `&self` and optionally `args: &str`, the rest of the line, and returns an `Outcome`:
+
+```rust
+use aw::commands::Outcome;
+use aw::prelude::*;
+
+#[derive(serde::Deserialize)]
+struct Dreams {}
+
+#[aw::commands]
+impl Dreams {
+    /// Asks the agent to dream about a topic.
+    #[command(args = "<topic>")]
+    async fn dream(&self, args: &str) -> aw::Result<Outcome> {
+        if args.is_empty() {
+            return Err(aw::Error::InvalidInput("say what to dream about: /dream <topic>".into()));
+        }
+        Ok(Outcome::submit(format!("Dream about {args}.")))
+    }
+
+    /// Picks a mood.
+    async fn mood(&self, args: &str) -> aw::Result<Outcome> {
+        if args.is_empty() {
+            let question = Question::new("Which mood?").choice("calm", "Calm").choice("bold", "Bold");
+            return Ok(Outcome::choose(question, "mood"));
+        }
+        Ok(Outcome::done(format!("the mood is {args}")))
+    }
+}
+```
+
+`Outcome::done(text)` shows the text (`Outcome::quiet()` nothing), `Outcome::submit(text)` sends it to the agent as the user's message, `Outcome::choose(question, command)` asks the question and runs `/<command> <key>` with the answer, and `Outcome::Exit` ends the session. An error is shown to the user as the command's failure. A command runs in the hook's own instance with its own grants, between turns. A component may offer only commands and implement no kind.
+
+An input hook dispatches the lines it reads with `aw::commands::run(line)`, which returns `None` for a line that is not a command, and lists every command with `aw::commands::list()`. `run` needs the `terminal = true` grant, since it acts for the user; `list` needs none. See `aw-input-stdin`.
+
 ## Errors
 
 Every trait method returns `aw::Result<T>`; an error from a model hook reaches its caller as the stream's `ModelEvent::Error`. Pick the `aw::Error` variant that says what went wrong, with a message that reads as a sentence: `InvalidInput` for a request the hook cannot handle, `Unavailable` for something worth retrying (`aw-model-retry` retries these), `Backend` for a failure on the other side, `Denied` when a grant is missing. aw shows the message to the user as it is.
