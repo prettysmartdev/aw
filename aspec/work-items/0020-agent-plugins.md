@@ -44,7 +44,7 @@ distribute one directory that works in aw and in other clients.
 - No WIT change.
 
 ## UX
-- `docs/plugins.md`; `docs/manifest.md` `[[plugin]]`.
+- `docs/03-manifests.md`: `[[plugin]]` and the plugin guide.
 - New codes:
   - **AW0170** (usage): a plugin's `process` grant names a program outside the plugin.
   - **AW0171** (usage): a `[[plugin]]` entry needs exactly one of `path` or `name`.
@@ -75,4 +75,4 @@ distribute one directory that works in aw and in other clients.
 - Deferred: `aw add <plugin>`, plugins in `aw inspect`, `oci://` plugins, `hooks.json`.
 
 ## Documentation
-- `docs/plugins.md`, `docs/manifest.md`, `docs/commands.md`, `docs/errors.md`; `skills/aw-plugins`, `skills/aw-manifests`; aspec architecture, security, cli, foundation.
+- `docs/03-manifests.md` (`[[plugin]]`, the plugin guide), `docs/07-command-reference.md`, `docs/08-error-reference.md`; `skills/aw-plugins`, `skills/aw-manifests`; aspec architecture, security, cli, foundation.

@@ -221,7 +221,7 @@ A granted program runs natively, outside the sandbox, with your rights: grant on
 A manifest is the top of a stack of layers, each adding hooks to the ones below it. Today there are three, from the bottom:
 
 1. the release's default hooks (unless `defaults = false`);
-2. the plugins the manifest loads, in `[[plugin]]` order (see [Plugins](plugins.md));
+2. the plugins the manifest loads, in `[[plugin]]` order (see [Plugins](#plugin));
 3. the manifest.
 
 Bases a manifest `extends` and an agent's overrides are not available yet; they will be layers of the same stack, below the manifest (bases) and above it (overrides), with the same rules. Settings changed by flags or in the chat are not a layer of hooks: they change only the config of hooks already there.
@@ -248,7 +248,7 @@ config = { system = "Answer in one sentence." }
 
 ## `[[plugin]]`
 
-Loads an [Agent Plugin](plugins.md): its skills, its MCP servers and any aw hooks it ships, each as hooks of its own.
+Loads an [Agent Plugin](https://github.com/agentplugins/agent-plugins-spec) (1.0.0): a directory with a `plugin.json` that bundles skills and MCP servers, and that other clients load too. aw adds its skills, its MCP servers and any aw hooks it ships, each as hooks of its own.
 
 ```toml
 [[plugin]]
@@ -259,17 +259,70 @@ hooks.lint = { permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }, config 
 
 | Field | Meaning |
 |---|---|
-| `path` or `name` | The plugin's directory: a path relative to the manifest, or a directory in `plugins/` of your aw config. Exactly one ([AW0171](errors.md#aw0171)); it must exist ([AW0408](errors.md#aw0408)). |
-| `permissions` | What the plugin's MCP servers may use: `http`, `env` and `process` only. A `process` entry starting with `./` is a program in the plugin ([AW0170](errors.md#aw0170) if it is not). |
-| `hooks.<name>` | `permissions` and `config` for an aw hook the plugin ships ([AW0172](errors.md#aw0172) if it ships none of that name). A plugin's hook gets these grants and no others. |
+| `path` or `name` | The plugin's directory: a path relative to the manifest, or a directory in `plugins/` of your aw config. Exactly one ([AW0171](08-error-reference.md#aw0171)); it must exist ([AW0408](08-error-reference.md#aw0408)). |
+| `permissions` | What the plugin's MCP servers may use: `http`, `env` and `process` only. A `process` entry starting with `./` is a program in the plugin ([AW0170](08-error-reference.md#aw0170) if it is not). |
+| `hooks.<name>` | `permissions` and `config` for an aw hook the plugin ships ([AW0172](08-error-reference.md#aw0172) if it ships none of that name). A plugin's hook gets these grants and no others. |
 | `skills`, `mcp` | `false` leaves the plugin's skills or MCP servers out. |
 
+### What a plugin becomes
+
+aw reads the plugin when it loads the manifest and adds one hook for each part it has, named `<plugin>:<part>`, between the defaults and the manifest's own hooks:
+
+| Part | Hook | Component | Grants |
+|---|---|---|---|
+| `skills/*/SKILL.md` | `<plugin>:skills` | `aw-skills`, its context and tools only (no `allowed-tools` gate) | read-only: the plugin's `skills/` |
+| `mcp.json` | `<plugin>:mcp` | `aw-mcp` | the entry's `permissions`; read-only: the plugin; read-write: its data directory |
+| `extensions["dev.prettysmart.aw"].hooks` | `<plugin>:<name>` | the plugin's own `.wasm` | only `hooks.<name>.permissions` from the manifest |
+
+`aw check` shows each with `(plugin <name>)`. The manifest replaces or removes a plugin's hook by its full name, as any hook below it.
+
+- **Skills** are read as [Skills](#skills) describes, from the plugin's `skills/` directory.
+- **MCP servers** follow the plugin's `mcp.json`. A stdio server's `command` is a program name or a path in the plugin starting with `./`, and it runs in the plugin's directory unless its `cwd` says otherwise. aw sets `PLUGIN_ROOT` (the plugin directory) and `PLUGIN_DATA` (its data directory) for it, and replaces `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its `args`, `env` values and `cwd`. A remote server uses HTTPS, or HTTP to `localhost`. Each still needs its program, host or variable in the entry's `permissions`, as any MCP server does.
+- **`PLUGIN_DATA`** is `<data>/plugins/<plugin>` in the aw home (moved with `--data-dir`). aw creates it, keeps it across updates and never deletes it; `aw cache clean` leaves it alone.
+
+### When parts are broken
+
+A plugin's parts fail on their own, as the specification asks:
+
+- A `plugin.json` that breaks the 1.0.0 schema rejects the plugin, and aw does not start ([AW0323](08-error-reference.md#aw0323)): you asked for it.
+- An invalid `mcp.json` leaves the MCP servers out with a warning ([AW0321](08-error-reference.md#aw0321)); an invalid server entry, an `sse` server, or one that does not start is skipped by the MCP hook with a warning in the log.
+- An invalid aw hook entry leaves that hook out with a warning ([AW0322](08-error-reference.md#aw0322)).
+- A skill without a description is skipped; `/skills` says why.
+- Unknown `plugin.json` fields and a `hooks.json` (Agent Plugins 1.1.0, a draft aw does not run) are reported and ignored ([AW0324](08-error-reference.md#aw0324)).
+
+### Pinning
+
+`aw.lock` pins each plugin by a digest of every file in its directory (`.git` aside; symbolic links are recorded, not followed). A plugin whose files change is refused until you pin it again with `aw update` ([AW0325](08-error-reference.md#aw0325)). The plugin's own `.wasm` hooks are covered by that digest.
+
+### Shipping aw hooks in a plugin
+
+List them under aw's extension namespace in `plugin.json`, as `[[hook]]` tables in JSON, with `path` relative to the plugin's `dev.prettysmart.aw/` directory:
+
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "devtools",
+  "extensions": {
+    "dev.prettysmart.aw": {
+      "hooks": [
+        { "name": "lint", "kind": "gate", "path": "lint.wasm", "config": { "strict": true } }
+      ]
+    }
+  }
+}
+```
+
+Other clients ignore the namespace and load the plugin's skills and MCP servers as usual. Only `path` sources inside the plugin are allowed. A hook's `config` may not read environment variables, and `permissions` and `limits` in the plugin are not applied: the user grants them in the manifest, under `hooks.<name>`. The permissions the component itself asks for are shown by `aw check` and `aw inspect`, as for any component.
+
+### Security
+
+A plugin never grants itself anything. Its MCP servers get only the entry's `permissions`, and its hooks only `hooks.<name>.permissions`. The one exception is access to its own files: its skills and MCP hooks may read the plugin's directory, and the MCP hook may write the plugin's data directory. Listing the plugin in the manifest is the consent to that. A stdio server runs natively with your rights, like any granted program.
 
 ## Reloading
 
 A running agent picks up changes to its manifest without a restart and without losing the conversation. aw watches the manifest it runs and its lock file; a change, `/reload` in the chat, or `SIGHUP` (`kill -HUP <pid>`) reloads it when you next send a message. Nothing changes in the middle of a reply or a tool call.
 
-aw also watches each plugin's `plugin.json` and `mcp.json`; a changed plugin must be pinned again with `aw update` ([AW0325](errors.md#aw0325)), which changes the lock file and so reloads.
+aw also watches each plugin's `plugin.json` and `mcp.json`; a changed plugin must be pinned again with `aw update` ([AW0325](08-error-reference.md#aw0325)), which changes the lock file and so reloads.
 
 Hooks whose component, config, grants, limits or kinds changed start again, new hooks start, removed hooks stop; the others keep running as they are. Every hook keeps what it remembers (a removed hook's state stays on disk), and settings you changed in the chat stay for hooks that are still there.
 
