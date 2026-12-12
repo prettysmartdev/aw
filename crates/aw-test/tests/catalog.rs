@@ -19,9 +19,11 @@ fn entry(path: std::path::PathBuf, config: &str, http: &[&str]) -> CatalogEntry 
                 resolved: path,
             },
             config: toml::from_str(config).unwrap(),
+            // The fakes speak plain HTTP.
             grants: http
                 .iter()
                 .map(|grant| PermissionRequest::Http(grant.parse().unwrap()))
+                .chain([PermissionRequest::Scheme("http".into())])
                 .collect(),
         },
         sha256: None,

@@ -100,7 +100,10 @@ fn openai_example(home: &TestHome, fake: &FakeOpenAi) {
         home,
         "openai.toml",
         &[
-            ("api.openai.com:443", fake.address().to_string()),
+            (
+                "\"api.openai.com:443\"]",
+                format!("\"{}\"], schemes = [\"http\"]", fake.address()),
+            ),
             (
                 "api_key = { env = \"OPENAI_API_KEY\" } }",
                 format!(

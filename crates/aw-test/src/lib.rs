@@ -22,6 +22,7 @@ mod loopback;
 pub mod mcp;
 mod models;
 mod registry;
+mod web;
 
 pub use aw_engine::harness::{
     CaseOptions, CaseOutcome, Harness, HarnessError, LiveModel, Running, ScriptedTerminal, Transcript, find_cases,
@@ -33,3 +34,4 @@ pub use loopback::{Reply, Request};
 pub use mcp::FakeMcp;
 pub use models::{FakeAnthropic, FakeOpenAi};
 pub use registry::{FakeRegistry, Fault};
+pub use web::{FakeWeb, Page};

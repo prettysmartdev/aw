@@ -466,11 +466,14 @@ fn reload_is_a_command_and_widening_without_a_chat_is_refused() {
     let allow = hook("allow", "gate", "gate", "config = { decision = 'allow' }");
     example(&home, &fake, &allow);
     let running = manifest(&home);
-    let grant = format!("http = [\"{}\"]", fake.address());
+    let grant = format!("http = [\"{}\"], schemes = [\"http\"]", fake.address());
     let widened = edit(
         &running,
         &grant,
-        &format!("http = [\"{}\", \"evil.example:443\"]", fake.address()),
+        &format!(
+            "http = [\"{}\", \"evil.example:443\"], schemes = [\"http\"]",
+            fake.address()
+        ),
     );
     // The final answer comes slowly, so the watcher sees the file before
     // the turn ends.

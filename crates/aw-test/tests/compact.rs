@@ -17,7 +17,7 @@ kind = "model"
 stack = "{stack}"
 path = '{}'
 config = {{ model = "claude-opus-5-5", api_key = {{ env = "ANTHROPIC_API_KEY" }}, base_url = "{}" }}
-permissions = {{ http = ["{}"] }}
+permissions = {{ http = ["{}"], schemes = ["http"] }}
 "#,
         component("aw-model-anthropic").display(),
         fake.url(),

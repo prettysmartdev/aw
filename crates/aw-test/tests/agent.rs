@@ -38,7 +38,7 @@ name = "anthropic"
 kind = "model"
 path = '{}'
 config = {{ model = "claude-opus-5-5", api_key = {{ env = "ANTHROPIC_API_KEY" }}, base_url = "{}" }}
-permissions = {{ http = ["{}"] }}
+permissions = {{ http = ["{}"], schemes = ["http"] }}
 "#,
         component("aw-model-anthropic").display(),
         fake.url(),
@@ -546,7 +546,7 @@ api_key = {{ env = "ANTHROPIC_API_KEY" }}
 base_url = "{}""#,
             fake.url()
         );
-        let grant = format!(r#"http = ["{}"]"#, fake.address());
+        let grant = format!(r#"http = ["{}"], schemes = ["http"]"#, fake.address());
         let mut hook = start(
             harness("aw-model-anthropic")
                 .with_config(table(&config))
