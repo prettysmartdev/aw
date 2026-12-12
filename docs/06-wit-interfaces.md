@@ -59,7 +59,7 @@ Keys starting `aw.` are aw's own; every other key is namespaced by whoever defin
 
 A component may export several kinds, such as `output` and `prompt`. A manifest entry joins every stack its component exports, as one instance, unless its `kind` narrows it.
 
-A component may import any kind's interface but `driver` to call the head of that kind's stack, and every `aw:host` interface and the WASI 0.3 interfaces. A component importing anything else is refused with [AW0306](errors.md#aw0306), and a WASI 0.2 component with [AW0304](errors.md#aw0304).
+A component may import any kind's interface but `driver` to call the head of that kind's stack, and every `aw:host` interface and the WASI 0.3 interfaces. A component importing anything else is refused with [AW0306](08-error-reference.md#aw0306), and a WASI 0.2 component with [AW0304](08-error-reference.md#aw0304).
 
 ## Host interfaces
 
@@ -84,7 +84,7 @@ A component may carry `aw:metadata` custom sections holding JSON. `permissions` 
 
 An `fs` request names its `mode` and, optionally, the `guest` path the component expects; without one, the component sees whatever directory the user grants at its host path.
 
-`aw` is the version of this format, 1 (an object without it is read as 1). `requires` lists semver requirements on aw's version, all of which must hold. aw refuses a component whose metadata version it does not know, or whose `requires` it does not meet, with [AW0316](errors.md#aw0316). `"conversation": "write"` asks to write the conversation, `"status": N` to show N status lines, and `"terminal": true`, `"suggest": true` and `"manifest": true` the grants of those names. Requests grant nothing; `aw inspect` shows them and `aw add` offers them.
+`aw` is the version of this format, 1 (an object without it is read as 1). `requires` lists semver requirements on aw's version, all of which must hold. aw refuses a component whose metadata version it does not know, or whose `requires` it does not meet, with [AW0316](08-error-reference.md#aw0316). `"conversation": "write"` asks to write the conversation, `"status": N` to show N status lines, and `"terminal": true`, `"suggest": true` and `"manifest": true` the grants of those names. Requests grant nothing; `aw inspect` shows them and `aw add` offers them.
 
 A model component may also carry `setup`: presets that `aw init` and `aw add` set its hook up from. Each names the provider, the config key its model id goes in, the models it suggests (the first is recommended), and optionally where its API key comes from, where its endpoint is, the hosts it talks to and literal config:
 
@@ -98,7 +98,7 @@ A model component may also carry `setup`: presets that `aw init` and `aw add` se
 ]}
 ```
 
-`id` is a lowercase name, `label` what setup shows. `key` writes `{ env = "<env>" }` to config key `config`: aw never reads or writes the key itself, only checks that the variable is set. `endpoint` writes its URL to config key `config`; when the variable `env` is set, its scheme, host and port (and path, if it has one) replace the default's, and an address it cannot read is [AW0130](errors.md#aw0130). The hook is offered an `http` grant for the endpoint's host and port, and for each `host:port` in `http`. `config` holds literal strings, numbers and booleans only: no tables, so no secret references. aw refuses a component with invalid presets or commands with [AW0309](errors.md#aw0309). The presets of aw's default model components are copied into each release, pinned with their digests, so first-run setup needs nothing fetched.
+`id` is a lowercase name, `label` what setup shows. `key` writes `{ env = "<env>" }` to config key `config`: aw never reads or writes the key itself, only checks that the variable is set. `endpoint` writes its URL to config key `config`; when the variable `env` is set, its scheme, host and port (and path, if it has one) replace the default's, and an address it cannot read is [AW0130](08-error-reference.md#aw0130). The hook is offered an `http` grant for the endpoint's host and port, and for each `host:port` in `http`. `config` holds literal strings, numbers and booleans only: no tables, so no secret references. aw refuses a component with invalid presets or commands with [AW0309](08-error-reference.md#aw0309). The presets of aw's default model components are copied into each release, pinned with their digests, so first-run setup needs nothing fetched.
 
 An input component may carry `commands`: the slash commands its input hook answers itself, each a `name` without the `/` and a one-line `summary`. The chat completes and lists them:
 
@@ -113,7 +113,7 @@ Any component may carry `settings`: config keys users may change with a flag, su
   {"key": "effort", "doc": "How much effort", "type": {"enum": ["low", "high"]}, "default": "low", "flag": true, "runtime": true, "command": true}]}
 ```
 
-`type` is `string`, `bool`, `int`, `float`, `json` or `{"enum": [...]}`, and `default` must be of it. `flag` and `command` are `true` (named after the key, with `-` for `_` in a flag), a name, or `false`, the default; a command needs `runtime`, which lets the setting change during a session. `values` is what a picker offers: a list, or `"models"` for the hook's own `models()`, else its presets' models. `secret` marks a key holding a secret, which can have no flag or command and is never `runtime`. aw refuses a component with an invalid setting with [AW0320](errors.md#aw0320). A changed setting starts a new instance of the hook at the end of the turn, with the new config and the same state and grants.
+`type` is `string`, `bool`, `int`, `float`, `json` or `{"enum": [...]}`, and `default` must be of it. `flag` and `command` are `true` (named after the key, with `-` for `_` in a flag), a name, or `false`, the default; a command needs `runtime`, which lets the setting change during a session. `values` is what a picker offers: a list, or `"models"` for the hook's own `models()`, else its presets' models. `secret` marks a key holding a secret, which can have no flag or command and is never `runtime`. aw refuses a component with an invalid setting with [AW0320](08-error-reference.md#aw0320). A changed setting starts a new instance of the hook at the end of the turn, with the new config and the same state and grants.
 
 ## Session files
 
@@ -138,9 +138,11 @@ How aw writes the log, and what a reader can rely on:
 
 - An append writes its lines, each ending in a newline, in one write and syncs the file before it returns. A message's blobs are written before its line.
 - A replace (such as compaction) writes the whole log to `conversation.jsonl.tmp`, syncs it and renames it over the log, so a reader sees the log before or after it, never part of it.
-- A last line with no newline that does not parse is an append a crash cut short: readers ignore it, and aw truncates it away before its next append. A bad or missing header, a header with a `version` the reader does not know, a complete line that is not a message, or a blob whose file is missing or does not hash to its name is an error ([AW0314](errors.md#aw0314), [AW0315](errors.md#aw0315)).
-- One aw process at a time uses a session: it takes an exclusive lock on `lock` and holds it until it exits, and a second aw on the same session fails with [AW0221](errors.md#aw0221) instead of waiting. Within the process every read and write of the conversation goes through one lock, so the order of the messages in memory is the order of the lines on disk.
+- A last line with no newline that does not parse is an append a crash cut short: readers ignore it, and aw truncates it away before its next append. A bad or missing header, a header with a `version` the reader does not know, a complete line that is not a message, or a blob whose file is missing or does not hash to its name is an error ([AW0314](08-error-reference.md#aw0314), [AW0315](08-error-reference.md#aw0315)).
+- One aw process at a time uses a session: it takes an exclusive lock on `lock` and holds it until it exits, and a second aw on the same session fails with [AW0221](08-error-reference.md#aw0221) instead of waiting. Within the process every read and write of the conversation goes through one lock, so the order of the messages in memory is the order of the lines on disk.
 
 ## Versions
 
 While aw is 0.x, every change to a WIT package is a new version of it, and the host keeps an adapter for each version it has shipped, so components built against an older one keep loading. Data that adds to what crosses the boundary without changing its meaning goes in an `ext` list or a `custom` value instead, and needs no new version.
+
+[← Writing hooks](05-writing-hooks.md) · [Back to contents](contents.md) · [Next: Command reference →](07-command-reference.md)
