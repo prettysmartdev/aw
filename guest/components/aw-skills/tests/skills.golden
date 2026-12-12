@@ -1,0 +1,37 @@
+call prepare {"system":["You are helpful."],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+  > context.prepare {"system":["You are helpful."],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+  < unchanged
+  log warn: skill skipped: /work/skills/broken/SKILL.md: it has no description, which the model needs to choose it
+ok {"system":["You are helpful.","The following skills provide specialized instructions for specific tasks. When a task matches a skill's description, call the skill_activate tool with the skill's name to load its full instructions. When a skill refers to files by relative path, they are relative to the skill's directory: read them with skill_read, and use absolute paths in other tool calls.\n\n<available_skills>\n  <skill>\n    <name>notes</name>\n    <description>Keeps notes: use when the user asks to remember something.</description>\n    <location>/work/.agents/skills/notes/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>pdf</name>\n    <description>Extracts text from PDF files. Use when the user mentions PDFs.</description>\n    <location>/work/skills/pdf/SKILL.md</location>\n  </skill>\n</available_skills>"],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+call list
+  > tools.list
+  < []
+ok [{"name":"skill_activate","description":"Loads a skill's full instructions, which then stay in the system prompt for the rest of the session. Call it when the task matches a skill's description.","input_schema":"{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"enum\":[\"notes\",\"pdf\"],\"description\":\"The skill to activate.\"}},\"required\":[\"name\"]}","ext":[]},{"name":"skill_read","description":"Reads a text file inside a skill's directory, such as a reference or a script it mentions.","input_schema":"{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"enum\":[\"notes\",\"pdf\"],\"description\":\"The skill the file belongs to.\"},\"path\":{\"type\":\"string\",\"description\":\"The file, relative to the skill's directory, such as `references/forms.md`.\"}},\"required\":[\"name\",\"path\"]}","ext":[]}]
+call call {"id":"call-1","name":"skill_activate","arguments":"{\"name\":\"pdf\"}"}
+ok {"call_id":"call-1","content":[{"Text":"Activated the skill `pdf`. Its instructions are in the system prompt from your next step on.\nSkill directory: /work/skills/pdf\n<skill_resources>\n  <file>scripts/extract.py</file>\n</skill_resources>"}],"is_error":false,"status":"pdf","ext":[]}
+call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"go on"}]}],"tools":[],"params":[],"meta":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"go on"}]}],"tools":[],"params":[],"meta":[]}
+  < unchanged
+ok {"system":["The following skills provide specialized instructions for specific tasks. When a task matches a skill's description, call the skill_activate tool with the skill's name to load its full instructions. When a skill refers to files by relative path, they are relative to the skill's directory: read them with skill_read, and use absolute paths in other tool calls.\n\n<available_skills>\n  <skill>\n    <name>notes</name>\n    <description>Keeps notes: use when the user asks to remember something.</description>\n    <location>/work/.agents/skills/notes/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>pdf</name>\n    <description>Extracts text from PDF files. Use when the user mentions PDFs.</description>\n    <location>/work/skills/pdf/SKILL.md</location>\n  </skill>\n</available_skills>","<skill_content name=\"pdf\">\n# PDF\n\nRun `scripts/extract.py <file>` and summarise the result.\n\nSkill directory: /work/skills/pdf\nRelative paths in this skill are relative to the skill directory.\n<skill_resources>\n  <file>scripts/extract.py</file>\n</skill_resources>\n</skill_content>"],"messages":[{"role":"User","parts":[{"Text":"go on"}]}],"tools":[],"params":[],"meta":[]}
+call call {"id":"call-1","name":"skill_read","arguments":"{\"name\":\"pdf\",\"path\":\"scripts/extract.py\"}"}
+ok {"call_id":"call-1","content":[{"Text":"print('text')\n"}],"is_error":false,"status":null,"ext":[]}
+call call {"id":"call-1","name":"skill_read","arguments":"{\"name\":\"pdf\",\"path\":\"../notes/SKILL.md\"}"}
+ok {"call_id":"call-1","content":[{"Text":"../notes/SKILL.md is outside the skill's directory, /work/skills/pdf"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"skill_activate","arguments":"{\"name\":\"nope\"}"}
+ok {"call_id":"call-1","content":[{"Text":"there is no skill `nope`; the skills are: notes, pdf"}],"is_error":true,"status":null,"ext":[]}
+commands
+  /notes [request]  Keeps notes: use when the user asks to remember something. (hook)
+  /pdf [request]  Extracts text from PDF files. Use when the user mentions PDFs. (hook)
+  /reload  reload the manifest before your next message (aw)
+  /set [<hook>.<key> [<value>]]  list the settings, or change one for the rest of the session (aw)
+  /skills [off [name]]  Lists the skills, which are active and any problems; `/skills off [name]` deactivates (hook)
+command /notes remember the milk
+ok {"Submit":{"role":"User","parts":[{"Text":"remember the milk"}]}}
+command /skills
+ok {"Done":"skills:\n● notes  Keeps notes: use when the user asks to remember something.\n● pdf  Extracts text from PDF files. Use when the user mentions PDFs.\nskipped: /work/skills/broken/SKILL.md: it has no description, which the model needs to choose it"}
+command /skills off pdf
+ok {"Done":"the skill pdf is no longer active"}
+call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"and now"}]}],"tools":[],"params":[],"meta":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"and now"}]}],"tools":[],"params":[],"meta":[]}
+  < unchanged
+ok {"system":["The following skills provide specialized instructions for specific tasks. When a task matches a skill's description, call the skill_activate tool with the skill's name to load its full instructions. When a skill refers to files by relative path, they are relative to the skill's directory: read them with skill_read, and use absolute paths in other tool calls.\n\n<available_skills>\n  <skill>\n    <name>notes</name>\n    <description>Keeps notes: use when the user asks to remember something.</description>\n    <location>/work/.agents/skills/notes/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>pdf</name>\n    <description>Extracts text from PDF files. Use when the user mentions PDFs.</description>\n    <location>/work/skills/pdf/SKILL.md</location>\n  </skill>\n</available_skills>","<skill_content name=\"notes\">\nWrite notes to NOTES.md.\n\nSkill directory: /work/.agents/skills/notes\nRelative paths in this skill are relative to the skill directory.\n</skill_content>"],"messages":[{"role":"User","parts":[{"Text":"and now"}]}],"tools":[],"params":[],"meta":[]}

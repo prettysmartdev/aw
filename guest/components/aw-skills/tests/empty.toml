@@ -1,0 +1,11 @@
+# Without skills the request is unchanged and no tools are offered.
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }
+
+[[call]]
+prepare = { prompt = "hello", system = ["You are helpful."] }
+
+[[call]]
+list = true
+
+[[call]]
+command = "/skills"
