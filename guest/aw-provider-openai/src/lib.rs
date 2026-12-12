@@ -36,7 +36,10 @@ use serde_json::{Map, Value, json};
 use aw::http::{self, HttpError};
 use aw::provider::{self, Mapper, base64};
 use aw::sse::Event;
-use aw::{Error, Events, Message, ModelEvent, ModelInfo, Part, Request, ResultPart, Role, StopReason, ToolCall, Usage};
+use aw::{
+    Error, Events, Message, ModelEvent, ModelInfo, Part, Pricing, Request, ResultPart, Role, StopReason, ToolCall,
+    Usage,
+};
 
 /// Where the OpenAI API is.
 pub const BASE_URL: &str = "https://api.openai.com/v1";
@@ -55,6 +58,10 @@ pub struct Options {
     /// How much the model reasons: `minimal`, `low`, `medium` or `high`;
     /// `None` leaves the model's default.
     pub reasoning_effort: Option<String>,
+    /// The provider's name for usage to report in `aw.provider`, such as
+    /// `ollama`; `None` names it after the server: `openai` for OpenAI,
+    /// `ollama` for a server on Ollama's port, else the server's host.
+    pub provider: Option<String>,
 }
 
 impl Options {
@@ -64,6 +71,7 @@ impl Options {
             model: model.into(),
             max_tokens: None,
             reasoning_effort: None,
+            provider: None,
         }
     }
 }
@@ -93,9 +101,10 @@ pub async fn complete(base_url: &str, api_key: Option<&str>, req: &Request, opti
         let text = response.into_body().text().await.unwrap_or_default();
         return Err(error_for_status(base_url, &options.model, status, &text));
     }
+    let name = options.provider.clone().unwrap_or_else(|| server.provider());
     Ok(provider::stream(
         response.into_body().events(),
-        StreamMapper::new(server),
+        StreamMapper::new(server).provider(name),
     ))
 }
 
@@ -140,11 +149,38 @@ pub fn parse_models(base_url: &str, body: &str) -> aw::Result<Vec<ModelInfo>> {
         .filter_map(|model| {
             let id = model["id"].as_str()?;
             let chat = server != Server::OpenAi || !NOT_CHAT.iter().any(|part| id.contains(part));
-            chat.then(|| (model["created"].as_i64().unwrap_or(0), ModelInfo::new(id)))
+            chat.then(|| (model["created"].as_i64().unwrap_or(0), model_info(id, model)))
         })
         .collect();
     models.sort_by_key(|model| std::cmp::Reverse(model.0));
     Ok(models.into_iter().map(|(_, model)| model).collect())
+}
+
+/// One listed model, with the context window and prices the servers that
+/// list them give: `context_length` or `context_window` in tokens, and
+/// `pricing` in US dollars per token as OpenRouter lists it.
+fn model_info(id: &str, model: &Value) -> ModelInfo {
+    let mut info = ModelInfo::new(id);
+    if let Some(tokens) = ["context_length", "context_window"]
+        .iter()
+        .find_map(|key| model[*key].as_u64())
+    {
+        info = info.with_context_window(tokens);
+    }
+    let per_million = |key: &str| {
+        let price = &model["pricing"][key];
+        price
+            .as_f64()
+            .or_else(|| price.as_str().and_then(|text| text.parse().ok()))
+            .filter(|price: &f64| price.is_finite() && *price >= 0.0)
+            .map(|price| price * 1_000_000.0)
+    };
+    if let (Some(input), Some(output)) = (per_million("prompt"), per_million("completion")) {
+        let pricing =
+            Pricing::new(input, output).with_cache(per_million("input_cache_read"), per_million("input_cache_write"));
+        info = info.with_pricing(&pricing);
+    }
+    info
 }
 
 /// Parts of the ids of OpenAI's models that do not chat.
@@ -341,6 +377,21 @@ impl Server {
         }
     }
 
+    /// The provider's name usage reports when the hook's config names none.
+    fn provider(&self) -> String {
+        match self {
+            Server::OpenAi => "openai".to_string(),
+            Server::Ollama => "ollama".to_string(),
+            Server::Other(authority) => {
+                let host = match authority.rsplit_once(':') {
+                    Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+                    _ => authority.as_str(),
+                };
+                host.trim_start_matches('[').trim_end_matches(']').to_string()
+            }
+        }
+    }
+
     fn name(&self) -> String {
         match self {
             Server::OpenAi => "OpenAI".to_string(),
@@ -435,6 +486,7 @@ fn api_error(body: &str) -> Option<(String, String)> {
 #[derive(Debug)]
 pub struct StreamMapper {
     server: Server,
+    provider: String,
     calls: BTreeMap<u64, Call>,
     usage: Usage,
     finish: Option<String>,
@@ -457,12 +509,24 @@ impl Default for StreamMapper {
 impl StreamMapper {
     fn new(server: Server) -> Self {
         Self {
+            provider: server.provider(),
             server,
             calls: BTreeMap::new(),
             usage: Usage::default(),
             finish: None,
             finished: false,
         }
+    }
+
+    /// The mapper with usage naming `provider` in `aw.provider`.
+    ///
+    /// ```
+    /// let mapper = aw_provider_openai::StreamMapper::default().provider("vllm");
+    /// # drop(mapper);
+    /// ```
+    pub fn provider(mut self, provider: impl Into<String>) -> Self {
+        self.provider = provider.into();
+        self
     }
 
     /// The model events `event` produces, in order.
@@ -504,11 +568,15 @@ impl StreamMapper {
             self.usage.model = Some(model.to_string());
         }
         if let Some(usage) = chunk.get("usage").filter(|usage| usage.is_object()) {
+            // `prompt_tokens` counts the cached tokens too; aw's input
+            // tokens do not.
             let count = |value: &Value| value.as_u64().unwrap_or_default();
-            self.usage.input_tokens = count(&usage["prompt_tokens"]);
+            let cached = usage["prompt_tokens_details"]["cached_tokens"].as_u64();
+            self.usage.input_tokens = count(&usage["prompt_tokens"]).saturating_sub(cached.unwrap_or_default());
             self.usage.output_tokens = count(&usage["completion_tokens"]);
-            self.usage.cache_read_tokens = usage["prompt_tokens_details"]["cached_tokens"].as_u64();
+            self.usage.cache_read_tokens = cached;
             self.usage.reasoning_tokens = usage["completion_tokens_details"]["reasoning_tokens"].as_u64();
+            self.usage.cost_usd = usage["cost"].as_f64().filter(|cost| cost.is_finite() && *cost >= 0.0);
         }
         let mut events = Vec::new();
         for choice in chunk.get("choices").and_then(Value::as_array).into_iter().flatten() {
@@ -594,7 +662,9 @@ impl StreamMapper {
             Some("content_filter") => StopReason::Refusal,
             Some(other) => StopReason::Other(other.to_string()),
         };
-        events.push(ModelEvent::Usage(self.usage.clone()));
+        events.push(ModelEvent::Usage(
+            self.usage.clone().with_provider(self.provider.clone()),
+        ));
         events.push(ModelEvent::Stop(stop));
         events
     }
@@ -707,10 +777,11 @@ mod tests {
                 ModelEvent::ThinkingDelta("Let me".into()),
                 ModelEvent::ToolCall(call()),
                 ModelEvent::Usage(
-                    Usage::new(12, 40)
+                    Usage::new(9, 40)
                         .with_cache(Some(3), None)
                         .with_model("gpt-test-1")
                         .with_reasoning_tokens(8)
+                        .with_provider("openai")
                 ),
                 ModelEvent::Stop(StopReason::ToolUse),
             ]
@@ -795,6 +866,52 @@ mod tests {
         assert_eq!(Server::of(OLLAMA_URL), Server::Ollama);
         assert_eq!(Server::of("http://127.0.0.1:11434/v1"), Server::Ollama);
         assert_eq!(Server::of("http://gpu:8000/v1"), Server::Other("gpu:8000".into()));
+    }
+
+    #[test]
+    fn usage_names_the_provider_from_the_options_or_the_server() {
+        let usage = |mapper: StreamMapper| -> Usage {
+            let mut mapper = mapper;
+            mapper
+                .map(&chunk("[DONE]"))
+                .into_iter()
+                .find_map(|event| match event {
+                    ModelEvent::Usage(usage) => Some(usage),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let provider = |mapper: StreamMapper| usage(mapper).provider();
+        assert_eq!(provider(StreamMapper::default()).as_deref(), Some("openai"));
+        assert_eq!(provider(StreamMapper::new(Server::Ollama)).as_deref(), Some("ollama"));
+        let other = StreamMapper::new(Server::of("http://gpu.local:8000/v1"));
+        assert_eq!(provider(other).as_deref(), Some("gpu.local"));
+        let ipv6 = StreamMapper::new(Server::of("http://[::1]:8000/v1"));
+        assert_eq!(provider(ipv6).as_deref(), Some("::1"));
+        let named = StreamMapper::new(Server::Ollama).provider("openrouter");
+        assert_eq!(provider(named).as_deref(), Some("openrouter"));
+
+        let mut mapper = StreamMapper::default();
+        mapper.map(&chunk(
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"cost":0.0042}}"#,
+        ));
+        let reported = usage(mapper);
+        assert_eq!((reported.input_tokens, reported.cost_usd), (10, Some(0.0042)));
+    }
+
+    #[test]
+    fn model_lists_carry_context_windows_and_prices_when_given() {
+        let body = r#"{"data":[
+            {"id":"vendor/big","context_length":200000,"pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003"}},
+            {"id":"plain"}
+        ]}"#;
+        let models = parse_models("https://openrouter.ai/api/v1", body).unwrap();
+        assert_eq!(models[0].context_window(), Some(200_000));
+        let pricing = models[0].pricing().unwrap();
+        assert!((pricing.input - 3.0).abs() < 1e-9 && (pricing.output - 15.0).abs() < 1e-9);
+        assert!(pricing.cache_read.is_some_and(|price| (price - 0.3).abs() < 1e-9));
+        assert_eq!(pricing.cache_write, None);
+        assert_eq!((models[1].context_window(), models[1].pricing()), (None, None));
     }
 
     #[test]

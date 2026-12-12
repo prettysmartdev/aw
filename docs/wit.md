@@ -35,12 +35,23 @@ A component may also export `commands`, beside its kinds or alone. It is not a k
 - `request`: `system` prompts, `messages`, offered `tools`, provider `params` and `meta`.
 - `message`: a `role` (`user`, `assistant`, `tool`) and `parts`: text, tool calls, tool results, blobs, thinking, redacted thinking and `custom`. System prompts are only in `request.system`.
 - `tool-result`: the `call-id`, `content` as a list of `result-part`s (text, blobs, `custom`), `is-error`, a `status` for the user, and `ext`.
-- `model-event`: text and thinking deltas, a thinking signature, redacted thinking, tool calls, `custom` data, usage (with `reasoning-tokens` and `ext`), the stop reason (`end-turn`, `tool-use`, `max-tokens`, `refusal` or `other(name)`), or an error.
+- `model-event`: text and thinking deltas, a thinking signature, redacted thinking, tool calls, `custom` data, usage (input tokens not counting those read from or written to the cache, which have fields of their own; output tokens, reasoning included, with `reasoning-tokens` apart; the model, a reported cost and `ext`), the stop reason (`end-turn`, `tool-use`, `max-tokens`, `refusal` or `other(name)`), or an error.
 - `tool-spec`: a name, a description, a JSON Schema and `ext`; `tool-call` carries JSON arguments.
 - `check-request`: the `call`, the `spec` of the tool called, the call's `origin` when not the model, and `ext`.
 - `question`: the `text`, `choices`, `default-key`, the `source` that asks, and `ext`.
-- `model-info`: a model's `id`, as the hook's config names it, an optional `label` to show, and `ext`. aw reads `aw.context-window` (tokens, a number) and `aw.pricing` (an object of prices) from it; other keys are namespaced like every `ext`.
+- `model-info`: a model's `id`, as the hook's config names it, an optional `label` to show, and `ext` (see below).
 - `ext`: a list of `(key, value)` pairs, the key namespaced (`mcp.annotations`, `anthropic.cache`) and the value JSON. `custom` is a namespaced `type` with JSON `data`. Both carry data the other types have no field for, so it needs no new version.
+
+### Namespaced `ext` keys
+
+Keys starting `aw.` are aw's own; every other key is namespaced by whoever defines it (`anthropic.cache`, `mcp.annotations`). The `aw.` keys so far:
+
+| Key | In | Value |
+|---|---|---|
+| `aw.provider` | `usage.ext` | the provider that served the completion, a JSON string such as `"anthropic"`, `"openai"`, `"ollama"` or `"openrouter"`. aw's model hooks set it; `aw-model-openai` takes it from its `provider` config, else names it after the server. `Usage::with_provider` and `Usage::provider` in `aw-sdk`. |
+| `aw.context-window` | `model-info.ext` | the most tokens a request to the model may hold, a number. `ModelInfo::with_context_window` and `ModelInfo::context_window`. |
+| `aw.pricing` | `model-info.ext` | what the model costs in US dollars per million tokens: `{"input": 3, "output": 15, "cache-read": 0.3, "cache-write": 3.75}`; the cache prices are optional, and cached input without one is priced as input. `ModelInfo::with_pricing` and `ModelInfo::pricing`, with `aw::Pricing`. |
+| `aw.purpose`, `aw.thread` | `request.meta` | what a request is for, for hooks that route, cache or account for requests. |
 
 ## Worlds
 

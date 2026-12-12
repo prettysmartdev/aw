@@ -48,6 +48,10 @@ struct OpenAi {
         one_of = ["minimal", "low", "medium", "high"]
     )]
     reasoning_effort: Option<String>,
+    /// The provider usage names, such as `ollama`; by default `openai` for
+    /// OpenAI, `ollama` for a server on Ollama's port, else the server's
+    /// host.
+    provider: Option<String>,
 }
 
 fn default_base_url() -> String {
@@ -69,6 +73,7 @@ fn default_base_url() -> String {
         model = "model",
         models = ["qwen3:8b", "llama3.1:8b"],
         endpoint(config = "base_url", default = "http://localhost:11434/v1", env = "OLLAMA_HOST"),
+        config(provider = "ollama"),
     ),
 )]
 impl Model for OpenAi {
@@ -77,6 +82,7 @@ impl Model for OpenAi {
             model: self.model.clone(),
             max_tokens: self.max_tokens,
             reasoning_effort: self.reasoning_effort.clone(),
+            provider: self.provider.clone(),
         };
         let api_key = self.api_key.as_ref().map(|key| key.expose().as_str());
         openai::complete(&self.base_url, api_key, &req, &options).await

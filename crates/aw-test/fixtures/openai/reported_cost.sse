@@ -1,0 +1,10 @@
+data: {"id":"gen-1","object":"chat.completion.chunk","model":"vendor/big","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"gen-1","object":"chat.completion.chunk","model":"vendor/big","choices":[{"index":0,"delta":{"content":"Priced by the provider."},"finish_reason":null}]}
+
+data: {"id":"gen-1","object":"chat.completion.chunk","model":"vendor/big","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"gen-1","object":"chat.completion.chunk","model":"vendor/big","choices":[],"usage":{"prompt_tokens":5000,"completion_tokens":300,"total_tokens":5300,"prompt_tokens_details":{"cached_tokens":2000},"completion_tokens_details":{"reasoning_tokens":100},"cost":0.0123}}
+
+data: [DONE]
+

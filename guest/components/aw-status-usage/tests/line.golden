@@ -1,0 +1,15 @@
+call notify "TurnStart"
+  > output.notify "TurnStart"
+  < {"Ok":null}
+ok null
+call render [{"TextDelta":"Hi!"},{"Usage":{"input_tokens":3200,"output_tokens":410,"cache_read_tokens":28000,"cache_write_tokens":1500,"model":"claude-x","cost_usd":null,"reasoning_tokens":null,"ext":[["aw.provider","\"anthropic\""]]}},{"Stop":"EndTurn"}]
+  > output.render [{"TextDelta":"Hi!"},{"Usage":{"input_tokens":3200,"output_tokens":410,"cache_read_tokens":28000,"cache_write_tokens":1500,"model":"claude-x","cost_usd":null,"reasoning_tokens":null,"ext":[["aw.provider","\"anthropic\""]]}},{"Stop":"EndTurn"}]
+  < {"Ok":null}
+  > model.models
+  < {"Err":"Unsupported"}
+  status [{"spans":[{"text":"anthropic","color":"muted","bold":false},{"text":" · ","color":"muted","bold":false},{"text":"claude-x","color":"accent","bold":true},{"text":" · ","color":"muted","bold":false},{"text":"3.2k in / 410 out","color":"default","bold":false},{"text":" · ","color":"muted","bold":false},{"text":"cache 28k","color":"default","bold":false},{"text":" · ","color":"muted","bold":false},{"text":"ctx 16%","color":"muted","bold":false}]}]
+ok null
+call notify "TurnEnd"
+  > output.notify "TurnEnd"
+  < {"Ok":null}
+ok null

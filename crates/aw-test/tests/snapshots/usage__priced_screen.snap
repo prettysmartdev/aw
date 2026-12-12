@@ -1,0 +1,13 @@
+---
+source: crates/aw-test/tests/usage.rs
+expression: terminal.screen()
+---
+› hi
+thought for 1s
+Read from the cache.
+turn: 3.2k in / 410 out · cache 28k · ~$0.03 · [TIME] · ctx 16%
+› again
+thought for 1s
+Read from the cache.
+turn: 3.2k in / 410 out · cache 28k · ~$0.03 · [TIME] · ctx 16%
+usage: anthropic · claude-fable-5-2 · 2 requests · 6.4k in / 820 out · cache 56k read / 3k written · ~$0.06

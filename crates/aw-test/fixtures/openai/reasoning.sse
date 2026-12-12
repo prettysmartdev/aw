@@ -1,0 +1,10 @@
+data: {"id":"chatcmpl-7","object":"chat.completion.chunk","model":"gpt-6.2-astra","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7","object":"chat.completion.chunk","model":"gpt-6.2-astra","choices":[{"index":0,"delta":{"content":"Thought it through."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7","object":"chat.completion.chunk","model":"gpt-6.2-astra","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-7","object":"chat.completion.chunk","model":"gpt-6.2-astra","choices":[],"usage":{"prompt_tokens":12000,"completion_tokens":900,"total_tokens":12900,"prompt_tokens_details":{"cached_tokens":9000},"completion_tokens_details":{"reasoning_tokens":600}}}
+
+data: [DONE]
+

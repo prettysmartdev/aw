@@ -109,6 +109,8 @@ interface types {
 
     /// Token and cost accounting for one completion.
     record usage {
+        /// Input tokens neither read from nor written to the cache, which
+        /// `cache-read-tokens` and `cache-write-tokens` count.
         input-tokens: u64,
         output-tokens: u64,
         cache-read-tokens: option<u64>,
@@ -120,6 +122,8 @@ interface types {
         /// Output tokens spent reasoning, when the provider reports them
         /// apart; they are included in `output-tokens`.
         reasoning-tokens: option<u64>,
+        /// Extensions. `aw.provider` names the provider that served the
+        /// request, as a JSON string such as `"anthropic"`.
         ext: ext,
     }
 

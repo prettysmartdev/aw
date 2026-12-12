@@ -91,32 +91,50 @@ impl Request {
 }
 
 /// A loopback server answering each request with the next [`Reply`], and
-/// with `exhausted` once they run out.
+/// with `exhausted` once they run out. Requests for the model list (a path
+/// ending in `/models`) are answered apart, with the `models` reply, so a
+/// hook that lists models takes no reply meant for a completion.
 pub(crate) struct Loopback {
     address: String,
     requests: Arc<Mutex<Vec<Request>>>,
+    models: Arc<Mutex<Reply>>,
+    model_requests: Arc<Mutex<Vec<Request>>>,
     /// Dropping it releases stalled replies.
     _release: Sender<()>,
 }
 
 impl Loopback {
-    pub(crate) fn start(replies: impl IntoIterator<Item = Reply>, exhausted: Reply) -> Self {
+    pub(crate) fn start(replies: impl IntoIterator<Item = Reply>, exhausted: Reply, models: Reply) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let models = Arc::new(Mutex::new(models));
+        let model_requests = Arc::new(Mutex::new(Vec::new()));
         let (release, released) = mpsc::channel();
         let server = Server {
             replies: Mutex::new(replies.into_iter().collect()),
             exhausted,
             requests: requests.clone(),
+            models: models.clone(),
+            model_requests: model_requests.clone(),
             released: Mutex::new(released),
         };
         serve(listener, move |stream| server.serve(stream));
         Self {
             address,
             requests,
+            models,
+            model_requests,
             _release: release,
         }
+    }
+
+    pub(crate) fn set_models(&self, reply: Reply) {
+        *self.models.lock().unwrap() = reply;
+    }
+
+    pub(crate) fn model_requests(&self) -> Vec<Request> {
+        self.model_requests.lock().unwrap().clone()
     }
 
     pub(crate) fn address(&self) -> &str {
@@ -143,6 +161,8 @@ struct Server {
     replies: Mutex<VecDeque<Reply>>,
     exhausted: Reply,
     requests: Arc<Mutex<Vec<Request>>>,
+    models: Arc<Mutex<Reply>>,
+    model_requests: Arc<Mutex<Vec<Request>>>,
     released: Mutex<Receiver<()>>,
 }
 
@@ -152,10 +172,20 @@ impl Server {
         let Some(request) = read_request(&mut reader) else {
             return;
         };
-        self.requests.lock().unwrap().push(request);
-        let reply = self.replies.lock().unwrap().pop_front();
+        let lists_models = request.path.split('?').next().unwrap_or_default().ends_with("/models");
+        let reply = if lists_models {
+            self.model_requests.lock().unwrap().push(request);
+            self.models.lock().unwrap().clone()
+        } else {
+            self.requests.lock().unwrap().push(request);
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| self.exhausted.clone())
+        };
         let mut stream = stream;
-        let _ = match reply.unwrap_or_else(|| self.exhausted.clone()) {
+        let _ = match reply {
             Reply::Stream(body) => respond(&mut stream, 200, "text/event-stream", &[], &body),
             Reply::Status(status, body) => respond(&mut stream, status, "application/json", &[], &body),
             Reply::Stall(start) => {
