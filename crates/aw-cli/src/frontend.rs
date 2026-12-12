@@ -6,7 +6,7 @@ use std::sync::Arc;
 use aw_command::{
     AddFrontend, ApprovalRequest, Ask, AwError, CheckFrontend, CheckReport, Console, ConsoleSettings, Frontend,
     InitFrontend, InspectFrontend, Inspection, Key, LsFrontend, ManifestList, Notice, ProcessEnv, Question,
-    ReloadApproval, RunFrontend, Status, StatusKind, UpdateFrontend,
+    ReloadApproval, RunFrontend, Status, StatusKind, TerminalSignal, UpdateFrontend,
 };
 use futures::future::LocalBoxFuture;
 
@@ -180,6 +180,17 @@ impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
         ));
         self.console = Some(Arc::clone(&console));
         console
+    }
+
+    fn terminal_state(&mut self, signal: &TerminalSignal) {
+        let sequence = crate::osc::sequence(signal);
+        match &self.block {
+            Some(block) => block.report(&sequence),
+            None => {
+                let _ = self.stderr.write_all(sequence.as_bytes());
+                let _ = self.stderr.flush();
+            }
+        }
     }
 }
 

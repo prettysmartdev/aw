@@ -1,7 +1,8 @@
 //! aw layer 4: the `aw` binary. It owns the process: it captures the
 //! environment, starts the async runtime, turns Ctrl-C (and, on Unix,
 //! `SIGHUP`, which reloads the manifest) into [`Interrupts`] and hands the
-//! arguments to the terminal frontend.
+//! arguments to the terminal frontend. A panic first puts back the
+//! terminal state aw changed (progress, title).
 //! Diagnostics go to each session's log, which the engine writes; the
 //! binary installs no logger of its own.
 
@@ -10,6 +11,12 @@ use std::process::ExitCode;
 use aw_cli::{Interrupts, ProcessEnv};
 
 fn main() -> ExitCode {
+    // A panic must not leave the terminal showing progress or aw's title.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        aw_cli::reset_terminal();
+        report(info);
+    }));
     let env = match ProcessEnv::capture() {
         Ok(env) => env,
         Err(error) => return ExitCode::from(aw_cli::current_dir_failed(error)),
