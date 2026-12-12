@@ -82,7 +82,7 @@ osc = "off"                       # "auto" (default), "on" or "off"
 title = "{manifest} · {state}"    # "" leaves the title alone
 ```
 
-Nothing is sent with `-p`, piped input or output on stderr that is not a terminal. See [manifest.md](manifest.md#awterminal).
+Nothing is sent with `-p`, piped input or output on stderr that is not a terminal. See [Manifests](03-manifests.md#awterminal).
 
 ## The status line
 

@@ -45,14 +45,14 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 
 ### `[aw.terminal]`
 
-What aw tells the terminal during a chat (see [chat.md](chat.md#your-terminals-tab-and-title)).
+What aw tells the terminal during a chat (see [Chatting with an agent](02-chatting.md#your-terminals-tab-and-title)).
 
 | Field | Meaning |
 |---|---|
 | `osc` | `"auto"` (default): progress and titles in terminals aw recognises from their environment variables. `"on"`: also in others, progress only. `"off"`: never. |
 | `title` | The window title while aw runs. Default `"aw · {state}"`. `{state}` is `working`, `needs you`, `error`, or empty when idle (a separator such as ` · ` next to it goes too); `{manifest}` is the manifest's name. `""` leaves the title alone. |
 
-An unknown `osc` value or placeholder is [AW0145](errors.md#aw0145). A change applies on reload without asking.
+An unknown `osc` value or placeholder is [AW0145](08-error-reference.md#aw0145). A change applies on reload without asking.
 
 ## `[[hook]]`
 
