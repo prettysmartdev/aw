@@ -155,6 +155,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aw-tools-manifest"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "schemars",
+ "serde",
+]
+
+[[package]]
 name = "aw-tools-shell"
 version = "0.1.0"
 dependencies = [

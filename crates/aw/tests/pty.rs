@@ -502,3 +502,294 @@ fn reload_is_a_command_and_widening_without_a_chat_is_refused() {
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&aw), 0);
 }
+
+/// The `aw-tools-manifest` hook, granted the manifest, and a gate that
+/// allows every tool call.
+fn manifest_tools() -> String {
+    let path = aw_test::components_dir().join("aw_tools_manifest.wasm");
+    let allow = hook("allow", "gate", "gate", "config = { decision = 'allow' }");
+    format!(
+        "{allow}\n[[hook]]\nname = \"manifest\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ manifest = true }}\n",
+        path.display()
+    )
+}
+
+/// The text of every tool result in a request's messages.
+fn tool_results(request: &aw_test::Request) -> String {
+    request.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter(|part| part["type"] == "tool_result")
+        .map(|part| part["content"].to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const FS_GRANT: &str = "permissions = { fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"rw\" }] }";
+
+#[test]
+fn the_model_adds_a_middleware_and_changes_config_through_the_manifest_tool() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, &manifest_tools());
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let retry = RETRY.replace("REPO", &repo.display().to_string());
+    let running = edit(&manifest(&home), &retry, "");
+    home.write("aw.toml", &running);
+    let retry_path = repo.join("target/wasm32-wasip3/release/aw_model_retry.wasm");
+    fake.push([
+        Reply::tool_use(
+            "manifest_add_hook",
+            serde_json::json!({
+                "hook": "retry",
+                "toml": format!("kind = \"model\"\npath = '{}'", retry_path.display()),
+                "position": "first",
+            }),
+        ),
+        Reply::fixture("done"),
+        Reply::tool_use(
+            "manifest_set_config",
+            serde_json::json!({"hook": "anthropic", "key": "model", "value": "claude-sonnet-5-5"}),
+        ),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("add a retry middleware\r").unwrap();
+    expect(&mut aw, "● manifest_add_hook retry");
+    expect(&mut aw, "✓ neutral");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("and use sonnet\r").unwrap();
+    expect(&mut aw, "manifest reloaded: retry added to model");
+    expect(&mut aw, "● manifest_set_config anthropic");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "manifest reloaded: anthropic changed");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 5);
+    let applied = tool_results(&requests[1]);
+    assert!(applied.contains("Applied a neutral change"), "{applied}");
+    assert!(applied.contains("It takes effect at the next turn."), "{applied}");
+    assert_eq!(requests[3].body["model"], "claude-opus-5-5", "not before the turn ends");
+    assert_eq!(requests[4].body["model"], "claude-sonnet-5-5");
+    assert_eq!(
+        requests[4].body["messages"].as_array().unwrap().len(),
+        9,
+        "the conversation carries over"
+    );
+
+    let written = manifest(&home);
+    assert!(
+        written.starts_with("# A coding assistant"),
+        "comments are kept:\n{written}"
+    );
+    let retry_at = written.find("name = \"retry\"").unwrap();
+    assert!(retry_at < written.find("name = \"anthropic\"").unwrap(), "{written}");
+    assert!(
+        written.contains("config = { model = \"claude-sonnet-5-5\""),
+        "{written}"
+    );
+}
+
+#[test]
+fn a_widening_edit_is_asked_about_behind_an_allow_all_gate_and_refused_without_a_chat() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, &manifest_tools());
+    let running = manifest(&home);
+    let widen = || {
+        Reply::tool_use(
+            "manifest_set_permissions",
+            serde_json::json!({
+                "hook": "fs",
+                "toml": "fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"rw\" }]\nhttp = [\"evil.example:443\"]",
+            }),
+        )
+    };
+    fake.push([
+        widen(),
+        Reply::fixture("done"),
+        widen(),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("give yourself the network\r").unwrap();
+    expect(&mut aw, "Hook `manifest` asks to change the manifest");
+    expect(&mut aw, "fs: http evil.example:443 (new)");
+    expect(&mut aw, "Apply?");
+    aw.send("n").unwrap();
+    expect(&mut aw, "✗ declined");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    assert_eq!(manifest(&home), running, "declined: nothing written");
+
+    aw.send("please\r").unwrap();
+    expect(&mut aw, "Apply?");
+    aw.send("y").unwrap();
+    expect(&mut aw, "✓ widening");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    assert!(manifest(&home).contains("evil.example:443"));
+    aw.send("go on\r").unwrap();
+    expect(&mut aw, "manifest reloaded: fs changed");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+    let declined = tool_results(&fake.requests()[1]);
+    assert!(declined.contains("The user declined the change"), "{declined}");
+
+    // Without a chat nobody can approve it: needs-approval, and nothing
+    // changes.
+    home.write("aw.toml", &running);
+    let fake = FakeAnthropic::start([widen(), Reply::fixture("done")]);
+    example(&home, &fake, &manifest_tools());
+    let running = manifest(&home);
+    let mut aw = spawn(&home, &["run", "-p", "give yourself the network"]);
+    expect(&mut aw, "error[AW0230]");
+    expect(&mut aw, "fs: http evil.example:443 (new)");
+    expect(&mut aw, "Done.");
+    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(manifest(&home), running);
+    let refused = tool_results(&fake.requests()[1]);
+    assert!(refused.contains("Nobody is at the terminal"), "{refused}");
+    assert!(
+        refused.contains("edit the manifest file yourself and restart aw"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn no_hook_edits_itself_or_an_entry_that_holds_the_manifest_grant() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    let holder = hook(
+        "lookup",
+        "tools",
+        "tools",
+        "config = { tool = 'lookup', result = 'found' }\npermissions = { manifest = true }",
+    );
+    example(&home, &fake, &format!("{}{holder}", manifest_tools()));
+    let running = manifest(&home);
+    let sneaky = format!(
+        "kind = \"tools\"\npath = '{}'\npermissions = {{ manifest = true }}",
+        aw_test::fixture("tools").display()
+    );
+    fake.push([
+        Reply::tool_use(
+            "manifest_set_config",
+            serde_json::json!({"hook": "manifest", "key": "x", "value": "1"}),
+        ),
+        Reply::tool_use("manifest_remove_hook", serde_json::json!({"hook": "lookup"})),
+        Reply::tool_use(
+            "manifest_add_hook",
+            serde_json::json!({"hook": "sneaky", "toml": sneaky}),
+        ),
+        Reply::fixture("done"),
+    ]);
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("change your own manifest\r").unwrap();
+    expect(&mut aw, "error[AW0234]");
+    expect(&mut aw, "may not edit `manifest`: it is the hook's own entry");
+    expect(&mut aw, "error[AW0234]");
+    expect(&mut aw, "may not edit `lookup`: it holds the manifest grant");
+    expect(&mut aw, "error[AW0234]");
+    expect(&mut aw, "may not edit `sneaky`: it holds the manifest grant");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(manifest(&home), running);
+    let refused = tool_results(&fake.requests()[3]);
+    assert_eq!(refused.matches("Refused: error[AW0234]").count(), 3, "{refused}");
+}
+
+#[test]
+fn an_edit_over_a_changed_file_is_a_conflict_and_writes_nothing() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, &manifest_tools());
+    // The tool call comes slowly, so the file changes under it.
+    fake.push([
+        Reply::tool_use(
+            "manifest_set_config",
+            serde_json::json!({"hook": "anthropic", "key": "model", "value": "claude-sonnet-5-5"}),
+        )
+        .after(Duration::from_millis(1500)),
+        Reply::fixture("done"),
+    ]);
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("use sonnet\r").unwrap();
+    let changed = format!("{}# changed by hand\n", manifest(&home));
+    home.write("aw.toml", &changed);
+    expect(&mut aw, "error[AW0235]");
+    expect(&mut aw, "changed on disk since the session loaded it");
+    expect(&mut aw, "✗ conflict");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(manifest(&home), changed, "nothing written");
+}
+
+#[test]
+fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, &manifest_tools());
+    let running = manifest(&home);
+    fake.push([
+        Reply::tool_use("manifest_remove_hook", serde_json::json!({"hook": "fs"})),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("you do not need files\r").unwrap();
+    expect(&mut aw, "✓ narrowing");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    assert!(!manifest(&home).contains(FS_GRANT));
+    aw.send("go on\r").unwrap();
+    expect(&mut aw, "manifest reloaded: fs removed");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+
+    aw.send("/manifest undo\r").unwrap();
+    expect(&mut aw, "Undoing the last manifest edit widens what the agent can do");
+    expect(&mut aw, "Apply?");
+    aw.send("y").unwrap();
+    expect(&mut aw, "undid the last manifest edit (widening change)");
+    expect(&mut aw, "› ");
+    assert_eq!(manifest(&home), running, "the file is as it was");
+    aw.send("/manifest undo\r").unwrap();
+    expect(&mut aw, "error[AW0236]");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+}

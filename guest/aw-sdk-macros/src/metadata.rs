@@ -457,6 +457,8 @@ mod tests {
         );
         let spelled = parse(quote! { permissions(terminal = true) }).unwrap();
         assert!(spelled.json().unwrap().ends_with(r#""terminal":true}}"#));
+        let manifest = parse(quote! { permissions(manifest) }).unwrap();
+        assert!(manifest.json().unwrap().ends_with(r#""manifest":true}}"#));
         let off = parse(quote! { permissions(terminal = false, http = []) }).unwrap();
         assert!(!off.json().unwrap().contains("terminal"));
         assert!(parse(TokenStream2::new()).unwrap().metadata().is_empty());
@@ -525,7 +527,7 @@ mod tests {
             (quote! { permissions(process = ["./bin/x"]) }, "program name"),
             (
                 quote! { permissions(net = ["x"]) },
-                "expected `http`, `env`, `fs`, `process`, `conversation`, `status`, `terminal` or `requires`",
+                "expected `http`, `env`, `fs`, `process`, `conversation`, `status`, `terminal`, `manifest` or `requires`",
             ),
             (quote! { permissions(terminal = "yes") }, "expected boolean literal"),
             (quote! { permissions(requires = ["soon"]) }, "version requirement"),
