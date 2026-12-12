@@ -102,6 +102,7 @@ pub mod context;
 pub mod driver;
 pub mod fs;
 pub mod gate;
+pub mod grants;
 pub mod http;
 pub mod input;
 pub mod log;
