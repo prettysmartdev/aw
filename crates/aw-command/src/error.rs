@@ -649,8 +649,15 @@ fn dir_of(path: &Path) -> String {
     path.parent().unwrap_or(path).display().to_string()
 }
 
+/// A manifest problem aw continued after, as a warning line: the message,
+/// its code and its fix.
+pub(crate) fn warning_text(error: &ManifestError) -> String {
+    let (code, _) = manifest_code(error);
+    format!("{error} ({code}): {}", manifest_help(error))
+}
+
 fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
-    use ExitClass::{NotFound, Usage};
+    use ExitClass::{Integrity, NotFound, Usage};
     match error {
         ManifestError::Read { .. } => ("AW0100", Usage),
         ManifestError::Syntax { .. } => ("AW0101", Usage),
@@ -684,6 +691,15 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::DuplicateGuestPath { .. } => ("AW0144", Usage),
         ManifestError::UnknownPlaceholder { .. } => ("AW0160", Usage),
         ManifestError::NoHomeForGrant { .. } => ("AW0161", Usage),
+        ManifestError::PluginProgramOutside { .. } => ("AW0170", Usage),
+        ManifestError::PluginSource { .. } => ("AW0171", Usage),
+        ManifestError::UnknownPluginHook { .. } => ("AW0172", Usage),
+        ManifestError::PluginMcpInvalid { .. } => ("AW0321", Integrity),
+        ManifestError::PluginHookInvalid { .. } => ("AW0322", Integrity),
+        ManifestError::InvalidPlugin { .. } => ("AW0323", Integrity),
+        ManifestError::PluginIgnored { .. } => ("AW0324", Integrity),
+        ManifestError::PluginChanged { .. } => ("AW0325", Integrity),
+        ManifestError::PluginMissing { .. } => ("AW0408", NotFound),
     }
 }
 
@@ -922,6 +938,33 @@ fn manifest_help(error: &ManifestError) -> String {
         }
         ManifestError::NoHomeForGrant { .. } => {
             "write the directory out in full instead of `{home}`, or set HOME".to_string()
+        }
+        ManifestError::PluginProgramOutside { .. } => {
+            "grant a program inside the plugin, such as `./bin/server`, or a program name or absolute path".to_string()
+        }
+        ManifestError::PluginSource { .. } => {
+            "give the plugin's directory, or the name of one in your aw config's plugins directory:\npath = \"./plugins/devtools\"\nname = \"devtools\"".to_string()
+        }
+        ManifestError::UnknownPluginHook { ships, .. } if ships.is_empty() => {
+            "the plugin ships no aw hooks: remove `hooks.<name>`".to_string()
+        }
+        ManifestError::UnknownPluginHook { ships, .. } => format!("name one of the hooks it ships: {}", ships.join(", ")),
+        ManifestError::PluginMcpInvalid { .. } => {
+            "fix the plugin's mcp.json, or leave its MCP servers out with `mcp = false`; its other parts still load"
+                .to_string()
+        }
+        ManifestError::PluginHookInvalid { .. } => {
+            "fix the hook's entry under `extensions.\"dev.prettysmart.aw\".hooks` in plugin.json; the plugin's other parts still load".to_string()
+        }
+        ManifestError::InvalidPlugin { .. } => {
+            "fix plugin.json to match Agent Plugins 1.0.0, or remove the `[[plugin]]` entry".to_string()
+        }
+        ManifestError::PluginIgnored { .. } => "nothing to do: aw loads the plugin's other parts".to_string(),
+        ManifestError::PluginChanged { .. } => {
+            "if you changed the plugin, or trust the change, pin it again with `aw update`".to_string()
+        }
+        ManifestError::PluginMissing { .. } => {
+            "create the directory, or fix `path` or `name` in the `[[plugin]]` entry".to_string()
         }
         ManifestError::UnknownSetting { declared, .. } if declared.is_empty() => {
             "its component declares no settings: remove the `settings` entry".to_string()
@@ -1466,6 +1509,92 @@ mod tests {
                 "AW0161",
                 Usage,
                 "set HOME",
+            ),
+            (
+                m(ManifestError::PluginProgramOutside {
+                    plugin: "p".into(),
+                    program: "./../x".into(),
+                    location: location(),
+                }),
+                "AW0170",
+                Usage,
+                "./bin/server",
+            ),
+            (
+                m(ManifestError::PluginSource { location: location() }),
+                "AW0171",
+                Usage,
+                "name = \"devtools\"",
+            ),
+            (
+                m(ManifestError::UnknownPluginHook {
+                    plugin: "p".into(),
+                    hook: "x".into(),
+                    ships: Box::new(["lint".into()]),
+                    location: location(),
+                }),
+                "AW0172",
+                Usage,
+                "it ships: lint",
+            ),
+            (
+                m(ManifestError::PluginMcpInvalid {
+                    plugin: "p".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0321",
+                Integrity,
+                "mcp = false",
+            ),
+            (
+                m(ManifestError::PluginHookInvalid {
+                    plugin: "p".into(),
+                    hook: "`x`".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0322",
+                Integrity,
+                "dev.prettysmart.aw",
+            ),
+            (
+                m(ManifestError::InvalidPlugin {
+                    plugin: "p".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0323",
+                Integrity,
+                "Agent Plugins 1.0.0",
+            ),
+            (
+                m(ManifestError::PluginIgnored {
+                    plugin: "p".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0324",
+                Integrity,
+                "nothing to do",
+            ),
+            (
+                m(ManifestError::PluginChanged {
+                    plugin: "p".into(),
+                    location: location(),
+                }),
+                "AW0325",
+                Integrity,
+                "aw update",
+            ),
+            (
+                m(ManifestError::PluginMissing {
+                    path: "/p".into(),
+                    location: location(),
+                }),
+                "AW0408",
+                NotFound,
+                "`[[plugin]]` entry",
             ),
             (
                 AwError::Locate(LocateError::NoManifest { searched: vec![] }),
