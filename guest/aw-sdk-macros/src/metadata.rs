@@ -354,7 +354,7 @@ impl Setup {
 }
 
 impl Args {
-    /// `{"aw":1,…}`, as `wit.md` defines the `aw:metadata` section: format
+    /// `{"aw":1,…}`, as `docs/06-wit-interfaces.md` defines the `aw:metadata` section: format
     /// version 1, then `requires`, `permissions`, `setup` and `commands`,
     /// each only when given.
     pub(crate) fn json(&self) -> Option<String> {

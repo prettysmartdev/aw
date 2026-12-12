@@ -399,3 +399,5 @@ let mut hook = Harness::load(wasm)?
 hook.complete(request).await;
 insta::assert_snapshot!(hook.record());
 ```
+
+[← Capabilities and limits](04-capabilities-and-limits.md) · [Back to contents](contents.md) · [Next: WIT interfaces →](06-wit-interfaces.md)

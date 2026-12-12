@@ -15,7 +15,7 @@
 | `make lint` | `cargo fmt --check`, `clippy -D warnings` (host and guest), WIT validation |
 | `make check` | `lint` and `test`: the PR gate, run before every push |
 | `make install` | Build release and install `aw` to `~/.local/bin` |
-| `make docs` | Regenerate `docs/commands.md` and `docs/errors.md` from the catalogue |
+| `make docs` | Regenerate `docs/07-command-reference.md` and `docs/08-error-reference.md` from the catalogue |
 | `make release VERSION=x.y.z` | Check the versions, tag the commit and push the tag (see `cicd.md`) |
 
 `cargo xtask <task>` runs the repository's own tooling: `wit-check`, `layers`, `skills` (checks `plugin.json` and each skill's shape and links, and compiles every Rust block of `skills/` and `docs/` as its own crate for `wasm32-wasip3` against the checkout's `aw-sdk` and providers, offline, with the guest toolchain and lock file; a block that cannot compile is fenced `rust ignore: <reason>`), `published` (writes the published-components table from a guest build), `sync` (checks what the host copies from the guest: the default model components' setup presets in the published-components table, the toolchain channel and `aw-sdk` version `aw new` scaffolds; `--write` rewrites the presets; `make test` runs it) and `release`. Workflows are checked with `actionlint`.

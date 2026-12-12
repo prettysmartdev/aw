@@ -49,7 +49,7 @@ grant patterns such as `*.github.com:443` safely.
   - Requests `http = ["*:443"]` and a read-write `fs` grant. Published, not a default.
 
 ## UX
-- `docs/manifest.md` (Web access, the component row, Ollama), `docs/capabilities.md` (patterns, schemes, the address policy), `docs/wit.md`, `docs/writing-hooks.md`, `examples/fetch.toml`, `examples/ollama.toml`.
+- `docs/03-manifests.md` (Web access, the component row, Ollama), `docs/04-capabilities-and-limits.md` (patterns, schemes, the address policy), `docs/06-wit-interfaces.md`, `docs/05-writing-hooks.md`, `examples/fetch.toml`, `examples/ollama.toml`.
 - New codes: AW0180 (usage, invalid pattern), AW0181 (usage, invalid scheme), AW0270 (runtime, non-public address), AW0271 (runtime, scheme not granted). Released: AW0182–0184, AW0272–0274.
 
 ## Security
