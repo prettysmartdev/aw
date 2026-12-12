@@ -67,6 +67,10 @@ pub(crate) struct HookCtx {
     pub(crate) manifest: bool,
     /// The URL schemes the hook is granted besides `https`.
     pub(crate) schemes: Vec<String>,
+    /// Whether the hook may suggest the user's next message.
+    pub(crate) suggest: bool,
+    /// Whether the user was told this instance may not suggest.
+    pub(crate) suggest_denied: bool,
     config: WasiConfigVariables,
 }
 
@@ -176,6 +180,8 @@ impl Sandbox {
             terminal_denied: false,
             manifest: self.grants.manifest,
             schemes: self.grants.schemes.clone(),
+            suggest: self.grants.suggest,
+            suggest_denied: false,
             config: config.unwrap_or(&self.config).iter().cloned().collect(),
             services,
         };

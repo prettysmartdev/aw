@@ -1,4 +1,4 @@
-//! `aw init` and first run: set up an agent by answering up to three
+//! `aw init` and first run: set up an agent by answering up to four
 //! questions, and save it as a named manifest in the aw home.
 //!
 //! The model providers on offer are the `setup` presets of aw's starter
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use aw_data::manifest::{FsMode, NEW_MANIFEST_HEADER, NewHook, SourceRef};
 use aw_data::{
     AwHome, Components, HookKind, ModelSetup, PathOverrides, PermissionRequest, ProcessEnv, STARTER_FILES,
-    STARTER_MODELS,
+    STARTER_MANIFEST, STARTER_MODELS,
 };
 use aw_engine::{ComponentInfo, EngineCatalog, ModelCatalog};
 
@@ -97,6 +97,8 @@ struct Choices {
     offer: Offer,
     model: String,
     files: bool,
+    /// Whether the agent may change its own manifest.
+    manifest: bool,
 }
 
 impl InitCommand {
@@ -115,8 +117,9 @@ impl InitCommand {
 
     /// Asks the questions, saves the manifest and checks that the chosen
     /// provider's key is set. Without a terminal, `aw init` takes the first
-    /// provider and its recommended model and grants no file access, since
-    /// nobody agreed to it; first run fails instead.
+    /// provider and its recommended model and grants neither file access
+    /// nor the manifest tools, since nobody agreed to them; first run fails
+    /// instead.
     pub async fn run_with_frontend(self, frontend: &mut dyn InitFrontend) -> Result<Initialised, AwError> {
         if self.path.exists() {
             return Err(AwError::ManifestExists { path: self.path });
@@ -137,8 +140,9 @@ impl InitCommand {
         let choices = if interactive {
             self.ask(frontend, offers).await?
         } else {
-            // Without a terminal nobody answered the question, so the agent
-            // gets no access to the files here: deny by default.
+            // Without a terminal nobody answered the questions, so the agent
+            // gets no access to the files here and cannot change its
+            // manifest: deny by default.
             let offer = offers.into_iter().next().ok_or(AwError::NoSetup {
                 component: STARTER_MODELS.join(", "),
             })?;
@@ -146,6 +150,7 @@ impl InitCommand {
                 model: offer.preset.models.first().cloned().unwrap_or_default(),
                 offer,
                 files: false,
+                manifest: false,
             }
         };
         let text = self.manifest(&choices)?;
@@ -242,7 +247,16 @@ impl InitCommand {
             "Let the agent read and edit files in the current directory",
             true,
         ))? == 0;
-        Ok(Choices { offer, model, files })
+        let manifest = frontend.ask(&Question::yes_no(
+            "Let the agent add hooks and change its own setup",
+            true,
+        ))? == 0;
+        Ok(Choices {
+            offer,
+            model,
+            files,
+            manifest,
+        })
     }
 
     /// The manifest for `choices`.
@@ -267,6 +281,15 @@ impl InitCommand {
                     guest: None,
                     mode: FsMode::ReadWrite,
                 }],
+            });
+        }
+        if choices.manifest {
+            hooks.push(NewHook {
+                name: "manifest".into(),
+                kind: Some(HookKind::Tools),
+                source: self.components.starter(STARTER_MANIFEST),
+                config: toml::Table::new(),
+                grants: vec![PermissionRequest::Manifest],
             });
         }
         Ok(hooks.iter().fold(NEW_MANIFEST_HEADER.to_string(), |mut text, hook| {
@@ -507,7 +530,11 @@ mod tests {
             .collect();
         assert_eq!(
             asked,
-            ["Model", "Let the agent read and edit files in the current directory"],
+            [
+                "Model",
+                "Let the agent read and edit files in the current directory",
+                "Let the agent add hooks and change its own setup"
+            ],
             "one provider is not asked about"
         );
     }
@@ -538,10 +565,11 @@ mod tests {
                 offer: anthropic.clone(),
                 model: "claude-haiku-5-5".into(),
                 files: true,
+                manifest: true,
             })
             .unwrap();
         let manifest = Manifest::parse(SourceFile::new("/m/default.toml", text.clone())).unwrap();
-        assert_eq!(manifest.hooks.len(), 2);
+        assert_eq!(manifest.hooks.len(), 3);
         assert!(
             text.contains(
                 r#"config = { api_key = { env = "ANTHROPIC_API_KEY" }, base_url = "https://api.anthropic.com", model = "claude-haiku-5-5" }"#
@@ -552,14 +580,22 @@ mod tests {
         assert!(text.contains(r#"permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }"#));
         assert!(text.contains(r#"source = "aw:model-anthropic@0.1""#), "{text}");
         assert!(text.contains(r#"source = "aw:tools-fs@0.1""#), "{text}");
+        assert!(
+            text.contains(
+                "[[hook]]\nname = \"manifest\"\nkind = \"tools\"\nsource = \"aw:tools-manifest@0.1\"\npermissions = { manifest = true }\n"
+            ),
+            "{text}"
+        );
         let without = init
             .manifest(&Choices {
                 offer: anthropic,
                 model: "claude-opus-5-5".into(),
                 files: false,
+                manifest: false,
             })
             .unwrap();
         assert!(!without.contains("fs"));
+        assert!(!without.contains("tools-manifest"));
     }
 
     #[test]
@@ -576,6 +612,7 @@ mod tests {
                 offer: ollama,
                 model: "qwen3:8b".into(),
                 files: false,
+                manifest: false,
             })
             .unwrap();
         Manifest::parse(SourceFile::new("/m/default.toml", text.clone())).unwrap();
@@ -603,6 +640,7 @@ mod tests {
                 offer: ollama,
                 model: "qwen3:8b".into(),
                 files: false,
+                manifest: false,
             })
             .unwrap_err();
         assert_eq!(error.code(), "AW0130");

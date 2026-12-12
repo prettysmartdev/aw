@@ -197,6 +197,25 @@ pub async fn write_status(text: &str) -> Result<(), TerminalError> {
     host::write_status(text.to_string()).await
 }
 
+/// Suggests `text` as the user's next message: the next [`read_line`] shows
+/// it as a dim placeholder the user takes with Tab and sends with Enter, or
+/// replaces by typing. It needs the grant `permissions = { suggest = true }`;
+/// ask for it with `permissions(suggest)`.
+///
+/// The last call before that line wins, and the suggestion is gone once the
+/// line is read. The host keeps plain text, cut at the first newline and to
+/// 200 characters, and ignores it when the user is not chatting.
+///
+/// ```no_run
+/// # fn demo() -> Result<(), aw::terminal::TerminalError> {
+/// aw::terminal::suggest("run the tests again")?;
+/// # Ok(())
+/// # }
+/// ```
+pub fn suggest(text: &str) -> Result<(), TerminalError> {
+    host::suggest(text)
+}
+
 /// Completes when the user interrupts the current turn with Ctrl-C.
 pub async fn interrupted() {
     host::interrupted().await;

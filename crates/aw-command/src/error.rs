@@ -393,6 +393,7 @@ impl AwError {
                 DeniedCapability::Terminal => ("AW0223", Runtime),
                 DeniedCapability::ProcessDirectory { .. } => ("AW0224", Runtime),
                 DeniedCapability::Manifest => ("AW0233", Runtime),
+                DeniedCapability::Suggest => ("AW0237", Runtime),
             },
             AwError::Io { action: "read", .. } => ("AW0225", Runtime),
             AwError::Io { .. } => ("AW0205", Runtime),
@@ -488,6 +489,10 @@ impl AwError {
                 }
                 DeniedCapability::Manifest => {
                     "if the hook should change the agent's manifest, grant it in the hook's permissions:\npermissions = { manifest = true }"
+                        .to_string()
+                }
+                DeniedCapability::Suggest => {
+                    "if the hook should suggest your next message, grant it in the hook's permissions:\npermissions = { suggest = true }"
                         .to_string()
                 }
             },
@@ -1903,6 +1908,15 @@ mod tests {
                 "AW0233",
                 Runtime,
                 "permissions = { manifest = true }",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::Suggest,
+                }),
+                "AW0237",
+                Runtime,
+                "permissions = { suggest = true }",
             ),
             (
                 AwError::ManifestEditDenied {

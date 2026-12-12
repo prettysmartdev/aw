@@ -3,7 +3,7 @@
 # window comes from the config.
 permissions = { status = 1 }
 kind = "output"
-config = { context_windows = { "claude-x" = 200000 } }
+config = { show_usage = true, context_windows = { "claude-x" = 200000 } }
 
 [[call]]
 notify = "turn-start"

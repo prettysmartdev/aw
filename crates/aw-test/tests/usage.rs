@@ -1,4 +1,4 @@
-//! Golden transcripts of `aw-status-usage`, the default status line: whole
+//! Golden transcripts of `aw-status-usage`, the usage status line: whole
 //! agent sessions against fake Anthropic and OpenAI APIs replaying recorded
 //! streams, with cache and reasoning tokens, then the hook alone in the
 //! harness, where no model hook answers `models()`.
@@ -27,10 +27,24 @@ const ANTHROPIC_MODELS: &str = r#"{"data":[
     {"type":"model","id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5","max_input_tokens":100000}
 ],"has_more":false}"#;
 
-/// The default `usage` hook replaced by one with `config` and `permissions`.
+/// A `usage` hook with `show_usage = true`, `config` and `permissions`.
 fn usage_hook(config: &str, permissions: &str) -> String {
+    let config = if config.is_empty() {
+        "show_usage = true".to_string()
+    } else {
+        format!("show_usage = true, {config}")
+    };
     format!(
-        "\n[[hook]]\nname = \"usage\"\nreplace = true\npath = '{}'\nconfig = {{ {config} }}\npermissions = {{ {permissions} }}\n",
+        "\n[[hook]]\nname = \"usage\"\nkind = \"output\"\npath = '{}'\nconfig = {{ {config} }}\npermissions = {{ {permissions} }}\n",
+        component("aw-status-usage").display()
+    )
+}
+
+/// The `usage` hook as a user adds it: granted one status line, with its
+/// usage fields off.
+fn plain_usage_hook() -> String {
+    format!(
+        "\n[[hook]]\nname = \"usage\"\nkind = \"output\"\npath = '{}'\npermissions = {{ status = 1 }}\n",
         component("aw-status-usage").display()
     )
 }
@@ -93,12 +107,12 @@ fn totals(run: &Run) -> serde_json::Value {
 }
 
 #[test]
-fn the_default_line_shows_anthropic_usage_with_cache_and_context() {
+fn the_line_shows_anthropic_usage_with_cache_and_context() {
     let home = TestHome::new();
     let fake = FakeAnthropic::start([Reply::fixture("cached"), Reply::fixture("cached")])
         .with_models(Reply::Status(200, ANTHROPIC_MODELS.into()));
     let terminal = ScriptedTerminal::chat(["hi", "again"]);
-    anthropic_agent(&home, &fake, "", &terminal).outcome();
+    anthropic_agent(&home, &fake, &usage_hook("", "status = 1"), &terminal).outcome();
     // 3.2k input, 28k read from the cache and 1.5k written to it: 32.7k of
     // 200k is 16%. Anthropic reports no cost and nothing prices the model.
     assert_eq!(
@@ -179,7 +193,7 @@ fn a_reported_cost_is_shown_as_reported() {
         &home,
         &fake,
         r#"model = "vendor/big", provider = "openrouter""#,
-        "",
+        &usage_hook("", "status = 1"),
         &terminal,
     )
     .outcome();
@@ -227,7 +241,7 @@ fn a_failing_model_list_leaves_out_the_context_fill() {
         "Internal server error",
     ));
     let terminal = ScriptedTerminal::chat(["hi"]);
-    anthropic_agent(&home, &fake, "", &terminal).outcome();
+    anthropic_agent(&home, &fake, &usage_hook("", "status = 1"), &terminal).outcome();
     assert_eq!(
         terminal.status()[0],
         ["anthropic · claude-fable-5-2 · 3.2k in / 410 out · cache 28k"]
@@ -267,15 +281,9 @@ fn slash_usage_shows_the_totals_and_set_changes_the_fields_from_the_next_turn() 
     let home = TestHome::new();
     let fake = FakeAnthropic::start([Reply::fixture("cached"), Reply::fixture("cached")])
         .with_models(Reply::Status(200, ANTHROPIC_MODELS.into()));
-    let terminal = ScriptedTerminal::chat([
-        "hi",
-        "/usage",
-        r#"/set usage.fields ["model", "tokens"]"#,
-        "again",
-        "/usage",
-    ])
-    .color(false);
-    let run = anthropic_agent(&home, &fake, "", &terminal);
+    let terminal =
+        ScriptedTerminal::chat(["hi", "/usage", r#"/set usage.fields ["tokens"]"#, "again", "/usage"]).color(false);
+    let run = anthropic_agent(&home, &fake, &usage_hook("", "status = 1"), &terminal);
     run.outcome();
     let boards = boards(&terminal);
     assert!(
@@ -285,7 +293,9 @@ fn slash_usage_shows_the_totals_and_set_changes_the_fields_from_the_next_turn() 
     // The changed setting re-creates the hook; its totals live on in its
     // state, so the next line counts both turns.
     assert!(
-        boards.trim_end().ends_with("\nclaude-fable-5-2 · 6.4k in / 820 out"),
+        boards
+            .trim_end()
+            .ends_with("\nanthropic · claude-fable-5-2 · 6.4k in / 820 out"),
         "{boards}"
     );
     let screen = terminal.screen();
@@ -298,6 +308,39 @@ fn slash_usage_shows_the_totals_and_set_changes_the_fields_from_the_next_turn() 
     assert!(screen.contains("context: 32.7k of 200k tokens (16%)"), "{screen}");
     assert!(screen.contains("· 2 requests · 6.4k in / 820 out"), "{screen}");
     assert_eq!(totals(&run)["models"][0]["completions"], 2);
+}
+
+#[test]
+fn usage_is_off_until_show_usage_switches_it_on() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("cached"),
+        Reply::fixture("cached"),
+        Reply::fixture("cached"),
+    ])
+    .with_models(Reply::Status(200, ANTHROPIC_MODELS.into()));
+    let terminal = ScriptedTerminal::chat(["hi", "/show-usage", "again", "/show-usage", "once more"]).color(false);
+    anthropic_agent(&home, &fake, &plain_usage_hook(), &terminal).outcome();
+    let boards = boards(&terminal);
+    let lines: Vec<&str> = boards.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!(
+        lines,
+        [
+            "anthropic · claude-fable-5-2",
+            "anthropic · claude-fable-5-2 · 6.4k in / 820 out · cache 56k · ctx 16%",
+            "anthropic · claude-fable-5-2",
+        ],
+        "{boards}"
+    );
+    let screen = terminal.screen();
+    assert!(
+        screen.contains("usage.show_usage is now true, from the next turn"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("usage.show_usage is now false, from the next turn"),
+        "{screen}"
+    );
 }
 
 /// Runs `test` on a fresh tokio runtime.
@@ -347,11 +390,10 @@ fn usage(input: u64, output: u64, model: &str, cost: Option<f64>) -> Usage {
 #[test]
 fn alone_without_a_model_hook_it_passes_everything_on() {
     block(async {
-        let mut hook = start(
-            harness()
-                .with_permissions(table("status = 1"))
-                .with_config(table(r#"context_windows = { "claude-x" = 10000 }"#)),
-        )
+        let mut hook = start(harness().with_permissions(table("status = 1")).with_config(table(
+            r#"show_usage = true
+context_windows = { "claude-x" = 10000 }"#,
+        )))
         .await;
         hook.notify(Event::TurnStart).await.unwrap().unwrap();
         hook.render(completion(usage(1200, 300, "claude-x", None)))
@@ -431,11 +473,10 @@ fn a_jsonl_file_without_a_grant_is_logged_once_and_the_line_still_shows() {
 #[test]
 fn slash_usage_answers_from_the_totals_and_fields_change_without_losing_them() {
     block(async {
-        let mut hook = start(
-            harness()
-                .with_permissions(table("status = 1"))
-                .with_config(table(r#"context_windows = { "claude-x" = 10000 }"#)),
-        )
+        let mut hook = start(harness().with_permissions(table("status = 1")).with_config(table(
+            r#"show_usage = true
+context_windows = { "claude-x" = 10000 }"#,
+        )))
         .await;
         let Some(Outcome::Done(text)) = hook.command("/usage").await.unwrap() else {
             panic!("{}", hook.record());
@@ -463,6 +504,11 @@ fn slash_usage_answers_from_the_totals_and_fields_change_without_losing_them() {
             .unwrap()
             .unwrap();
         let lines: Vec<String> = hook.status().iter().map(|line| line.text()).collect();
-        assert_eq!(lines, ["2k in / 400 out · ctx 18%"], "{}", hook.record());
+        assert_eq!(
+            lines,
+            ["anthropic · claude-x · 2k in / 400 out · ctx 18%"],
+            "{}",
+            hook.record()
+        );
     });
 }

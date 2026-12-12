@@ -73,6 +73,17 @@ impl Painter {
         out
     }
 
+    /// A suggested message as the line editor shows it in the empty input
+    /// line: the text dim, then a dim hint naming the key that takes it,
+    /// `add a retry hook  ⇥ tab`.
+    pub(crate) fn suggestion(&self, text: &str, key: &str) -> String {
+        format!(
+            "{}  {}",
+            self.paint(text, Paint::Dim),
+            self.paint(&format!("{}{key}", self.symbol("⇥ ", "")), Paint::Dim)
+        )
+    }
+
     fn symbol(&self, unicode: &'static str, ascii: &'static str) -> &'static str {
         if self.style.unicode { unicode } else { ascii }
     }

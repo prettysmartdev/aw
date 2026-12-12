@@ -3,9 +3,12 @@
 /// Raw-mode line editing, terminal size, colour capability and Ctrl-C belong
 /// to the host's terminal, so they cannot live in a component.
 ///
-/// Reading and writing need the hook's `terminal = true` grant; without it
-/// they fail with `error.io` naming the grant. `get-info` and `interrupted`
-/// need no grant. Written text keeps only newlines, tabs, carriage returns,
+/// Which grant each function needs:
+/// - `read-line`, `read-key`, `write` and `write-status`: `terminal = true`;
+/// - `suggest`: `suggest = true`, and not `terminal`;
+/// - `get-info` and `interrupted`: none.
+/// Without its grant a call fails with `error.io` naming the grant. Written
+/// text keeps only newlines, tabs, carriage returns,
 /// styling (`ESC [ ... m`) and erase-line (`ESC [ 2K`); the host removes
 /// every other control character and escape sequence.
 interface terminal {
@@ -82,6 +85,16 @@ interface terminal {
 
     /// Writes text to standard error, for progress and status.
     write-status: async func(text: string) -> result<_, error>;
+
+    /// Suggests the user's next message: the next `read-line` shows `text`
+    /// in the input line as a dim placeholder, marked as a suggestion, which
+    /// the user takes with Tab, then sends with Enter, or replaces by typing.
+    /// The last call before that `read-line` wins, and the suggestion is
+    /// gone once it returns, taken or not. The host keeps plain text only:
+    /// control characters and escape sequences are removed, the text is cut
+    /// at its first newline and to 200 characters. When the user does not
+    /// chat (see `info.chat`) the call does nothing and returns ok.
+    suggest: func(text: string) -> result<_, error>;
 
     /// Completes when the user interrupts the current turn with Ctrl-C. An
     /// interrupt earlier in the same turn counts, so none is missed between

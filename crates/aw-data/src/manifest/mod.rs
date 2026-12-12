@@ -395,6 +395,9 @@ pub struct Permissions {
     /// Whether the hook may read and edit the running agent's manifest
     /// through `aw:host/manifest`.
     pub manifest: bool,
+    /// Whether the hook may suggest the user's next message, shown in the
+    /// chat's input line, through `aw:host/terminal.suggest`.
+    pub suggest: bool,
 }
 
 /// The most status lines one hook may be granted.

@@ -22,6 +22,12 @@ struct State {
     screen: Screen,
     stdout: String,
     status: Vec<Vec<String>>,
+    /// The suggestion for the next line read.
+    pending: Option<String>,
+    /// The suggestion each line was read with, in order.
+    suggested: Vec<Option<String>>,
+    /// Every suggestion the host passed on, in order.
+    offered: Vec<String>,
 }
 
 impl ScriptedTerminal {
@@ -94,6 +100,25 @@ impl ScriptedTerminal {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).status.clone()
     }
 
+    /// The suggestion each `read_line` showed, oldest first: none for a
+    /// line read without one.
+    pub fn suggestions(&self) -> Vec<Option<String>> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .suggested
+            .clone()
+    }
+
+    /// Every suggestion the host passed on, shown or not, oldest first.
+    pub fn offered(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .offered
+            .clone()
+    }
+
     /// Everything written to standard output.
     pub fn stdout(&self) -> String {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).stdout.clone()
@@ -107,6 +132,8 @@ impl Terminal for ScriptedTerminal {
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let suggested = state.pending.take();
+        state.suggested.push(suggested);
         let line = state.lines.pop_front();
         if let Some(line) = &line {
             state.screen.write(&format!("{prompt}{line}\n"));
@@ -131,6 +158,12 @@ impl Terminal for ScriptedTerminal {
         }
         state.screen.write(text);
         Ok(())
+    }
+
+    fn suggest(&self, text: String) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.offered.push(text.clone());
+        state.pending = Some(text);
     }
 
     fn status(&self, lines: Vec<StatusLine>) {

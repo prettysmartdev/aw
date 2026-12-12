@@ -218,6 +218,7 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
     let status = (hook.grants.status > 0).then(|| PermissionRequest::Status(hook.grants.status).to_string());
     let terminal = hook.grants.terminal.then(|| PermissionRequest::Terminal.to_string());
     let manifest = hook.grants.manifest.then(|| PermissionRequest::Manifest.to_string());
+    let suggest = hook.grants.suggest.then(|| PermissionRequest::Suggest.to_string());
     fs.chain(http)
         .chain(schemes)
         .chain(vars)
@@ -226,6 +227,7 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
         .chain(status)
         .chain(terminal)
         .chain(manifest)
+        .chain(suggest)
         .collect()
 }
 
