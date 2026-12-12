@@ -226,6 +226,19 @@ config = { system = "Answer in one sentence." }
 
 `:` is reserved in hook names for plugins, which are not available yet. A plugin will only add: its hooks will be named `<plugin>:<hook>`, so a plugin never takes the place of a default or of your own hook, and its state stays its own; you will change one by its full name, such as `name = "lint:gate"` with `replace = true`.
 
+## Reloading
+
+A running agent picks up changes to its manifest without a restart and without losing the conversation. aw watches the manifest it runs and its lock file; a change, `/reload` in the chat, or `SIGHUP` (`kill -HUP <pid>`) reloads it when you next send a message. Nothing changes in the middle of a reply or a tool call.
+
+Hooks whose component, config, grants, limits or kinds changed start again, new hooks start, removed hooks stop; the others keep running as they are. Every hook keeps what it remembers (a removed hook's state stays on disk), and settings you changed in the chat stay for hooks that are still there.
+
+Each reload is compared with what runs now, hook by hook, after the defaults and `[aw] remove` are merged:
+
+- **Narrowing or neutral** changes apply with one line, such as `↻ manifest reloaded: retry added to model`: config values, removing a tools or model hook, a narrower grant, a lower limit, a new context, model, tools or gate hook with no grants from a place already in use, a different order of hooks other than gates.
+- **Widening** changes are shown with the file's diff and asked about first, `Apply? [y/N]`: a new or wider grant, a new `{ env = … }` secret, a higher limit, any change to the driver, input, prompt or output hooks, removing, reordering or changing a gate, new code for a hook that has grants, a registry or a directory outside the manifest's not used before, `defaults = false` or a new name in `[aw] remove`, `[aw.paths]`, `[aw.log] file` and `requires`. Only `y` applies the change; it is asked by aw itself, never by a hook or a gate, so an agent that edits its own `aw.toml` cannot grant itself anything. If you decline, the agent runs on as it was and the file stays as you or the agent left it; the next change is compared with what runs.
+
+Without a chat (`aw run -p`, piped input) nobody can answer, so widening changes are refused ([AW0230](errors.md#aw0230)); restart aw to load them. A manifest that does not parse or resolve, a component that cannot be fetched or started, and changes to the driver, `[aw.paths]` or `[aw.log]`, which need a restart, leave the agent as it was and say why ([AW0231](errors.md#aw0231)).
+
 ## The lock file
 
 The lock file sits beside its manifest: `aw.toml` keeps `aw.lock`, `manifests/work.toml` keeps `manifests/work.lock`. It records the source and SHA-256 of each of the manifest's hooks the first time it loads; the default hooks are pinned by the release instead. On every later load the component must match ([AW0301](errors.md#aw0301)), and a registry component is fetched by that digest even if its tag has moved. Run `aw update` after changing a component on purpose or to move tags to what they name now. Commit the lock file with the manifest.

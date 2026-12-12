@@ -243,6 +243,7 @@ fn the_hook_declares_its_commands_and_settings() {
                 "/broken (hook)",
                 "/dream (hook)",
                 "/mood (hook)",
+                "/reload (aw)",
                 "/set (aw)",
                 "/tone (hook)",
             ]
