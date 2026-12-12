@@ -40,7 +40,7 @@ Use-cases:
 - starting a first session with nothing but an API key
 - interactive chat (`aw`, `aw run <name>`)
 - one-shot and scripted runs (`aw run -p "…"`, piped stdin)
-- composing agents from published components and plugins (`aw init`, `aw add`)
+- composing agents from published components (`aw init`, `aw add`), and from plugins (planned, #19)
 RBAC:
 - allowed: all
 - disallowed: none
@@ -50,9 +50,9 @@ Name: hook author
 Purpose: builds components with `aw-sdk`, by hand or with a coding agent.
 Use-cases:
 - `aw new`, `aw test`, `aw check`, `aw inspect`
-- publishing components and plugins as OCI artifacts
+- publishing components as OCI artifacts, and plugins (planned, #19)
 
-### Persona 3:
+### Persona 3 (planned: #9, #10):
 Name: agent publisher
 Purpose: packages a frozen aw setup as its own branded agent binary with `awpkg`, or forks one.
 Use-cases:

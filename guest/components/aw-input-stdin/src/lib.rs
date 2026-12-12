@@ -7,7 +7,7 @@
 //! hint; any other line, such as `/etc/hosts: what is it?`, is a message.
 
 use aw::prelude::*;
-use aw::terminal::{self, TerminalError};
+use aw::terminal::{self, Style, TerminalError};
 use serde::Deserialize;
 
 /// The input hook. It takes no config.
@@ -57,11 +57,7 @@ impl Input for Stdin {
         let info = terminal::info();
         let marker = if info.unicode { "›" } else { ">" };
         let color = info.status.color;
-        let prompt = if info.output.color {
-            format!("\x1b[1m{marker}\x1b[0m ")
-        } else {
-            format!("{marker} ")
-        };
+        let prompt = format!("{} ", Style::from(info.output).bold(marker));
         loop {
             let text = match terminal::read_line(&prompt).await {
                 Ok(Some(text)) => text,
@@ -86,13 +82,7 @@ impl Input for Stdin {
 fn help(color: bool) -> String {
     COMMANDS
         .iter()
-        .map(|(command, summary)| {
-            if color {
-                format!("\x1b[36m{command}\x1b[0m  {summary}\n")
-            } else {
-                format!("{command}  {summary}\n")
-            }
-        })
+        .map(|(command, summary)| format!("{}  {summary}\n", Style::new(color).cyan(command)))
         .collect()
 }
 

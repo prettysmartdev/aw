@@ -46,6 +46,6 @@ For another API:
 1. Build the request body from `req.system`, `req.messages` (each with `role` and `parts`) and `req.tools` (`name`, `description`, `input_schema` as JSON text).
 2. Send it with `aw::http`; a `base_url` config value lets tests point the hook at a local fake server.
 3. Read the stream with `response.into_body().events()` and turn each server-sent event into `ModelEvent`s with an `aw::provider::Mapper`; `aw::provider::stream` runs it. End with `ModelEvent::Stop`: a stream without one reads as interrupted.
-4. Map HTTP 429 and 529 to `aw::Error::Unavailable`, other failures to `aw::Error::Backend` with the provider's message.
+4. Map HTTP 429 and every 5xx (529 included) to `aw::Error::Unavailable`, which `aw-model-retry` retries, and other failures to `aw::Error::Backend` with the provider's message; `aw-provider-anthropic` and `aw-provider-openai` do so. `aw::Error::from(HttpError)` already makes an unreachable host or a timeout `Unavailable`.
 
 Record a golden test against the real API once with `aw test --record -m <manifest>`; later runs replay `tests/<case>.transcript.json` offline.

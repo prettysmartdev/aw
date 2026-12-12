@@ -227,6 +227,13 @@ pub mod __private {
 
 /// Exports `$hook` as a hook of kind `$kind`. `#[aw::hook]` and
 /// `#[aw::tools]` expand to it.
+///
+/// The `Guest` impl type-checks the hook against its kind in every build;
+/// the export glue wit-bindgen generates, which is `unsafe` code, is emitted
+/// only when building the component itself: for WebAssembly and not for
+/// tests. Natively, and in any crate's test build, there is nothing to
+/// export, and `let _ = Export;` keeps the hook's code from reading as
+/// unused. `cfg(test)` here is that of the crate the macro expands in.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __export {
@@ -238,7 +245,10 @@ macro_rules! __export {
                     $crate::driver::export::run::<$hook>().await
                 }
             }
+            #[cfg(all(target_family = "wasm", not(test)))]
             $crate::__private::exports::driver::export_driver!(Export with_types_in $crate::__private::exports::driver);
+            #[cfg(not(all(target_family = "wasm", not(test))))]
+            let _ = Export;
         };
     };
     (Input, $hook:ty) => {
@@ -249,7 +259,10 @@ macro_rules! __export {
                     $crate::input::export::next::<$hook>().await
                 }
             }
+            #[cfg(all(target_family = "wasm", not(test)))]
             $crate::__private::exports::input::export_input!(Export with_types_in $crate::__private::exports::input);
+            #[cfg(not(all(target_family = "wasm", not(test))))]
+            let _ = Export;
         };
     };
     (Context, $hook:ty) => {
@@ -260,7 +273,10 @@ macro_rules! __export {
                     $crate::context::export::prepare::<$hook>(req).await
                 }
             }
+            #[cfg(all(target_family = "wasm", not(test)))]
             $crate::__private::exports::context::export_context!(Export with_types_in $crate::__private::exports::context);
+            #[cfg(not(all(target_family = "wasm", not(test))))]
+            let _ = Export;
         };
     };
     (Model, $hook:ty) => {
@@ -276,7 +292,10 @@ macro_rules! __export {
                     $crate::model::export::models::<$hook>().await
                 }
             }
+            #[cfg(all(target_family = "wasm", not(test)))]
             $crate::__private::exports::model::export_model!(Export with_types_in $crate::__private::exports::model);
+            #[cfg(not(all(target_family = "wasm", not(test))))]
+            let _ = Export;
         };
     };
     (Tools, $hook:ty) => {
@@ -290,7 +309,10 @@ macro_rules! __export {
                     $crate::tools::export::call::<$hook>(call).await
                 }
             }
+            #[cfg(all(target_family = "wasm", not(test)))]
             $crate::__private::exports::tools::export_tools!(Export with_types_in $crate::__private::exports::tools);
+            #[cfg(not(all(target_family = "wasm", not(test))))]
+            let _ = Export;
         };
     };
     (Gate, $hook:ty) => {
@@ -301,7 +323,10 @@ macro_rules! __export {
                     $crate::gate::export::check::<$hook>(request).await
                 }
             }
+            #[cfg(all(target_family = "wasm", not(test)))]
             $crate::__private::exports::gate::export_gate!(Export with_types_in $crate::__private::exports::gate);
+            #[cfg(not(all(target_family = "wasm", not(test))))]
+            let _ = Export;
         };
     };
     (Prompt, $hook:ty) => {
@@ -312,7 +337,10 @@ macro_rules! __export {
                     $crate::prompt::export::ask::<$hook>(question).await
                 }
             }
+            #[cfg(all(target_family = "wasm", not(test)))]
             $crate::__private::exports::prompt::export_prompt!(Export with_types_in $crate::__private::exports::prompt);
+            #[cfg(not(all(target_family = "wasm", not(test))))]
+            let _ = Export;
         };
     };
     (Output, $hook:ty) => {
@@ -328,7 +356,10 @@ macro_rules! __export {
                     $crate::output::export::notify::<$hook>(event).await
                 }
             }
+            #[cfg(all(target_family = "wasm", not(test)))]
             $crate::__private::exports::output::export_output!(Export with_types_in $crate::__private::exports::output);
+            #[cfg(not(all(target_family = "wasm", not(test))))]
+            let _ = Export;
         };
     };
 }

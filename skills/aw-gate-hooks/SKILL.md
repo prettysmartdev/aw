@@ -35,6 +35,13 @@ impl aw::Gate for ReadOnly {
 Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
 
 ```rust
+use aw::prelude::*;
+
+/// Denies deleting tools and leaves every other call to the next gate.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoDelete {}
+
 #[aw::hook]
 impl aw::Gate for NoDelete {
     async fn check(&self, request: CheckRequest, next: &Next<Self>) -> aw::Result<Decision> {

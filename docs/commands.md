@@ -303,9 +303,9 @@ The first match wins:
 | config | `manifests/` | named manifests and their locks |
 | cache | `cache/` | compiled components, `compiled/<digest>-<engine>.cwasm`, shared by every manifest; safe to delete |
 | data | `data/` | data components keep across sessions |
-| state | `state/` | `sessions/<id>/state/`, each session's `aw:host/state` values; `logs/<manifest>/<id>.jsonl`, its log; `history/<manifest>-<hash>`, the chat's line history |
+| state | `state/` | `sessions/<id>/`, each session: its conversation (`conversation.jsonl`, its blobs in `blobs/`), each hook's `aw:host/state` values (`hooks/<hook>/<key>`) and the `lock` the running aw holds; `logs/<manifest>/<id>.jsonl`, its log; `history/<manifest>-<hash>`, the chat's line history |
 
-Each of state, data and cache moves with its flag, then its `AW_*` variable, then `[aw] paths` in the manifest. The log file moves with `--log-file`, then `AW_LOG_FILE`, then `[aw] log.file`. Apart from its lock file, aw writes nothing next to a manifest.
+Each of state, data and cache moves with its flag, then its `AW_*` variable, then `[aw.paths]` in the manifest. The log file moves with `--log-file`, then `AW_LOG_FILE`, then `file` in the manifest's `[aw.log]`. Apart from its lock file, aw writes nothing next to a manifest.
 
 Never share the compiled cache or put it in a synced folder: aw runs the code in it natively, outside the sandbox, so anyone who can write to it can run code as you. aw keeps `compiled/` readable and writable by you only.
 

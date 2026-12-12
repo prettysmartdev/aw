@@ -31,6 +31,13 @@ impl aw::Prompt for Unattended {
 Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
 
 ```rust
+use aw::prelude::*;
+
+/// Logs every answer the user gives.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Remember {}
+
 #[aw::hook]
 impl aw::Prompt for Remember {
     async fn ask(&self, question: Question, next: &Next<Self>) -> aw::Result<String> {

@@ -11,7 +11,7 @@ A case is a TOML file in the hook crate's `tests/` directory. Unknown fields are
 | `replies` | Text replies of the scripted model, one per completion. Ignored with `--record` or when `tests/<case>.transcript.json` exists. |
 | `input` | Lines of user input, returned by `input.next` and read from the terminal. |
 | `keys` | Keys the terminal reads: one character, `enter`, `escape`, `tab`, `up`, `down`, `left`, `right`, or a named key such as `page-up` or `f1`. |
-| `files` | Files to create in the granted directory: `files = { "notes.txt" = "buy milk" }`. |
+| `files` | Files to create in the granted directory: `files = { "notes.txt" = "buy milk" }`. Paths are relative and stay inside it; an absolute path or `..` is AW0125. |
 | `[[conversation]]` | Messages the conversation starts with: `role` (`user` or `assistant`) and `text`. |
 | `[[tools]]` | Tools the next tools hook offers: `name`, `description`, `schema` (JSON text, default `{"type":"object"}`) and the `result` a call returns (default `ok`). |
 | `[[call]]` | The calls to make, in order. Each sets exactly one key, below. |
@@ -24,6 +24,7 @@ A case is a TOML file in the hook crate's `tests/` directory. Unknown fields are
 | `next` | `true` | `input.next` |
 | `prepare` | `{ prompt, system, tools }` | `context.prepare` with one user message; `tools = true` offers the case's tools |
 | `complete` | `{ prompt, system, tools }` | `model.complete` |
+| `models` | `true` | `model.models` |
 | `list` | `true` | `tools.list` |
 | `call` | `{ name, arguments }` | `tools.call`; `arguments` is JSON text |
 | `check` | `{ name, arguments }` | `gate.check` |

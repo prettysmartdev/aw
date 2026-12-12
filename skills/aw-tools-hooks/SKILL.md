@@ -5,7 +5,7 @@ description: "Writes aw tools hooks in Rust with aw-sdk: tools the model can cal
 
 # aw tools hooks
 
-A tools hook offers tools (`list`) and runs calls to them (`call`). The driver lists the head of the tools stack for every request and sends each call the model makes, after the gate allows it, down the stack until a hook handles it. A call no hook handles is `NotMine`.
+A tools hook offers tools (`list`) and runs calls to them (`call`). The driver lists the head of the tools stack for every request and sends each call the model makes, after the gate allows it, down the stack until a hook handles it. A call no hook handles reaches the end of the stack, which fails it with `aw::Error::InvalidInput`; the driver tells the model.
 
 ## A tools hook
 
@@ -40,6 +40,15 @@ impl Greeter {
 Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
 
 ```rust
+use aw::prelude::*;
+
+/// Hides some of the next hooks' tools from the model.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hide {
+    hidden: Vec<String>,
+}
+
 #[aw::hook]
 impl aw::Tools for Hide {
     async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
@@ -63,7 +72,7 @@ impl aw::Tools for Hide {
 - Files: request `fs = [{ guest = "/work", mode = "rw" }]`; inside the component `std::fs` works under the granted guest paths, and `aw::fs::granted_dirs()` lists them. Resolve paths against the grant and refuse `..` escapes.
 - Return failures the model can fix (bad path, missing file) as `Err` text, not `aw::Error`; keep `aw::Error` for failures of the hook itself.
 - Programs: request `process = ["git"]` and start them with `aw::process::Command::new("git").args(["status"]).output().await`. Only exactly granted programs start, with no shell, under the hook's call deadline; an ungranted one is `ProcessError::NotAllowed`. `Child` gives streamed `stdout`, `stderr` and `stdin` instead.
-- For a short outcome next to the call (an exit code), implement `aw::Tools` by hand and return `ToolResult::with_status("exit 1")`.
+- For a short outcome next to the call (an exit code), implement `aw::Tools` by hand and return a result with a status, `ToolResult::error(&call.id, text).with_status("exit 1")`. Output hooks show it beside the call; the model never sees it.
 - A result's content is a list of parts: `ToolResult::ok(id, text)` makes one text part; `ToolResult::new(id, parts)` takes `ResultPart::Text`, `ResultPart::Blob` (an image the model can see) and `ResultPart::Custom`. Pass calls to tools that are not yours to `next.call(call)`; the end of the stack refuses them.
 - Tools never run unless a gate allows the call; do not ask the user yourself.
 

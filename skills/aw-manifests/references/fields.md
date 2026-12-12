@@ -7,7 +7,7 @@
 | `manifest` | Format version; `1`. Required. |
 | `requires` | Optional semver requirement on aw's version, e.g. `">=0.2"`. An older aw stops with AW0117 before reporting unknown fields. |
 | `defaults` | `false` drops the release's default hooks. Default `true`. |
-| `remove` | Names of hooks from lower layers (defaults, plugins) to drop, e.g. `["gate"]`. A name no lower layer has is AW0119. |
+| `remove` | Names of hooks from lower layers (today the defaults) to drop, e.g. `["gate"]`. A name no lower layer has is AW0119. |
 | `log` | `{ level, stderr, file }`: session log level (default `info`), the level also shown on stderr (default `warn`), a log file. |
 | `paths` | `{ state, data, cache }`: move these directories for this manifest. |
 
@@ -35,9 +35,9 @@ Hooks of one kind stack in manifest order, above the default hooks. A middleware
 |---|---|
 | `input` | no more input: the session ends |
 | `context` | the request unchanged |
-| `model`, `prompt` | `unsupported` |
+| `model`, `prompt` | `unsupported` (also for `models()`) |
 | `output` | nothing is shown |
-| `tools` | no tools; every call is not handled |
+| `tools` | no tools; a call fails with `invalid-input` |
 | `gate` | deny |
 
 A session has exactly one driver. The default hooks are `driver`, `input`, `context`, `gate` and `ui`, the terminal's output and prompt hooks in one component; an entry with one of those names and `replace = true` replaces it in place, and `[aw] remove = ["gate"]` drops one.

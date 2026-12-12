@@ -1,14 +1,20 @@
-//! The user's terminal through `aw:host/terminal`, for input and output
-//! hooks.
+//! The user's terminal through `aw:host/terminal`, for input, prompt and
+//! output hooks.
 //!
 //! The host owns the terminal: it edits lines, knows the width and colour
-//! support of each stream, and turns Ctrl-C into [`interrupted`].
+//! support of each stream, and turns Ctrl-C into [`interrupted`]. Of what a
+//! hook writes it keeps only styling and line redraws; [`Style`] and
+//! [`CLEAR_LINE`] write exactly those.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::bindings::aw::host::terminal as host;
+
+mod style;
+
+pub use style::{CLEAR_LINE, Sgr, Style};
 
 /// How text written to one stream may be decorated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

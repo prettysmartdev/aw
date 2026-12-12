@@ -38,7 +38,7 @@ Without `[[call]]` the case makes the kind's main call with a short prompt: `run
 
 Host crates can drive a built component directly with `aw_test::Harness`, for tests that need assertions beyond a golden file:
 
-```rust
+```rust ignore: host-side test code; aw-test is a host crate, which the guest snippet check does not build
 use aw_test::{Harness, Transcript};
 
 let mut hook = Harness::load(wasm)?

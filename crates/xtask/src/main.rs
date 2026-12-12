@@ -527,7 +527,9 @@ fn guest_violations(guest: &[Package], host: &[Package]) -> Vec<String> {
 
 /// Checks the Agent Skills in `skills/` and the plugin manifest: names match
 /// their directories, descriptions are present and short, bodies stay under
-/// the line limit, relative links resolve, and every hook kind has a skill.
+/// the line limit, relative links resolve, every hook kind has a skill, and
+/// every Rust snippet, there and in `docs/`, compiles against the current
+/// `aw-sdk` or is marked `rust ignore: <reason>`.
 fn skills(root: &Path) -> Result<()> {
     let plugin: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("plugin.json")).context("plugin.json is missing")?)
@@ -535,6 +537,7 @@ fn skills(root: &Path) -> Result<()> {
     let mut problems = check_plugin(&plugin);
     let dir = root.join("skills");
     let mut names = Vec::new();
+    let mut snippets = Vec::new();
     for entry in std::fs::read_dir(&dir).context("skills/ is missing")? {
         let path = entry?.path();
         if !path.is_dir() {
@@ -547,8 +550,20 @@ fn skills(root: &Path) -> Result<()> {
         let text = std::fs::read_to_string(path.join("SKILL.md"))
             .with_context(|| format!("{dir_name}/SKILL.md is missing"))?;
         problems.extend(check_skill(&dir_name, &path, &text));
+        let files = std::iter::once((path.join("SKILL.md"), text)).chain(references(&path));
+        collect_snippets(root, files, &mut snippets, &mut problems);
         names.push(dir_name);
     }
+    // The user documentation shows the same SDK, so its snippets are held
+    // to the same rule.
+    let docs = std::fs::read_dir(root.join("docs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .filter_map(|path| Some((path.clone(), std::fs::read_to_string(&path).ok()?)));
+    collect_snippets(root, docs, &mut snippets, &mut problems);
     for kind in HOOK_KINDS {
         let name = format!("aw-{kind}-hooks");
         if !names.contains(&name) {
@@ -556,11 +571,187 @@ fn skills(root: &Path) -> Result<()> {
         }
     }
     if problems.is_empty() {
-        println!("skills ok: {}", names.len());
+        problems.extend(compile_snippets(root, &snippets)?);
+    }
+    if problems.is_empty() {
+        println!("skills ok: {}, {} Rust snippets compile", names.len(), snippets.len());
         Ok(())
     } else {
         bail!("skill problems:\n  {}", problems.join("\n  "))
     }
+}
+
+/// Adds the Rust snippets of `files` that must compile to `snippets`, with
+/// the file's path from `root`, and a problem for each block marked
+/// `ignore` without a reason.
+fn collect_snippets(
+    root: &Path,
+    files: impl Iterator<Item = (PathBuf, String)>,
+    snippets: &mut Vec<(String, Snippet)>,
+    problems: &mut Vec<String>,
+) {
+    for (file, text) in files {
+        let shown = file.strip_prefix(root).unwrap_or(&file).display().to_string();
+        match rust_snippets(&text) {
+            Ok(found) => snippets.extend(found.into_iter().map(|snippet| (shown.clone(), snippet))),
+            Err(line) => problems.push(format!(
+                "{shown}:{line}: a Rust block must compile; mark one that cannot `rust ignore: <reason>`"
+            )),
+        }
+    }
+}
+
+/// A Rust code block of a Markdown file that must compile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Snippet {
+    /// The line of the opening fence, counting from 1.
+    line: usize,
+    code: String,
+}
+
+/// The Rust blocks of `text` that must compile: every block fenced as
+/// `rust`, except those fenced `rust ignore: <reason>`. A block marked
+/// `ignore` without a reason is an error, at its line.
+fn rust_snippets(text: &str) -> Result<Vec<Snippet>, usize> {
+    let mut snippets = Vec::new();
+    let mut open: Option<(usize, bool, String)> = None;
+    for (index, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        let Some(info) = trimmed.strip_prefix("```") else {
+            if let Some((_, _, code)) = &mut open {
+                code.push_str(line);
+                code.push('\n');
+            }
+            continue;
+        };
+        if let Some((line, compiles, code)) = open.take() {
+            if compiles {
+                snippets.push(Snippet { line, code });
+            }
+            continue;
+        }
+        let info = info.trim();
+        let (language, attributes) = info
+            .split_once(|c: char| c.is_whitespace() || c == ',')
+            .unwrap_or((info, ""));
+        let compiles = match (language, attributes.trim()) {
+            ("rust", "") => true,
+            ("rust", attributes) => match attributes.strip_prefix("ignore:") {
+                Some(reason) if !reason.trim().is_empty() => false,
+                _ => return Err(index + 1),
+            },
+            _ => false,
+        };
+        open = Some((index + 1, compiles, String::new()));
+    }
+    Ok(snippets)
+}
+
+/// Where the snippets are compiled, under the host's `target/`.
+const SNIPPETS_DIR: &str = "target/skill-snippets";
+
+/// Compiles each snippet as its own crate for `wasm32-wasip3`, with the
+/// guest toolchain, against the guest's `aw-sdk` and provider crates and
+/// the versions in `guest/Cargo.lock`, offline. Returns a problem for each
+/// snippet that does not compile.
+fn compile_snippets(root: &Path, snippets: &[(String, Snippet)]) -> Result<Vec<String>> {
+    if snippets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = root.join(SNIPPETS_DIR);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).with_context(|| format!("cannot clear {}", dir.display()))?;
+    }
+    let guest = root.join("guest");
+    let mut members = Vec::new();
+    for (index, (file, snippet)) in snippets.iter().enumerate() {
+        let name = format!("snippet-{index}");
+        let crate_dir = dir.join(&name);
+        std::fs::create_dir_all(&crate_dir)?;
+        std::fs::write(crate_dir.join("Cargo.toml"), snippet_manifest(&name, &guest))?;
+        std::fs::write(
+            crate_dir.join("lib.rs"),
+            format!(
+                "//! {file}:{line}\n#![allow(dead_code, unused_imports, unused_variables)]\n{code}",
+                line = snippet.line,
+                code = snippet.code
+            ),
+        )?;
+        members.push(format!("\"{name}\""));
+    }
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!("[workspace]\nresolver = \"3\"\nmembers = [{}]\n", members.join(", ")),
+    )?;
+    std::fs::copy(guest.join("Cargo.lock"), dir.join("Cargo.lock")).context("guest/Cargo.lock is missing")?;
+    let channel = toolchain_channel(&std::fs::read_to_string(guest.join("rust-toolchain.toml"))?)
+        .context("guest/rust-toolchain.toml names no channel")?;
+    let output = Command::new("cargo")
+        .args([
+            "check",
+            "--offline",
+            "--workspace",
+            "--keep-going",
+            "--quiet",
+            "--message-format",
+            "short",
+        ])
+        .args(["--target", "wasm32-wasip3", "--target-dir"])
+        .arg(root.join("target"))
+        .current_dir(&dir)
+        // The rustup proxy, with the guest's toolchain.
+        .env("RUSTUP_TOOLCHAIN", &channel)
+        .output()
+        .context("failed to run cargo check on the skills' snippets")?;
+    if output.status.success() {
+        return Ok(Vec::new());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut problems = Vec::new();
+    for (index, (file, snippet)) in snippets.iter().enumerate() {
+        let prefix = format!("snippet-{index}/lib.rs:");
+        let errors: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with(&prefix) && line.contains(": error"))
+            .collect();
+        for error in errors {
+            // The generated file has two lines before the snippet, and the
+            // snippet starts on the line after its fence.
+            let rest = &error[prefix.len()..];
+            let (at, message) = rest.split_once(": ").unwrap_or((rest, ""));
+            let line = at
+                .split(':')
+                .next()
+                .and_then(|line| line.parse::<usize>().ok())
+                .map_or(snippet.line, |line| snippet.line + line.saturating_sub(2));
+            problems.push(format!("{file}:{line}: {message}"));
+        }
+    }
+    if problems.is_empty() {
+        problems.push(format!("the skills' Rust snippets do not compile:\n{stderr}"));
+    }
+    Ok(problems)
+}
+
+/// The manifest of the crate a snippet is compiled in: the crates a hook
+/// written from the skills depends on.
+fn snippet_manifest(name: &str, guest: &Path) -> String {
+    let path = |krate: &str| guest.join(krate).display().to_string().replace('\\', "/");
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
+         [lib]\npath = \"lib.rs\"\n\n\
+         [dependencies]\n\
+         aw-sdk = {{ path = \"{sdk}\" }}\n\
+         aw-provider-anthropic = {{ path = \"{anthropic}\" }}\n\
+         aw-provider-openai = {{ path = \"{openai}\" }}\n\
+         futures = \"0.3\"\n\
+         schemars = \"1\"\n\
+         serde = {{ version = \"1\", features = [\"derive\"] }}\n\
+         serde_json = \"1\"\n",
+        sdk = path("aw-sdk"),
+        anthropic = path("aw-provider-anthropic"),
+        openai = path("aw-provider-openai"),
+    )
 }
 
 /// The Agent Plugins 1.0.0 schema `plugin.json` must match.
@@ -861,6 +1052,27 @@ mod tests {
             ]
         );
         assert_eq!(check_plugin(&serde_json::json!({})).len(), 2);
+    }
+
+    #[test]
+    fn rust_blocks_compile_unless_ignored_with_a_reason() {
+        let text = "# Title\n\n```rust\nfn a() {}\n```\n\n```toml\nx = 1\n```\n\n```rust ignore: host-side code\nlet x = 1;\n```\n\n  ```rust\n  fn b() {}\n  ```\n";
+        assert_eq!(
+            rust_snippets(text),
+            Ok(vec![
+                Snippet {
+                    line: 3,
+                    code: "fn a() {}\n".into()
+                },
+                Snippet {
+                    line: 15,
+                    code: "  fn b() {}\n".into()
+                },
+            ])
+        );
+        assert_eq!(rust_snippets("text\n```rust ignore\nlet x = 1;\n```\n"), Err(2));
+        assert_eq!(rust_snippets("```rust ignore:   \n```\n"), Err(1));
+        assert_eq!(rust_snippets("```rust,ignore\n```\n"), Err(1));
     }
 
     #[test]

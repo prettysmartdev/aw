@@ -31,6 +31,13 @@ impl aw::Input for Line {
 Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
 
 ```rust
+use aw::prelude::*;
+
+/// Trims the white space around each message.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Trim {}
+
 #[aw::hook]
 impl aw::Input for Trim {
     async fn next(&self, next: &Next<Self>) -> aw::Result<Option<Message>> {
@@ -42,7 +49,7 @@ impl aw::Input for Trim {
 ## Kind-specific guidance
 
 - Return `Ok(None)` to end the session cleanly; an error ends it with that error.
-- Read the terminal only through `aw::terminal`, which keeps line editing and history in the host. Reading and writing it needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant each call fails with `TerminalError::Io` (AW0223). `aw::terminal::info()` needs no grant.
+- Read the terminal only through `aw::terminal`, which keeps line editing and history in the host. Reading and writing it needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant each call fails with `TerminalError::Io` (AW0223). `aw::terminal::info()` needs no grant. Style the prompt and hints with `aw::terminal::Style` (`Style::from(info.output).bold("›")`), which writes only the styling the host keeps.
 - `read_line` returns the line as typed: slash commands are yours to dispatch. Handle `/help` and `/quit` as `aw-input-stdin` does, answer an unknown `/word` with a hint through `write_status`, and send a line like `/etc/hosts: …` as a message. `Ok(None)` means Ctrl-D or the end of a one-shot input; `TerminalError::Interrupted` means Ctrl-C cleared the line, so read again.
 - Declare the slash commands you dispatch in the attribute, `#[aw::hook(permissions(terminal), commands(help = "list these commands", quit = "end the chat"))]`, names without the `/`. The chat completes them on Tab; aw never dispatches them itself.
 - Keep anything that must outlive the component instance, such as a read position, in `aw::State<T>`.

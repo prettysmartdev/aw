@@ -44,6 +44,13 @@ impl aw::Output for Plain {
 Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack. A hook that only watches the session, for logging, metrics or notifications, implements `notify` and keeps the default `render`.
 
 ```rust
+use aw::prelude::*;
+
+/// Logs the end of each turn.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Turns {}
+
 #[aw::hook]
 impl aw::Output for Turns {
     async fn notify(&self, event: Event, next: &Next<Self>) -> aw::Result<()> {
@@ -60,9 +67,9 @@ impl aw::Output for Turns {
 - Output never decides: what you return does not change the message, and a failure you return is reported after the driver has assembled it.
 - A stream that ends without `ModelEvent::Stop` or `ModelEvent::Error` was cut short because the user interrupted the turn; say so.
 - `ModelEvent::Error` in the stream is the completion's failure; the driver does not repeat it as `Event::Error`.
-- Write through `aw::terminal`, never stdout: `write` for the reply, `write_status` for transient lines; `aw::terminal::info()` says whether colour and a terminal are available. Writing needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant each write fails with `TerminalError::Io` (AW0223) and the user is told once. The host keeps colours and styling (`ESC [ … m`), `\r` and erase-line (`ESC [ 2K`) and removes every other control character and escape sequence, so never move the cursor or clear the screen.
+- Write through `aw::terminal`, never stdout: `write` for the reply, `write_status` for transient lines; `aw::terminal::info()` says whether colour and a terminal are available. Writing needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant each write fails with `TerminalError::Io` (AW0223) and the user is told once. The host keeps colours and styling (`ESC [ … m`), `\r` and erase-line (`ESC [ 2K`) and removes every other control character and escape sequence, so never move the cursor or clear the screen. Style text with `aw::terminal::Style` (`Style::from(info.output).bold("…")`, `.dim`, `.cyan`, `.paint(Sgr::Yellow, …)`, plain without colour) and redraw a line with `aw::terminal::CLEAR_LINE`: they write only what the host keeps.
 - Match enums with a `_` arm: the SDK's types are `#[non_exhaustive]`.
-- For lines that stay on screen, such as usage, cost and context fill, update them on `Event::TurnEnd` with `aw::status::set(&[Line::new().with(Span::new("ctx 18%").color(Color::Muted))])`. It needs `#[aw::hook(permissions(status = 1))]` and the manifest grant; more lines than granted are refused whole with `aw::Error::Denied`. The host strips control characters, cuts to the width and draws nothing without a terminal, so pass plain text with a `Color`, never escape codes.
+- For lines that stay on screen, such as usage, cost and context fill, update them on `Event::TurnEnd` with `aw::status::set(&[Line::new().with(Span::new("ctx 18%").color(Color::Muted))])`. It needs `#[aw::hook(permissions(status = 1))]` and the manifest grant; more lines than granted are refused whole with `StatusError::Denied`, which `?` makes `aw::Error::Denied`. The host strips control characters, cuts to the width and draws nothing without a terminal, so pass plain text with a `Color`, never escape codes.
 - Middleware passes every event on with `next`, also when its own handling fails. Keep it fast: the driver waits.
 
 ## Build, test and add

@@ -1,55 +1,50 @@
 //! Colour and symbols, following what the terminal supports.
 
-/// How to decorate text for one stream.
+use aw::terminal::{self, Sgr};
+
+pub use aw::terminal::CLEAR_LINE;
+
+/// How to decorate text for one stream: colour through the SDK's
+/// [`terminal::Style`], and symbols in Unicode or their ASCII fallbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Style {
     pub color: bool,
     pub unicode: bool,
 }
 
-const RESET: &str = "\x1b[0m";
-
 impl Style {
-    fn paint(self, code: &str, text: &str) -> String {
-        if self.color && !text.is_empty() {
-            format!("\x1b[{code}m{text}{RESET}")
-        } else {
-            text.to_string()
-        }
+    fn sgr(self) -> terminal::Style {
+        terminal::Style::new(self.color)
     }
 
     pub fn bold(self, text: &str) -> String {
-        self.paint("1", text)
+        self.sgr().bold(text)
     }
 
     pub fn dim(self, text: &str) -> String {
-        self.paint("2", text)
+        self.sgr().dim(text)
     }
 
     pub fn red(self, text: &str) -> String {
-        self.paint("31", text)
+        self.sgr().red(text)
     }
 
     pub fn green(self, text: &str) -> String {
-        self.paint("32", text)
+        self.sgr().green(text)
     }
 
     pub fn cyan(self, text: &str) -> String {
-        self.paint("36", text)
+        self.sgr().cyan(text)
     }
 
-    /// The escape that starts `code`, or nothing without colour.
-    pub fn start(self, code: &str) -> String {
-        if self.color {
-            format!("\x1b[{code}m")
-        } else {
-            String::new()
-        }
+    /// The escape that starts `sgr`, or nothing without colour.
+    pub fn start(self, sgr: Sgr) -> &'static str {
+        self.sgr().start(sgr)
     }
 
     /// The escape that ends every style, or nothing without colour.
     pub fn reset(self) -> &'static str {
-        if self.color { RESET } else { "" }
+        self.sgr().reset()
     }
 
     fn symbol(self, unicode: &'static str, ascii: &'static str) -> &'static str {
@@ -85,9 +80,6 @@ impl Style {
         }
     }
 }
-
-/// Moves to the start of the line and clears it.
-pub const CLEAR_LINE: &str = "\r\x1b[2K";
 
 /// An error line in the standard shape: `error:` then the message.
 pub fn error_line(style: Style, message: &str) -> String {
