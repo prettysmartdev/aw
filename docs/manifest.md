@@ -219,12 +219,13 @@ A granted program runs natively, outside the sandbox, with your rights: grant on
 
 ## Layers
 
-A manifest is the top of a stack of layers, each adding hooks to the ones below it. Today there are two, from the bottom:
+A manifest is the top of a stack of layers, each adding hooks to the ones below it. Today there are three, from the bottom:
 
 1. the release's default hooks (unless `defaults = false`);
-2. the manifest.
+2. the plugins the manifest loads, in `[[plugin]]` order (see [Plugins](plugins.md));
+3. the manifest.
 
-Bases a manifest `extends`, plugins and an agent's overrides are not available yet; they will be layers of the same stack, between the defaults and the manifest (bases, plugins) and above it (overrides), with the same rules. Settings changed by flags or in the chat are not a layer of hooks: they change only the config of hooks already there.
+Bases a manifest `extends` and an agent's overrides are not available yet; they will be layers of the same stack, below the manifest (bases) and above it (overrides), with the same rules. Settings changed by flags or in the chat are not a layer of hooks: they change only the config of hooks already there.
 
 Each layer changes the ones below in only three ways:
 
@@ -244,11 +245,32 @@ source = "aw:context-basic@0.1"
 config = { system = "Answer in one sentence." }
 ```
 
-`:` is reserved in hook names for plugins, which are not available yet. A plugin will only add: its hooks will be named `<plugin>:<hook>`, so a plugin never takes the place of a default or of your own hook, and its state stays its own; you will change one by its full name, such as `name = "lint:gate"` with `replace = true`.
+`:` is reserved in hook names for plugins. A plugin only adds: its hooks are named `<plugin>:<hook>`, so a plugin never takes the place of a default or of your own hook, and its state stays its own. You change one by its full name, such as `name = "devtools:mcp"` with `replace = true`, or drop it with `[aw] remove = ["devtools:mcp"]`.
+
+## `[[plugin]]`
+
+Loads an [Agent Plugin](plugins.md): its skills, its MCP servers and any aw hooks it ships, each as hooks of its own.
+
+```toml
+[[plugin]]
+path = "./plugins/devtools"        # or name = "devtools", for <aw config>/plugins/devtools
+permissions = { http = ["deploy.example.com:443"], process = ["./bin/validator", "npx"], env = ["DEPLOY_TOKEN"] }
+hooks.lint = { permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }, config = { strict = true } }
+```
+
+| Field | Meaning |
+|---|---|
+| `path` or `name` | The plugin's directory: a path relative to the manifest, or a directory in `plugins/` of your aw config. Exactly one ([AW0171](errors.md#aw0171)); it must exist ([AW0408](errors.md#aw0408)). |
+| `permissions` | What the plugin's MCP servers may use: `http`, `env` and `process` only. A `process` entry starting with `./` is a program in the plugin ([AW0170](errors.md#aw0170) if it is not). |
+| `hooks.<name>` | `permissions` and `config` for an aw hook the plugin ships ([AW0172](errors.md#aw0172) if it ships none of that name). A plugin's hook gets these grants and no others. |
+| `skills`, `mcp` | `false` leaves the plugin's skills or MCP servers out. |
+
 
 ## Reloading
 
 A running agent picks up changes to its manifest without a restart and without losing the conversation. aw watches the manifest it runs and its lock file; a change, `/reload` in the chat, or `SIGHUP` (`kill -HUP <pid>`) reloads it when you next send a message. Nothing changes in the middle of a reply or a tool call.
+
+aw also watches each plugin's `plugin.json` and `mcp.json`; a changed plugin must be pinned again with `aw update` ([AW0325](errors.md#aw0325)), which changes the lock file and so reloads.
 
 Hooks whose component, config, grants, limits or kinds changed start again, new hooks start, removed hooks stop; the others keep running as they are. Every hook keeps what it remembers (a removed hook's state stays on disk), and settings you changed in the chat stay for hooks that are still there.
 
