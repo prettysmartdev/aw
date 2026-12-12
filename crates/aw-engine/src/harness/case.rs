@@ -330,6 +330,10 @@ struct RawCall {
     render: Option<RawRender>,
     notify: Option<String>,
     notify_tool: Option<RawToolRun>,
+    /// A line the user types, run through the session's commands.
+    command: Option<String>,
+    /// List every command, as `/help` does.
+    commands: Option<bool>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -458,9 +462,11 @@ impl RawCall {
             self.render.is_some(),
             self.notify.is_some(),
             self.notify_tool.is_some(),
+            self.command.is_some(),
+            self.commands.is_some(),
         ];
         if given.iter().filter(|given| **given).count() != 1 {
-            return Err("each [[call]] sets exactly one of run, next, prepare, complete, models, list, call, check, ask, render, notify, notify-tool".to_string());
+            return Err("each [[call]] sets exactly one of run, next, prepare, complete, models, list, call, check, ask, render, notify, notify-tool, command, commands".to_string());
         }
         let request = |raw: &RawRequest| Request {
             system: raw.system.clone(),
@@ -481,7 +487,11 @@ impl RawCall {
             name: raw.name.clone(),
             arguments: raw.arguments.clone(),
         };
-        if self.run.is_some() {
+        if let Some(line) = &self.command {
+            let _ = hook.command(line).await;
+        } else if self.commands.is_some() {
+            let _ = hook.commands().await;
+        } else if self.run.is_some() {
             let _ = hook.run().await;
         } else if self.next.is_some() {
             let _ = hook.next().await;

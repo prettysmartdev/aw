@@ -1,5 +1,6 @@
 //! The `aw:host` interfaces: what only the host can provide.
 
+mod commands;
 mod conversation;
 pub(crate) mod log;
 mod process;

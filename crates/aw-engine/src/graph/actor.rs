@@ -82,17 +82,56 @@ impl Job {
     }
 }
 
+/// A request to replace a hook's instance with one made from new config.
+pub(crate) struct Recreate {
+    config: Vec<(String, String)>,
+    reply: oneshot::Sender<Result<(), FailureReason>>,
+}
+
 /// A handle for calling into one hook. Cheap to clone.
 #[derive(Clone)]
 pub(crate) struct HookHandle {
     hook: HookRef,
     inbox: mpsc::UnboundedSender<Job>,
+    control: mpsc::UnboundedSender<Recreate>,
+}
+
+/// Where a hook's task receives its calls and re-creation requests.
+pub(crate) struct Inbox {
+    pub(crate) jobs: mpsc::UnboundedReceiver<Job>,
+    pub(crate) control: mpsc::UnboundedReceiver<Recreate>,
 }
 
 impl HookHandle {
-    pub(crate) fn new(hook: HookRef) -> (Self, mpsc::UnboundedReceiver<Job>) {
-        let (inbox, receiver) = mpsc::unbounded_channel();
-        (Self { hook, inbox }, receiver)
+    pub(crate) fn new(hook: HookRef) -> (Self, Inbox) {
+        let (inbox, jobs) = mpsc::unbounded_channel();
+        let (control, control_receiver) = mpsc::unbounded_channel();
+        (
+            Self { hook, inbox, control },
+            Inbox {
+                jobs,
+                control: control_receiver,
+            },
+        )
+    }
+
+    /// The hook.
+    pub(crate) fn hook(&self) -> &HookRef {
+        &self.hook
+    }
+
+    /// Replaces the hook's instance with a fresh one whose `wasi:config`
+    /// is `config`, once no call is in flight. The hook's state and the
+    /// conversation live in the host, so they carry over. If the new
+    /// instance cannot be made, the old one stays, with its old config, and
+    /// the reason is returned: nothing is half-applied.
+    pub(crate) async fn recreate(&self, config: Vec<(String, String)>) -> Result<(), FailureReason> {
+        let gone = || FailureReason::Trap {
+            detail: "the hook is no longer running".to_string(),
+        };
+        let (reply, receiver) = oneshot::channel();
+        self.control.send(Recreate { config, reply }).map_err(|_| gone())?;
+        receiver.await.unwrap_or_else(|_| Err(gone()))
     }
 
     /// Runs `body` in the hook's store and waits for its result.
@@ -158,33 +197,98 @@ pub(crate) struct Actor {
     pub(crate) sandbox: Sandbox,
     pub(crate) pre: InstancePre<HookCtx>,
     pub(crate) services: Arc<Services>,
-    pub(crate) inbox: mpsc::UnboundedReceiver<Job>,
+    pub(crate) inbox: Inbox,
+}
+
+/// Why [`serve`] returned without a trap.
+enum Served {
+    /// Every handle is gone.
+    Closed,
+    /// A re-creation was asked for, and no call is in flight.
+    Recreate(Recreate),
 }
 
 impl Actor {
     /// Serves calls until every handle is dropped. Each instance lives until
-    /// it traps; the next call gets a fresh one.
+    /// it traps, or until it is re-created with new config; the next call
+    /// after a trap gets a fresh one.
     pub(crate) async fn run(mut self) {
-        while let Some(first) = self.inbox.recv().await {
-            let mut pending = vec![Arc::clone(&first.reply)];
-            let mut store = match self.sandbox.store(&self.engine, Arc::clone(&self.services)) {
-                Ok(store) => store,
-                Err(error) => {
-                    let detail = error.to_string();
-                    self.fail(&pending, FailureReason::Trap { detail });
-                    continue;
+        let mut live: Option<(Store<HookCtx>, Instance)> = None;
+        let mut first: Option<Job> = None;
+        loop {
+            if live.is_none() && first.is_none() {
+                tokio::select! {
+                    job = self.inbox.jobs.recv() => match job {
+                        Some(job) => first = Some(job),
+                        None => return,
+                    },
+                    Some(recreate) = self.inbox.control.recv() => {
+                        if let Some(made) = self.recreate(recreate).await {
+                            live = Some(made);
+                        }
+                        continue;
+                    }
                 }
+            }
+            let mut pending: Vec<Arc<dyn PendingReply>> = first.iter().map(|job| Arc::clone(&job.reply)).collect();
+            let (mut store, instance) = match live.take() {
+                Some(made) => made,
+                None => match self.instantiate(None).await {
+                    Ok(made) => made,
+                    Err(reason) => {
+                        first = None;
+                        self.fail(&pending, reason);
+                        continue;
+                    }
+                },
             };
-            let served = match self.pre.instantiate_async(&mut store).await {
-                Ok(instance) => serve(&mut store, instance, first, &mut self.inbox, &mut pending).await,
-                Err(error) => Err(error),
-            };
+            let served = serve(&mut store, instance, first.take(), &mut self.inbox, &mut pending).await;
             match served {
-                Ok(()) => return,
+                Ok(Served::Closed) => return,
+                Ok(Served::Recreate(recreate)) => {
+                    live = Some(self.recreate(recreate).await.unwrap_or((store, instance)));
+                }
                 Err(error) => {
                     let reason = failure_reason(&error, self.sandbox.limits());
                     self.fail(&pending, reason);
                 }
+            }
+        }
+    }
+
+    /// A new store and instance, with `config` or the sandbox's own.
+    async fn instantiate(
+        &self,
+        config: Option<&[(String, String)]>,
+    ) -> Result<(Store<HookCtx>, Instance), FailureReason> {
+        let mut store = self
+            .sandbox
+            .store(&self.engine, Arc::clone(&self.services), config)
+            .map_err(|error| FailureReason::Trap {
+                detail: error.to_string(),
+            })?;
+        match self.pre.instantiate_async(&mut store).await {
+            Ok(instance) => Ok((store, instance)),
+            Err(error) => Err(failure_reason(&error, self.sandbox.limits())),
+        }
+    }
+
+    /// Makes an instance with `recreate`'s config and, if that works, keeps
+    /// the config for later instances and returns it. Answers the request
+    /// either way; one nobody waits for any more is dropped.
+    async fn recreate(&mut self, recreate: Recreate) -> Option<(Store<HookCtx>, Instance)> {
+        if recreate.reply.is_closed() {
+            return None;
+        }
+        match self.instantiate(Some(&recreate.config)).await {
+            Ok(made) => {
+                self.sandbox.set_config(recreate.config);
+                let _ = recreate.reply.send(Ok(()));
+                Some(made)
+            }
+            Err(reason) => {
+                let _ = recreate.reply.send(Err(reason));
+                None
             }
         }
     }
@@ -207,19 +311,20 @@ impl Actor {
     }
 }
 
-/// Runs calls concurrently in one instance until the inbox closes or the
-/// instance traps.
+/// Runs calls concurrently in one instance until the inbox closes, a
+/// re-creation is asked for and no call is in flight, or the instance traps.
 async fn serve(
     store: &mut Store<HookCtx>,
     instance: Instance,
-    first: Job,
-    inbox: &mut mpsc::UnboundedReceiver<Job>,
+    first: Option<Job>,
+    inbox: &mut Inbox,
     pending: &mut Vec<Arc<dyn PendingReply>>,
-) -> wasmtime::Result<()> {
+) -> wasmtime::Result<Served> {
     store
         .run_concurrent(async |accessor| {
             let mut running = FuturesUnordered::new();
-            let mut next = Some(first);
+            let mut next = first;
+            let mut recreate: Option<Recreate> = None;
             loop {
                 if let Some(Job { run, reply }) = next.take() {
                     pending.retain(|pending| !pending.is_done());
@@ -233,18 +338,24 @@ async fn serve(
                         done
                     }) as JobFuture<'_>);
                 }
+                if running.is_empty()
+                    && let Some(asked) = recreate.take()
+                {
+                    return Ok(Served::Recreate(asked));
+                }
                 tokio::select! {
-                    job = inbox.recv() => match job {
+                    job = inbox.jobs.recv() => match job {
                         Some(job) => next = Some(job),
                         None => break,
                     },
+                    Some(asked) = inbox.control.recv(), if recreate.is_none() => recreate = Some(asked),
                     Some(done) = running.next(), if !running.is_empty() => done?,
                 }
             }
             while let Some(done) = running.next().await {
                 done?;
             }
-            Ok(())
+            Ok(Served::Closed)
         })
         .await?
 }
