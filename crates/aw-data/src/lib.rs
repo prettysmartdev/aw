@@ -38,8 +38,8 @@ pub use home::{AwHome, HomeError};
 pub use locate::{LocateError, LocatedManifest, ManifestLocator};
 pub use lock::{LockError, Lockfile, Pin, lock_path};
 pub use manifest::{
-    Alias, AliasTarget, ConversationAccess, Exposure, HookKind, LogLevel, Manifest, ManifestError, SettingOverride,
-    StackName,
+    Alias, AliasTarget, ConversationAccess, Exposure, HookKind, LogLevel, Manifest, ManifestError, OscMode,
+    SettingOverride, StackName, TerminalSettings, TitleTemplate,
 };
 pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
 pub use oci::{

@@ -12,6 +12,7 @@ use super::{
     LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions, Removal,
     SettingOverride, SourceRef, StackName, validate_env_name, validate_name, validate_namespaced_name,
     validate_program,
+    TerminalSettings,
 };
 use crate::oci::InvalidReference;
 use crate::settings::{validate_command_name, validate_flag_name};
@@ -55,6 +56,7 @@ struct RawAw {
     remove: Vec<Spanned<String>>,
     log: Option<RawLog>,
     paths: Option<RawPaths>,
+    terminal: Option<RawTerminal>,
     #[serde(default)]
     aliases: BTreeMap<String, Spanned<String>>,
 }
@@ -65,6 +67,13 @@ struct RawLog {
     level: Option<Spanned<String>>,
     stderr: Option<Spanned<String>>,
     file: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTerminal {
+    osc: Option<Spanned<String>>,
+    title: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -173,6 +182,7 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
     let parser = Parser { file: &file };
     let log = parser.log(raw.aw.log)?;
     let paths = raw.aw.paths.map(|paths| parser.paths(paths)).unwrap_or_default();
+    let terminal = parser.terminal(raw.aw.terminal)?;
     let remove = raw
         .aw
         .remove
@@ -203,6 +213,7 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         remove,
         log,
         paths,
+        terminal,
         hooks,
         aliases,
         file,
@@ -282,6 +293,22 @@ impl Parser<'_> {
         }
         log.file = raw.file.map(|file| self.dir().join(file));
         Ok(log)
+    }
+
+    fn terminal(&self, raw: Option<RawTerminal>) -> Result<TerminalSettings, ManifestError> {
+        let mut terminal = TerminalSettings::default();
+        let Some(raw) = raw else { return Ok(terminal) };
+        let invalid = |message: String, span: Range<usize>| ManifestError::InvalidTerminal {
+            message,
+            location: self.file.location(span),
+        };
+        if let Some(osc) = raw.osc {
+            terminal.osc = osc.get_ref().parse().map_err(|e| invalid(e, osc.span()))?;
+        }
+        if let Some(title) = raw.title {
+            terminal.title = title.get_ref().parse().map_err(|e| invalid(e, title.span()))?;
+        }
+        Ok(terminal)
     }
 
     fn paths(&self, raw: RawPaths) -> ManifestPaths {
@@ -940,6 +967,25 @@ permissions.terminal = true
         let (error, line) = error_line("[aw]\nmanifest = 1\nlog = { level = \"loud\" }\n");
         assert!(matches!(error, ManifestError::Invalid { .. }));
         assert_eq!(line, 3);
+    }
+
+    #[test]
+    fn terminal_settings() {
+        let manifest = parse_text("[aw]\nmanifest = 1\n").unwrap();
+        assert_eq!(manifest.terminal, TerminalSettings::default());
+        let manifest =
+            parse_text("[aw]\nmanifest = 1\n[aw.terminal]\nosc = \"off\"\ntitle = \"{manifest} · {state}\"\n").unwrap();
+        assert_eq!(manifest.terminal.osc, crate::manifest::OscMode::Off);
+        assert_eq!(manifest.terminal.title.render("working", "p"), "p · working");
+
+        let (error, line) = error_line("[aw]\nmanifest = 1\n[aw.terminal]\nosc = \"always\"\n");
+        assert!(matches!(error, ManifestError::InvalidTerminal { .. }), "{error:?}");
+        assert_eq!(line, 4);
+        let (error, line) = error_line("[aw]\nmanifest = 1\n[aw.terminal]\nosc = \"on\"\ntitle = \"{cwd}\"\n");
+        assert!(error.to_string().contains("`{cwd}`"), "{error}");
+        assert_eq!(line, 5);
+        let (error, _) = error_line("[aw]\nmanifest = 1\n[aw.terminal]\nbell = true\n");
+        assert!(matches!(error, ManifestError::Invalid { .. }), "{error:?}");
     }
 
     #[test]
