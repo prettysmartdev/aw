@@ -146,16 +146,21 @@ version = "0.1.0"
 dependencies = [
  "aw-data",
  "aw-test",
+ "bytes",
  "futures",
  "http",
+ "http-body",
  "http-body-util",
  "humantime",
+ "hyper",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "toml",
  "uuid",
  "wasmparser 0.264.0",
@@ -164,6 +169,7 @@ dependencies = [
  "wasmtime-wasi-config",
  "wasmtime-wasi-http",
  "wat",
+ "webpki-roots",
 ]
 
 [[package]]

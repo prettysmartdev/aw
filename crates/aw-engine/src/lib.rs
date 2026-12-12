@@ -36,6 +36,7 @@ mod inspect;
 mod limits;
 mod live;
 mod manifest;
+mod net;
 mod oci;
 mod runtime;
 mod sandbox;
