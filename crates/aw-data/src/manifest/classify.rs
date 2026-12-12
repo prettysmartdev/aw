@@ -466,6 +466,11 @@ fn grants(out: &mut Changes, hook: &str, was: &crate::Grants, now: &crate::Grant
         (true, false) => out.push(name, Class::Narrowing, "manifest (removed)"),
         _ => {}
     }
+    match (was.suggest, now.suggest) {
+        (false, true) => out.push(name, Class::Widening, "suggest (new)"),
+        (true, false) => out.push(name, Class::Narrowing, "suggest (removed)"),
+        _ => {}
+    }
 }
 
 fn set(out: &mut Changes, hook: &str, what: &str, was: &BTreeSet<String>, now: &BTreeSet<String>) {
@@ -909,7 +914,6 @@ mod tests {
                     source: SourceRef::oci(format!("oci://ghcr.io/prettysmartdev/aw-{name}:0.1")).unwrap(),
                     sha256: None,
                     terminal: matches!(name, "input" | "ui"),
-                    status: 0,
                 })
                 .collect(),
         )
@@ -1111,6 +1115,25 @@ path = "second.wasm"
     }
 
     #[test]
+    fn gaining_suggest_widens_and_losing_it_narrows() {
+        let fixture = Fixture::new();
+        let plain = fixture.resolve("", BASE);
+        let granted = fixture.resolve(
+            "",
+            &edit(
+                "http = [\"api.example.com:443\"]",
+                "http = [\"api.example.com:443\"], suggest = true",
+            ),
+        );
+        let gained = classify(&plain, &granted);
+        assert_eq!(gained.class, Class::Widening);
+        assert_eq!(gained.changes[0].to_string(), "llm: suggest (new)");
+        let lost = classify(&granted, &plain);
+        assert_eq!(lost.class, Class::Narrowing);
+        assert_eq!(lost.changes[0].to_string(), "llm: suggest (removed)");
+    }
+
+    #[test]
     fn widening_grants_secrets_and_limits() {
         let grant = |grant: &str| {
             edit(
@@ -1169,6 +1192,12 @@ path = "second.wasm"
                 grant("terminal = true"),
                 Class::Widening,
                 "llm: terminal (new)",
+            ),
+            case(
+                "suggesting the next message",
+                grant("suggest = true"),
+                Class::Widening,
+                "llm: suggest (new)",
             ),
             case(
                 "a new secret reference",

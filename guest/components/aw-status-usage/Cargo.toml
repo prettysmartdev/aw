@@ -1,6 +1,6 @@
 [package]
 name = "aw-status-usage"
-description = "The default status line: provider, model, tokens, cache, cost and context fill."
+description = "A status line with the provider and model of each answer, and the session's tokens, cache, cost and context fill when switched on."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

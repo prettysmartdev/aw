@@ -20,6 +20,30 @@ pub const DOUBLE_PRESS: Duration = Duration::from_secs(2);
 /// How many lines the line editor's history keeps.
 pub const HISTORY_SIZE: usize = 1000;
 
+/// The message suggested on the first line of the chat that follows
+/// first-time setup, to show what the agent can change about itself.
+pub const ONBOARDING_SUGGESTION: &str = "add a model and usage status line";
+
+/// A message suggested for the user to send, shown in the input line as a
+/// dim placeholder until they type. Tab takes it as typed text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The suggested message: one line of plain text.
+    pub text: String,
+    /// The key that takes it, as the hint beside it names it.
+    pub key: &'static str,
+}
+
+impl Suggestion {
+    /// `text`, taken with Tab.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            key: "tab",
+        }
+    }
+}
+
 /// One slash command an input hook declares in its `aw:metadata`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlashCommand {
@@ -113,10 +137,16 @@ pub trait Console: Send + Sync {
     /// How each stream may be decorated, and whether stdin is a terminal.
     fn info(&self) -> ConsoleInfo;
 
-    /// Reads a line with the line editor, showing `prompt`. `None` at the end
-    /// of input (Ctrl-D); [`TerminalError::Interrupted`] on Ctrl-C at an
-    /// empty prompt.
-    fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>>;
+    /// Reads a line with the line editor, showing `prompt`, and `suggestion`
+    /// as a placeholder in the empty line until the user types: Tab puts its
+    /// text in the line, any other key replaces it. `None` at the end of
+    /// input (Ctrl-D); [`TerminalError::Interrupted`] on Ctrl-C at an empty
+    /// prompt.
+    fn read_line(
+        &self,
+        prompt: String,
+        suggestion: Option<Suggestion>,
+    ) -> BoxFuture<'static, Result<Option<String>, TerminalError>>;
 
     /// Reads one keypress. [`TerminalError::Interrupted`] on Ctrl-C.
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>>;
@@ -264,6 +294,9 @@ pub struct ChatTerminal {
     interrupts: Interrupts,
     input: Arc<Mutex<Input>>,
     chat: bool,
+    /// The message suggested for the next line read: the last one given
+    /// before it, by aw itself or a hook granted `suggest`.
+    suggestion: Arc<Mutex<Option<String>>>,
 }
 
 impl ChatTerminal {
@@ -282,6 +315,7 @@ impl ChatTerminal {
             interrupts,
             input: Arc::new(Mutex::new(input)),
             chat,
+            suggestion: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -317,6 +351,13 @@ impl Terminal for ChatTerminal {
         self.interrupts.new_turn();
         let console = Arc::clone(&self.console);
         let input = Arc::clone(&self.input);
+        // A suggestion is for this line only, taken or not.
+        let mut suggestion = self
+            .suggestion
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .map(Suggestion::new);
         Box::pin(async move {
             let piped = {
                 let mut input = input.lock().unwrap_or_else(PoisonError::into_inner);
@@ -337,7 +378,7 @@ impl Terminal for ChatTerminal {
                 return Ok(Some(text).filter(|text| !text.trim().is_empty()));
             }
             loop {
-                let text = match console.read_line(prompt.clone()).await {
+                let text = match console.read_line(prompt.clone(), suggestion.take()).await {
                     Ok(Some(text)) => text,
                     Ok(None) => return Ok(None),
                     Err(TerminalError::Interrupted) => {
@@ -382,6 +423,12 @@ impl Terminal for ChatTerminal {
         Box::pin(self.interrupts.turn_interrupted())
     }
 
+    fn suggest(&self, text: String) {
+        if self.chat {
+            *self.suggestion.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
+        }
+    }
+
     fn commands(&self, commands: Vec<aw_engine::CommandInfo>) {
         self.console.commands(commands.into());
     }
@@ -406,6 +453,8 @@ mod tests {
         stdin: Option<String>,
         shown: Mutex<Vec<String>>,
         status: Mutex<Vec<String>>,
+        /// The suggestion each line was read with.
+        suggested: Mutex<Vec<Option<String>>>,
     }
 
     impl Console for Script {
@@ -423,7 +472,15 @@ mod tests {
             }
         }
 
-        fn read_line(&self, _prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+        fn read_line(
+            &self,
+            _prompt: String,
+            suggestion: Option<Suggestion>,
+        ) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+            self.suggested
+                .lock()
+                .unwrap()
+                .push(suggestion.map(|suggestion| suggestion.text));
             let next = self.lines.lock().unwrap().pop_front().unwrap_or(Ok(None));
             Box::pin(async move { next })
         }
@@ -476,6 +533,31 @@ mod tests {
         assert_eq!(block_on(terminal.read_line("> ".into())), Ok(None));
         assert!(script.shown.lock().unwrap().is_empty());
         assert!(terminal.info().chat);
+    }
+
+    #[test]
+    fn a_suggestion_is_shown_on_the_next_line_only_and_the_last_one_wins() {
+        let (script, terminal) = chat(vec![line("a"), line("b"), line("c")]);
+        terminal.suggest("first".into());
+        terminal.suggest("second".into());
+        block_on(terminal.read_line("> ".into())).unwrap();
+        block_on(terminal.read_line("> ".into())).unwrap();
+        terminal.suggest("third".into());
+        block_on(terminal.read_line("> ".into())).unwrap();
+        assert_eq!(
+            script.suggested.lock().unwrap().as_slice(),
+            [Some("second".to_string()), None, Some("third".to_string())]
+        );
+    }
+
+    #[test]
+    fn nothing_is_suggested_without_a_chat() {
+        let script = Arc::new(Script::default());
+        let terminal = ChatTerminal::new(script.clone(), Interrupts::default(), Some("hi".into()));
+        terminal.suggest("ignored".into());
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("hi".into())));
+        assert!(script.suggested.lock().unwrap().is_empty());
+        assert!(terminal.suggestion.lock().unwrap().is_none());
     }
 
     #[test]

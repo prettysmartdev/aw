@@ -24,7 +24,23 @@ impl<T> wit::HostWithStore<T> for HasSelf<HookCtx> {
     async fn current(accessor: &Accessor<T, Self>) -> Result<String, Error> {
         match call(accessor, ManifestCall::Current).await? {
             ManifestAnswer::Current(text) => Ok(text),
-            ManifestAnswer::Summary(_) => Err(Error::Failed("the session gave no manifest".to_string())),
+            _ => Err(Error::Failed("the session gave no manifest".to_string())),
+        }
+    }
+
+    async fn available(accessor: &Accessor<T, Self>) -> Result<Vec<wit::ComponentInfo>, Error> {
+        match call(accessor, ManifestCall::Available).await? {
+            ManifestAnswer::Available(components) => Ok(components
+                .into_iter()
+                .map(|component| wit::ComponentInfo {
+                    source: component.source,
+                    entry: component.entry,
+                    kinds: component.kinds,
+                    description: component.description,
+                    grants: component.grants.iter().map(ToString::to_string).collect(),
+                })
+                .collect()),
+            _ => Err(Error::Failed("the session gave no components".to_string())),
         }
     }
 
@@ -102,7 +118,9 @@ fn summary(answer: ManifestAnswer) -> Result<wit::Summary, Error> {
             diff,
             changes,
         }),
-        ManifestAnswer::Current(_) => Err(Error::Failed("the session gave no summary".to_string())),
+        ManifestAnswer::Current(_) | ManifestAnswer::Available(_) => {
+            Err(Error::Failed("the session gave no summary".to_string()))
+        }
     }
 }
 

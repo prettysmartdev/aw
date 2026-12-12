@@ -64,6 +64,10 @@ pub(crate) struct HookCtx {
     pub(crate) terminal_denied: bool,
     /// Whether the hook may read and edit the manifest.
     pub(crate) manifest: bool,
+    /// Whether the hook may suggest the user's next message.
+    pub(crate) suggest: bool,
+    /// Whether the user was told this instance may not suggest.
+    pub(crate) suggest_denied: bool,
     config: WasiConfigVariables,
 }
 
@@ -170,6 +174,8 @@ impl Sandbox {
             terminal: self.grants.terminal,
             terminal_denied: false,
             manifest: self.grants.manifest,
+            suggest: self.grants.suggest,
+            suggest_denied: false,
             config: config.unwrap_or(&self.config).iter().cloned().collect(),
             services,
         };

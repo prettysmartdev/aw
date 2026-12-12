@@ -299,6 +299,9 @@ A hook edits the manifest file the session runs, so each edit starts from that f
 ## AW0236
 `/manifest undo` restores the manifest file as it was before the last edit a hook made through `aw:host/manifest`. aw keeps a backup of each edit under the state directory, in `manifest-history/`. There is none for this manifest, or the last was already undone. A backup is restored only over the file its edit wrote; edit the file yourself to change it back.
 
+## AW0237
+A hook suggests what you might send next through `aw:host/terminal.suggest`: aw shows it dim in the input line, and it becomes your message only if you press Tab and then Enter. Even so, a suggestion can steer you, so a hook makes one only with `permissions = { suggest = true }`, which `aw add` offers when the component asks for it. Without it, the call fails inside the hook and the session continues.
+
 ## Integrity
 
 ## AW0301

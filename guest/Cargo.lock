@@ -177,6 +177,7 @@ dependencies = [
  "aw-sdk",
  "schemars",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
