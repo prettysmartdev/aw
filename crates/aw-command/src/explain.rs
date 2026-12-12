@@ -73,10 +73,10 @@ pub const ERRORS: &[ErrorDoc] = &[
         explanation: r#"A permission grant is malformed. Grants look like:
 
 ```toml
-permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = ["api.example.com:443"], env = ["NAME"] }
+permissions = { fs = [{ host = "{cwd}", mode = "ro" }], http = ["api.example.com:443"], env = ["NAME"] }
 ```
 
-`guest` must be an absolute path, `mode` is `ro` (default) or `rw`, HTTP grants are `host:port`."#,
+An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook sees the directory at its host path; given, it must be an absolute path. `mode` is `ro` (default) or `rw`. HTTP grants are `host:port`."#,
     },
     ErrorDoc {
         code: "AW0111",
@@ -239,6 +239,22 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         explanation: r#"A hook granted `manifest = true` edits the running agent's manifest through `aw:host/manifest`, one structured edit at a time. Edits that change an entry (its config, permissions, limits, place or binding) need the entry to be in the manifest file. A hook from aw's defaults is not: replace it with an entry of the same name and `replace = true`, which the edit can then change, or remove it, which adds it to `[aw] remove`."#,
     },
     ErrorDoc {
+        code: "AW0143",
+        summary: "a granted directory cannot be seen at its host path",
+        explanation: r#"An fs grant without `guest` lets the hook see the directory at its host path, symbolic links resolved, so a file the hook names has the same path as in the shell and the programs it starts. A WASI path is UTF-8 and starts with `/`, and this directory's path is not one: it is not UTF-8, or not in that form (as on Windows). Give the grant the absolute path the hook should see it at instead:
+
+```toml
+permissions = { fs = [{ host = "{cwd}", guest = "/work" }] }
+```
+
+The hook then reports paths under `/work`, which programs it starts do not see."#,
+    },
+    ErrorDoc {
+        code: "AW0144",
+        summary: "two granted directories at one guest path",
+        explanation: r#"Two fs grants of one hook would show their directories at the same path inside the sandbox, so one would hide the other. A grant without `guest` is seen at its host path, symbolic links resolved, so two grants of the same directory clash too. Remove one of the grants, or give one a different `guest` path."#,
+    },
+    ErrorDoc {
         code: "AW0200",
         summary: "the WebAssembly engine could not start",
         explanation: r#"The WebAssembly engine could not start. This is a bug in aw; please report it."#,
@@ -361,7 +377,7 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
     ErrorDoc {
         code: "AW0224",
         summary: "a hook started a program with no directory to run it in",
-        explanation: r#"A program a hook starts through `aw:host/process` runs in the working directory the hook names, which must be inside a directory the hook is granted, or else in the hook's first granted directory. This hook named none and is granted no directory, so the program did not start: aw never runs it in the directory aw itself was started in. Grant the hook the directory the program should work in, with `permissions = { fs = [{ host = "{cwd}", guest = "/work" }] }`; `mode = "ro"` is the default."#,
+        explanation: r#"A program a hook starts through `aw:host/process` runs in the working directory the hook names, which must be inside a directory the hook is granted, or else in the hook's first granted directory. This hook named none and is granted no directory, so the program did not start: aw never runs it in the directory aw itself was started in. Grant the hook the directory the program should work in, with `permissions = { fs = [{ host = "{cwd}" }] }`; `mode = "ro"` is the default. The hook sees the directory at its host path, so the paths it names are the ones the program uses."#,
     },
     ErrorDoc {
         code: "AW0225",

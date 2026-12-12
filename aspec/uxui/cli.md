@@ -62,7 +62,7 @@ Welcome to aw. Let's set up your first agent.
 - The result is a normal named manifest in the aw home; `aw init` runs the same flow on demand, and `aw init --global <name>` creates further named manifests. `aw add <model component>` asks the same provider and model questions for the component it adds, and offers the preset's grants for consent.
 - Without a terminal, first run does not prompt: it fails with exit code 2 and tells the user to run `aw init`.
 - `aw init` without a terminal takes the first provider and its recommended model, and grants no file access and leaves out the manifest tools: nobody answered the questions, so the default of deny applies.
-- The last question adds `aw-tools-manifest` with `permissions = { manifest = true }`, written into the new manifest as its own entry (never a default hook), so the agent can add hooks and change its setup when asked; every widening change it makes is still approved at the terminal (`security.md` rule 22).
+- The last question adds `aw-tools-manifest` with `permissions = { manifest = true }`, written into the new manifest as its own entry (never a default hook), so the agent can add hooks and change its setup when asked; every widening change it makes is still approved at the terminal (`security.md` rule 23).
 - The first line read after the very first run's setup shows the suggestion `add a model and usage status line` (see Input below): a first message that asks the agent, through the manifest tools, to add `aw-status-usage`. It is shown once, in that session only; `aw init` and later runs never show it.
 
 ## Fetching and preparing components
@@ -180,7 +180,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Approvals
 - Asked inline when a gate asks the user:
   ```
-  ? Allow write_file to /work/src/lib.rs?  [y] yes  [n] no  [a] always this session
+  ? Allow write_file to /home/me/proj/src/lib.rs?  [y] yes  [n] no  [a] always this session
   ```
 - Single keypress; Enter takes the highlighted default (no). "Always" applies to that tool for the rest of the session.
 

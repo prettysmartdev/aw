@@ -48,9 +48,6 @@ pub const STARTER_FILES: &str = "tools-fs";
 /// change itself from the first chat.
 pub const STARTER_MANIFEST: &str = "tools-manifest";
 
-/// Where the file tools `aw init` offers see the current directory.
-pub const STARTER_FILES_GUEST: &str = "/work";
-
 impl Components {
     /// The local directory in [`DEV_COMPONENTS_VAR`] when it is set, else
     /// the published components. A build that no release pinned has none

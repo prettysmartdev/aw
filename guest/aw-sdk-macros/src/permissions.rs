@@ -24,7 +24,9 @@ pub(crate) struct Permissions {
 const MAX_STATUS_LINES: u8 = 8;
 
 struct FsRequest {
-    guest: String,
+    /// Where the hook expects to see the directory; none to see whatever
+    /// directory it is granted at its host path.
+    guest: Option<String>,
     mode: String,
 }
 
@@ -130,7 +132,7 @@ impl Parse for Permissions {
 impl Parse for FsRequest {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let content;
-        let braces = braced!(content in input);
+        braced!(content in input);
         let mut guest = None;
         let mut mode = None;
         while !content.is_empty() {
@@ -153,7 +155,6 @@ impl Parse for FsRequest {
                 content.parse::<Token![,]>()?;
             }
         }
-        let guest = guest.ok_or_else(|| Error::new(braces.span.join(), "an fs request needs `guest = \"/path\"`"))?;
         Ok(Self {
             guest,
             mode: mode.unwrap_or_else(|| "ro".to_string()),
@@ -256,11 +257,12 @@ impl Permissions {
             .fs
             .iter()
             .map(|request| {
-                format!(
-                    "{{\"guest\":{},\"mode\":{}}}",
-                    quote_json(&request.guest),
-                    quote_json(&request.mode)
-                )
+                let guest = request
+                    .guest
+                    .as_deref()
+                    .map(|guest| format!("\"guest\":{},", quote_json(guest)))
+                    .unwrap_or_default();
+                format!("{{{guest}\"mode\":{}}}", quote_json(&request.mode))
             })
             .collect();
         let conversation = self

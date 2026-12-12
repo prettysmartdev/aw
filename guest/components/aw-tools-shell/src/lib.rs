@@ -1,12 +1,14 @@
 //! A `shell` tool that runs a command line with the shell the hook is
-//! granted, in the first granted directory, and answers with its output.
+//! granted, in the first granted directory, and answers with its output. A
+//! directory granted without a `guest` path has the same path for the
+//! shell as for the hook's other tools.
 //!
 //! ```toml
 //! [[hook]]
 //! name = "shell"
 //! kind = "tools"
 //! path = "components/aw_tools_shell.wasm"
-//! permissions = { process = ["sh"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+//! permissions = { process = ["sh"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
 //! limits = { call_timeout_ms = 120000 }
 //! ```
 //!
@@ -33,8 +35,8 @@ struct Shell {
     /// must be granted in `permissions.process`.
     #[serde(default = "sh")]
     shell: Vec<String>,
-    /// The directory commands run in; by default the first granted
-    /// directory.
+    /// The directory commands run in, as the hook sees it; by default the
+    /// first granted directory.
     cwd: Option<String>,
 }
 
@@ -48,7 +50,7 @@ struct Run {
     command: String,
 }
 
-#[aw::hook(permissions(process = ["sh"], env = ["PATH", "HOME"], fs = [{ guest = "/work", mode = "rw" }]))]
+#[aw::hook(permissions(process = ["sh"], env = ["PATH", "HOME"], fs = [{ mode = "rw" }]))]
 impl Tools for Shell {
     async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
         let mut tools = vec![ToolSpec::new::<Run>("shell", self.description())];

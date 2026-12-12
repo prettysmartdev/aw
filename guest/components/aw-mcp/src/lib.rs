@@ -9,7 +9,7 @@
 //! path = "components/aw_mcp.wasm"
 //! config.mcpServers.github = { type = "streamable-http", url = "https://api.githubcopilot.com/mcp/", headers = { Authorization = { env = "GITHUB_MCP_AUTH" } } }
 //! config.mcpServers.memory = { type = "stdio", command = "npx", args = ["-y", "@modelcontextprotocol/server-memory"] }
-//! permissions = { http = ["api.githubcopilot.com:443"], process = ["npx"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", guest = "/work" }] }
+//! permissions = { http = ["api.githubcopilot.com:443"], process = ["npx"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}" }] }
 //! ```
 //!
 //! A stdio server's `command` must be granted in `permissions.process`, and
@@ -68,7 +68,7 @@ struct Connected {
     specs: Vec<ToolSpec>,
 }
 
-#[aw::hook(permissions(env = ["PATH", "HOME"], fs = [{ guest = "/work" }]))]
+#[aw::hook(permissions(env = ["PATH", "HOME"], fs = [{ mode = "ro" }]))]
 impl Tools for Mcp {
     async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
         let mut specs = self.connected().await.specs.clone();

@@ -2,7 +2,7 @@
 //! the one on disk, after both are merged through [`crate::layers`], and
 //! says whether the change narrows, keeps or widens what the agent can do.
 //!
-//! The rule it serves (`security.md` rule 22): a running agent's
+//! The rule it serves (`security.md` rule 23): a running agent's
 //! capabilities never widen without a direct decision by the user at the
 //! terminal, whatever wrote the manifest. So the class depends only on the
 //! merged result, hook by hook, never on how the file was written: removing
