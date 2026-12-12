@@ -24,6 +24,7 @@ pub(crate) const COMPONENTS: &[Published] = &[
     ("output-cli", None, None, None),
     ("skills", None, None, Some(r#"[{"doc":"Where to look for skill directories, as a JSON list: each relative to every granted directory, or absolute.","key":"dirs","type":"json"},{"default":false,"doc":"Lets an active skill's `allowed-tools` skip the gates below.","key":"allowed_tools","type":"bool"},{"default":true,"doc":"Puts the catalogue of skills in the system prompt; with `false`, it is only in `skill_activate`'s description.","key":"catalog","type":"bool"}]"#)),
     ("status-usage", None, None, Some(r#"[{"doc":"The fields of the status line, in order, as a JSON list.","key":"fields","runtime":true,"type":"json"}]"#)),
+    ("tools-fetch", None, None, None),
     ("tools-fs", None, None, None),
     ("tools-manifest", None, None, None),
     ("tools-shell", None, None, None),
