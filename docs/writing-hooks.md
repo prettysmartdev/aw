@@ -34,7 +34,7 @@ To share it, push the component to any OCI registry as an artifact with one `app
 
 A hook declares the permissions it needs in its attribute. They are embedded in the component; they grant nothing by themselves. `aw add` offers them, `aw inspect` lists them and `aw check` names any that the manifest does not grant.
 
-```rust
+```rust ignore: the attributes only; the impl bodies are elided
 #[aw::hook(permissions(http = ["api.example.com:443"], env = ["TZ"]))]
 impl Model for Example { /* … */ }
 
@@ -157,9 +157,13 @@ A hook that needs more than text back, such as a status for the tool line, imple
 ```rust
 use aw::process::Command;
 
-let output = Command::new("git").args(["status", "--short"]).cwd("/work").output().await?;
-if !output.status.success() {
-    return Err(aw::Error::Backend(String::from_utf8_lossy(&output.stderr).into_owned()));
+/// The changes in the working tree, as `git status` lists them.
+async fn changes() -> aw::Result<String> {
+    let output = Command::new("git").args(["status", "--short"]).cwd("/work").output().await?;
+    if !output.status.success() {
+        return Err(aw::Error::Backend(String::from_utf8_lossy(&output.stderr).into_owned()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 ```
 
@@ -173,18 +177,22 @@ if !output.status.success() {
 
 ## The terminal and status lines
 
-- Reading and writing the terminal needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest, as the default `input` and `ui` hooks have; without it each call fails with `TerminalError::Io` and aw shows AW0223 once. `aw::terminal::info()` and Ctrl-C need no grant. Written text keeps colours and styling, `\r` and erase-line; aw removes every other control character and escape sequence.
+- Reading and writing the terminal needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest, as the default `input` and `ui` hooks have; without it each call fails with `TerminalError::Io` and aw shows AW0223 once. `aw::terminal::info()` and Ctrl-C need no grant. Written text keeps colours and styling, `\r` and erase-line; aw removes every other control character and escape sequence. `aw::terminal::Style` writes exactly what aw keeps: `Style::from(aw::terminal::info().output)` styles text for `write` (`.bold`, `.dim`, `.red`, `.green`, `.yellow`, `.cyan`, or `.paint(Sgr::…, text)`) and leaves it plain when the stream has no colour, and `aw::terminal::CLEAR_LINE` redraws the current line.
 - `aw::terminal::read_line(prompt)` returns the line as the user typed it, slash commands included, or `None` at Ctrl-D or the end of a one-shot input. The input hook dispatches slash commands; the default one handles `/help` and `/quit`.
 - `aw::terminal::read_key()` returns an `aw::terminal::Key`: `Char(c)`, `Enter`, `Escape`, `Tab`, `Up`, `Down`, `Left`, `Right`, or `Named(name)` for `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert` and `f1` to `f12` (`key.is_named("page-up")`). `Key` is `#[non_exhaustive]`, so a `match` needs a `_` arm.
-- `aw::status::set(&lines)` keeps a few lines on screen under the input and the spinner, such as usage after each turn; `aw::status::clear()` removes them. A line is spans of text with a `Color` (`Accent`, `Success`, `Warning`, `Error`, `Muted`) and `bold()`. The hook needs `#[aw::hook(permissions(status = 1))]` and the manifest grant, at most 8 lines; setting more lines than granted is refused whole with `aw::Error::Denied`. aw removes control characters, cuts lines to the width and draws nothing without a terminal.
+- `aw::status::set(&lines)` keeps a few lines on screen under the input and the spinner, such as usage after each turn; `aw::status::clear()` removes them. A line is spans of text with a `Color` (`Accent`, `Success`, `Warning`, `Error`, `Muted`) and `bold()`. The hook needs `#[aw::hook(permissions(status = 1))]` and the manifest grant, at most 8 lines; setting more lines than granted is refused whole with `StatusError::Denied`, which `?` turns into `aw::Error::Denied`. aw removes control characters, cuts lines to the width and draws nothing without a terminal.
 
 ```rust
 use aw::status::{self, Color, Line, Span};
 
-status::set(&[Line::new()
-    .with(Span::new("fable-5-2").color(Color::Accent).bold())
-    .with(Span::new(" · 41k in / 5.2k out · $0.12 · "))
-    .with(Span::new("ctx 18%").color(Color::Muted))])?;
+/// Shows the model, usage and context fill under the input.
+fn show_usage() -> aw::Result<()> {
+    status::set(&[Line::new()
+        .with(Span::new("fable-5-2").color(Color::Accent).bold())
+        .with(Span::new(" · 41k in / 5.2k out · $0.12 · "))
+        .with(Span::new("ctx 18%").color(Color::Muted))])?;
+    Ok(())
+}
 ```
 
 ## Calling other hooks
@@ -223,6 +231,18 @@ The hook needs an `http` grant for each host it calls, such as `permissions = { 
 A model hook can say how to set it up, so that `aw init --model <source>` and `aw add` can configure it without anyone reading its docs. Each `setup(…)` preset names a provider, the config key the model id goes in and the models it suggests, the first one recommended; `key(…)` names the variable the API key comes from and the config key that reads it, and `endpoint(…)` where the API is, which a variable can move. The hook is offered an `http` grant for the endpoint, and for each host in `http = [...]`; `config(…)` adds literal config. A component can carry several presets, as `aw-model-openai` does for OpenAI and Ollama:
 
 ```rust
+use aw::prelude::*;
+use aw_provider_openai::{self as openai, Options};
+
+/// A model at an OpenAI-compatible API.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Example {
+    model: String,
+    api_key: aw::Secret<String>,
+    base_url: String,
+}
+
 #[aw::hook(
     setup(
         id = "example",
@@ -234,10 +254,13 @@ A model hook can say how to set it up, so that `aw init --model <source>` and `a
     ),
 )]
 impl Model for Example {
-    async fn complete(&self, req: Request) -> aw::Result<Events> { /* … */ }
+    async fn complete(&self, req: Request) -> aw::Result<Events> {
+        let key = Some(self.api_key.expose().as_str());
+        openai::complete(&self.base_url, key, &req, &Options::new(self.model.clone())).await
+    }
 
     async fn models(&self) -> aw::Result<Vec<ModelInfo>> {
-        Ok(vec![ModelInfo::new("example-large").with_label("Example Large")])
+        openai::list_models(&self.base_url, Some(self.api_key.expose().as_str())).await
     }
 }
 ```
@@ -273,13 +296,13 @@ check = { name = "run", arguments = '{"command":"rm -rf /"}' }
 | `keys` | Keys the terminal reads: one character, `enter`, `escape`, `tab`, `up`, `down`, `left`, `right`, or a named key such as `page-up` or `f1`. |
 | `files` | Files in the granted directory, by relative path inside it; an absolute path or `..` is refused (AW0125). |
 | `[[tools]]` | Tools the next tools hook offers: `name`, `description`, `schema`, and the `result` it returns. |
-| `[[call]]` | The calls to make, in order; each sets one of `run`, `next`, `prepare`, `complete`, `list`, `call`, `check`, `ask`, `render`, `notify` (`session-start`, `session-end`, `turn-start`, `turn-end`), `notify-tool` (a tool call starting and finishing). Without any, the kind's main function runs with a short prompt. |
+| `[[call]]` | The calls to make, in order; each sets one of `run`, `next`, `prepare`, `complete`, `models`, `list`, `call`, `check`, `ask`, `render`, `notify` (`session-start`, `session-end`, `turn-start`, `turn-end`), `notify-tool` (a tool call starting and finishing). Without any, the kind's main function runs with a short prompt. |
 
 `aw test --record` sends model requests to the model hooks of the selected manifest instead (`-m <path>` or a name), and saves the replies to `tests/<case>.transcript.json` and the calls to the golden file. Later runs replay the transcript offline.
 
 Hooks written in Rust can also drive the harness from `cargo test` in a host crate, with `aw_test::Harness`:
 
-```rust
+```rust ignore: host-side test code; aw-test is a host crate, which the snippet check does not build
 let mut hook = Harness::load(wasm)?
     .with_model(Transcript::from_replies(["Hi!"]))
     .start()

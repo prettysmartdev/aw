@@ -32,6 +32,15 @@ impl aw::Context for Persona {
 Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
 
 ```rust
+use aw::prelude::*;
+
+/// Tells the model which project it works on.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Project {
+    name: String,
+}
+
 #[aw::hook]
 impl aw::Context for Project {
     async fn prepare(&self, req: Request, next: &Next<Self>) -> aw::Result<Request> {

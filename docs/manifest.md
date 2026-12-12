@@ -161,14 +161,12 @@ A granted program runs natively, outside the sandbox, with your rights: grant on
 
 ## Layers
 
-A manifest is the top of a stack of layers, each adding hooks to the ones below it. From the bottom:
+A manifest is the top of a stack of layers, each adding hooks to the ones below it. Today there are two, from the bottom:
 
 1. the release's default hooks (unless `defaults = false`);
-2. the bases a manifest `extends`;
-3. plugins;
-4. the manifest;
-5. an agent's overrides;
-6. settings changed while the agent runs.
+2. the manifest.
+
+Bases a manifest `extends`, plugins, an agent's overrides and settings changed while the agent runs are not available yet; they will be layers of the same stack, between the defaults and the manifest (bases, plugins) and above it (overrides, settings), with the same rules.
 
 Each layer changes the ones below in only three ways:
 
@@ -188,7 +186,7 @@ source = "aw:context-basic@0.1"
 config = { system = "Answer in one sentence." }
 ```
 
-Plugins only add. Their hooks are named `<plugin>:<hook>`, so a plugin never takes the place of a default or of your own hook, and its state stays its own. To change a plugin's hook, replace or remove it by its full name, such as `name = "lint:gate"` with `replace = true`.
+`:` is reserved in hook names for plugins, which are not available yet. A plugin will only add: its hooks will be named `<plugin>:<hook>`, so a plugin never takes the place of a default or of your own hook, and its state stays its own; you will change one by its full name, such as `name = "lint:gate"` with `replace = true`.
 
 ## The lock file
 

@@ -33,6 +33,13 @@ impl aw::Model for Echo {
 Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
 
 ```rust
+use aw::prelude::*;
+
+/// Asks for short answers.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Short {}
+
 #[aw::hook]
 impl aw::Model for Short {
     async fn complete(&self, mut req: Request, next: &Next<Self>) -> aw::Result<Events> {
@@ -55,6 +62,18 @@ impl aw::Model for Short {
 Give a provider hook `setup(…)` presets so `aw init --model <source>` and `aw add` can configure it: the provider's `id` and `label`, the config key the model id goes in (`model`), the suggested `models` (first is recommended), and optionally `key(env, config)` for the API key variable, `endpoint(config, default, env)` for the API's URL and a variable that moves it, `http = ["host:443"]` for other hosts and `config(name = value, …)` for literal config. The hook is offered `http` grants for the endpoint and `http`. Several presets may share one component.
 
 ```rust
+use aw::prelude::*;
+use aw_provider_openai::{self as openai, Options};
+
+/// A model at an OpenAI-compatible API.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Example {
+    model: String,
+    api_key: aw::Secret<String>,
+    base_url: String,
+}
+
 #[aw::hook(
     setup(
         id = "example",
@@ -66,11 +85,14 @@ Give a provider hook `setup(…)` presets so `aw init --model <source>` and `aw 
     ),
 )]
 impl aw::Model for Example {
-    async fn complete(&self, req: Request) -> aw::Result<Events> { /* … */ }
+    async fn complete(&self, req: Request) -> aw::Result<Events> {
+        let key = Some(self.api_key.expose().as_str());
+        openai::complete(&self.base_url, key, &req, &Options::new(self.model.clone())).await
+    }
 
     /// The models this key can use, best first.
     async fn models(&self) -> aw::Result<Vec<ModelInfo>> {
-        Ok(vec![ModelInfo::new("example-large").with_label("Example Large")])
+        openai::list_models(&self.base_url, Some(self.api_key.expose().as_str())).await
     }
 }
 ```
