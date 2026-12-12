@@ -32,6 +32,7 @@ Slash commands are never sent to the model. The input hook answers its own and s
 | `/effort [<level>]` | the model hook | Changes how much the model thinks, from the next turn. |
 | `/usage` | `aw-status-usage` | Shows what the session used and cost per model, and how full the context is. |
 | `/compact` | `aw-context-compact`, when you add it | Summarises older turns now. |
+| `/usage`, `/show-usage` | `aw-status-usage`, when you add it | Shows the session's usage; switches the usage on the status line on or off (see [The status line](#the-status-line)). |
 
 Other hooks add their own: a setting a component lets change during a session gets a command, and the command of an on-or-off setting typed alone switches it on, and typed again, off; and a component can offer commands of its own (see [Writing a hook](writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](errors.md#aw0227)).
 
@@ -66,15 +67,25 @@ The notes say **buy milk**.
 
 ## The status line
 
-The default `usage` hook keeps one line under the input from the first answer on:
+`aw-status-usage` keeps one line under the input from the first answer on. It is not one of the default hooks; add it to your manifest (or ask the agent to, with the manifest tools) with one status line:
+
+```toml
+[[hook]]
+name = "usage"
+kind = "output"
+source = "aw:status-usage@0.1"
+permissions = { status = 1 }
+```
+
+The line names the provider and model of the latest answer. The usage after them is off until you turn it on, with `config = { show_usage = true }` or, for the session, `/show-usage`, which switches it on and, typed again, off:
 
 ```
+anthropic · claude-fable-5-2
 anthropic · claude-fable-5-2 · 41.2k in / 5.2k out · cache 2.9k · $0.06 · ctx 18%
 ```
 
-| Field | Shows |
+| Usage field | Shows |
 |---|---|
-| `provider`, `model` | who served the latest answer |
 | `tokens` | the session's input and output tokens; input does not count tokens read from or written to the provider's cache, output counts reasoning |
 | `cache` | the session's input tokens read from the cache |
 | `cost` | the session's cost as the provider reported it; `~$0.06` when estimated, at least in part, from the model's prices; left out when neither is known |
@@ -85,13 +96,13 @@ The line is updated after each answer and at the end of each turn. Totals are ke
 ```toml
 [[hook]]
 name = "usage"
-replace = true
+kind = "output"
 source = "aw:status-usage@0.1"
-config = { turn_summary = true, session_summary = true, prices = { "claude-fable-5-2" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } } }
+config = { show_usage = true, turn_summary = true, session_summary = true, prices = { "claude-fable-5-2" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } } }
 permissions = { status = 1, terminal = true }
 ```
 
-`turn_summary` prints `turn: 3.2k in / 410 out · cache 2.9k · $0.004 · 2 tools · 6.1s · ctx 18%` after each turn, and `session_summary` the totals per model when the session ends; both need `terminal = true`. `fields` picks and orders the fields; it can change during a session too, from the next turn, with `/set usage.fields ["model", "tokens", "context"]`. `/usage` shows the totals at any time:
+`turn_summary` prints `turn: 3.2k in / 410 out · cache 2.9k · $0.004 · 2 tools · 6.1s · ctx 18%` after each turn, and `session_summary` the totals per model when the session ends; both need `terminal = true`. `fields` picks and orders the usage fields; it can change during a session too, from the next turn, with `/set usage.fields ["tokens", "context"]`. The provider and model always show. `/usage` shows the totals at any time, whether the line shows them or not:
 
 ```
 › /usage
@@ -99,7 +110,7 @@ usage: anthropic · claude-fable-5-2 · 2 requests · 6.4k in / 820 out · cache
 context: 32.7k of 200k tokens (16%)
 ```
 
-`jsonl = "/data/usage.jsonl"` appends a JSON record per answer to a file in an `fs` grant. `[aw] remove = ["usage"]` drops the line. See [manifest.md](manifest.md#settings-of-aws-components) for every setting.
+`jsonl = "/data/usage.jsonl"` appends a JSON record per answer to a file in an `fs` grant. Removing the entry drops the line. See [manifest.md](manifest.md#settings-of-aws-components) for every setting.
 
 ## Approving tool calls
 
