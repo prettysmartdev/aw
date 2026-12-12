@@ -461,6 +461,11 @@ fn grants(out: &mut Changes, hook: &str, was: &crate::Grants, now: &crate::Grant
         (true, false) => out.push(name, Class::Narrowing, "terminal (removed)"),
         _ => {}
     }
+    match (was.manifest, now.manifest) {
+        (false, true) => out.push(name, Class::Widening, "manifest (new)"),
+        (true, false) => out.push(name, Class::Narrowing, "manifest (removed)"),
+        _ => {}
+    }
 }
 
 fn set(out: &mut Changes, hook: &str, what: &str, was: &BTreeSet<String>, now: &BTreeSet<String>) {

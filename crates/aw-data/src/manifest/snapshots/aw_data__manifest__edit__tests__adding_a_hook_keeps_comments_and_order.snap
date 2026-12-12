@@ -1,0 +1,19 @@
+---
+source: crates/aw-data/src/manifest/edit.rs
+expression: diff(&text)
+---
+--- aw.toml
++++ aw.toml
+@@ -8,6 +8,12 @@
+ kind = "model"
+ path = "retry.wasm"
+ 
++# Caches answers.
++[[hook]]
++name = "cache"
++kind = "model"
++path = "cache.wasm"
++
+ # The model, talking to Anthropic.
+ [[hook]]
+ name = "llm"
