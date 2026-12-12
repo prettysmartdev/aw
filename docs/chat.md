@@ -17,9 +17,13 @@ The first run compiles each component, one spinner line per component, then a si
 | Enter | Sends the message. |
 | Alt-Enter, Ctrl-J | Starts a new line in the message. Pasted text stays one message. |
 | Up, Down | Moves through earlier messages. History is kept per manifest in the aw home. |
-| Tab | Completes slash commands and file paths. |
+| Tab | Completes slash commands and file paths. On an empty line showing a suggestion, takes it. |
 | Ctrl-C | Clears the line; on an empty line, shows `Press Ctrl-C again to exit`, and a second Ctrl-C within two seconds exits. |
 | Ctrl-D | Exits. |
+
+### Suggestions
+
+The input line can show a suggested next message, dim, with `⇥ tab` after it. Tab puts it into the line, where you can edit it or send it with Enter; typing anything else drops it. A suggestion is never sent on its own. The very first run, right after setup, suggests `add a model and usage status line`, which, with the manifest tools setup adds, asks the agent to set up the [status line](#the-status-line). After that, only a hook granted `suggest = true` can suggest a message (see [Capabilities](capabilities.md#grants)), and only for the next line.
 
 Slash commands are never sent to the model. The input hook answers its own and sends the rest to the session's command registry, which routes each to whoever offers it. With the default hooks you have:
 
@@ -31,9 +35,8 @@ Slash commands are never sent to the model. The input hook answers its own and s
 | `/reload` | aw | Reloads the manifest before your next message; see [Reloading](manifest.md#reloading). |
 | `/model [<id>]` | the model hook | Changes the model from the next turn. Alone, lists the models the provider offers, the current one marked, to pick with the arrow keys and Enter. |
 | `/effort [<level>]` | the model hook | Changes how much the model thinks, from the next turn. |
-| `/usage` | `aw-status-usage` | Shows what the session used and cost per model, and how full the context is. |
 | `/compact` | `aw-context-compact`, when you add it | Summarises older turns now. |
-| `/manifest [undo]` | `aw-tools-manifest`, when you add it | Alone, shows the manifest file and the default hooks below it. `undo` restores the file as it was before the last edit the agent made, asking first when that widens; see [Edits from the agent](manifest.md#edits-from-the-agent). |
+| `/manifest [undo]` | `aw-tools-manifest`, which setup offers to add | Alone, shows the manifest file and the default hooks below it. `undo` restores the file as it was before the last edit the agent made, asking first when that widens; see [Edits from the agent](manifest.md#edits-from-the-agent). |
 | `/usage`, `/show-usage` | `aw-status-usage`, when you add it | Shows the session's usage; switches the usage on the status line on or off (see [The status line](#the-status-line)). |
 
 Other hooks add their own: a setting a component lets change during a session gets a command, and the command of an on-or-off setting typed alone switches it on, and typed again, off; and a component can offer commands of its own (see [Writing a hook](writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](errors.md#aw0227)).

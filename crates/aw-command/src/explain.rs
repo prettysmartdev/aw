@@ -424,6 +424,11 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         explanation: r#"`/manifest undo` restores the manifest file as it was before the last edit a hook made through `aw:host/manifest`. aw keeps a backup of each edit under the state directory, in `manifest-history/`. There is none for this manifest, or the last was already undone. A backup is restored only over the file its edit wrote; edit the file yourself to change it back."#,
     },
     ErrorDoc {
+        code: "AW0237",
+        summary: "a hook was denied suggesting the next message",
+        explanation: r#"A hook suggests what you might send next through `aw:host/terminal.suggest`: aw shows it dim in the input line, and it becomes your message only if you press Tab and then Enter. Even so, a suggestion can steer you, so a hook makes one only with `permissions = { suggest = true }`, which `aw add` offers when the component asks for it. Without it, the call fails inside the hook and the session continues."#,
+    },
+    ErrorDoc {
         code: "AW0301",
         summary: "a component does not match the lock file",
         explanation: r#"A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest."#,

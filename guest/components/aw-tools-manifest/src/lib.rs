@@ -16,7 +16,7 @@
 //! entry that holds `manifest`.
 
 use aw::commands::Outcome;
-use aw::manifest::{self, Class, Edit, ManifestError, Position, Preview};
+use aw::manifest::{self, Class, Component, Edit, ManifestError, Position, Preview};
 use aw::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -128,9 +128,16 @@ impl Tools for ManifestTools {
                 "Shows the agent's manifest file as written, with aw's default hooks listed below it. \
                  Secrets appear as `{ env = \"NAME\" }` references.",
             ),
+            ToolSpec::without_args(
+                "manifest_available",
+                "Lists aw's published components that manifest_add_hook can add: for each, the line that \
+                 names it in a `[[hook]]` table, the hook kinds it provides, what it does and the grants it \
+                 asks for.",
+            ),
             ToolSpec::new::<AddHook>(
                 "manifest_add_hook",
-                "Adds a hook to the agent's manifest. A hook that needs a capability the agent does not \
+                "Adds a hook to the agent's manifest. Find aw's published components, and the line that \
+                 names each, with manifest_available. A hook that needs a capability the agent does not \
                  have yet is approved by the user first.",
             ),
             ToolSpec::new::<HookName>(
@@ -174,6 +181,12 @@ impl Tools for ManifestTools {
             "manifest_show" => {
                 return Ok(match manifest::current().await {
                     Ok(text) => ToolResult::ok(&call.id, text),
+                    Err(error) => refused(&call, &error),
+                });
+            }
+            "manifest_available" => {
+                return Ok(match manifest::available().await {
+                    Ok(components) => ToolResult::ok(&call.id, listed(&components)),
                     Err(error) => refused(&call, &error),
                 });
             }
@@ -354,6 +367,25 @@ fn toml_string(text: &str) -> String {
     quoted
 }
 
+/// The published components, one block each.
+fn listed(components: &[Component]) -> String {
+    if components.is_empty() {
+        return "aw publishes no components in this build.".to_string();
+    }
+    let mut text = String::new();
+    for component in components {
+        text.push_str(&format!("{} ({})\n", component.source, component.kinds.join(", ")));
+        if !component.description.is_empty() {
+            text.push_str(&format!("  {}\n", component.description));
+        }
+        text.push_str(&format!("  {}\n", component.entry));
+        if !component.grants.is_empty() {
+            text.push_str(&format!("  asks for: {}\n", component.grants.join(", ")));
+        }
+    }
+    text
+}
+
 fn describe(preview: &Preview) -> String {
     let mut text = String::new();
     for change in &preview.changes {
@@ -502,6 +534,24 @@ mod tests {
         assert!(batch(Vec::new()).unwrap_err().contains("at least one"));
         assert!(batch(vec![op("drop", "x")]).unwrap_err().contains("not an edit"));
         assert!(batch(vec![op("set_limits", "x")]).unwrap_err().contains("needs `toml`"));
+    }
+
+    #[test]
+    fn components_are_listed_one_block_each() {
+        let usage: Component = serde_json::from_value(serde_json::json!({
+            "source": "aw:status-usage@0.1",
+            "entry": "source = \"aw:status-usage@0.1\"",
+            "kinds": ["output", "commands"],
+            "description": "A status line.",
+            "grants": ["status 1 line"],
+        }))
+        .unwrap();
+        assert_eq!(
+            listed(&[usage]),
+            "aw:status-usage@0.1 (output, commands)\n  A status line.\n  source = \"aw:status-usage@0.1\"\n  \
+             asks for: status 1 line\n"
+        );
+        assert!(listed(&[]).contains("no components"));
     }
 
     #[test]

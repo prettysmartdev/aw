@@ -134,7 +134,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
 | `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
-| `aw-tools-manifest` | none. Tools: `manifest_show`, `manifest_add_hook`, `manifest_remove_hook`, `manifest_set_config`, `manifest_set_permissions`, `manifest_set_limits`, `manifest_move_hook`, `manifest_bind`, `manifest_preview`; command `/manifest [undo]`. Lets the model change the agent; needs `permissions = { manifest = true }`. See [Edits from the agent](#edits-from-the-agent). | |
+| `aw-tools-manifest` | none. Tools: `manifest_show`, `manifest_available`, `manifest_add_hook`, `manifest_remove_hook`, `manifest_set_config`, `manifest_set_permissions`, `manifest_set_limits`, `manifest_move_hook`, `manifest_bind`, `manifest_preview`; command `/manifest [undo]`. Lets the model change the agent; needs `permissions = { manifest = true }`. See [Edits from the agent](#edits-from-the-agent). | |
 
 #### Ollama
 
@@ -250,6 +250,10 @@ kind = "tools"
 source = "aw:tools-manifest@0.1"
 permissions = { manifest = true }
 ```
+
+Setting up an agent with `aw init` or the first run asks whether to add this hook (`Let the agent add hooks and change its own setup?`, Yes by default) and, if you say yes, writes exactly this entry into the new manifest. `aw init` without a terminal leaves it out.
+
+`manifest_available` lists aw's published components, which the model can add by name: for each, the `source` line that names it (a `path` to the file in a development build), the hook kinds it provides, what it does and the grants it asks for. Adding one still asks you first whenever it needs a grant.
 
 The grant is itself widening, and it is never one of aw's defaults. Each batch of edits goes through the same comparison as a reload. A narrowing or neutral batch is written straight away and runs from the next message. A widening one is asked about first, as a reload is (`? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:`), even when a gate allows every tool call. Without a chat it is refused ([AW0230](errors.md#aw0230)) and the hook is told to ask you to make the change yourself. Either way, the reload that follows does not ask again.
 

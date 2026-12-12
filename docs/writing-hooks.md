@@ -42,7 +42,7 @@ impl Model for Example { /* … */ }
 impl Files { /* … */ }
 ```
 
-An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`). A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it; a program started without a working directory runs in the hook's first granted directory, so a hook that starts programs usually asks for an `fs` grant too. `terminal` asks to read and write the terminal, `manifest` to change the agent's manifest. `requires = [">=0.2"]` names the aw versions the component needs; an older aw refuses it (AW0316) instead of ignoring a permission it does not know.
+An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`). A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it; a program started without a working directory runs in the hook's first granted directory, so a hook that starts programs usually asks for an `fs` grant too. `terminal` asks to read and write the terminal, `suggest` to suggest the user's next message, `manifest` to change the agent's manifest. `requires = [">=0.2"]` names the aw versions the component needs; an older aw refuses it (AW0316) instead of ignoring a permission it does not know.
 
 ## The hook's value and its config
 
@@ -180,6 +180,7 @@ async fn changes() -> aw::Result<String> {
 - Reading and writing the terminal needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest, as the default `input` and `ui` hooks have; without it each call fails with `TerminalError::Io` and aw shows AW0223 once. `aw::terminal::info()` and Ctrl-C need no grant. Written text keeps colours and styling, `\r` and erase-line; aw removes every other control character and escape sequence. `aw::terminal::Style` writes exactly what aw keeps: `Style::from(aw::terminal::info().output)` styles text for `write` (`.bold`, `.dim`, `.red`, `.green`, `.yellow`, `.cyan`, or `.paint(Sgr::…, text)`) and leaves it plain when the stream has no colour, and `aw::terminal::CLEAR_LINE` redraws the current line.
 - `aw::terminal::read_line(prompt)` returns the line as the user typed it, slash commands included, or `None` at Ctrl-D or the end of a one-shot input. The input hook dispatches slash commands; the default one handles `/help` and `/quit`.
 - `aw::terminal::read_key()` returns an `aw::terminal::Key`: `Char(c)`, `Enter`, `Escape`, `Tab`, `Up`, `Down`, `Left`, `Right`, or `Named(name)` for `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert` and `f1` to `f12` (`key.is_named("page-up")`). `Key` is `#[non_exhaustive]`, so a `match` needs a `_` arm.
+- `aw::terminal::suggest(text)` suggests the user's next message: the next line read shows it dim, marked `⇥ tab`, and it becomes input only if the user takes it with Tab and sends it. The last suggestion before that line wins. It needs `permissions(suggest)` and `permissions = { suggest = true }`, not `terminal`; without it, it fails with `TerminalError::Io` and aw shows AW0237 once. aw keeps plain text, the first line, at most 200 characters, and ignores it when the user is not chatting. A tools hook might suggest the obvious follow-up after a call: `aw::terminal::suggest("run the tests again")?`.
 - `aw::status::set(&lines)` keeps a few lines on screen under the input and the spinner, such as usage after each turn; `aw::status::clear()` removes them. A line is spans of text with a `Color` (`Accent`, `Success`, `Warning`, `Error`, `Muted`) and `bold()`. The hook needs `#[aw::hook(permissions(status = 1))]` and the manifest grant, at most 8 lines; setting more lines than granted is refused whole with `StatusError::Denied`, which `?` turns into `aw::Error::Denied`. aw removes control characters, cuts lines to the width and draws nothing without a terminal. `guest/components/aw-status-usage`, aw's usage status line, is a complete example: output middleware that passes every event on and draws its line after each completion, with a `/usage` command, a `show_usage` switch (`/show-usage`) and a run-time `fields` setting (see [Settings and slash commands](#settings-and-slash-commands)).
 
 ```rust
@@ -210,7 +211,7 @@ async fn tune() -> Result<String, manifest::ManifestError> {
 }
 ```
 
-`manifest::preview(&edits)` says what a batch would change without changing anything, `manifest::current()` returns the file, and `manifest::undo()` restores it as it was before the last batch.
+`manifest::preview(&edits)` says what a batch would change without changing anything, `manifest::current()` returns the file, `manifest::available()` lists aw's published components (each a `manifest::Component` with its `source`, the `entry` line that names it, its `kinds`, `description` and the `grants` it asks for), and `manifest::undo()` restores it as it was before the last batch.
 
 ## Calling other hooks
 

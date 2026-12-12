@@ -44,6 +44,10 @@ pub const STARTER_MODELS: [&str; 2] = ["model-anthropic", "model-openai"];
 /// The component of the file tools `aw init` offers.
 pub const STARTER_FILES: &str = "tools-fs";
 
+/// The component of the manifest tools `aw init` offers, so the agent can
+/// change itself from the first chat.
+pub const STARTER_MANIFEST: &str = "tools-manifest";
+
 /// Where the file tools `aw init` offers see the current directory.
 pub const STARTER_FILES_GUEST: &str = "/work";
 
@@ -71,8 +75,8 @@ impl Components {
             Components::Published => {
                 let digest = published::COMPONENTS
                     .iter()
-                    .find(|(component, _, _, _)| *component == name)
-                    .and_then(|(_, digest, _, _)| digest.and_then(|digest| digest.parse().ok()));
+                    .find(|(component, _, _, _, _)| *component == name)
+                    .and_then(|(_, digest, _, _, _)| digest.and_then(|digest| digest.parse().ok()));
                 (aw_source(name, published::VERSION), digest)
             }
             Components::Local(dir) => (local_source(dir, name), None),
@@ -87,8 +91,8 @@ impl Components {
         match self {
             Components::Published => published::COMPONENTS
                 .iter()
-                .find(|(component, _, _, _)| *component == name)
-                .and_then(|(_, _, setup, _)| *setup)
+                .find(|(component, _, _, _, _)| *component == name)
+                .and_then(|(_, _, setup, _, _)| *setup)
                 .map(ComponentMetadata::parse_setup),
             Components::Local(_) => None,
         }
@@ -106,9 +110,9 @@ impl Components {
             .repository
             .strip_prefix(&format!("{AW_NAMESPACE}/aw-"))
             .filter(|_| reference.registry == AW_REGISTRY)?;
-        let (_, _, setup, settings) = published::COMPONENTS
+        let (_, _, setup, settings, _) = published::COMPONENTS
             .iter()
-            .find(|(component, _, _, _)| *component == name)?;
+            .find(|(component, _, _, _, _)| *component == name)?;
         let mut json = serde_json::Map::new();
         if let Some(setup) = setup {
             json.insert("setup".to_string(), serde_json::from_str(setup).ok()?);
@@ -118,6 +122,35 @@ impl Components {
         }
         let text = serde_json::Value::Object(json).to_string();
         ComponentMetadata::parse([text.as_bytes()]).ok()
+    }
+
+    /// Every component this release publishes, as a hook author or the model
+    /// may add one: how a `[[hook]]` names it, its kinds, a one-line
+    /// description and the grants it asks for, from the published table.
+    /// A development build names the local files instead.
+    pub fn available(&self) -> Vec<AvailableComponent> {
+        published::COMPONENTS
+            .iter()
+            .filter_map(|(name, _, _, _, info)| {
+                let info: PublishedInfo = serde_json::from_str(info).ok()?;
+                let grants = serde_json::json!({ "permissions": info.permissions }).to_string();
+                let grants = ComponentMetadata::parse([grants.as_bytes()])
+                    .map(|metadata| metadata.permissions)
+                    .unwrap_or_default();
+                let source = self.starter(name);
+                let entry = match &source {
+                    SourceRef::Oci { written, .. } => format!("source = {}", toml::Value::from(written.as_str())),
+                    SourceRef::Path { written, .. } => format!("path = {}", toml::Value::from(written.as_str())),
+                };
+                Some(AvailableComponent {
+                    source: source.written().to_string(),
+                    entry,
+                    kinds: info.kinds,
+                    description: info.description,
+                    grants,
+                })
+            })
+            .collect()
     }
 
     /// The file of component `name`, for local components.
@@ -160,6 +193,33 @@ impl Components {
     }
 }
 
+/// What the published table says of a component, besides its digest and
+/// metadata.
+#[derive(serde::Deserialize)]
+struct PublishedInfo {
+    description: String,
+    kinds: Vec<String>,
+    #[serde(default)]
+    permissions: serde_json::Value,
+}
+
+/// One of aw's published components, as [`Components::available`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailableComponent {
+    /// How a `[[hook]]` names it: `aw:<name>@<major>.<minor>`, or a local
+    /// file in a development build.
+    pub source: String,
+    /// The line of a `[[hook]]` table that names it: `source = "…"` or
+    /// `path = "…"`.
+    pub entry: String,
+    /// The hook kinds it exports, and `commands` when it offers commands.
+    pub kinds: Vec<String>,
+    /// What it does, in one line.
+    pub description: String,
+    /// The grants it asks for.
+    pub grants: Vec<crate::PermissionRequest>,
+}
+
 /// `aw:<name>@<version>`.
 fn aw_source(name: &str, version: &str) -> SourceRef {
     SourceRef::Oci {
@@ -185,7 +245,9 @@ fn local_source(dir: &Path, name: &str) -> SourceRef {
 /// from, when no release pinned this build. The repository's
 /// `.cargo/config.toml` sets [`DEV_COMPONENTS_VAR`] at build time.
 fn unreleased_checkout() -> Option<&'static Path> {
-    let released = published::COMPONENTS.iter().any(|(_, digest, _, _)| digest.is_some());
+    let released = published::COMPONENTS
+        .iter()
+        .any(|(_, digest, _, _, _)| digest.is_some());
     option_env!("AW_DEV_COMPONENTS").filter(|_| !released).map(Path::new)
 }
 
@@ -264,6 +326,33 @@ mod tests {
     }
 
     #[test]
+    fn available_components_come_from_the_published_table() {
+        let available = Components::Published.available();
+        assert_eq!(available.len(), published::COMPONENTS.len());
+        let usage = available
+            .iter()
+            .find(|component| component.source.starts_with("aw:status-usage@"))
+            .unwrap();
+        assert_eq!(usage.source, format!("aw:status-usage@{}", release_series()));
+        assert_eq!(usage.entry, format!("source = \"{}\"", usage.source));
+        assert_eq!(usage.kinds, ["output", "commands"]);
+        assert!(usage.description.contains("status line"), "{}", usage.description);
+        assert_eq!(usage.grants, [crate::PermissionRequest::Status(1)]);
+        let manifest = available
+            .iter()
+            .find(|component| component.source.starts_with("aw:tools-manifest@"))
+            .unwrap();
+        assert_eq!(manifest.grants, [crate::PermissionRequest::Manifest]);
+
+        let local = Components::Local(PathBuf::from("/components")).available();
+        let usage = local
+            .iter()
+            .find(|component| component.source.ends_with("aw_status_usage.wasm"))
+            .unwrap();
+        assert_eq!(usage.entry, "path = \"/components/aw_status_usage.wasm\"");
+    }
+
+    #[test]
     fn published_defaults_name_this_release() {
         let defaults = Components::Published.defaults();
         let driver = &defaults.hooks()[0];
@@ -322,9 +411,10 @@ mod tests {
             .filter_map(|name| name.strip_prefix("aw-").map(str::to_string))
             .collect();
         built.sort();
-        let listed: Vec<&str> = published::COMPONENTS.iter().map(|(name, _, _, _)| *name).collect();
+        let listed: Vec<&str> = published::COMPONENTS.iter().map(|(name, _, _, _, _)| *name).collect();
         assert_eq!(listed, built);
-        for (name, digest, setup, settings) in published::COMPONENTS {
+        for (name, digest, setup, settings, info) in published::COMPONENTS {
+            assert!(serde_json::from_str::<PublishedInfo>(info).is_ok(), "{name}");
             if let Some(settings) = settings {
                 let json = format!("{{\"settings\":{settings}}}");
                 assert!(ComponentMetadata::parse([json.as_bytes()]).is_ok(), "{name}");

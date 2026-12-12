@@ -14,5 +14,8 @@ aw-sdk = { path = "../../aw-sdk" }
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

@@ -20,6 +20,12 @@ fn chat(home: &TestHome) -> Session {
 
 /// `aw args` in a pseudo-terminal, without colour.
 fn spawn(home: &TestHome, args: &[&str]) -> Session {
+    spawn_with(home, args, &[])
+}
+
+/// `aw args` in a pseudo-terminal, without colour, with `vars` set over
+/// the test's environment.
+fn spawn_with(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> Session {
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("aw"));
     command
         .args(args)
@@ -37,6 +43,9 @@ fn spawn(home: &TestHome, args: &[&str]) -> Session {
         .env("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
         .env("AW_DEV_COMPONENTS", aw_test::components_dir())
         .current_dir(home.work_dir());
+    for (name, value) in vars {
+        command.env(name, value);
+    }
     let mut session = Session::spawn(command).unwrap();
     // The first run compiles every component.
     session.set_expect_timeout(Some(Duration::from_secs(120)));
@@ -150,11 +159,21 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     expect(&mut aw, "Let the agent read and edit files in the current directory");
     aw.send("\r").unwrap();
     expect_re(&mut aw, r"current directory [›>] Yes\r\n");
+    expect(&mut aw, "Let the agent add hooks and change its own setup");
+    aw.send("\r").unwrap();
+    expect_re(&mut aw, r"its own setup [›>] Yes\r\n");
     expect(&mut aw, "manifests/default.toml");
     expect(&mut aw, "› ");
+    // The first line read suggests a first message, marked as one.
+    expect(&mut aw, ONBOARDING);
+    expect(&mut aw, "tab");
     let manifest = std::fs::read_to_string(home.aw_home().join("manifests/default.toml")).unwrap();
     assert!(manifest.contains(r#"model = "claude-fable-5-2""#), "{manifest}");
     assert!(manifest.contains(r#"host = "{cwd}""#), "{manifest}");
+    assert!(
+        manifest.contains("aw_tools_manifest.wasm\"\npermissions = { manifest = true }"),
+        "{manifest}"
+    );
 
     aw.send("\x03").unwrap();
     expect(&mut aw, "Press Ctrl-C again to exit");
@@ -162,6 +181,93 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     aw.send("\x03").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&aw), 0);
+
+    // Only the very first run suggests it.
+    let mut again = chat(&home);
+    expect(&mut again, "› ");
+    again.send("\x04").unwrap();
+    let after = match again.expect("session ") {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => panic!("waiting for the end: {error}"),
+    };
+    assert!(!after.contains(ONBOARDING), "{after:?}");
+    assert_eq!(exit_code(&again), 0);
+}
+
+/// The first message the very first run suggests.
+const ONBOARDING: &str = "add a model and usage status line";
+
+#[test]
+fn first_run_onboarding_adds_the_usage_line_with_the_users_approval() {
+    let home = TestHome::new();
+    let usage = aw_test::components_dir().join("aw_status_usage.wasm");
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("manifest_available", serde_json::json!({})),
+        Reply::tool_use(
+            "manifest_add_hook",
+            serde_json::json!({
+                "hook": "usage",
+                "toml": format!(
+                    "kind = \"output\"\npath = '{}'\npermissions = {{ status = 1 }}\nconfig = {{ show_usage = true }}",
+                    usage.display()
+                ),
+            }),
+        ),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let url = fake.url();
+    let mut aw = spawn_with(&home, &[], &[("ANTHROPIC_BASE_URL", &url)]);
+
+    expect(&mut aw, "ANTHROPIC_API_KEY found");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "(recommended)");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "current directory");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "its own setup");
+    aw.send("\r").unwrap();
+    expect(&mut aw, ONBOARDING);
+    // Tab takes the suggestion; Enter sends it.
+    aw.send("\t").unwrap();
+    aw.send("\r").unwrap();
+    // The default gate asks before each tool call.
+    expect(&mut aw, "Allow manifest_available?");
+    aw.send("y").unwrap();
+    expect(&mut aw, "Allow manifest_add_hook");
+    aw.send("y").unwrap();
+    expect(&mut aw, "Hook `manifest` asks to change the manifest");
+    let asked = match aw.expect("Apply?") {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => panic!("waiting for the question: {error}"),
+    };
+    assert!(asked.contains("usage: status 1 lines (was 0)"), "{asked:?}");
+    aw.send("y").unwrap();
+    expect(&mut aw, "✓ widening");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "manifest reloaded: usage added to output");
+    expect(&mut aw, "Done.");
+    expect_re(&mut aw, r"anthropic · [\w.-]+ · \d+ in / \d+ out");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[0]
+            .transcript()
+            .ends_with(&format!("user: text \"{ONBOARDING}\"")),
+        "{}",
+        requests[0].transcript()
+    );
+    let listed = tool_results(&requests[1]);
+    assert!(listed.contains("aw_status_usage.wasm"), "{listed}");
+    assert!(listed.contains("status 1 line"), "{listed}");
+    let manifest = std::fs::read_to_string(home.aw_home().join("manifests/default.toml")).unwrap();
+    assert!(manifest.contains("name = \"usage\""), "{manifest}");
 }
 
 #[test]

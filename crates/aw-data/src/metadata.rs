@@ -64,6 +64,8 @@ pub enum PermissionRequest {
     /// Reading and editing the running agent's manifest through
     /// `aw:host/manifest`.
     Manifest,
+    /// `aw:host/terminal.suggest`: suggesting the user's next message.
+    Suggest,
 }
 
 /// An `aw:metadata` section is not one this aw can use.
@@ -169,6 +171,8 @@ struct RawPermissions {
     terminal: bool,
     #[serde(default)]
     manifest: bool,
+    #[serde(default)]
+    suggest: bool,
 }
 
 #[derive(Deserialize)]
@@ -292,6 +296,7 @@ impl ComponentMetadata {
         });
         let terminal = raw.terminal.then_some(Ok(PermissionRequest::Terminal));
         let manifest = raw.manifest.then_some(Ok(PermissionRequest::Manifest));
+        let suggest = raw.suggest.then_some(Ok(PermissionRequest::Suggest));
         for request in http
             .chain(env)
             .chain(fs)
@@ -300,6 +305,7 @@ impl ComponentMetadata {
             .chain(status)
             .chain(terminal)
             .chain(manifest)
+            .chain(suggest)
         {
             let request = request?;
             if !self.permissions.contains(&request) {
@@ -354,6 +360,7 @@ impl PermissionRequest {
             PermissionRequest::Status(lines) => grants.status >= *lines,
             PermissionRequest::Terminal => grants.terminal,
             PermissionRequest::Manifest => grants.manifest,
+            PermissionRequest::Suggest => grants.suggest,
         }
     }
 }
@@ -376,6 +383,7 @@ impl fmt::Display for PermissionRequest {
             PermissionRequest::Status(lines) => write!(f, "status {lines} lines"),
             PermissionRequest::Terminal => f.write_str("terminal"),
             PermissionRequest::Manifest => f.write_str("manifest"),
+            PermissionRequest::Suggest => f.write_str("suggest"),
         }
     }
 }
@@ -457,6 +465,7 @@ mod tests {
             status: 1,
             terminal: false,
             manifest: false,
+            suggest: true,
         };
         let fs = |mode| PermissionRequest::Fs {
             guest: "/work".into(),
@@ -470,6 +479,7 @@ mod tests {
         assert!(!PermissionRequest::Process("/usr/bin/git".into()).is_granted(&grants));
         assert!(!PermissionRequest::ConversationWrite.is_granted(&grants));
         assert!(!PermissionRequest::Manifest.is_granted(&grants));
+        assert!(PermissionRequest::Suggest.is_granted(&grants));
         let writer = Grants {
             conversation: ConversationAccess::Write,
             ..grants

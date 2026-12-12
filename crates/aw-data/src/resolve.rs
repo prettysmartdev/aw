@@ -149,6 +149,8 @@ pub struct Grants {
     pub terminal: bool,
     /// Whether the hook may read and edit the running agent's manifest.
     pub manifest: bool,
+    /// Whether the hook may suggest the user's next message.
+    pub suggest: bool,
 }
 
 /// A directory preopened for a hook.
@@ -492,6 +494,7 @@ impl ResolvedManifestBuilder<'_> {
             status: entry.permissions.status,
             terminal: entry.permissions.terminal,
             manifest: entry.permissions.manifest,
+            suggest: entry.permissions.suggest,
         })
     }
 }

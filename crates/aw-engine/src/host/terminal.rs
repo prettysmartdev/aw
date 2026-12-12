@@ -209,6 +209,16 @@ pub trait Terminal: Send + Sync {
         let _ = lines;
     }
 
+    /// Suggests the user's next message: the next
+    /// [`read_line`](Terminal::read_line) shows `text` as a placeholder the
+    /// user takes with Tab, and forgets it once it returns. The last
+    /// suggestion before it wins. The engine has checked the grant and made
+    /// `text` one line of plain text. A terminal nobody chats at ignores
+    /// it.
+    fn suggest(&self, text: String) {
+        let _ = text;
+    }
+
     /// Every slash command the user can run now, given before each
     /// [`read_line`](Terminal::read_line) so the line editor can complete
     /// them. A terminal that completes nothing ignores them.
@@ -314,10 +324,52 @@ pub(super) fn terminal_of<T>(accessor: &Accessor<T, HasSelf<HookCtx>>) -> Result
     })
 }
 
+/// The longest suggestion a hook may make, in characters; longer ones are
+/// cut.
+pub const MAX_SUGGESTION: usize = 200;
+
+/// `text` as a suggestion: plain text, its first line only, at most
+/// [`MAX_SUGGESTION`] characters, trimmed.
+pub(crate) fn suggestion(text: &str) -> String {
+    let plain = sanitize(text, Keep::Plain);
+    let line = plain.split(['\n', '\r']).next().unwrap_or_default();
+    line.trim()
+        .chars()
+        .take(MAX_SUGGESTION)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 /// `get-info` and `interrupted` need no grant: they show and read nothing
 /// of the user's, and the driver needs both to know whether the user chats
-/// and to stop a turn on Ctrl-C.
+/// and to stop a turn on Ctrl-C. `suggest` needs `suggest = true`, not the
+/// terminal: it shows text the user must still take and send.
 impl terminal::Host for HookCtx {
+    fn suggest(&mut self, text: String) -> Result<(), Error> {
+        if !self.suggest {
+            let denial = Denial {
+                hook: self.hook.clone(),
+                capability: DeniedCapability::Suggest,
+            };
+            let message = denial.to_string();
+            if !std::mem::replace(&mut self.suggest_denied, true) {
+                let _ = self.services.events.send(SessionEvent::Denied(denial));
+            }
+            return Err(Error::Io(format!(
+                "{message}; grant it with `permissions = {{ suggest = true }}`"
+            )));
+        }
+        if !self.services.terminal.info().chat {
+            return Ok(());
+        }
+        let text = suggestion(&text);
+        if !text.is_empty() {
+            self.services.terminal.suggest(text);
+        }
+        Ok(())
+    }
+
     fn get_info(&mut self) -> Info {
         let info = self.services.terminal.info();
         Info {
@@ -375,6 +427,18 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_are_one_line_of_plain_text() {
+        assert_eq!(
+            suggestion("  add a \x1b[31mretry\x1b[0m hook\nand more"),
+            "add a retry hook"
+        );
+        assert_eq!(suggestion("\x07beep"), "beep");
+        let long = "x".repeat(MAX_SUGGESTION + 50);
+        assert_eq!(suggestion(&long).chars().count(), MAX_SUGGESTION);
+        assert_eq!(suggestion("\n"), "");
+    }
 
     #[test]
     fn keys_by_name() {
