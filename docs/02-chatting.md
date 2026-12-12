@@ -1,6 +1,6 @@
 # Chatting with an agent
 
-`aw` (or `aw run`) in a terminal starts a chat with the manifest's agent. With aw's [default hooks](manifest.md#default-hooks), a manifest needs only a model and the tools it offers; [`examples/aw.toml`](../examples/aw.toml) is a coding assistant with Claude and file tools:
+`aw` (or `aw run`) in a terminal starts a chat with the manifest's agent. With aw's [default hooks](03-manifests.md#default-hooks), a manifest needs only a model and the tools it offers; [`examples/aw.toml`](../examples/aw.toml) is a coding assistant with Claude and file tools:
 
 ```sh
 make build guest
@@ -23,7 +23,7 @@ The first run compiles each component, one spinner line per component, then a si
 
 ### Suggestions
 
-The input line can show a suggested next message, dim, with `⇥ tab` after it. Tab puts it into the line, where you can edit it or send it with Enter; typing anything else drops it. A suggestion is never sent on its own. The very first run, right after setup, suggests `add a model and usage status line`, which, with the manifest tools setup adds, asks the agent to set up the [status line](#the-status-line). After that, only a hook granted `suggest = true` can suggest a message (see [Capabilities](capabilities.md#grants)), and only for the next line.
+The input line can show a suggested next message, dim, with `⇥ tab` after it. Tab puts it into the line, where you can edit it or send it with Enter; typing anything else drops it. A suggestion is never sent on its own. The very first run, right after setup, suggests `add a model and usage status line`, which, with the manifest tools setup adds, asks the agent to set up the [status line](#the-status-line). After that, only a hook granted `suggest = true` can suggest a message (see [Capabilities](04-capabilities-and-limits.md#grants)), and only for the next line.
 
 Slash commands are never sent to the model. The input hook answers its own and sends the rest to the session's command registry, which routes each to whoever offers it. With the default hooks you have:
 
@@ -32,16 +32,16 @@ Slash commands are never sent to the model. The input hook answers its own and s
 | `/help` | the input hook | Lists every command, with its arguments and where it comes from. |
 | `/quit` | the input hook | Ends the chat. |
 | `/set [<hook>.<key> [<value>]]` | aw | Alone, lists the settings that may change now, their values and where each comes from. With a setting, changes it from the next turn; without a value, offers its values. |
-| `/reload` | aw | Reloads the manifest before your next message; see [Reloading](manifest.md#reloading). |
+| `/reload` | aw | Reloads the manifest before your next message; see [Reloading](03-manifests.md#reloading). |
 | `/model [<id>]` | the model hook | Changes the model from the next turn. Alone, lists the models the provider offers, the current one marked, to pick with the arrow keys and Enter. |
 | `/effort [<level>]` | the model hook | Changes how much the model thinks, from the next turn. |
 | `/compact` | `aw-context-compact`, when you add it | Summarises older turns now. |
 | `/skills [off [name]]` | `aw-skills`, when you add it | Alone, lists the skills, the active ones marked `●`, and any problems with them. `off` unloads every active skill, `off <name>` one. |
-| `/<skill> [request]` | `aw-skills`, when you add it | Loads the skill and sends the request, or `Use the <skill> skill.` without one. See [Skills](manifest.md#skills). |
-| `/manifest [undo]` | `aw-tools-manifest`, which setup offers to add | Alone, shows the manifest file and the default hooks below it. `undo` restores the file as it was before the last edit the agent made, asking first when that widens; see [Edits from the agent](manifest.md#edits-from-the-agent). |
+| `/<skill> [request]` | `aw-skills`, when you add it | Loads the skill and sends the request, or `Use the <skill> skill.` without one. See [Skills](03-manifests.md#skills). |
+| `/manifest [undo]` | `aw-tools-manifest`, which setup offers to add | Alone, shows the manifest file and the default hooks below it. `undo` restores the file as it was before the last edit the agent made, asking first when that widens; see [Edits from the agent](03-manifests.md#edits-from-the-agent). |
 | `/usage`, `/show-usage` | `aw-status-usage`, when you add it | Shows the session's usage; switches the usage on the status line on or off (see [The status line](#the-status-line)). |
 
-Other hooks add their own: a setting a component lets change during a session gets a command, and the command of an on-or-off setting typed alone switches it on, and typed again, off; and a component can offer commands of its own (see [Writing a hook](writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](errors.md#aw0227)).
+Other hooks add their own: a setting a component lets change during a session gets a command, and the command of an on-or-off setting typed alone switches it on, and typed again, off; and a component can offer commands of its own (see [Writing a hook](05-writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](08-error-reference.md#aw0227)).
 
 ```
 › /model claude-sonnet-5-5
@@ -50,7 +50,7 @@ anthropic.model is now claude-sonnet-5-5, from the next turn
 error[AW0138]: setting `anthropic.effort` cannot be `huge`: it takes one of low, medium, high, xhigh, max
 ```
 
-Values are typed as they are, never `{ env = "NAME" }`: a setting changed in the chat or by a flag never reads the environment ([AW0139](errors.md#aw0139)). Changes last for the session and are not written to the manifest. When two hooks offer a command of the same name, type it with the hook's name, such as `/compact:compact` for the `compact` hook's `/compact`.
+Values are typed as they are, never `{ env = "NAME" }`: a setting changed in the chat or by a flag never reads the environment ([AW0139](08-error-reference.md#aw0139)). Changes last for the session and are not written to the manifest. When two hooks offer a command of the same name, type it with the hook's name, such as `/compact:compact` for the `compact` hook's `/compact`.
 
 Any other `/word` is answered with `unknown command /word; /help lists the commands`. A line that only starts with `/`, such as `/etc/hosts: what is it?`, is a message. Tab completes every command in the registry. History keeps the last 1000 messages.
 
@@ -117,7 +117,7 @@ usage: anthropic · claude-fable-5-2 · 2 requests · 6.4k in / 820 out · cache
 context: 32.7k of 200k tokens (16%)
 ```
 
-`jsonl = "/data/usage.jsonl"` appends a JSON record per answer to a file in an `fs` grant. Removing the entry drops the line. See [manifest.md](manifest.md#settings-of-aws-components) for every setting.
+`jsonl = "/data/usage.jsonl"` appends a JSON record per answer to a file in an `fs` grant. Removing the entry drops the line. See [Manifests](03-manifests.md#settings-of-aws-components) for every setting.
 
 ## Approving tool calls
 
@@ -144,7 +144,7 @@ config = { allow = ["read_file", "list_dir"] }
 
 Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns. A second Ctrl-C within two seconds exits aw with code 130.
 
-When the chat ends, aw prints the session's id in one dim line. The session's state and log are under that id in the aw home (see [commands.md](commands.md#the-aw-home)).
+When the chat ends, aw prints the session's id in one dim line. The session's state and log are under that id in the aw home (see [The aw home](07-command-reference.md#the-aw-home)).
 
 ## One prompt
 
@@ -153,4 +153,6 @@ aw run -p "summarise notes.txt"
 echo "summarise notes.txt" | aw run
 ```
 
-`-p`, or piped stdin, runs one prompt to completion and exits. Only the final answer goes to stdout, as plain text, so it can be piped on; tool lines go to stderr. A failed turn ends the run with exit code 1. Nobody is there to approve tool calls, so a call the gate would ask about fails with [AW0501](errors.md#aw0501); allow the tools the run needs in the gate's config instead.
+`-p`, or piped stdin, runs one prompt to completion and exits. Only the final answer goes to stdout, as plain text, so it can be piped on; tool lines go to stderr. A failed turn ends the run with exit code 1. Nobody is there to approve tool calls, so a call the gate would ask about fails with [AW0501](08-error-reference.md#aw0501); allow the tools the run needs in the gate's config instead.
+
+[← Concepts](01-concepts.md) · [Back to contents](contents.md) · [Next: Manifests →](03-manifests.md)

@@ -267,7 +267,7 @@ aw explain AW0213  # why a hook was denied network access
 
 ## Output
 
-Results go to stdout; progress, warnings and errors go to stderr. Nothing is printed for work that was not needed, such as components already compiled. Errors follow one shape, documented with their codes in [errors.md](errors.md).
+Results go to stdout; progress, warnings and errors go to stderr. Nothing is printed for work that was not needed, such as components already compiled. Errors follow one shape, documented with their codes in the [error reference](08-error-reference.md).
 
 Colour follows `--color`, then `NO_COLOR` (disables), then `CLICOLOR_FORCE` (enables), then whether the stream is a terminal. Symbols fall back to ASCII when the locale is not UTF-8.
 
@@ -318,3 +318,5 @@ Each line of a session log is one JSON record:
 ```
 
 Records at or above `[aw] log.stderr` (default `warn`) are also shown on stderr.
+
+[← WIT interfaces](06-wit-interfaces.md) · [Back to contents](contents.md) · [Next: Error reference →](08-error-reference.md)

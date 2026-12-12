@@ -1,6 +1,6 @@
 ---
 name: aw-model-hooks
-description: "Writes aw model hooks and model middleware in Rust with aw-sdk: providers that turn a request into streamed model events, and wrappers that rewrite requests, retry, cache or route. Use when creating or changing an aw component of kind `model`, or when asked to connect aw to a model API."
+description: "Writes aw model hooks and model middleware in Rust with aw-sdk: providers that turn a request into streamed model events, and wrappers that rewrite requests, retry, cache or answer some calls themselves. Use when creating or changing an aw component of kind `model`, or when asked to connect aw to a model API."
 ---
 
 # aw model hooks
@@ -30,7 +30,7 @@ impl aw::Model for Echo {
 
 ## Middleware
 
-Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
+Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it. `next` is always the hook below in the same stack: `uses` does not apply to the kind a hook joins, so a model middleware cannot send a call to another named model stack.
 
 ```rust
 use aw::prelude::*;

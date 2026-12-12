@@ -66,4 +66,4 @@ use skills written for other agents without approving every `git status`.
 - `aw-data`: `{home}` resolution and unknown placeholders; `aw-command`: the code table.
 
 ## Documentation
-- `docs/manifest.md`: `{home}`, the `aw-skills` row and a Skills section; `docs/chat.md`: `/skills`, `/<skill>`; `docs/writing-hooks.md` and `skills/aw-commands`: `aw::export_commands!`; `skills/aw-manifests`: `{home}`; `examples/skills.toml`; `docs/errors.md` regenerated.
+- `docs/03-manifests.md`: `{home}`, the `aw-skills` row and a Skills section; `docs/02-chatting.md`: `/skills`, `/<skill>`; `docs/05-writing-hooks.md` and `skills/aw-commands`: `aw::export_commands!`; `skills/aw-manifests`: `{home}`; `examples/skills.toml`; `docs/08-error-reference.md` regenerated.
