@@ -442,7 +442,10 @@ mod tests {
             &[("TERM_PROGRAM", "ghostty")],
             &[("TERM_PROGRAM", "WezTerm")],
             &[("VTE_VERSION", "7600")],
-            &[("TERM_PROGRAM", "iTerm.app"), ("TERM_FEATURES", "T3LrMSc7UUw9Ts3BFGsSyHNoSxF0P")],
+            &[
+                ("TERM_PROGRAM", "iTerm.app"),
+                ("TERM_FEATURES", "T3LrMSc7UUw9Ts3BFGsSyHNoSxF0P"),
+            ],
         ] {
             assert_eq!(TerminalSupport::detect(&env(vars)), Some(full), "{vars:?}");
         }
@@ -486,14 +489,22 @@ mod tests {
         let dumb = env(&[("TERM", "dumb"), ("WT_SESSION", "1")]);
         assert!(decide(OscMode::On, &dumb, true, true).is_none());
         let no_color = env(&[("WT_SESSION", "1"), ("NO_COLOR", "1")]);
-        assert!(decide(OscMode::Auto, &no_color, true, true).is_some(), "NO_COLOR is not about OSC");
+        assert!(
+            decide(OscMode::Auto, &no_color, true, true).is_some(),
+            "NO_COLOR is not about OSC"
+        );
     }
 
     #[test]
     fn signals_push_the_title_once_and_pop_it_when_done() {
-        let mut reporter =
-            TerminalReporter::decide(&settings(OscMode::Auto), &env(&[("WT_SESSION", "1")]), true, true, "proj")
-                .unwrap();
+        let mut reporter = TerminalReporter::decide(
+            &settings(OscMode::Auto),
+            &env(&[("WT_SESSION", "1")]),
+            true,
+            true,
+            "proj",
+        )
+        .unwrap();
         let idle = reporter.on(Reading).unwrap();
         assert_eq!(idle.progress, Some(Progress::Clear));
         assert_eq!(idle.title, [TitleChange::Push, TitleChange::Set("aw".into())]);

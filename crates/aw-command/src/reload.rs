@@ -20,13 +20,13 @@ use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{LockPolicy, Reconfigured, Reload, ReloadTrigger, Runtime, TurnBoundary};
 use futures::future::LocalBoxFuture;
 
-use crate::terminal_state::SharedStates;
 use crate::error::AwError;
 use crate::frontend::{Notice, Status, StatusKind};
 use crate::prepare::prepare;
 use crate::run::RunFrontend;
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
+use crate::terminal_state::SharedStates;
 
 /// Asks the user whether to apply a reload that widens what the agent can
 /// do. The chat frontend draws it: never a prompt hook, which is a

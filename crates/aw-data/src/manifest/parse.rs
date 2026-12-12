@@ -10,9 +10,8 @@ use toml::Spanned;
 use super::{
     Alias, AliasTarget, ConversationAccess, Exposure, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides,
     LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions, Removal,
-    SettingOverride, SourceRef, StackName, validate_env_name, validate_name, validate_namespaced_name,
-    validate_program,
-    TerminalSettings,
+    SettingOverride, SourceRef, StackName, TerminalSettings, validate_env_name, validate_name,
+    validate_namespaced_name, validate_program,
 };
 use crate::oci::InvalidReference;
 use crate::settings::{validate_command_name, validate_flag_name};
