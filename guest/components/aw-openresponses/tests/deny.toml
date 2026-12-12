@@ -1,0 +1,6 @@
+# By default a question is declined, and the client is told.
+permissions = { stdio = true }
+stdin = []
+
+[[call]]
+ask = { text = "Run `rm -rf build`?", choices = [["y", "Yes"], ["n", "No"]], default = "n" }

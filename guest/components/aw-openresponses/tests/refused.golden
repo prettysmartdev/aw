@@ -1,0 +1,8 @@
+call next
+ok null
+--- screen
+{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_request","message":"the line is not JSON: expected ident at line 1 column 2","param":null}}
+{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"unsupported_parameter","message":"`stream` is not sent over this transport: every response streams","param":"stream"}}
+{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"unsupported_parameter","message":"aw runs its own tools; client tools are not supported","param":"tools"}}
+{"type":"error","status":404,"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"`resp_gone` is not the last completed response of this session; continue from none: omit `previous_response_id`","param":"previous_response_id"}}
+{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_request","message":"no approval `appr_9` is pending","param":"id"}}

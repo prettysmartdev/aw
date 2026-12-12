@@ -1,0 +1,13 @@
+# Lines aw cannot run are answered with the transport's `error` envelope,
+# and the next line is read; the input ends with stdin.
+permissions = { stdio = true }
+stdin = [
+    'not json',
+    '{"type":"response.create","input":"x","stream":true}',
+    '{"type":"response.create","input":"x","tools":[{"type":"function","name":"f"}]}',
+    '{"type":"response.create","input":"x","previous_response_id":"resp_gone"}',
+    '{"type":"aw:approval_response","id":"appr_9","choice":"y"}',
+]
+
+[[call]]
+next = true

@@ -1,0 +1,5 @@
+call ask {"text":"Run `rm -rf build`?","choices":[{"key":"y","label":"Yes"},{"key":"n","label":"No"}],"default_key":"n","source":null,"ext":[]}
+ok "y"
+--- screen
+{"type":"aw:approval_request","sequence_number":0,"id":"appr_1","response_id":null,"text":"Run `rm -rf build`?","choices":[{"key":"y","label":"Yes"},{"key":"n","label":"No"}],"default":"n","source":null}
+{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"invalid_request","message":"`maybe` is not a choice of `appr_1`: use one of y, n","param":"choice"}}
