@@ -8,6 +8,8 @@
 
 use std::mem;
 
+use aw::terminal::Sgr;
+
 use crate::style::Style;
 
 /// The width of the rules around code blocks, at most.
@@ -121,7 +123,7 @@ impl Markdown {
         }
         if hashes > 0 && hashes <= 6 && held[hashes..].starts_with(' ') {
             self.heading = true;
-            self.word.push_str(&self.style.start("1"));
+            self.word.push_str(self.style.start(Sgr::Bold));
             self.line = Line::Body;
             return;
         }
@@ -170,10 +172,10 @@ impl Markdown {
     fn restyle(&mut self) {
         let mut escapes = self.style.reset().to_string();
         if self.bold || self.heading {
-            escapes.push_str(&self.style.start("1"));
+            escapes.push_str(self.style.start(Sgr::Bold));
         }
         if self.code {
-            escapes.push_str(&self.style.start("36"));
+            escapes.push_str(self.style.start(Sgr::Cyan));
         }
         self.word.push_str(&escapes);
     }

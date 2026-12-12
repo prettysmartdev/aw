@@ -1,4 +1,4 @@
-/// The user's terminal, for input and output hooks.
+/// The user's terminal, for input, prompt and output hooks.
 ///
 /// Raw-mode line editing, terminal size, colour capability and Ctrl-C belong
 /// to the host's terminal, so they cannot live in a component.
