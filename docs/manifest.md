@@ -135,6 +135,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
 | `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
+| `aw-tools-manifest` | none. Tools: `manifest_show`, `manifest_add_hook`, `manifest_remove_hook`, `manifest_set_config`, `manifest_set_permissions`, `manifest_set_limits`, `manifest_move_hook`, `manifest_bind`, `manifest_preview`; command `/manifest [undo]`. Lets the model change the agent; needs `permissions = { manifest = true }`. See [Edits from the agent](#edits-from-the-agent). | |
 
 #### Ollama
 
@@ -191,7 +192,7 @@ The other hook keeps its setting as `/set <hook>.<key>` and its command as `/<ho
 What a hook may touch and how much it may use. Nothing is granted by default. [capabilities.md](capabilities.md) has every grant, limit and what a component gets without any.
 
 ```toml
-permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true, manifest = true }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
 ```
 
@@ -238,6 +239,28 @@ Each reload is compared with what runs now, hook by hook, after the defaults and
 - **Widening** changes are shown with the file's diff and asked about first, `Apply? [y/N]`: a new or wider grant, a new `{ env = … }` secret, a higher limit, any change to the driver, input, prompt or output hooks, removing, reordering or changing a gate, new code for a hook that has grants, a registry or a directory outside the manifest's not used before, `defaults = false` or a new name in `[aw] remove`, `[aw.paths]`, `[aw.log] file` and `requires`. Only `y` applies the change; it is asked by aw itself, never by a hook or a gate, so an agent that edits its own `aw.toml` cannot grant itself anything. If you decline, the agent runs on as it was and the file stays as you or the agent left it; the next change is compared with what runs.
 
 Without a chat (`aw run -p`, piped input) nobody can answer, so widening changes are refused ([AW0230](errors.md#aw0230)); restart aw to load them. A manifest that does not parse or resolve, a component that cannot be fetched or started, and changes to the driver, `[aw.paths]` or `[aw.log]`, which need a restart, leave the agent as it was and say why ([AW0231](errors.md#aw0231)).
+
+### Edits from the agent
+
+A hook granted `manifest = true` can change the manifest itself, through aw. `aw-tools-manifest` gives the model tools for it, so you can ask the agent to "add a retry middleware" or "use sonnet from now on":
+
+```toml
+[[hook]]
+name = "manifest"
+kind = "tools"
+source = "aw:tools-manifest@0.1"
+permissions = { manifest = true }
+```
+
+The grant is itself widening, and it is never one of aw's defaults. Each batch of edits goes through the same comparison as a reload. A narrowing or neutral batch is written straight away and runs from the next message. A widening one is asked about first, as a reload is (`? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:`), even when a gate allows every tool call. Without a chat it is refused ([AW0230](errors.md#aw0230)) and the hook is told to ask you to make the change yourself. Either way, the reload that follows does not ask again.
+
+- aw writes only the manifest file it runs. It keeps the file's comments and the order of its keys and hooks, and writes the file and its lock atomically.
+- No hook may edit its own entry, or any entry that holds `manifest`, before or after the edit ([AW0234](errors.md#aw0234)).
+- If the file changed on disk since aw last read or wrote it, nothing is written ([AW0235](errors.md#aw0235)). Send your next message so the change reloads, then ask again.
+- Hooks below the file, aw's defaults, can be removed (through `[aw] remove`) but not edited. Add an entry with `replace = true` first ([AW0142](errors.md#aw0142)).
+- If the edited manifest cannot be loaded at the next message, aw puts the file and its lock back.
+
+Before each edit, aw saves the file as it was in its state directory, under `manifest-history/`, with numbered backups. Each applied batch is logged at info with its class, changes and diff. `/manifest` shows the file and the default hooks below it. `/manifest undo` restores the file as it was before the last edit a hook made. The restore is compared like any other edit, so it asks first when it widens (restoring a hook the agent removed, say). It is refused if you have changed the file since that edit.
 
 ## The lock file
 
