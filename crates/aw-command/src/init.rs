@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use aw_data::manifest::{FsMode, NEW_MANIFEST_HEADER, NewHook, SourceRef};
 use aw_data::{
     AwHome, Components, HookKind, ModelSetup, PathOverrides, PermissionRequest, ProcessEnv, STARTER_FILES,
-    STARTER_FILES_GUEST, STARTER_MODELS,
+    STARTER_MODELS,
 };
 use aw_engine::{ComponentInfo, EngineCatalog, ModelCatalog};
 
@@ -261,8 +261,10 @@ impl InitCommand {
                 kind: Some(HookKind::Tools),
                 source: self.components.starter(STARTER_FILES),
                 config: toml::Table::new(),
+                // No guest path: the tools see the directory at its own
+                // path, the one programs and the user see.
                 grants: vec![PermissionRequest::Fs {
-                    guest: STARTER_FILES_GUEST.into(),
+                    guest: None,
                     mode: FsMode::ReadWrite,
                 }],
             });
@@ -547,7 +549,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains(r#"permissions = { http = ["api.anthropic.com:443"] }"#));
-        assert!(text.contains(r#"permissions = { fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }] }"#));
+        assert!(text.contains(r#"permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }"#));
         assert!(text.contains(r#"source = "aw:model-anthropic@0.1""#), "{text}");
         assert!(text.contains(r#"source = "aw:tools-fs@0.1""#), "{text}");
         let without = init

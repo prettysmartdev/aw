@@ -1,6 +1,5 @@
 ---
 source: crates/aw/tests/authoring.rs
-assertion_line: 76
 expression: "transcript(&home, aw(&home).args([\"inspect\", fs.to_str().unwrap()]))"
 ---
 exit: 0
@@ -10,7 +9,7 @@ exit: 0
   size       [SIZE] bytes
   world      aw:hooks@0.1.0
   hooks      tools (middleware)
-  requests   fs /work (read-write)
+  requests   fs a directory (read-write)
   tools
     read_file   Reads a text file.
     write_file  Creates or replaces a file with the given content, creating its directory if needed.

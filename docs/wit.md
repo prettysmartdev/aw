@@ -78,8 +78,10 @@ A component may import any kind's interface but `driver` to call the head of tha
 A component may carry `aw:metadata` custom sections holding JSON. `permissions` lists what it asks to be granted, in the form of a manifest grant:
 
 ```json
-{"aw": 1, "requires": [">=0.2"], "permissions": {"http": ["api.anthropic.com:443"], "fs": [{"guest": "/work", "mode": "rw"}], "process": ["git"], "status": 1}}
+{"aw": 1, "requires": [">=0.2"], "permissions": {"http": ["api.anthropic.com:443"], "fs": [{"mode": "rw"}], "process": ["git"], "status": 1}}
 ```
+
+An `fs` request names its `mode` and, optionally, the `guest` path the component expects; without one, the component sees whatever directory the user grants at its host path.
 
 `aw` is the version of this format, 1 (an object without it is read as 1). `requires` lists semver requirements on aw's version, all of which must hold. aw refuses a component whose metadata version it does not know, or whose `requires` it does not meet, with [AW0316](errors.md#aw0316). `"conversation": "write"` asks to write the conversation and `"status": N` to show N status lines. Requests grant nothing; `aw inspect` shows them and `aw add` offers them.
 

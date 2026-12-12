@@ -153,7 +153,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Approvals
 - Asked inline when a gate asks the user:
   ```
-  ? Allow write_file to /work/src/lib.rs?  [y] yes  [n] no  [a] always this session
+  ? Allow write_file to /home/me/proj/src/lib.rs?  [y] yes  [n] no  [a] always this session
   ```
 - Single keypress; Enter takes the highlighted default (no). "Always" applies to that tool for the rest of the session.
 
