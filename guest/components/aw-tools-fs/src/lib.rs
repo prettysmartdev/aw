@@ -1,12 +1,15 @@
 //! Tools that read, write, list and edit files in the directories the hook
-//! is granted. Relative paths are in the first granted directory.
+//! is granted. Relative paths are in the first granted directory, and
+//! results name files by absolute path. A directory granted without a
+//! `guest` path is seen at its host path, so those are the paths the shell
+//! and the user see too.
 //!
 //! ```toml
 //! [[hook]]
 //! name = "fs"
 //! kind = "tools"
 //! path = "components/aw_tools_fs.wasm"
-//! permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+//! permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
 //! ```
 
 use std::fs;
@@ -24,14 +27,15 @@ const MAX_READ: usize = 100_000;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Files {
-    /// The directory relative paths are in; by default the first granted
-    /// directory.
+    /// The directory relative paths are in, as the hook sees it; by default
+    /// the first granted directory.
     root: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct ReadFile {
-    /// The file, relative to the working directory or absolute.
+    /// The file: an absolute path, as the shell names it, or one relative
+    /// to the working directory.
     path: String,
     /// The first line to read, counting from 1.
     offset: Option<usize>,
@@ -41,7 +45,8 @@ struct ReadFile {
 
 #[derive(Deserialize, JsonSchema)]
 struct WriteFile {
-    /// The file, relative to the working directory or absolute.
+    /// The file: an absolute path, as the shell names it, or one relative
+    /// to the working directory.
     path: String,
     /// The whole new content of the file.
     content: String,
@@ -49,14 +54,16 @@ struct WriteFile {
 
 #[derive(Deserialize, JsonSchema)]
 struct ListDir {
-    /// The directory, relative to the working directory or absolute; the
-    /// working directory itself when left out.
+    /// The directory: an absolute path, as the shell names it, or one
+    /// relative to the working directory; the working directory itself when
+    /// left out.
     path: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct EditFile {
-    /// The file, relative to the working directory or absolute.
+    /// The file: an absolute path, as the shell names it, or one relative
+    /// to the working directory.
     path: String,
     /// The exact text to replace. It must occur exactly once in the file.
     old_text: String,
@@ -64,13 +71,13 @@ struct EditFile {
     new_text: String,
 }
 
-#[aw::tools(permissions(fs = [{ guest = "/work", mode = "rw" }]))]
+#[aw::tools(permissions(fs = [{ mode = "rw" }]))]
 impl Files {
     /// Reads a text file. Long files can be read in parts with `offset` and
     /// `limit`, in lines.
     fn read_file(&self, args: ReadFile) -> Result<String, String> {
         let path = self.resolve(&args.path)?;
-        let text = fs::read_to_string(&path).map_err(|error| failed("read", &args.path, &error))?;
+        let text = fs::read_to_string(&path).map_err(|error| failed("read", &path, &error))?;
         let text = match (args.offset, args.limit) {
             (None, None) => text,
             (offset, limit) => {
@@ -90,20 +97,23 @@ impl Files {
     fn write_file(&self, args: WriteFile) -> Result<String, String> {
         let path = self.resolve(&args.path)?;
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| failed("create the directory of", &args.path, &error))?;
+            fs::create_dir_all(parent).map_err(|error| failed("create the directory of", &path, &error))?;
         }
-        fs::write(&path, &args.content).map_err(|error| failed("write", &args.path, &error))?;
-        Ok(format!("wrote {} lines to {}", args.content.lines().count(), args.path))
+        fs::write(&path, &args.content).map_err(|error| failed("write", &path, &error))?;
+        Ok(format!(
+            "wrote {} lines to {}",
+            args.content.lines().count(),
+            path.display()
+        ))
     }
 
     /// Lists a directory: one entry per line, directories ending in `/`.
     fn list_dir(&self, args: ListDir) -> Result<String, String> {
-        let shown = args.path.as_deref().unwrap_or(".");
-        let path = self.resolve(shown)?;
+        let path = self.resolve(args.path.as_deref().unwrap_or("."))?;
         let mut entries = fs::read_dir(&path)
-            .map_err(|error| failed("list", shown, &error))?
+            .map_err(|error| failed("list", &path, &error))?
             .map(|entry| {
-                let entry = entry.map_err(|error| failed("list", shown, &error))?;
+                let entry = entry.map_err(|error| failed("list", &path, &error))?;
                 let mut name = entry.file_name().to_string_lossy().into_owned();
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     name.push('/');
@@ -113,7 +123,7 @@ impl Files {
             .collect::<Result<Vec<_>, String>>()?;
         entries.sort();
         if entries.is_empty() {
-            return Ok(format!("{shown} is empty"));
+            return Ok(format!("{} is empty", path.display()));
         }
         Ok(entries.join("\n"))
     }
@@ -124,27 +134,27 @@ impl Files {
             return Err("`old_text` is empty; give the exact text to replace".to_string());
         }
         let path = self.resolve(&args.path)?;
-        let text = fs::read_to_string(&path).map_err(|error| failed("read", &args.path, &error))?;
+        let text = fs::read_to_string(&path).map_err(|error| failed("read", &path, &error))?;
         match text.matches(&args.old_text).count() {
             0 => Err(format!(
                 "`old_text` does not occur in {}; read the file and copy the text exactly",
-                args.path
+                path.display()
             )),
             1 => {
                 fs::write(&path, text.replacen(&args.old_text, &args.new_text, 1))
-                    .map_err(|error| failed("write", &args.path, &error))?;
-                Ok(format!("edited {}", args.path))
+                    .map_err(|error| failed("write", &path, &error))?;
+                Ok(format!("edited {}", path.display()))
             }
             count => Err(format!(
                 "`old_text` occurs {count} times in {}; include more of the text around it so it occurs once",
-                args.path
+                path.display()
             )),
         }
     }
 }
 
 impl Files {
-    /// The path `path` names: absolute, or in the root.
+    /// The absolute path `path` names: as it is, or in the root.
     fn resolve(&self, path: &str) -> Result<PathBuf, String> {
         let root = self
             .root
@@ -172,16 +182,19 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 /// What went wrong, in words the model can act on.
-fn failed(action: &str, path: &str, error: &io::Error) -> String {
+fn failed(action: &str, path: &Path, error: &io::Error) -> String {
     let reason = match error.kind() {
         io::ErrorKind::NotFound => "it does not exist".to_string(),
-        io::ErrorKind::PermissionDenied => "it is outside the directories this hook may use, or read-only".to_string(),
+        io::ErrorKind::PermissionDenied => {
+            "it is outside the directories this hook may use, or read-only; symbolic links do not lead out of them"
+                .to_string()
+        }
         io::ErrorKind::IsADirectory => "it is a directory".to_string(),
         io::ErrorKind::NotADirectory => "it is not a directory".to_string(),
         io::ErrorKind::InvalidData => "it is not UTF-8 text".to_string(),
         _ => error.to_string(),
     };
-    format!("could not {action} {path}: {reason}")
+    format!("could not {action} {}: {reason}", path.display())
 }
 
 fn truncate(mut text: String) -> String {

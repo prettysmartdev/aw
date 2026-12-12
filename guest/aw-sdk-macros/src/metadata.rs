@@ -438,7 +438,7 @@ mod tests {
             permissions(
                 http = ["API.example.com:443"],
                 env = ["LANG"],
-                fs = [{ guest = "/work", mode = "rw" }, { guest = "/docs" }],
+                fs = [{ mode = "rw" }, { guest = "/docs" }],
                 process = ["git", "/usr/bin/env"],
                 conversation = "write",
                 status = 2,
@@ -449,7 +449,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             args.json().unwrap(),
-            r#"{"aw":1,"requires":[">=0.2","<0.9"],"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"],"conversation":"write","status":2,"terminal":true}}"#
+            r#"{"aw":1,"requires":[">=0.2","<0.9"],"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"],"conversation":"write","status":2,"terminal":true}}"#
         );
         let spelled = parse(quote! { permissions(terminal = true) }).unwrap();
         assert!(spelled.json().unwrap().ends_with(r#""terminal":true}}"#));
@@ -516,7 +516,10 @@ mod tests {
                 quote! { permissions(fs = [{ guest = "/w", mode = "rwx" }]) },
                 "\"ro\" or \"rw\"",
             ),
-            (quote! { permissions(fs = [{ mode = "rw" }]) }, "needs `guest"),
+            (
+                quote! { permissions(fs = [{ host = "/" }]) },
+                "expected `guest` or `mode`",
+            ),
             (quote! { permissions(process = ["sh -c"]) }, "program name"),
             (quote! { permissions(process = ["./bin/x"]) }, "program name"),
             (

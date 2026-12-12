@@ -63,10 +63,10 @@ A hook or stack name has characters aw does not allow. Use lowercase letters, di
 A permission grant is malformed. Grants look like:
 
 ```toml
-permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = ["api.example.com:443"], env = ["NAME"] }
+permissions = { fs = [{ host = "{cwd}", mode = "ro" }], http = ["api.example.com:443"], env = ["NAME"] }
 ```
 
-`guest` must be an absolute path, `mode` is `ro` (default) or `rw`, HTTP grants are `host:port`.
+An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook sees the directory at its host path; given, it must be an absolute path. `mode` is `ro` (default) or `rw`. HTTP grants are `host:port`.
 
 ## AW0111
 A limit is out of range. `memory_mb` is 1 to 4096, `call_timeout_ms` is 1 to 3600000.
@@ -133,6 +133,18 @@ The test case's `kind` names a kind the hook crate's component does not export. 
 
 ## AW0132
 `aw init --model <source>` and `aw add` set a model hook up from the setup presets its component declares in its `aw:metadata`: the model to use, where its API key comes from and the hosts it talks to. This component declares none. Build it with a preset, `#[aw::hook(setup(id = "...", label = "...", model = "..."))]` in aw-sdk, or add it with `aw add` and write its `config` by hand.
+
+## AW0143
+An fs grant without `guest` lets the hook see the directory at its host path, symbolic links resolved, so a file the hook names has the same path as in the shell and the programs it starts. A WASI path is UTF-8 and starts with `/`, and this directory's path is not one: it is not UTF-8, or not in that form (as on Windows). Give the grant the absolute path the hook should see it at instead:
+
+```toml
+permissions = { fs = [{ host = "{cwd}", guest = "/work" }] }
+```
+
+The hook then reports paths under `/work`, which programs it starts do not see.
+
+## AW0144
+Two fs grants of one hook would show their directories at the same path inside the sandbox, so one would hide the other. A grant without `guest` is seen at its host path, symbolic links resolved, so two grants of the same directory clash too. Remove one of the grants, or give one a different `guest` path.
 
 ## Runtime
 
@@ -209,7 +221,7 @@ Hooks show status lines, such as a session's usage, through `aw:host/status`, an
 Hooks read lines and keys from the user's terminal and write to it through `aw:host/terminal`, and only with `permissions = { terminal = true }`. aw's own input and chat output hooks have it; any other hook that reads input or shows output needs it in its manifest entry, which `aw add` offers when the component asks for it. Without it, reading and writing fail inside the hook, nothing reaches the terminal, and the session continues; aw says so once for each instance of the hook. Even with the grant, aw removes control characters and escape sequences other than colour and style, so a hook cannot move the cursor, clear the screen or rewrite lines above its own. Asking what the terminal supports and waiting for Ctrl-C need no grant.
 
 ## AW0224
-A program a hook starts through `aw:host/process` runs in the working directory the hook names, which must be inside a directory the hook is granted, or else in the hook's first granted directory. This hook named none and is granted no directory, so the program did not start: aw never runs it in the directory aw itself was started in. Grant the hook the directory the program should work in, with `permissions = { fs = [{ host = "{cwd}", guest = "/work" }] }`; `mode = "ro"` is the default.
+A program a hook starts through `aw:host/process` runs in the working directory the hook names, which must be inside a directory the hook is granted, or else in the hook's first granted directory. This hook named none and is granted no directory, so the program did not start: aw never runs it in the directory aw itself was started in. Grant the hook the directory the program should work in, with `permissions = { fs = [{ host = "{cwd}" }] }`; `mode = "ro"` is the default. The hook sees the directory at its host path, so the paths it names are the ones the program uses.
 
 ## AW0225
 A file aw reads outside a session, such as a component given on the command line, a hook crate's test case or a manifest to record with, exists but could not be read. Check that it exists and that you can read it.

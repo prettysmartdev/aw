@@ -20,7 +20,7 @@ exit: 0
       "digest": "[DIGEST]",
       "grants": [],
       "ungranted": [
-        "fs /work (read-write)"
+        "fs a directory (read-write)"
       ]
     },
     {
@@ -28,7 +28,7 @@ exit: 0
       "kind": "tools",
       "digest": "[DIGEST]",
       "grants": [
-        "fs /work = . (read-write)"
+        "fs . (read-write)"
       ],
       "ungranted": []
     }

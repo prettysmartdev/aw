@@ -26,9 +26,7 @@ pub mod vars;
 mod version;
 
 pub use config::ResolvedConfig;
-pub use defaults::{
-    Components, DEV_COMPONENTS_VAR, DefaultHook, Defaults, STARTER_FILES, STARTER_FILES_GUEST, STARTER_MODELS,
-};
+pub use defaults::{Components, DEV_COMPONENTS_VAR, DefaultHook, Defaults, STARTER_FILES, STARTER_MODELS};
 pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;
 pub use fs::{create_private_dir, write_atomic};

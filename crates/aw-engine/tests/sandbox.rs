@@ -221,7 +221,8 @@ fn a_hook_that_computes_past_its_deadline_fails_and_is_replaced() {
         r#"[{"name": "spin"}, {"name": "ping"}]"#,
         &[limits("limits = { call_timeout_ms = 200 }")],
     ));
-    let started = std::time::Instant::now();
+    // `spin` never returns, so the run ending at all, with the deadline
+    // error, proves the deadline stopped it; no wall-clock bound is needed.
     let run = home.run(&manifest);
     assert_eq!(
         run.trace(),
@@ -231,7 +232,6 @@ fn a_hook_that_computes_past_its_deadline_fails_and_is_replaced() {
         ]
     );
     assert_eq!(failure(&run.events), &FailureReason::Deadline { limit_ms: 200 });
-    assert!(started.elapsed() < std::time::Duration::from_secs(30));
 }
 
 /// A `run` call of the sandbox fixture.
@@ -421,7 +421,7 @@ fn a_program_past_the_hooks_deadline_is_killed() {
     let env = process_env(&home);
     let manifest = home.resolve_with(
         &calls(
-            &format!("[{}]", run("sleep", &["30"], "")),
+            &format!("[{}]", run("sleep", &[&SLEEP_SECS.to_string()], "")),
             &[sandbox(
                 "permissions = { process = ['sleep'], fs = [{ host = '{cwd}', guest = '/work' }] }\nlimits = { call_timeout_ms = 300 }",
             )],
@@ -431,8 +431,38 @@ fn a_program_past_the_hooks_deadline_is_killed() {
     );
     let started = std::time::Instant::now();
     let trace = home.run_in(&manifest, &env).trace();
+    let elapsed = started.elapsed();
     assert_eq!(trace[0], "call run: ok: timed out after 300 ms: ");
-    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    // The call returned long before `sleep` could have finished on its own:
+    // half its natural duration leaves minutes of slack for a loaded machine.
+    assert!(
+        elapsed < std::time::Duration::from_secs(SLEEP_SECS / 2),
+        "the call waited {elapsed:?} for a program that sleeps {SLEEP_SECS} s"
+    );
+    // And the program is gone, not left running: the call reaps it before
+    // it returns. Its unusual duration tells it apart from other programs.
+    #[cfg(target_os = "linux")]
+    assert!(!sleep_is_running(), "`sleep {SLEEP_SECS}` outlived the deadline");
+}
+
+/// How long the program in [`a_program_past_the_hooks_deadline_is_killed`]
+/// sleeps when nothing kills it: far longer than any loaded machine takes to
+/// run the test, and unusual enough to find it among running processes.
+const SLEEP_SECS: u64 = 1237;
+
+/// Whether this test process has a `sleep SLEEP_SECS` child running.
+#[cfg(target_os = "linux")]
+fn sleep_is_running() -> bool {
+    let secs = SLEEP_SECS.to_string();
+    let parent = format!("PPid:\t{}\n", std::process::id());
+    std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+        let ours = std::fs::read_to_string(entry.path().join("status")).is_ok_and(|status| status.contains(&parent));
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            return false;
+        };
+        let argv: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
+        ours && matches!(&argv[..], [program, arg, b""] if program.ends_with(b"sleep") && *arg == secs.as_bytes())
+    })
 }
 
 #[test]
@@ -483,4 +513,84 @@ fn only_a_granted_hook_writes_the_conversation() {
         ]
     );
     assert_eq!(run.outcome().conversation().unwrap().len(), 1);
+}
+
+#[test]
+fn a_directory_granted_without_a_guest_path_is_seen_at_its_host_path() {
+    let home = TestHome::new();
+    home.write("notes.txt", "hello from the host");
+    let env = process_env(&home);
+    let work = home.work_dir().canonicalize().unwrap();
+    let file = work.join("notes.txt");
+    let cwd = format!(r#", "cwd": "{}""#, work.display());
+    let tool_calls = format!(
+        r#"[{{"name": "read_file", "arguments": {{"path": "{}"}}}}, {}, {}, {}]"#,
+        file.display(),
+        run("sh", &["-c", "pwd"], ""),
+        run("sh", &["-c", "pwd"], &cwd),
+        run("ls", &[file.to_str().unwrap()], ""),
+    );
+    let manifest = home.resolve_with(
+        &calls(
+            &tool_calls,
+            &[sandbox(
+                "permissions = { process = ['sh', 'ls'], fs = [{ host = '{cwd}' }] }",
+            )],
+        ),
+        Default::default(),
+        &env,
+    );
+    let trace = home.run_in(&manifest, &env).trace();
+    assert_eq!(
+        trace[0], "call read_file: ok: hello from the host",
+        "the host path, inside"
+    );
+    assert_eq!(
+        trace[1],
+        format!("call run: ok: exit 0: {}", work.display()),
+        "a program starts at the path the hook sees"
+    );
+    assert_eq!(trace[2], format!("call run: ok: exit 0: {}", work.display()));
+    assert_eq!(trace[3], format!("call run: ok: exit 0: {}", file.display()));
+}
+
+#[cfg(unix)]
+#[test]
+fn symbolic_links_lead_only_within_a_granted_directory() {
+    let home = TestHome::new();
+    home.write("inside/a.txt", "inside the grant");
+    let outside = home.user_home().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside the grant").unwrap();
+    let work = home.work_dir().canonicalize().unwrap();
+    std::os::unix::fs::symlink(work.join("inside"), work.join("near")).unwrap();
+    std::os::unix::fs::symlink("inside", work.join("relative")).unwrap();
+    std::os::unix::fs::symlink(&outside, work.join("far")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.txt"), work.join("secret.txt")).unwrap();
+    let read = |path: &str| {
+        format!(
+            r#"{{"name": "read_file", "arguments": {{"path": "{}"}}}}"#,
+            work.join(path).display()
+        )
+    };
+    let manifest = home.resolve(&calls(
+        &format!(
+            "[{}]",
+            ["relative/a.txt", "near/a.txt", "far/secret.txt", "secret.txt"]
+                .map(read)
+                .join(", ")
+        ),
+        &[sandbox("permissions = { fs = [{ host = '{cwd}' }] }")],
+    ));
+    let trace = home.run(&manifest).trace();
+    assert_eq!(
+        trace[0], "call read_file: ok: inside the grant",
+        "a relative link inside"
+    );
+    // wasmtime's preopens refuse every absolute link, even one that names a
+    // place inside the grant, and every link out.
+    for line in &trace[1..] {
+        assert!(line.starts_with("call read_file: error: "), "refused: {line}");
+        assert!(!line.contains("outside the grant"), "{line}");
+    }
 }
