@@ -537,7 +537,7 @@ impl AwError {
                     .to_string()
             }
             AwError::CannotScaffold { .. } => "drivers have no middleware: leave out --middleware".to_string(),
-            AwError::UnknownCode { .. } => "codes look like AW0213; see docs/errors.md for every code".to_string(),
+            AwError::UnknownCode { .. } => "codes look like AW0213; see docs/08-error-reference.md for every code".to_string(),
             AwError::FirstRunNeedsTerminal => {
                 "run `aw init` in a terminal, or pass a manifest with -m <path>".to_string()
             }
@@ -847,7 +847,7 @@ fn harness_help(error: &HarnessError) -> Option<String> {
         HarnessError::Manifest(error) => manifest_help(error),
         HarnessError::Home(HomeError::NoHome) => "set AW_HOME to a directory aw can use".to_string(),
         HarnessError::Engine(error) => return engine_help(error),
-        HarnessError::InvalidCase { .. } => "see the test case format in docs/writing-hooks.md".to_string(),
+        HarnessError::InvalidCase { .. } => "see the test case format in docs/05-writing-hooks.md".to_string(),
         HarnessError::Io {
             action: "read", path, ..
         } => format!("check that {} exists and is readable", path.display()),
@@ -870,7 +870,7 @@ fn manifest_help(error: &ManifestError) -> String {
         ManifestError::NotInFile { known, .. } => format!("name one of the file's hooks: {}", known.join(", ")),
         ManifestError::Read { path, .. } => format!("check that {} is a readable file", path.display()),
         ManifestError::Syntax { .. } => "fix the TOML syntax at the marked position".to_string(),
-        ManifestError::Invalid { .. } => "see docs/manifest.md for the fields a manifest accepts".to_string(),
+        ManifestError::Invalid { .. } => "see docs/03-manifests.md for the fields a manifest accepts".to_string(),
         ManifestError::UnsupportedVersion { .. } => {
             "a newer aw wrote it: update aw, or set `manifest = 1` in the [aw] table".to_string()
         }
@@ -1229,7 +1229,7 @@ mod tests {
                 }),
                 "AW0102",
                 Usage,
-                "docs/manifest.md",
+                "docs/03-manifests.md",
             ),
             (
                 m(ManifestError::InvalidTerminal {
@@ -1955,7 +1955,7 @@ mod tests {
                 }),
                 "AW0125",
                 Usage,
-                "writing-hooks.md",
+                "docs/05-writing-hooks.md",
             ),
             (
                 AwError::from(HarnessError::NoModel { path: path() }),
@@ -2042,7 +2042,7 @@ mod tests {
                 AwError::UnknownCode { code: "AW9".into() },
                 "AW0406",
                 NotFound,
-                "docs/errors.md",
+                "docs/08-error-reference.md",
             ),
             (AwError::FirstRunNeedsTerminal, "AW0502", Usage, "aw init"),
             (
@@ -2464,9 +2464,13 @@ mod tests {
         assert_eq!(listed.len(), ERRORS.len(), "codes are unique");
         let used: BTreeSet<_> = every_error().iter().map(|(error, ..)| error.code()).collect();
         assert_eq!(used, listed);
-        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/errors.md")).unwrap();
+        let docs =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/08-error-reference.md")).unwrap();
         for code in listed {
-            assert!(docs.contains(&format!("## {code}")), "docs/errors.md lacks {code}");
+            assert!(
+                docs.contains(&format!("## {code}")),
+                "docs/08-error-reference.md lacks {code}"
+            );
         }
     }
 

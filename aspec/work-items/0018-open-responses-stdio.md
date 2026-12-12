@@ -59,6 +59,6 @@ expose an agent to a program safely.
 - E2E (`crates/aw/tests/stdio.rs`, through `examples/openresponses.toml`): one line and exit 0; three turns with continuation, a bad line and `previous_response_not_found`; a failed response not continued; SIGTERM mid-turn ends `response.incomplete` and exits 0; `-s -p` is AW0500. stdout is checked against the schema and stderr as JSONL.
 
 ## Documentation
-- `docs/stdio.md` (new), `docs/capabilities.md`, `docs/wit.md`, `docs/manifest.md`, `docs/chat.md`, `docs/commands.md` and `docs/errors.md` regenerated, `README.md`, `examples/openresponses.toml`.
+- `docs/02-chatting.md` (Serving an agent over stdio), `docs/04-capabilities-and-limits.md`, `docs/06-wit-interfaces.md`, `docs/03-manifests.md`, `docs/02-chatting.md`, `docs/07-command-reference.md` and `docs/08-error-reference.md` regenerated, `README.md`, `examples/openresponses.toml`.
 - `aspec/uxui/cli.md`, `aspec/architecture/wit.md`, `security.md`, `grand-architecture.md`.
 - Skills: `aw-input-hooks`, `aw-output-hooks`, `aw-manifests`.

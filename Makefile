@@ -39,7 +39,7 @@ lint:
 
 check: lint test
 
-# Regenerates docs/commands.md and docs/errors.md; `make test` fails while they are stale.
+# Regenerates docs/07-command-reference.md and docs/08-error-reference.md; `make test` fails while they are stale.
 docs:
 	AW_UPDATE_DOCS=1 cargo test --quiet -p aw-command docs
 

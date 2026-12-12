@@ -99,7 +99,7 @@ help: grant it in the hook's permissions:
 - `error[CODE]:` then one sentence in plain language, naming the hook, component, file or setting involved.
 - A source pointer whenever a manifest, lock or plugin file is involved.
 - `help:` with the fix: a command to run, a line to paste, or a value to set. If there are several fixes, the most likely one comes first.
-- Codes are stable and documented in `docs/errors.md`. `aw explain <code>` prints the longer explanation.
+- Codes are stable and documented in `docs/08-error-reference.md`. `aw explain <code>` prints the longer explanation.
 - No stack traces, Rust type names or raw Wasmtime messages. With `-v`, the underlying cause chain is printed dim beneath the error.
 - Errors from components inside a chat are shown inline (see below) and do not end the session.
 
@@ -235,4 +235,4 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Flags a manifest's hooks declare (settings, such as `--model`) apply to `aw` and `aw run` only. `aw --help` and `aw run --help` list them after aw's own, under "From your manifest:", each with its doc, its choices and the hook that declares it; they come from the components' metadata (local files, the cache, or the published table for default components), so an uncached registry component adds none until it is fetched. A switch (`bool`) takes no value, or `--flag=false`. A flag's value is checked against its type before anything starts (AW0138), and a flag no hook declares is the unknown-flag usage error.
 - `aw --version` (`-V`) prints `aw <version>`; like every flag it comes from the catalogue.
 - A command line aw cannot read is AW0500 with one sentence naming what is wrong (an unknown command or flag, a missing value or argument, a value outside its choices, listing them) and a fix pointing at `aw --help` or the command's own help. The parser's own words are never shown.
-- `docs/commands.md` lists every environment variable aw reads, from the catalogue.
+- `docs/07-command-reference.md` lists every environment variable aw reads, from the catalogue.

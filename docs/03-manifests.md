@@ -34,25 +34,25 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 
 | Field | Meaning |
 |---|---|
-| `manifest` | Format version. Required; this release reads `1`. A version aw does not know is an error saying to update aw ([AW0103](errors.md#aw0103)). |
-| `requires` | Optional. The aw versions the manifest needs, as a semver requirement such as `">=0.2"`. An older aw stops with [AW0117](errors.md#aw0117) before it reports any field it does not know. |
+| `manifest` | Format version. Required; this release reads `1`. A version aw does not know is an error saying to update aw ([AW0103](08-error-reference.md#aw0103)). |
+| `requires` | Optional. The aw versions the manifest needs, as a semver requirement such as `">=0.2"`. An older aw stops with [AW0117](08-error-reference.md#aw0117) before it reports any field it does not know. |
 | `defaults` | `false` drops the release's default hooks. Default `true`. |
 | `remove` | Names of hooks from the layers below to drop, such as `remove = ["gate"]` to run without the default gate. See [Layers](#layers). |
 | `log` | `{ level, stderr, file }`: the lowest level written to the session log (default `info`), the lowest level also shown on stderr (default `warn`), and a log file replacing the default one. Levels are `trace`, `debug`, `info`, `warn`, `error`. |
-| `paths` | `{ state, data, cache }`: move these directories for this manifest. See [commands.md](commands.md#files-and-locations). |
+| `paths` | `{ state, data, cache }`: move these directories for this manifest. See [Files and locations](07-command-reference.md#files-and-locations). |
 | `aliases` | `[aw.aliases]`: which hook owns a flag or command name that several claim. See [`settings` and flags](#settings-and-flags). |
 | `terminal` | `[aw.terminal]`: progress and title sent to the terminal. See [`[aw.terminal]`](#awterminal). |
 
 ### `[aw.terminal]`
 
-What aw tells the terminal during a chat (see [chat.md](chat.md#your-terminals-tab-and-title)).
+What aw tells the terminal during a chat (see [Chatting with an agent](02-chatting.md#your-terminals-tab-and-title)).
 
 | Field | Meaning |
 |---|---|
 | `osc` | `"auto"` (default): progress and titles in terminals aw recognises from their environment variables. `"on"`: also in others, progress only. `"off"`: never. |
 | `title` | The window title while aw runs. Default `"aw · {state}"`. `{state}` is `working`, `needs you`, `error`, or empty when idle (a separator such as ` · ` next to it goes too); `{manifest}` is the manifest's name. `""` leaves the title alone. |
 
-An unknown `osc` value or placeholder is [AW0145](errors.md#aw0145). A change applies on reload without asking.
+An unknown `osc` value or placeholder is [AW0145](08-error-reference.md#aw0145). A change applies on reload without asking.
 
 ## `[[hook]]`
 
@@ -77,7 +77,7 @@ A hook names its component with exactly one of `source` and `path`; either must 
 
 - `aw:tools-fs@0.1` is shorthand for `oci://ghcr.io/prettysmartdev/aw-tools-fs:0.1`. Each release publishes its components at their full version (`0.1.0`) and at their series (`0.1`), which moves to the latest patch release.
 - aw fetches a registry component the first time a manifest needs it, pins its digest in the lock file and caches it under the aw home's cache, shared by every manifest. Later runs use the cache and need no network. `aw update` fetches the tag again and pins whatever it names now.
-- Private registries need a token in `AW_REGISTRY_AUTH`; see [capabilities.md](capabilities.md#fetching).
+- Private registries need a token in `AW_REGISTRY_AUTH`; see [Capabilities and limits](04-capabilities-and-limits.md#fetching).
 
 ### Stacks
 
@@ -93,7 +93,7 @@ Hooks of one kind stack in manifest order. A middleware component imports and ex
 | `tools` | no tools; a call fails with `invalid-input`: no tools hook has the tool |
 | `gate` | deny: no gate allowed the call |
 
-A hook's imports of other kinds go to the head of that kind's `main` stack, or to the stack `uses` names. For example, a context hook that summarises with a cheaper model:
+A hook's imports of other kinds go to the head of that kind's `main` stack, or to the stack `uses` names. `uses` applies only to kinds the hook does not join: a middleware's calls of its own kind always go to the next hook of its own stack, so a model hook cannot pass a call to another named model stack. (Calling a named stack chosen at run time is planned, [#16](https://github.com/prettysmartdev/aw/issues/16).) For example, a context hook that summarises with a cheaper model:
 
 ```toml
 [[hook]]
@@ -133,7 +133,7 @@ A hook with the same name and `replace = true` replaces a default in place, with
 | `aw-context-basic` | `system`: the system prompt; `max_tokens`: a cap on each answer | a short assistant prompt; none |
 | `aw-gate-ask` | `allow`: tool names allowed without asking, e.g. `["read_file", "list_dir"]` | `[]` |
 | `aw-output-cli` | `show_thinking`: stream the model's thinking dim instead of `thought for 6s` | `false` |
-| `aw-status-usage` (not a default: add it, see [The status line](chat.md#the-status-line)) | `show_usage`: show the usage fields after the provider and model (also with `/show-usage` during a session); `fields`: the usage fields, in order, from `tokens`, `cache`, `cost`, `context` (also with `/set usage.fields [...]` during a session); `turn_summary`: print a line after each turn (needs `terminal = true`); `session_summary`: print the totals per model when the session ends (needs `terminal = true`); `prices`: `{ "<model>" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } }` in US dollars per million tokens, over the model hook's; `context_windows`: `{ "<model>" = 200000 }`, over the model hook's; `jsonl`: a guest path to append one JSON record per completion to (needs an `fs` grant that can write it) | `false`; all four; `false`; `false`; `{}`; `{}`; none |
+| `aw-status-usage` (not a default: add it, see [The status line](02-chatting.md#the-status-line)) | `show_usage`: show the usage fields after the provider and model (also with `/show-usage` during a session); `fields`: the usage fields, in order, from `tokens`, `cache`, `cost`, `context` (also with `/set usage.fields [...]` during a session); `turn_summary`: print a line after each turn (needs `terminal = true`); `session_summary`: print the totals per model when the session ends (needs `terminal = true`); `prices`: `{ "<model>" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } }` in US dollars per million tokens, over the model hook's; `context_windows`: `{ "<model>" = 200000 }`, over the model hook's; `jsonl`: a guest path to append one JSON record per completion to (needs an `fs` grant that can write it) | `false`; all four; `false`; `false`; `{}`; `{}`; none |
 | `aw-model-anthropic` | `model`, `api_key` (required); `max_tokens`; `effort` (`low` … `max`); `base_url` | `64000`; the model's default; `https://api.anthropic.com` |
 | `aw-model-retry` | `attempts`; `delay_ms`, doubled after each retry. Stack it above a model. | `3`; `1000` |
 | `aw-tools-fs` | `root`: the directory relative paths are in, as the hook sees it. Tools: `read_file`, `write_file`, `list_dir`, `edit_file`; their results name files by absolute path, which for a directory granted without `guest` is the path the shell uses. | the first directory granted |
@@ -146,7 +146,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
 | `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
-| `aw-openresponses` | `approvals`: who answers gate questions in `aw -s`, `"deny"` or `"client"`. Serves the agent over stdin and stdout with Open Responses, as input, context, output and prompt; needs `permissions = { stdio = true }`, and `conversation = "write"` for a first request that carries earlier messages. See [stdio.md](stdio.md). | `"deny"` |
+| `aw-openresponses` | `approvals`: who answers gate questions in `aw -s`, `"deny"` or `"client"`. Serves the agent over stdin and stdout with Open Responses, as input, context, output and prompt; needs `permissions = { stdio = true }`, and `conversation = "write"` for a first request that carries earlier messages. See [Serving an agent over stdio](02-chatting.md#serving-an-agent-over-stdio). | `"deny"` |
 | `aw-tools-manifest` | none. Tools: `manifest_show`, `manifest_available`, `manifest_add_hook`, `manifest_remove_hook`, `manifest_set_config`, `manifest_set_permissions`, `manifest_set_limits`, `manifest_move_hook`, `manifest_bind`, `manifest_preview`; command `/manifest [undo]`. Lets the model change the agent; needs `permissions = { manifest = true }`. See [Edits from the agent](#edits-from-the-agent). | |
 
 #### Ollama
@@ -167,14 +167,14 @@ Each key becomes one `wasi:config` value. Strings are passed as they are; other 
 
 ### `settings` and flags
 
-Some config keys are *settings*: the component declares them (`aw inspect` lists them under `settings`), and they get a flag, such as `--model`, and, when they may change during a session, a slash command, such as `/model` (see [chatting](chat.md#typing)). The defaults declare these:
+Some config keys are *settings*: the component declares them (`aw inspect` lists them under `settings`), and they get a flag, such as `--model`, and, when they may change during a session, a slash command, such as `/model` (see [chatting](02-chatting.md#typing)). The defaults declare these:
 
 | Component | Setting | Flag | Command |
 |---|---|---|---|
 | `aw-model-anthropic` | `model`; `effort` (`low` … `max`) | `--model`; `--effort` | `/model`; `/effort` |
 | `aw-model-openai` | `model`; `reasoning_effort` (`minimal` … `high`) | `--model`; `--effort` | `/model`; `/effort` |
 
-A setting's value comes from, lowest first: the component's default, the manifest's `config`, a flag, and a change made in the chat. Flags apply to `aw` and `aw run`, and `aw --help` lists those of your manifest under "From your manifest". A value from a flag or the chat is checked against the setting's type before anything starts ([AW0138](errors.md#aw0138)), and is always literal: `--model '{ env = "X" }'` is refused ([AW0139](errors.md#aw0139)). `aw check` lists each hook's settings, their values, and where each comes from.
+A setting's value comes from, lowest first: the component's default, the manifest's `config`, a flag, and a change made in the chat. Flags apply to `aw` and `aw run`, and `aw --help` lists those of your manifest under "From your manifest". A value from a flag or the chat is checked against the setting's type before anything starts ([AW0138](08-error-reference.md#aw0138)), and is always literal: `--model '{ env = "X" }'` is refused ([AW0139](08-error-reference.md#aw0139)). `aw check` lists each hook's settings, their values, and where each comes from.
 
 A hook's `settings` table changes how one of its settings is exposed:
 
@@ -187,9 +187,9 @@ settings.model = { flag = false }                    # no --model
 settings.effort = { runtime = false, command = "e" } # fixed for the session; /e
 ```
 
-`flag` and `command` take `false` to hide, `true` for the component's own name, or another name. `runtime = false` locks a setting for the session; a manifest can lock, but never let a setting change at run time that its component does not allow ([AW0137](errors.md#aw0137)). Naming a key the component does not declare is [AW0133](errors.md#aw0133).
+`flag` and `command` take `false` to hide, `true` for the component's own name, or another name. `runtime = false` locks a setting for the session; a manifest can lock, but never let a setting change at run time that its component does not allow ([AW0137](08-error-reference.md#aw0137)). Naming a key the component does not declare is [AW0133](08-error-reference.md#aw0133).
 
-A hook in a named stack, such as a model only a summariser `uses`, gets no flags or commands unless its `settings` entry names them; `/set <hook>.<key>` still changes it. Two hooks that claim the same flag or command, such as two model hooks in the main stack both offering `--model`, are an error that `aw check` reports ([AW0134](errors.md#aw0134)). `[aw.aliases]` gives the name to one: `name = "hook.key"` for a setting's flag and command, `name = "hook:command"` for a hook's own command.
+A hook in a named stack, such as a model only a summariser `uses`, gets no flags or commands unless its `settings` entry names them; `/set <hook>.<key>` still changes it. Two hooks that claim the same flag or command, such as two model hooks in the main stack both offering `--model`, are an error that `aw check` reports ([AW0134](08-error-reference.md#aw0134)). `[aw.aliases]` gives the name to one: `name = "hook.key"` for a setting's flag and command, `name = "hook:command"` for a hook's own command.
 
 ```toml
 [aw.aliases]
@@ -197,11 +197,11 @@ model = "llm.model"       # --model and /model change llm's model
 dream = "tone:dream"      # /dream runs the tone hook's
 ```
 
-The other hook keeps its setting as `/set <hook>.<key>` and its command as `/<hook>:<command>`. No setting or alias may take a name aw uses itself, such as `--manifest` or `/set` ([AW0136](errors.md#aw0136)). Settings never change what a hook may touch: they are config only.
+The other hook keeps its setting as `/set <hook>.<key>` and its command as `/<hook>:<command>`. No setting or alias may take a name aw uses itself, such as `--manifest` or `/set` ([AW0136](08-error-reference.md#aw0136)). Settings never change what a hook may touch: they are config only.
 
 ### `permissions` and `limits`
 
-What a hook may touch and how much it may use. Nothing is granted by default. [capabilities.md](capabilities.md) has every grant, limit and what a component gets without any.
+What a hook may touch and how much it may use. Nothing is granted by default. [Capabilities and limits](04-capabilities-and-limits.md) has every grant, limit and what a component gets without any.
 
 ```toml
 permissions = { fs = [{ host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true, manifest = true, stdio = true }
@@ -212,8 +212,8 @@ An `fs` grant has these fields:
 
 | Field | Meaning |
 |---|---|
-| `host` | The directory to grant. `{cwd}` is the directory aw was started in; a relative path is relative to the manifest's directory. It must exist ([AW0404](errors.md#aw0404)). |
-| `guest` | Optional. The absolute path the hook sees the directory at. Left out, the hook sees it at its host path with symbolic links resolved, the path `pwd` prints there, so the files a tool names are the ones the shell and the programs it starts name. A directory whose path is not UTF-8 or does not start with `/` (as on Windows) needs a `guest` ([AW0143](errors.md#aw0143)). Two grants of one hook may not share a guest path ([AW0144](errors.md#aw0144)). |
+| `host` | The directory to grant. `{cwd}` is the directory aw was started in; a relative path is relative to the manifest's directory. It must exist ([AW0404](08-error-reference.md#aw0404)). |
+| `guest` | Optional. The absolute path the hook sees the directory at. Left out, the hook sees it at its host path with symbolic links resolved, the path `pwd` prints there, so the files a tool names are the ones the shell and the programs it starts name. A directory whose path is not UTF-8 or does not start with `/` (as on Windows) needs a `guest` ([AW0143](08-error-reference.md#aw0143)). Two grants of one hook may not share a guest path ([AW0144](08-error-reference.md#aw0144)). |
 | `mode` | `ro` (default) or `rw`. |
 
 A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself.
@@ -230,8 +230,8 @@ Bases a manifest `extends`, plugins and an agent's overrides are not available y
 Each layer changes the ones below in only three ways:
 
 - **Add.** A hook with a new name joins its stacks above the hooks below it.
-- **Replace.** A hook with `replace = true` takes the place of the hook of the same name below it, keeping its position in its stacks, and starts with its own config, permissions and limits. A name already used below without `replace = true` is an error ([AW0118](errors.md#aw0118)); `replace = true` on a name nothing below has is one too ([AW0119](errors.md#aw0119)).
-- **Remove.** `[aw] remove = ["name", …]` drops hooks from the layers below. Naming a hook none of them has is an error ([AW0119](errors.md#aw0119)).
+- **Replace.** A hook with `replace = true` takes the place of the hook of the same name below it, keeping its position in its stacks, and starts with its own config, permissions and limits. A name already used below without `replace = true` is an error ([AW0118](08-error-reference.md#aw0118)); `replace = true` on a name nothing below has is one too ([AW0119](08-error-reference.md#aw0119)).
+- **Remove.** `[aw] remove = ["name", …]` drops hooks from the layers below. Naming a hook none of them has is an error ([AW0119](08-error-reference.md#aw0119)).
 
 ```toml
 [aw]
@@ -258,7 +258,7 @@ Each reload is compared with what runs now, hook by hook, after the defaults and
 - **Narrowing or neutral** changes apply with one line, such as `↻ manifest reloaded: retry added to model`: config values, removing a tools or model hook, a narrower grant, a lower limit, a new context, model, tools or gate hook with no grants from a place already in use, a different order of hooks other than gates.
 - **Widening** changes are shown with the file's diff and asked about first, `Apply? [y/N]`: a new or wider grant, a new `{ env = … }` secret, a higher limit, any change to the driver, input, prompt or output hooks, removing, reordering or changing a gate, new code for a hook that has grants, a registry or a directory outside the manifest's not used before, `defaults = false` or a new name in `[aw] remove`, `[aw.paths]`, `[aw.log] file` and `requires`. Only `y` applies the change; it is asked by aw itself, never by a hook or a gate, so an agent that edits its own `aw.toml` cannot grant itself anything. If you decline, the agent runs on as it was and the file stays as you or the agent left it; the next change is compared with what runs.
 
-Without a chat (`aw run -p`, piped input) nobody can answer, so widening changes are refused ([AW0230](errors.md#aw0230)); restart aw to load them. A manifest that does not parse or resolve, a component that cannot be fetched or started, and changes to the driver, `[aw.paths]` or `[aw.log]`, which need a restart, leave the agent as it was and say why ([AW0231](errors.md#aw0231)).
+Without a chat (`aw run -p`, piped input) nobody can answer, so widening changes are refused ([AW0230](08-error-reference.md#aw0230)); restart aw to load them. A manifest that does not parse or resolve, a component that cannot be fetched or started, and changes to the driver, `[aw.paths]` or `[aw.log]`, which need a restart, leave the agent as it was and say why ([AW0231](08-error-reference.md#aw0231)).
 
 ### Edits from the agent
 
@@ -276,16 +276,18 @@ Setting up an agent with `aw init` or the first run asks whether to add this hoo
 
 `manifest_available` lists aw's published components, which the model can add by name: for each, the `source` line that names it (a `path` to the file in a development build), the hook kinds it provides, what it does and the grants it asks for. Adding one still asks you first whenever it needs a grant.
 
-The grant is itself widening, and it is never one of aw's defaults. Each batch of edits goes through the same comparison as a reload. A narrowing or neutral batch is written straight away and runs from the next message. A widening one is asked about first, as a reload is (`? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:`), even when a gate allows every tool call. Without a chat it is refused ([AW0230](errors.md#aw0230)) and the hook is told to ask you to make the change yourself. Either way, the reload that follows does not ask again.
+The grant is itself widening, and it is never one of aw's defaults. Each batch of edits goes through the same comparison as a reload. A narrowing or neutral batch is written straight away and runs from the next message. A widening one is asked about first, as a reload is (`? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:`), even when a gate allows every tool call. Without a chat it is refused ([AW0230](08-error-reference.md#aw0230)) and the hook is told to ask you to make the change yourself. Either way, the reload that follows does not ask again.
 
 - aw writes only the manifest file it runs. It keeps the file's comments and the order of its keys and hooks, and writes the file and its lock atomically.
-- No hook may edit its own entry, or any entry that holds `manifest`, before or after the edit ([AW0234](errors.md#aw0234)).
-- If the file changed on disk since aw last read or wrote it, nothing is written ([AW0235](errors.md#aw0235)). Send your next message so the change reloads, then ask again.
-- Hooks below the file, aw's defaults, can be removed (through `[aw] remove`) but not edited. Add an entry with `replace = true` first ([AW0142](errors.md#aw0142)).
+- No hook may edit its own entry, or any entry that holds `manifest`, before or after the edit ([AW0234](08-error-reference.md#aw0234)).
+- If the file changed on disk since aw last read or wrote it, nothing is written ([AW0235](08-error-reference.md#aw0235)). Send your next message so the change reloads, then ask again.
+- Hooks below the file, aw's defaults, can be removed (through `[aw] remove`) but not edited. Add an entry with `replace = true` first ([AW0142](08-error-reference.md#aw0142)).
 - If the edited manifest cannot be loaded at the next message, aw puts the file and its lock back.
 
 Before each edit, aw saves the file as it was in its state directory, under `manifest-history/`, with numbered backups. Each applied batch is logged at info with its class, changes and diff. `/manifest` shows the file and the default hooks below it. `/manifest undo` restores the file as it was before the last edit a hook made. The restore is compared like any other edit, so it asks first when it widens (restoring a hook the agent removed, say). It is refused if you have changed the file since that edit.
 
 ## The lock file
 
-The lock file sits beside its manifest: `aw.toml` keeps `aw.lock`, `manifests/work.toml` keeps `manifests/work.lock`. It records the source and SHA-256 of each of the manifest's hooks the first time it loads; the default hooks are pinned by the release instead. On every later load the component must match ([AW0301](errors.md#aw0301)), and a registry component is fetched by that digest even if its tag has moved. Run `aw update` after changing a component on purpose or to move tags to what they name now. Commit the lock file with the manifest.
+The lock file sits beside its manifest: `aw.toml` keeps `aw.lock`, `manifests/work.toml` keeps `manifests/work.lock`. It records the source and SHA-256 of each of the manifest's hooks the first time it loads; the default hooks are pinned by the release instead. On every later load the component must match ([AW0301](08-error-reference.md#aw0301)), and a registry component is fetched by that digest even if its tag has moved. Run `aw update` after changing a component on purpose or to move tags to what they name now. Commit the lock file with the manifest.
+
+[← Chatting with an agent](02-chatting.md) · [Back to contents](contents.md) · [Next: Capabilities and limits →](04-capabilities-and-limits.md)

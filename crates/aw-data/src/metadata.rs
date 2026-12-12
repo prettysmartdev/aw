@@ -138,7 +138,7 @@ struct RawMetadata {
     settings: Vec<serde_json::Value>,
 }
 
-/// `"requires": [">=0.2"]`, as `wit.md` defines it, or one requirement as a
+/// `"requires": [">=0.2"]`, as `docs/06-wit-interfaces.md` defines it, or one requirement as a
 /// string.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -540,7 +540,11 @@ mod tests {
         assert!(requires.needs_newer_aw());
         assert!(requires.to_string().contains("needs aw >=99"), "{requires}");
         let list = parse(r#"{"aw":1,"requires":[">=0.1", "<99"]}{"requires":[">=0.1"]}"#).unwrap();
-        assert_eq!(list.requires, [">=0.1", "<99"], "a list, as wit.md defines it");
+        assert_eq!(
+            list.requires,
+            [">=0.1", "<99"],
+            "a list, as docs/06-wit-interfaces.md defines it"
+        );
         let unmet = parse(r#"{"requires":[">=0.1", ">=99"]}"#).unwrap_err();
         assert!(unmet.to_string().contains("needs aw >=99"), "{unmet}");
         assert!(parse(r#"{"requires":[1]}"#).is_err());

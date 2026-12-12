@@ -57,9 +57,9 @@ Components get no files, hosts, env vars or processes unless their entry grants 
 | `prompt` | asks the user yes/no and choice questions | `aw-output-cli`, `aw-openresponses` |
 | `output` | shows the stream and the session's events: turns, tool calls, errors | `aw-output-cli`, `aw-openresponses` |
 
-`aw -s` serves an agent to another program over stdin and stdout; `aw-openresponses` speaks Open Responses there. See [docs/stdio.md](docs/stdio.md).
+`aw -s` serves an agent to another program over stdin and stdout; `aw-openresponses` speaks Open Responses there. See [Serving an agent over stdio](docs/02-chatting.md#serving-an-agent-over-stdio).
 
-Interfaces are WIT, on WASI 0.3. See [`wit/`](wit/) and [docs/wit.md](docs/wit.md).
+Interfaces are WIT, on WASI 0.3. See [`wit/`](wit/) and [WIT interfaces](docs/06-wit-interfaces.md).
 
 ## Writing a hook
 
@@ -93,12 +93,12 @@ aw test                       # run against scripted neighbours, compare golden 
 aw add target/wasm32-wasip3/release/tickets.wasm   # add to your manifest, grant what it asks for
 ```
 
-[`skills/`](skills/) has Agent Skills, published as an Agent Plugin, that teach coding agents to write hooks. [docs/writing-hooks.md](docs/writing-hooks.md) covers the rest.
+[`skills/`](skills/) has Agent Skills, published as an Agent Plugin, that teach coding agents to write hooks. [Writing hooks](docs/05-writing-hooks.md) covers the rest.
 
 ## Things you can build
 
 - A coding agent with a shell tool limited to `cargo` and `git`, compaction done by a local model.
-- A router that sends each turn to a cheap or a strong model stack.
+- A model router that answers easy turns itself, with a local model, and passes hard ones down to a strong one. Choosing between whole named model stacks each turn is planned ([#16](https://github.com/prettysmartdev/aw/issues/16)).
 - A gate that asks a decision model whether a tool call is safe and only prompts you when it is unsure.
 - A context filter that shows the model 10 of your 300 MCP tools per turn.
 - A plan-then-execute driver reusing every other default hook.
@@ -120,9 +120,21 @@ aw cache / explain  free cache space / explain an error code
 
 ## Docs
 
-- [Manifests](docs/manifest.md), [capabilities and limits](docs/capabilities.md), [WIT interfaces](docs/wit.md)
-- [Commands, files and locations](docs/commands.md), [errors](docs/errors.md), [chat](docs/chat.md)
-- [Writing hooks](docs/writing-hooks.md)
+The [documentation](docs/contents.md) is a set of guides to read in order:
+
+1. [Getting started](docs/00-getting-started.md)
+2. [Concepts](docs/01-concepts.md)
+3. [Chatting with an agent](docs/02-chatting.md)
+4. [Manifests](docs/03-manifests.md)
+5. [Capabilities and limits](docs/04-capabilities-and-limits.md)
+6. [Writing hooks](docs/05-writing-hooks.md)
+7. [WIT interfaces](docs/06-wit-interfaces.md)
+8. [Command reference](docs/07-command-reference.md)
+9. [Error reference](docs/08-error-reference.md)
+10. [How aw compares](docs/09-comparisons.md)
+
+For contributors:
+
 - Design: [`aspec/`](aspec/)
 - Security rules: [`aspec/architecture/security.md`](aspec/architecture/security.md)
 - Contributing: [`AGENTS.md`](AGENTS.md), with `make setup`, `make build`, `make guest` and `make check`

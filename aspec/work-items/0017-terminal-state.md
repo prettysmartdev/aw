@@ -66,5 +66,5 @@ keep my own title or a terminal that misreads them clean.
 - Not covered: a non-driver hook that calls an output hook sending no activity; there is no fixture of a non-driver hook importing output. The mark is on the link of the driver's import.
 
 ## Documentation
-- `docs/chat.md` (Your terminal's tab and title), `docs/manifest.md` (`[aw.terminal]`), `docs/errors.md` and `docs/commands.md` regenerated.
+- `docs/02-chatting.md` (Your terminal's tab and title), `docs/03-manifests.md` (`[aw.terminal]`), `docs/08-error-reference.md` and `docs/07-command-reference.md` regenerated.
 - `aspec/uxui/cli.md` (Terminal state), `aspec/architecture/grand-architecture.md` (L1–L4 notes).
