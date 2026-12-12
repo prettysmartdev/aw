@@ -141,7 +141,7 @@ impl fmt::Display for Reference {
 
 /// The variable holding registry credentials: `<registry>=<token>` or
 /// `<registry>=<user>:<token>`, several separated by commas.
-pub const REGISTRY_AUTH_VAR: &str = "AW_REGISTRY_AUTH";
+pub const REGISTRY_AUTH_VAR: &str = crate::vars::AW_REGISTRY_AUTH;
 
 /// Credentials for the registries named in [`REGISTRY_AUTH_VAR`]. Each is
 /// sent only to its own registry and the token service it names.

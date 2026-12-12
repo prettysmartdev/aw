@@ -4,12 +4,29 @@
 //! the [HTML specification](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation).
 
 /// One server-sent event.
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Event {
     /// The `event:` field; `message` when the event has none.
     pub event: String,
     /// The `data:` lines, joined with newlines.
     pub data: String,
+}
+
+impl Event {
+    /// An event of type `event` carrying `data`, as a test feeds a stream
+    /// mapper.
+    ///
+    /// ```
+    /// let event = aw::sse::Event::new("ping", "{}");
+    /// assert_eq!(event.event, "ping");
+    /// ```
+    pub fn new(event: impl Into<String>, data: impl Into<String>) -> Self {
+        Self {
+            event: event.into(),
+            data: data.into(),
+        }
+    }
 }
 
 /// Parses a stream of server-sent events.

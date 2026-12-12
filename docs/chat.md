@@ -28,7 +28,7 @@ Slash commands are handled by the input hook and never sent to the model. The de
 | `/help` | Lists the commands. |
 | `/quit` | Ends the chat. |
 
-Any other `/word` is answered with `unknown command /word; /help lists the commands`. A line that only starts with `/`, such as `/etc/hosts: what is it?`, is a message.
+Any other `/word` is answered with `unknown command /word; /help lists the commands`. A line that only starts with `/`, such as `/etc/hosts: what is it?`, is a message. Tab completes the commands the input hook declares in its metadata (see [WIT interfaces](wit.md#metadata)), so an input hook with other commands gets them completed too. History keeps the last 1000 messages.
 
 ## What you see
 

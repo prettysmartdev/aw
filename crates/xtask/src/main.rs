@@ -38,7 +38,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ("xtask", &[]),
 ];
 
-const USAGE: &str = "usage: cargo xtask <wit-check|layers|skills|published [dir]|release <version>>";
+const USAGE: &str = "usage: cargo xtask <wit-check|layers|skills|sync [--write]|published [dir]|release <version>>";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,6 +47,8 @@ fn main() -> Result<()> {
         ["wit-check"] => wit_check(&root),
         ["layers"] => layers(&root),
         ["skills"] => skills(&root),
+        ["sync"] => sync(&root, false),
+        ["sync", "--write"] => sync(&root, true),
         ["published"] => published(&root, &root.join(GUEST_OUTPUT)),
         ["published", dir] => published(&root, Path::new(dir)),
         ["release", version] => release(&root, version),
@@ -61,29 +63,170 @@ const GUEST_OUTPUT: &str = "target/wasm32-wasip3/release";
 const PUBLISHED_TABLE: &str = "crates/aw-data/src/published.rs";
 
 /// Writes the published-components table from the components built in
-/// `dir`: the release workflow runs it on the exact bytes it pushes.
+/// `dir`, with their digests: the release workflow runs it on the exact
+/// bytes it pushes.
 fn published(root: &Path, dir: &Path) -> Result<()> {
     let version = workspace_version(root)?;
-    let mut rows = String::new();
+    let mut rows = Vec::new();
     for name in guest_components(root)? {
-        let file = dir.join(format!("aw_{}.wasm", name.replace('-', "_")));
-        let bytes = std::fs::read(&file).with_context(|| format!("{} is missing: run `make guest`", file.display()))?;
-        rows.push_str(&format!("    (\"{name}\", Some(\"{:x}\")),\n", Sha256::digest(&bytes)));
+        let bytes = component_bytes(dir, &name)?;
+        rows.push(Row {
+            digest: Some(format!("{:x}", Sha256::digest(&bytes))),
+            setup: setup_of(&bytes).with_context(|| format!("aw-{name}'s `aw:metadata`"))?,
+            name,
+        });
     }
-    let table = format!(
+    std::fs::write(root.join(PUBLISHED_TABLE), table(&version, &rows)?)?;
+    println!("wrote {PUBLISHED_TABLE} for {version}");
+    Ok(())
+}
+
+/// Checks what is copied from the guest into the host: the published
+/// table's setup presets match the components `make guest` built, and the
+/// toolchain and aw-sdk version `aw new` scaffolds are the guest's. With `--write`, rewrites the
+/// table's presets, keeping its digests.
+fn sync(root: &Path, write: bool) -> Result<()> {
+    let mut problems = Vec::new();
+    let channel = toolchain_channel(&std::fs::read_to_string(root.join("guest/rust-toolchain.toml"))?)
+        .context("guest/rust-toolchain.toml names no channel")?;
+    let scaffold = std::fs::read_to_string(root.join(SCAFFOLD_SOURCE))?;
+    if !scaffold.contains(&format!("const TOOLCHAIN_CHANNEL: &str = \"{channel}\";")) {
+        problems.push(format!(
+            "{SCAFFOLD_SOURCE}: set `const TOOLCHAIN_CHANNEL: &str = \"{channel}\";`, the channel of guest/rust-toolchain.toml"
+        ));
+    }
+    let host = workspace_version(root)?;
+    let guest = package_version(&root.join("guest/Cargo.toml"))?;
+    if host != guest {
+        problems.push(format!(
+            "guest/Cargo.toml: set version = \"{host}\": `aw new` scaffolds `aw-sdk = \"{host}\"`, the host's version"
+        ));
+    }
+    let path = root.join(PUBLISHED_TABLE);
+    let current = std::fs::read_to_string(&path)?;
+    let digests = table_digests(&current);
+    let dir = root.join(GUEST_OUTPUT);
+    let mut rows = Vec::new();
+    for name in guest_components(root)? {
+        let bytes = component_bytes(&dir, &name)?;
+        rows.push(Row {
+            digest: digests
+                .iter()
+                .find(|(known, _)| *known == name)
+                .and_then(|(_, digest)| digest.clone()),
+            setup: setup_of(&bytes).with_context(|| format!("aw-{name}'s `aw:metadata`"))?,
+            name,
+        });
+    }
+    let expected = table(&workspace_version(root)?, &rows)?;
+    if expected != current {
+        if write {
+            std::fs::write(&path, expected)?;
+            println!("wrote {PUBLISHED_TABLE}");
+        } else {
+            problems.push(format!(
+                "{PUBLISHED_TABLE} does not match the components `make guest` built: run `cargo xtask sync --write`"
+            ));
+        }
+    }
+    if problems.is_empty() {
+        println!("the host's copies of guest data are in sync");
+        Ok(())
+    } else {
+        bail!("{}", problems.join("\n"))
+    }
+}
+
+/// The source of `aw new`, which names the guest toolchain.
+const SCAFFOLD_SOURCE: &str = "crates/aw-command/src/new.rs";
+
+/// One component of the published table.
+struct Row {
+    name: String,
+    digest: Option<String>,
+    setup: Option<String>,
+}
+
+/// The text of the published table.
+fn table(version: &str, rows: &[Row]) -> Result<String> {
+    let mut lines = String::new();
+    for row in rows {
+        let digest = row
+            .digest
+            .as_ref()
+            .map_or("None".to_string(), |digest| format!("Some(\"{digest}\")"));
+        let setup = match &row.setup {
+            Some(json) if json.contains("\"#") => bail!("aw-{}'s setup presets contain `\"#`", row.name),
+            Some(json) => format!("Some(r#\"{json}\"#)"),
+            None => "None".to_string(),
+        };
+        lines.push_str(&format!("    (\"{}\", {digest}, {setup}),\n", row.name));
+    }
+    Ok(format!(
         "// Generated by `cargo xtask published`; the release workflow rewrites it\n\
-         // with the digests it publishes. Do not edit.\n\
+         // with the digests it publishes, and `cargo xtask sync --write` with the\n\
+         // setup presets of the components `make guest` built. Do not edit.\n\
          \n\
          /// The aw release these components were published with.\n\
          pub(crate) const VERSION: &str = \"{version}\";\n\
          \n\
-         /// Each component published to `ghcr.io/prettysmartdev/aw-<name>`, and the\n\
-         /// SHA-256 of its bytes; `None` until a release publishes it.\n\
-         pub(crate) const COMPONENTS: &[(&str, Option<&str>)] = &[\n{rows}];\n"
-    );
-    std::fs::write(root.join(PUBLISHED_TABLE), table)?;
-    println!("wrote {PUBLISHED_TABLE} for {version}");
-    Ok(())
+         /// Each component published to `ghcr.io/prettysmartdev/aw-<name>`, the\n\
+         /// SHA-256 of its bytes (`None` until a release publishes it) and the\n\
+         /// `setup` presets of its `aw:metadata`, as JSON, when it has any.\n\
+         #[rustfmt::skip]\n\
+         pub(crate) const COMPONENTS: &[(&str, Option<&str>, Option<&str>)] = &[\n{lines}];\n"
+    ))
+}
+
+/// The digests of a published table, by component.
+fn table_digests(text: &str) -> Vec<(String, Option<String>)> {
+    text.lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("(\"")?;
+            let (name, rest) = rest.split_once('"')?;
+            let rest = rest.trim_start_matches([',', ' ']);
+            let digest = rest
+                .strip_prefix("Some(\"")
+                .and_then(|rest| rest.split_once('"'))
+                .map(|(digest, _)| digest.to_string());
+            Some((name.to_string(), digest))
+        })
+        .collect()
+}
+
+/// The bytes of component `name` built in `dir`.
+fn component_bytes(dir: &Path, name: &str) -> Result<Vec<u8>> {
+    let file = dir.join(format!("aw_{}.wasm", name.replace('-', "_")));
+    std::fs::read(&file).with_context(|| format!("{} is missing: run `make guest`", file.display()))
+}
+
+/// The `setup` presets of a component's `aw:metadata` sections, as one
+/// compact JSON array; none when it declares none.
+fn setup_of(bytes: &[u8]) -> Result<Option<String>> {
+    let mut presets = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        if let wasmparser::Payload::CustomSection(section) = payload?
+            && section.name() == "aw:metadata"
+        {
+            for object in serde_json::Deserializer::from_slice(section.data()).into_iter::<Value>() {
+                if let Some(Value::Array(setup)) = object?.get("setup") {
+                    presets.extend(setup.iter().cloned());
+                }
+            }
+        }
+    }
+    if presets.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(&Value::Array(presets))?))
+}
+
+/// The `channel` of a `rust-toolchain.toml`.
+fn toolchain_channel(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("channel")?.trim_start().strip_prefix('=')?;
+        Some(value.trim().trim_matches('"').to_string())
+    })
 }
 
 /// Checks that the workspace and guest are at `version` and the tree is

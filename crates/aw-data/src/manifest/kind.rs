@@ -35,8 +35,19 @@ impl HookKind {
         HookKind::Output,
     ];
 
+    /// Every kind's name, in loop order.
+    pub const NAMES: [&'static str; 8] = {
+        let mut names = [""; 8];
+        let mut i = 0;
+        while i < names.len() {
+            names[i] = HookKind::ALL[i].as_str();
+            i += 1;
+        }
+        names
+    };
+
     /// The kind's name as written in manifests and WIT.
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             HookKind::Driver => "driver",
             HookKind::Input => "input",

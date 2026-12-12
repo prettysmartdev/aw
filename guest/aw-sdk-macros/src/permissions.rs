@@ -1,21 +1,13 @@
 //! `permissions(…)`: the capabilities a hook asks for, embedded in the
 //! component's `aw:metadata` custom section.
 
-use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{Error, Ident, LitStr, Token, braced, bracketed, parenthesized};
+use syn::{Error, Ident, LitStr, Token, braced, bracketed};
 
-/// The arguments of `#[aw::hook]` and `#[aw::tools]`: nothing, or
-/// `permissions(…)`.
+/// `permissions(…)`: what the hook asks the manifest to grant.
 #[derive(Default)]
-pub(crate) struct Args {
-    permissions: Option<Permissions>,
-}
-
-#[derive(Default)]
-struct Permissions {
+pub(crate) struct Permissions {
     http: Vec<String>,
     env: Vec<String>,
     fs: Vec<FsRequest>,
@@ -32,30 +24,6 @@ const MAX_STATUS_LINES: u8 = 8;
 struct FsRequest {
     guest: String,
     mode: String,
-}
-
-impl Parse for Args {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        if input.is_empty() {
-            return Ok(Self::default());
-        }
-        let key: Ident = input.parse()?;
-        if key != "permissions" {
-            return Err(Error::new(
-                key.span(),
-                "expected `permissions(…)`, as in `permissions(http = [\"api.example.com:443\"])`",
-            ));
-        }
-        let content;
-        parenthesized!(content in input);
-        let permissions = content.parse()?;
-        if !input.is_empty() {
-            return Err(input.error("expected nothing after `permissions(…)`"));
-        }
-        Ok(Self {
-            permissions: Some(permissions),
-        })
-    }
 }
 
 impl Parse for Permissions {
@@ -185,14 +153,14 @@ impl Parse for FsRequest {
 }
 
 /// The string literals of a bracketed list.
-fn strings(input: ParseStream) -> syn::Result<Vec<LitStr>> {
+pub(crate) fn strings(input: ParseStream) -> syn::Result<Vec<LitStr>> {
     Ok(Punctuated::<LitStr, Token![,]>::parse_terminated(input)?
         .into_iter()
         .collect())
 }
 
 /// Checks a `host:port` request.
-fn http(grant: &LitStr) -> syn::Result<String> {
+pub(crate) fn http(grant: &LitStr) -> syn::Result<String> {
     let value = grant.value();
     let valid = value.rsplit_once(':').is_some_and(|(host, port)| {
         port.parse::<u16>().is_ok()
@@ -212,7 +180,7 @@ fn http(grant: &LitStr) -> syn::Result<String> {
 }
 
 /// Checks an environment variable name.
-fn env(name: &LitStr) -> syn::Result<String> {
+pub(crate) fn env(name: &LitStr) -> syn::Result<String> {
     let value = name.value();
     let valid = value
         .chars()
@@ -263,40 +231,14 @@ fn program_name(program: &LitStr) -> syn::Result<String> {
     }
 }
 
-impl Args {
-    /// The custom section holding the requested permissions, if any were
-    /// given. It is only emitted for WebAssembly, where custom sections are
-    /// what the host reads.
-    pub(crate) fn metadata(&self) -> TokenStream2 {
-        let Some(permissions) = &self.permissions else {
-            return TokenStream2::new();
-        };
-        let json = permissions.json();
-        let bytes = syn::LitByteStr::new(json.as_bytes(), Span::call_site());
-        let len = json.len();
-        quote! {
-            #[cfg(target_family = "wasm")]
-            const _: () = {
-                // SAFETY: the section holds plain bytes that nothing reads at
-                // run time; the host reads them from the file. Placing data in
-                // a named section is `unsafe` only because a section name
-                // could collide with one the linker gives meaning to, and
-                // `aw:metadata` is not such a name. Rejected alternative: a
-                // file beside the component, which `aw add` and registries
-                // would have to carry along with it.
-                #[allow(unsafe_code)]
-                #[unsafe(link_section = "aw:metadata")]
-                #[used]
-                static METADATA: [u8; #len] = *#bytes;
-            };
-        }
-    }
-}
-
 impl Permissions {
-    /// `{"aw":1,"permissions":{…}}`, as `wit.md` defines the `aw:metadata`
-    /// section: format version 1, and the requested permissions.
-    fn json(&self) -> String {
+    /// The aw versions the component needs, for the `requires` key.
+    pub(crate) fn requires(&self) -> &[String] {
+        &self.requires
+    }
+
+    /// The value of the `permissions` key of the `aw:metadata` section.
+    pub(crate) fn json(&self) -> String {
         let list = |items: &[String]| {
             let items: Vec<String> = items.iter().map(|item| quote_json(item)).collect();
             format!("[{}]", items.join(","))
@@ -322,13 +264,8 @@ impl Permissions {
             .map(|lines| format!(",\"status\":{lines}"))
             .unwrap_or_default();
         let terminal = if self.terminal { ",\"terminal\":true" } else { "" };
-        let requires = if self.requires.is_empty() {
-            String::new()
-        } else {
-            format!(",\"requires\":{}", list(&self.requires))
-        };
         format!(
-            "{{\"aw\":1{requires},\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}{terminal}}}}}",
+            "{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}{terminal}}}",
             list(&self.http),
             list(&self.env),
             fs.join(","),
@@ -338,7 +275,7 @@ impl Permissions {
 }
 
 /// `text` as a JSON string.
-fn quote_json(text: &str) -> String {
+pub(crate) fn quote_json(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -355,67 +292,6 @@ fn quote_json(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parse(tokens: TokenStream2) -> Result<Args, String> {
-        syn::parse2(tokens).map_err(|error| error.to_string())
-    }
-
-    #[test]
-    fn requests_become_json() {
-        let args = parse(quote! {
-            permissions(
-                http = ["API.example.com:443"],
-                env = ["LANG"],
-                fs = [{ guest = "/work", mode = "rw" }, { guest = "/docs" }],
-                process = ["git", "/usr/bin/env"],
-                conversation = "write",
-                status = 2,
-                terminal,
-                requires = [">=0.2", "<0.9"],
-            )
-        })
-        .unwrap();
-        assert_eq!(
-            args.permissions.unwrap().json(),
-            r#"{"aw":1,"requires":[">=0.2","<0.9"],"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"],"conversation":"write","status":2,"terminal":true}}"#
-        );
-        let spelled = parse(quote! { permissions(terminal = true) }).unwrap();
-        assert!(spelled.permissions.unwrap().json().ends_with(r#""terminal":true}}"#));
-        let off = parse(quote! { permissions(terminal = false, http = []) }).unwrap();
-        assert!(!off.permissions.unwrap().json().contains("terminal"));
-        assert!(parse(TokenStream2::new()).unwrap().metadata().is_empty());
-    }
-
-    #[test]
-    fn bad_requests_are_explained() {
-        for (tokens, message) in [
-            (quote! { perms(http = []) }, "expected `permissions(…)`"),
-            (quote! { permissions(http = ["example.com"]) }, "`host:port`"),
-            (quote! { permissions(env = ["1X"]) }, "environment variable"),
-            (quote! { permissions(fs = [{ guest = "work" }]) }, "absolute"),
-            (
-                quote! { permissions(fs = [{ guest = "/w", mode = "rwx" }]) },
-                "\"ro\" or \"rw\"",
-            ),
-            (quote! { permissions(fs = [{ mode = "rw" }]) }, "needs `guest"),
-            (quote! { permissions(process = ["sh -c"]) }, "program name"),
-            (quote! { permissions(process = ["./bin/x"]) }, "program name"),
-            (
-                quote! { permissions(net = ["x"]) },
-                "expected `http`, `env`, `fs`, `process`, `conversation`, `status`, `terminal` or `requires`",
-            ),
-            (quote! { permissions(terminal = "yes") }, "expected boolean literal"),
-            (quote! { permissions(requires = ["soon"]) }, "version requirement"),
-            (quote! { permissions(requires = ">=0.2") }, "expected square brackets"),
-            (quote! { permissions(status = 0) }, "1 to 8"),
-            (quote! { permissions(status = 9) }, "1 to 8"),
-            (quote! { permissions(status = "2") }, "expected integer literal"),
-            (quote! { permissions(conversation = "all") }, "\"read\" or \"write\""),
-        ] {
-            let error = parse(tokens).err().unwrap_or_default();
-            assert!(error.contains(message), "{error}");
-        }
-    }
 
     #[test]
     fn json_strings_are_escaped() {

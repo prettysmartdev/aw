@@ -30,8 +30,11 @@ fn spawn(home: &TestHome, args: &[&str]) -> Session {
         .env("TERM", "xterm")
         .env("NO_COLOR", "1")
         .env("ANTHROPIC_API_KEY", "sk-test")
-        // Nothing listens there, so setup offers no local Ollama.
+        // Nothing listens there: setup lists no models from a provider or a
+        // local Ollama, and offers the ones the presets suggest.
         .env("OLLAMA_HOST", "127.0.0.1:9")
+        .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+        .env("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
         .env("AW_DEV_COMPONENTS", aw_test::components_dir())
         .current_dir(home.work_dir());
     let mut session = Session::spawn(command).unwrap();

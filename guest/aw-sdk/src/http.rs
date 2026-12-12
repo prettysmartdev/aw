@@ -56,6 +56,7 @@ pub struct Body {
 }
 
 /// Why a request failed.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpError {
     /// The URL is not an absolute `http` or `https` URL.

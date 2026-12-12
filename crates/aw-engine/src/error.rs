@@ -161,6 +161,15 @@ pub enum EngineError {
         #[source]
         source: wasmtime::Error,
     },
+    /// A directory in the cache could not be read.
+    #[error("could not read {}", path.display())]
+    Read {
+        /// The file or directory.
+        path: PathBuf,
+        /// The I/O error.
+        #[source]
+        source: io::Error,
+    },
     /// A file in the cache or state directories could not be written.
     #[error("could not write {}", path.display())]
     Write {

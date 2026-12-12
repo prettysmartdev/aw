@@ -10,7 +10,7 @@ use toml::Spanned;
 use super::{
     ConversationAccess, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides, LogSettings,
     MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions, Removal, SourceRef,
-    StackName, validate_name, validate_namespaced_name, validate_program,
+    StackName, validate_env_name, validate_name, validate_namespaced_name, validate_program,
 };
 use crate::oci::InvalidReference;
 use crate::source::SourceFile;
@@ -496,16 +496,9 @@ impl Parser<'_> {
             .into_iter()
             .map(|var| {
                 let name = var.get_ref();
-                let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                if valid {
-                    Ok(name.clone())
-                } else {
-                    Err(invalid(
-                        format!("`{name}` is not an environment variable name"),
-                        var.span(),
-                    ))
-                }
+                validate_env_name(name)
+                    .map(|()| name.clone())
+                    .map_err(|message| invalid(message, var.span()))
             })
             .collect::<Result<_, _>>()?;
         let process = raw

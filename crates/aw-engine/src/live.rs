@@ -9,7 +9,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::bindings::types::{
-    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Question, Request, ToolCall, ToolResult, ToolSpec,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, ModelInfo, Question, Request, ToolCall, ToolResult,
+    ToolSpec,
 };
 use crate::error::{EngineError, HookFailure};
 use crate::graph::{self, Bridged, HookHandle};
@@ -130,6 +131,11 @@ impl LiveHook {
     pub async fn complete(&self, request: Request) -> Result<Vec<ModelEvent>, HookFailure> {
         let events = graph::complete(&self.handle, wit::interface(HookKind::Model), request).await?;
         Ok(events.collect().await)
+    }
+
+    /// `model.models`.
+    pub async fn models(&self) -> HookCall<Vec<ModelInfo>> {
+        self.call(HookKind::Model, "models", ()).await
     }
 
     /// `tools.list`.

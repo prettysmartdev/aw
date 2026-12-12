@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::env::ProcessEnv;
 use crate::home::AwHome;
 use crate::manifest::{LogSettings, ManifestPaths};
+use crate::vars;
 
 /// Role overrides given as command-line flags, absolute.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -48,13 +49,13 @@ impl RolePaths {
                 .unwrap_or_else(|| default.to_path_buf())
         };
         Self {
-            state: pick(&flags.state_dir, "AW_STATE_DIR", &manifest.state, home.state_dir()),
-            data: pick(&flags.data_dir, "AW_DATA_DIR", &manifest.data, home.data_dir()),
-            cache: pick(&flags.cache_dir, "AW_CACHE_DIR", &manifest.cache, home.cache_dir()),
+            state: pick(&flags.state_dir, vars::AW_STATE_DIR, &manifest.state, home.state_dir()),
+            data: pick(&flags.data_dir, vars::AW_DATA_DIR, &manifest.data, home.data_dir()),
+            cache: pick(&flags.cache_dir, vars::AW_CACHE_DIR, &manifest.cache, home.cache_dir()),
             log_file: flags
                 .log_file
                 .clone()
-                .or_else(|| env.path_var("AW_LOG_FILE"))
+                .or_else(|| env.path_var(vars::AW_LOG_FILE))
                 .or_else(|| log.file.clone()),
         }
     }

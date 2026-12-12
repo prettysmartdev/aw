@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use aw_data::manifest::SourceRef;
 use aw_data::{OciReference, ProcessEnv, RolePaths};
 use aw_engine::{ComponentInfo, ComponentStore, Runtime};
 
@@ -68,6 +69,25 @@ impl ComponentArg {
                     file: fetched.path,
                 })
             }
+        }
+    }
+
+    /// The source as the user wrote it, or the file's path.
+    pub(crate) fn written(&self) -> String {
+        match self {
+            ComponentArg::File(path) => path.display().to_string(),
+            ComponentArg::Registry { written, .. } => written.clone(),
+        }
+    }
+
+    /// How a manifest in the aw home names it: a file by its absolute path.
+    pub(crate) fn source_ref(&self) -> SourceRef {
+        match self {
+            ComponentArg::File(path) => SourceRef::path(path.to_string_lossy(), Path::new("/")),
+            ComponentArg::Registry { written, reference } => SourceRef::Oci {
+                written: written.clone(),
+                reference: reference.clone(),
+            },
         }
     }
 

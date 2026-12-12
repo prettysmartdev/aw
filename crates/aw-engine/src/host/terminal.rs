@@ -58,37 +58,83 @@ pub enum Key {
     Left,
     /// The right arrow.
     Right,
-    /// Any other key, by its name in [`Key::NAMED`].
-    Named(String),
+    /// Any other key hooks are told about.
+    Named(NamedKey),
+}
+
+/// The keys that go by name in `aw:host/terminal`: one typed list, so the
+/// frontend that reads keys and the hooks that receive them agree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedKey {
+    /// Backspace.
+    Backspace,
+    /// Delete.
+    Delete,
+    /// Home.
+    Home,
+    /// End.
+    End,
+    /// Page up.
+    PageUp,
+    /// Page down.
+    PageDown,
+    /// Shift-Tab.
+    BackTab,
+    /// Insert.
+    Insert,
+    /// A function key, `F1` to `F12`.
+    F(u8),
+}
+
+impl NamedKey {
+    /// Every named key.
+    pub const ALL: [NamedKey; 20] = [
+        NamedKey::Backspace,
+        NamedKey::Delete,
+        NamedKey::Home,
+        NamedKey::End,
+        NamedKey::PageUp,
+        NamedKey::PageDown,
+        NamedKey::BackTab,
+        NamedKey::Insert,
+        NamedKey::F(1),
+        NamedKey::F(2),
+        NamedKey::F(3),
+        NamedKey::F(4),
+        NamedKey::F(5),
+        NamedKey::F(6),
+        NamedKey::F(7),
+        NamedKey::F(8),
+        NamedKey::F(9),
+        NamedKey::F(10),
+        NamedKey::F(11),
+        NamedKey::F(12),
+    ];
+
+    /// A function key; none past `F12`.
+    pub fn function(number: u8) -> Option<NamedKey> {
+        (1..=12).contains(&number).then_some(NamedKey::F(number))
+    }
+
+    /// Its name in `aw:host/terminal`.
+    pub fn name(self) -> String {
+        match self {
+            NamedKey::Backspace => "backspace".into(),
+            NamedKey::Delete => "delete".into(),
+            NamedKey::Home => "home".into(),
+            NamedKey::End => "end".into(),
+            NamedKey::PageUp => "page-up".into(),
+            NamedKey::PageDown => "page-down".into(),
+            NamedKey::BackTab => "back-tab".into(),
+            NamedKey::Insert => "insert".into(),
+            NamedKey::F(number) => format!("f{number}"),
+        }
+    }
 }
 
 impl Key {
-    /// The keys that go by name: [`Key::Named`] holds one of these.
-    pub const NAMED: &[&str] = &[
-        "backspace",
-        "delete",
-        "home",
-        "end",
-        "page-up",
-        "page-down",
-        "back-tab",
-        "insert",
-        "f1",
-        "f2",
-        "f3",
-        "f4",
-        "f5",
-        "f6",
-        "f7",
-        "f8",
-        "f9",
-        "f10",
-        "f11",
-        "f12",
-    ];
-
     /// The key a name stands for: one character, `enter`, `escape`, `tab`,
-    /// an arrow (`up`, `down`, `left`, `right`) or one of [`Key::NAMED`].
+    /// an arrow (`up`, `down`, `left`, `right`) or a [`NamedKey`]'s name.
     pub fn from_name(name: &str) -> Option<Key> {
         let mut chars = name.chars();
         if let (Some(c), None) = (chars.next(), chars.next()) {
@@ -102,8 +148,10 @@ impl Key {
             "down" => Some(Key::Down),
             "left" => Some(Key::Left),
             "right" => Some(Key::Right),
-            named if Key::NAMED.contains(&named) => Some(Key::Named(named.to_string())),
-            _ => None,
+            named => NamedKey::ALL
+                .into_iter()
+                .find(|key| key.name() == named)
+                .map(Key::Named),
         }
     }
 }
@@ -216,7 +264,7 @@ fn wit_key(key: Key) -> WitKey {
         Key::Down => WitKey::Down,
         Key::Left => WitKey::Left,
         Key::Right => WitKey::Right,
-        Key::Named(name) => WitKey::Named(name),
+        Key::Named(key) => WitKey::Named(key.name()),
     }
 }
 
@@ -326,9 +374,9 @@ mod tests {
         assert_eq!(Key::from_name("enter"), Some(Key::Enter));
         assert_eq!(Key::from_name("tab"), Some(Key::Tab));
         assert_eq!(Key::from_name("up"), Some(Key::Up));
-        assert_eq!(Key::from_name("f12"), Some(Key::Named("f12".into())));
+        assert_eq!(Key::from_name("f12"), Some(Key::Named(NamedKey::F(12))));
         assert_eq!(Key::from_name("yes"), None);
         assert_eq!(Key::from_name(""), None);
-        assert_eq!(wit_key(Key::Named("home".into())), WitKey::Named("home".into()));
+        assert_eq!(wit_key(Key::Named(NamedKey::Home)), WitKey::Named("home".into()));
     }
 }

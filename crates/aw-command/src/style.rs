@@ -2,9 +2,10 @@
 
 use std::str::FromStr;
 
-use aw_data::ProcessEnv;
+use aw_data::{ProcessEnv, vars};
 
-use crate::error::AwError;
+use crate::catalogue::COLOR_CHOICES;
+use crate::usage::UsageError;
 
 /// The `--color` setting.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -20,16 +21,18 @@ pub enum ColorChoice {
 }
 
 impl FromStr for ColorChoice {
-    type Err = AwError;
+    type Err = UsageError;
 
-    fn from_str(value: &str) -> Result<Self, AwError> {
+    fn from_str(value: &str) -> Result<Self, UsageError> {
         match value {
             "auto" => Ok(ColorChoice::Auto),
             "always" => Ok(ColorChoice::Always),
             "never" => Ok(ColorChoice::Never),
-            other => Err(AwError::usage(format!(
-                "invalid value `{other}` for --color: use auto, always or never"
-            ))),
+            other => Err(UsageError::InvalidChoice {
+                what: "--color".to_string(),
+                value: other.to_string(),
+                choices: COLOR_CHOICES,
+            }),
         }
     }
 }
@@ -47,6 +50,12 @@ pub struct OutputStyle {
 }
 
 impl OutputStyle {
+    /// The style of an error shown before the command line could be read:
+    /// `--color`'s default.
+    pub fn for_errors(env: &ProcessEnv, terminal: bool) -> Self {
+        Self::resolve(ColorChoice::default(), env, terminal)
+    }
+
     /// Decides the style of a stream: `--color`, then `NO_COLOR` (disables),
     /// then `CLICOLOR_FORCE` (enables), then whether it is a terminal.
     /// Unicode is used unless the locale says otherwise.
@@ -54,9 +63,9 @@ impl OutputStyle {
         let color = match choice {
             ColorChoice::Always => true,
             ColorChoice::Never => false,
-            ColorChoice::Auto if env.var("NO_COLOR").is_some() => false,
-            ColorChoice::Auto if env.var("CLICOLOR_FORCE").is_some_and(|value| value != "0") => true,
-            ColorChoice::Auto => terminal && env.var("TERM") != Some("dumb"),
+            ColorChoice::Auto if env.var(vars::NO_COLOR).is_some() => false,
+            ColorChoice::Auto if env.var(vars::CLICOLOR_FORCE).is_some_and(|value| value != "0") => true,
+            ColorChoice::Auto => terminal && env.var(vars::TERM) != Some("dumb"),
         };
         Self {
             color,
@@ -69,7 +78,7 @@ impl OutputStyle {
 /// Whether the locale allows Unicode: the first of `LC_ALL`, `LC_CTYPE` and
 /// `LANG` that is set must not be the plain C/POSIX locale.
 fn unicode(env: &ProcessEnv) -> bool {
-    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+    let locale = [vars::LC_ALL, vars::LC_CTYPE, vars::LANG]
         .into_iter()
         .find_map(|name| env.var(name));
     match locale {
@@ -121,6 +130,6 @@ mod tests {
     fn color_values() {
         assert_eq!("never".parse::<ColorChoice>().unwrap(), ColorChoice::Never);
         let error = "sometimes".parse::<ColorChoice>().unwrap_err();
-        assert_eq!(error.code(), "AW0500");
+        assert_eq!(crate::AwError::from(error).code(), "AW0500");
     }
 }

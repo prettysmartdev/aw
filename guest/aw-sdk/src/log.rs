@@ -4,7 +4,35 @@
 //! record to the session's JSONL log and shows records at or above the
 //! manifest's stderr level (`warn` by default) to the user.
 
-pub use crate::bindings::aw::host::log::Level;
+use crate::bindings::aw::host::log as host;
+
+/// How much a record matters.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    /// Step-by-step detail.
+    Trace,
+    /// Detail for finding a problem.
+    Debug,
+    /// What the hook did.
+    Info,
+    /// Something went wrong, and the hook went on.
+    Warn,
+    /// Something failed.
+    Error,
+}
+
+impl From<Level> for host::Level {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::Trace => host::Level::Trace,
+            Level::Debug => host::Level::Debug,
+            Level::Info => host::Level::Info,
+            Level::Warn => host::Level::Warn,
+            Level::Error => host::Level::Error,
+        }
+    }
+}
 
 /// Writes one record. Prefer the [`log!`](crate::log!) macro.
 pub fn write(level: Level, message: &str, fields: &serde_json::Value) {
@@ -13,7 +41,7 @@ pub fn write(level: Level, message: &str, fields: &serde_json::Value) {
     } else {
         fields.to_string()
     };
-    crate::bindings::aw::host::log::log(level, message, &fields);
+    host::log(level.into(), message, &fields);
 }
 
 /// Logs a message at a level, with optional structured fields.

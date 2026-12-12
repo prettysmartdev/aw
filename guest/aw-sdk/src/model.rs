@@ -1,7 +1,7 @@
 //! Model hooks: LLM backends and the middleware that wraps them.
 
 use crate::bindings::aw::hooks::model as host;
-use crate::{Events, Next, Request, Result};
+use crate::{Error, Events, ModelInfo, Next, Request, Result};
 
 /// A model backend, or middleware around one (retry, cache, routing).
 ///
@@ -27,6 +27,24 @@ use crate::{Events, Next, Request, Result};
 pub trait Model {
     /// Starts a completion of `req` and returns its events.
     async fn complete(&self, req: Request, next: &Next<Self>) -> Result<Events>;
+
+    /// The models the hook offers, for `aw init` and `aw add` to pick from:
+    /// a backend lists its provider's; middleware passes the call on, or
+    /// narrows the list. The default is [`Error::Unsupported`];
+    /// `#[aw::hook]` implements it for a hook that does not, passing it on
+    /// from middleware and listing the `setup(…)` presets' models from an
+    /// end.
+    async fn models(&self, next: &Next<Self>) -> Result<Vec<ModelInfo>> {
+        let _ = next;
+        Err(Error::Unsupported)
+    }
+}
+
+/// The models the model stack below offers.
+pub async fn models() -> Result<Vec<ModelInfo>> {
+    host::models()
+        .await
+        .map(|models| models.into_iter().map(Into::into).collect())
 }
 
 /// Starts a completion on the model stack. A failure, also one before the
@@ -39,6 +57,11 @@ impl<H: Model + ?Sized> Next<H> {
     /// Passes the completion to the next model hook.
     pub async fn complete(&self, req: Request) -> Events {
         complete(req).await
+    }
+
+    /// Passes the models call to the next model hook.
+    pub async fn models(&self) -> Result<Vec<ModelInfo>> {
+        models().await
     }
 }
 
@@ -59,5 +82,11 @@ pub mod export {
         events
             .unwrap_or_else(Events::failed)
             .into_reader(wit_stream::new::<wit::ModelEvent>)
+    }
+
+    pub async fn models<H: Model + Init + 'static>() -> crate::Result<Vec<wit::ModelInfo>> {
+        let hook = crate::init::instance::<H>()?;
+        let models = hook.models(&Next::new()).await?;
+        Ok(models.into_iter().map(Into::into).collect())
     }
 }

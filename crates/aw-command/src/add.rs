@@ -4,17 +4,23 @@ use std::path::{Path, PathBuf};
 
 use aw_data::manifest::{NewHook, SourceRef, validate_name};
 use aw_data::{
-    AwHome, HookKind, Lockfile, Manifest, ManifestLocator, PathOverrides, PermissionRequest, ProcessEnv, RolePaths,
+    AwHome, HookKind, Lockfile, Manifest, ManifestError, ManifestLocator, ModelSetup, PathOverrides, PermissionRequest,
+    ProcessEnv, RolePaths, lock_path, merged_names,
 };
-use aw_engine::ComponentInfo;
+use aw_engine::{ComponentInfo, EngineCatalog, ModelCatalog};
 
 use crate::component::ComponentArg;
 use crate::error::{AwError, display_path};
 use crate::frontend::{Ask, Notice, Question, Status, StatusKind};
+use crate::models::{ModelComponent, Readiness, check_key, offered_models, pick, pick_model};
+use crate::prepare::registry_auth;
 use crate::target::ManifestTarget;
 
+/// The questions `aw add` asks: which setup preset and model, and which
+/// permissions to grant. A frontend that implements it can add hooks.
+pub trait AddFrontend: Ask {}
+
 /// `aw add`, ready to run.
-#[derive(Debug)]
 pub struct AddCommand {
     env: ProcessEnv,
     home: AwHome,
@@ -22,12 +28,23 @@ pub struct AddCommand {
     overrides: PathOverrides,
     manifest: PathBuf,
     kind: Option<HookKind>,
-    name: Option<String>,
+    name: String,
     grant_requested: bool,
+    catalog: Option<Box<dyn ModelCatalog>>,
+}
+
+impl std::fmt::Debug for AddCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AddCommand")
+            .field("source", &self.source)
+            .field("manifest", &self.manifest)
+            .field("kind", &self.kind)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Builds an [`AddCommand`].
-#[derive(Debug)]
 pub struct AddCommandBuilder {
     env: ProcessEnv,
     source: String,
@@ -35,6 +52,17 @@ pub struct AddCommandBuilder {
     kind: Option<HookKind>,
     name: Option<String>,
     grant_requested: bool,
+    catalog: Option<Box<dyn ModelCatalog>>,
+}
+
+impl std::fmt::Debug for AddCommandBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AddCommandBuilder")
+            .field("source", &self.source)
+            .field("kind", &self.kind)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What `aw add` added.
@@ -57,42 +85,37 @@ impl AddCommand {
             kind: None,
             name: None,
             grant_requested: false,
+            catalog: None,
         }
     }
 
+    /// The manifest's text with `hook` added, checked: a name the manifest,
+    /// its plugins or its defaults already use is [`AwError::HookExists`].
+    fn added(&self, manifest: &Manifest, hook: &NewHook) -> Result<String, AwError> {
+        let mut text = manifest.file().text().to_string();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&hook.to_toml());
+        let added = Manifest::parse(aw_data::SourceFile::new(&self.manifest, text.clone()))
+            .map_err(|error| name_taken(error, &hook.name, &self.manifest))?;
+        merged_names(&added, &aw_data::Defaults::builtin(&self.env))
+            .map_err(|error| name_taken(error, &hook.name, &self.manifest))?;
+        Ok(text)
+    }
+
     /// Fetches a registry component, adds the hook, pins its component and
-    /// grants the permissions it asks for that the user accepts.
-    pub async fn run_with_frontend(self, frontend: &mut dyn Ask) -> Result<Added, AwError> {
+    /// grants the permissions it asks for that the user accepts. A model
+    /// hook with setup presets is set up from the one picked: its config,
+    /// with the model picked from those the hook lists, and the grants it
+    /// needs, offered for consent.
+    pub async fn run_with_frontend(self, frontend: &mut dyn AddFrontend) -> Result<Added, AwError> {
         let manifest = Manifest::load(&self.manifest)?;
-        let paths = || {
-            Ok(RolePaths::resolve(
-                &self.home,
-                &self.overrides,
-                &self.env,
-                &manifest.paths,
-                &manifest.log,
-            ))
-        };
-        let info = self.source.load(&self.env, paths, frontend).await?.info;
+        let paths = RolePaths::resolve(&self.home, &self.overrides, &self.env, &manifest.paths, &manifest.log);
+        let loaded = self.source.load(&self.env, || Ok(paths.clone()), frontend).await?;
+        let info = loaded.info;
         let kinds = joined_kinds(&info, self.kind)?;
-        let name = match self.name {
-            Some(name) => name,
-            None => self.source.default_name(),
-        };
-        if validate_name(&name).is_err() {
-            return Err(AwError::InvalidHookName { name });
-        }
-        let is_default = manifest.defaults
-            && aw_data::Defaults::builtin(&self.env)
-                .hooks()
-                .iter()
-                .any(|hook| hook.name == name);
-        if is_default || manifest.hooks.iter().any(|hook| hook.name == name) {
-            return Err(AwError::HookExists {
-                name,
-                manifest: self.manifest,
-            });
-        }
+        let name = self.name.clone();
         let source = match &self.source {
             ComponentArg::File(path) => SourceRef::path(written_path(path, manifest.dir()), manifest.dir()),
             ComponentArg::Registry { written, reference } => SourceRef::Oci {
@@ -100,10 +123,49 @@ impl AddCommand {
                 reference: reference.clone(),
             },
         };
+        // A name already taken fails before any question is asked.
+        self.added(
+            &manifest,
+            &NewHook {
+                name: name.clone(),
+                kind: self.kind,
+                source: source.clone(),
+                config: toml::Table::new(),
+                grants: Vec::new(),
+            },
+        )?;
+        let setup = match kinds.contains(&HookKind::Model) && !info.metadata.setup.is_empty() {
+            true => {
+                let component = ModelComponent {
+                    source: SourceRef::path(loaded.file.to_string_lossy(), Path::new("/")),
+                    sha256: Some(info.digest),
+                };
+                let engine;
+                let catalog: &dyn ModelCatalog = match &self.catalog {
+                    Some(catalog) => catalog.as_ref(),
+                    None => {
+                        engine = EngineCatalog::new(paths.cache_dir()).registry_auth(registry_auth(&self.env)?);
+                        &engine
+                    }
+                };
+                Some(
+                    self.set_up(frontend, catalog, &component, info.metadata.setup.clone())
+                        .await?,
+                )
+            }
+            false => None,
+        };
+        let (config, requests) = match &setup {
+            Some((preset, model)) => (
+                preset.config(model, &self.env)?,
+                requested(&info, Some(preset), &self.env)?,
+            ),
+            None => (toml::Table::new(), requested(&info, None, &self.env)?),
+        };
         let mut grants = Vec::new();
-        for request in &info.metadata.permissions {
-            if self.grant_requested || ask_grant(frontend, &name, request)? {
-                grants.push(request.clone());
+        for request in requests {
+            if self.grant_requested || ask_grant(frontend, &name, &request)? {
+                grants.push(request);
             } else {
                 frontend.notice(Notice::Warning(format!(
                     "`{name}` asks for {request}, which was not granted; grant it with `aw add --yes` or in its permissions"
@@ -114,17 +176,12 @@ impl AddCommand {
             name,
             kind: self.kind,
             source,
-            config: toml::Table::new(),
+            config,
             grants,
         };
-        let mut text = manifest.file().text().to_string();
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&hook.to_toml());
-        Manifest::parse(aw_data::SourceFile::new(&self.manifest, text.clone()))?;
+        let text = self.added(&manifest, &hook)?;
         aw_data::write_atomic(&self.manifest, text.as_bytes()).map_err(AwError::io("write", &self.manifest))?;
-        let lock_path = self.manifest.with_extension("lock");
+        let lock_path = lock_path(&self.manifest);
         let mut lock = Lockfile::load(&lock_path)?;
         lock.set(&hook.name, hook.source.written(), info.digest);
         lock.save(&lock_path)?;
@@ -147,10 +204,77 @@ impl AddCommand {
             ),
             detail: Some(format!("sha256:{}, granted {granted}", info.digest.short())),
         });
+        if let Some((preset, _)) = &setup {
+            check_key(preset, &self.env)?;
+        }
         Ok(Added {
             hook,
             manifest: self.manifest,
         })
+    }
+
+    /// Picks the setup preset and the model.
+    async fn set_up(
+        &self,
+        frontend: &mut dyn AddFrontend,
+        catalog: &dyn ModelCatalog,
+        component: &ModelComponent,
+        mut presets: Vec<ModelSetup>,
+    ) -> Result<(ModelSetup, String), AwError> {
+        presets.sort_by_key(|preset| Readiness::of(preset, &self.env).rank());
+        let interactive = frontend.interactive();
+        let preset = match interactive {
+            true => pick(
+                frontend,
+                "Model provider",
+                presets,
+                |preset| preset.label.clone(),
+                |_, preset| Readiness::of(preset, &self.env).note(),
+            )?,
+            false => presets.into_iter().next(),
+        }
+        .ok_or_else(|| AwError::NoSetup {
+            component: self.source.written(),
+        })?;
+        let model = match interactive {
+            true => {
+                let models = offered_models(frontend, catalog, component, &preset, &self.env).await?;
+                pick_model(frontend, &preset, models)?
+            }
+            false => preset.models.first().cloned().unwrap_or_default(),
+        };
+        Ok((preset, model))
+    }
+}
+
+/// What the hook asks to be granted: its component's requests, with a
+/// model preset's network grants in place of the component's own.
+fn requested(
+    info: &ComponentInfo,
+    preset: Option<&ModelSetup>,
+    env: &ProcessEnv,
+) -> Result<Vec<PermissionRequest>, AwError> {
+    let Some(preset) = preset else {
+        return Ok(info.metadata.permissions.clone());
+    };
+    let mut requests = preset.grants(env)?;
+    for request in &info.metadata.permissions {
+        if !matches!(request, PermissionRequest::Http(_)) && !requests.contains(request) {
+            requests.push(request.clone());
+        }
+    }
+    Ok(requests)
+}
+
+/// A name the manifest already runs, from parsing or merging it with the
+/// new entry, as the error `aw add` gives for it.
+fn name_taken(error: ManifestError, name: &str, manifest: &Path) -> AwError {
+    match error {
+        ManifestError::NameTaken { .. } | ManifestError::DuplicateName { .. } => AwError::HookExists {
+            name: name.to_string(),
+            manifest: manifest.to_path_buf(),
+        },
+        error => error.into(),
     }
 }
 
@@ -234,14 +358,26 @@ impl AddCommandBuilder {
         self
     }
 
-    /// Finds the manifest to add to.
+    /// Asks model hooks for their models through `catalog` instead of
+    /// running them in this engine.
+    pub fn catalog(mut self, catalog: Box<dyn ModelCatalog>) -> Self {
+        self.catalog = Some(catalog);
+        self
+    }
+
+    /// Checks the source and the hook's name, and finds the manifest to add
+    /// to.
     pub fn build(self) -> Result<AddCommand, AwError> {
+        let source = ComponentArg::parse(&self.source, &self.env)?;
+        let name = self.name.unwrap_or_else(|| source.default_name());
+        if validate_name(&name).is_err() {
+            return Err(AwError::InvalidHookName { name });
+        }
         let home = AwHome::resolve(&self.env)?;
         let located = ManifestLocator::new()
             .path(self.target.path.clone())
             .name(self.target.name.clone())
             .locate(&self.env, &home)?;
-        let source = ComponentArg::parse(&self.source, &self.env)?;
         Ok(AddCommand {
             env: self.env,
             home,
@@ -249,8 +385,9 @@ impl AddCommandBuilder {
             overrides: self.target.overrides,
             manifest: located.path,
             kind: self.kind,
-            name: self.name,
+            name,
             grant_requested: self.grant_requested,
+            catalog: self.catalog,
         })
     }
 }

@@ -1,7 +1,7 @@
 //! `aw new`: create a hook crate with a hook, a test case and the manifest
 //! entry that runs it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use aw_data::manifest::{NewHook, SourceRef};
 use aw_data::{HookKind, ProcessEnv};
@@ -9,18 +9,15 @@ use aw_data::{HookKind, ProcessEnv};
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Status, StatusKind};
 
-/// The kinds `aw new` scaffolds.
-pub const SCAFFOLD_KINDS: [HookKind; 6] = [
-    HookKind::Model,
-    HookKind::Tools,
-    HookKind::Gate,
-    HookKind::Output,
-    HookKind::Context,
-    HookKind::Driver,
-];
+/// The kinds `aw new` scaffolds: every kind.
+pub const SCAFFOLD_KINDS: [HookKind; 8] = HookKind::ALL;
 
-/// The toolchain hook crates build with: the one aw's own components use.
-const TOOLCHAIN: &str = include_str!("../../../guest/rust-toolchain.toml");
+/// The toolchain channel hook crates build with: the one aw's own components
+/// use. `cargo xtask sync` checks it against `guest/rust-toolchain.toml`.
+pub const TOOLCHAIN_CHANNEL: &str = "nightly-2026-12-10";
+
+/// The aw-sdk version a new crate depends on: the one released with aw.
+const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// `aw new`, ready to run.
 #[derive(Debug)]
@@ -30,7 +27,7 @@ pub struct NewCommand {
     dir: PathBuf,
     kind: HookKind,
     middleware: bool,
-    sdk: PathBuf,
+    sdk: Option<PathBuf>,
 }
 
 /// Builds a [`NewCommand`].
@@ -40,7 +37,7 @@ pub struct NewCommandBuilder {
     name: String,
     kind: HookKind,
     middleware: bool,
-    sdk: PathBuf,
+    sdk: Option<PathBuf>,
 }
 
 /// The crate `aw new` created.
@@ -60,7 +57,7 @@ impl NewCommand {
             name: name.to_string(),
             kind,
             middleware: false,
-            sdk: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/aw-sdk"),
+            sdk: None,
         }
     }
 
@@ -118,7 +115,13 @@ impl NewCommand {
 
     /// Every file, by path relative to the crate.
     fn files(&self) -> Vec<(String, String)> {
-        let sdk = std::fs::canonicalize(&self.sdk).unwrap_or_else(|_| self.sdk.clone());
+        let sdk = match &self.sdk {
+            Some(dir) => {
+                let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+                format!("{{ path = {} }}", toml::Value::from(dir.to_string_lossy().into_owned()))
+            }
+            None => toml::Value::from(SDK_VERSION).to_string(),
+        };
         let schemars = if self.kind == HookKind::Tools && !self.middleware {
             "schemars = \"1\"\n"
         } else {
@@ -135,7 +138,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-aw-sdk = {{ path = {sdk} }}
+aw-sdk = {sdk}
 serde = {{ version = "1", features = ["derive"] }}
 {schemars}
 [lints.rust]
@@ -150,14 +153,13 @@ strip = true
 [workspace]
 "#,
             name = self.name,
-            sdk = toml::Value::from(sdk.to_string_lossy().into_owned()),
         );
         let source = template(self.kind, self.middleware)
             .replace("__TYPE__", &type_name(&self.name))
             .replace("__NAME__", &self.name);
         vec![
             ("Cargo.toml".into(), cargo),
-            ("rust-toolchain.toml".into(), TOOLCHAIN.into()),
+            ("rust-toolchain.toml".into(), toolchain()),
             (
                 ".cargo/config.toml".into(),
                 "[build]\ntarget = \"wasm32-wasip3\"\n".into(),
@@ -167,6 +169,13 @@ strip = true
             ("tests/hello.toml".into(), case(self.kind, self.middleware)),
         ]
     }
+}
+
+/// The crate's `rust-toolchain.toml`.
+fn toolchain() -> String {
+    format!(
+        "[toolchain]\nchannel = \"{TOOLCHAIN_CHANNEL}\"\ncomponents = [\"rustfmt\", \"clippy\", \"rust-src\"]\ntargets = [\"wasm32-wasip3\"]\n"
+    )
 }
 
 /// `no-rm` as a Rust type: `NoRm`.
@@ -201,10 +210,14 @@ fn case(kind: HookKind, middleware: bool) -> String {
         }
         (HookKind::Output, true) => "# The default call: output.render of the text \"Hello\".\n",
         (HookKind::Context, _) => "# The default call: context.prepare of the prompt \"Hello\".\n",
+        (HookKind::Input, false) => "# The default call: input.next.\n",
+        (HookKind::Input, true) => {
+            "# The default call: input.next. The next input hook reads these lines:\ninput = [\"Hello\"]\n"
+        }
+        (HookKind::Prompt, _) => "# The default call: prompt.ask of \"Continue?\", answered yes or no.\n",
         (HookKind::Driver, _) => {
             "# The default call: driver.run, reading these lines as input.\ninput = [\"Hello\"]\nreplies = [\"Hi! How can I help?\"]\n"
         }
-        _ => "",
     };
     format!(
         "# A test case: `aw test` runs it and compares the calls with hello.golden,\n# which it writes the first time. See docs/writing-hooks.md#testing.\n{body}"
@@ -450,7 +463,95 @@ impl aw::Context for __TYPE__ {
 }
 "#
         }
-        _ => {
+        (HookKind::Input, false) => {
+            r#"//! __NAME__: an input hook.
+
+use std::cell::Cell;
+
+use aw::prelude::*;
+
+/// Says "Hello" once, then ends the session. Its fields are the hook's
+/// `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {
+    #[serde(skip)]
+    said: Cell<bool>,
+}
+
+#[aw::hook]
+impl aw::Input for __TYPE__ {
+    async fn next(&self) -> aw::Result<Option<Message>> {
+        if self.said.replace(true) {
+            return Ok(None);
+        }
+        Ok(Some(Message::user("Hello")))
+    }
+}
+"#
+        }
+        (HookKind::Input, true) => {
+            r#"//! __NAME__: an input middleware.
+
+use aw::prelude::*;
+
+/// Passes on the next input hook's messages, and ends the session when the
+/// user says "bye". Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Input for __TYPE__ {
+    async fn next(&self, next: &Next<Self>) -> aw::Result<Option<Message>> {
+        let message = next.next().await?;
+        if message.as_ref().is_some_and(|message| message.text().trim() == "bye") {
+            return Ok(None);
+        }
+        Ok(message)
+    }
+}
+"#
+        }
+        (HookKind::Prompt, false) => {
+            r#"//! __NAME__: a prompt hook.
+
+use aw::prelude::*;
+
+/// Answers every question with its default, or its first answer, for runs
+/// with nobody to ask. Its fields are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Prompt for __TYPE__ {
+    async fn ask(&self, question: Question) -> aw::Result<String> {
+        question
+            .default_key
+            .or_else(|| question.choices.first().map(|choice| choice.key.clone()))
+            .ok_or(aw::Error::Unsupported)
+    }
+}
+"#
+        }
+        (HookKind::Prompt, true) => {
+            r#"//! __NAME__: a prompt middleware.
+
+use aw::prelude::*;
+
+/// Says who asks before the next prompt hook shows the question. Its fields
+/// are the hook's `config`.
+#[derive(serde::Deserialize)]
+struct __TYPE__ {}
+
+#[aw::hook]
+impl aw::Prompt for __TYPE__ {
+    async fn ask(&self, mut question: Question, next: &Next<Self>) -> aw::Result<String> {
+        question.text = format!("[__NAME__] {}", question.text);
+        next.ask(question).await
+    }
+}
+"#
+        }
+        (HookKind::Driver, _) => {
             r#"//! __NAME__: a driver hook.
 
 use aw::prelude::*;
@@ -486,9 +587,10 @@ impl NewCommandBuilder {
         self
     }
 
-    /// Builds against the aw-sdk crate in `dir` instead of aw's own.
+    /// Builds against the aw-sdk crate in `dir` instead of the released
+    /// version, for aw's own tests and development.
     pub fn sdk(mut self, dir: PathBuf) -> Self {
-        self.sdk = dir;
+        self.sdk = Some(dir);
         self
     }
 
@@ -518,6 +620,7 @@ impl NewCommandBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn names_become_types() {
@@ -545,10 +648,6 @@ mod tests {
             build("d", HookKind::Driver, true),
             Err(AwError::CannotScaffold { .. })
         ));
-        assert!(matches!(
-            build("p", HookKind::Prompt, false),
-            Err(AwError::CannotScaffold { .. })
-        ));
         let command = build("no-rm", HookKind::Gate, true).unwrap();
         assert_eq!(command.dir, Path::new("/w/no-rm"));
         assert!(
@@ -569,5 +668,19 @@ mod tests {
                 assert!(case(kind, middleware).contains("hello.golden"));
             }
         }
+    }
+
+    #[test]
+    fn crates_depend_on_the_released_sdk_unless_told_otherwise() {
+        let env = ProcessEnv::new("/w");
+        let released = NewCommand::builder(env.clone(), "h", HookKind::Gate).build().unwrap();
+        let cargo = &released.files()[0].1;
+        assert!(cargo.contains(&format!("aw-sdk = \"{SDK_VERSION}\"")), "{cargo}");
+        let local = NewCommand::builder(env, "h", HookKind::Gate)
+            .sdk(PathBuf::from("/sdk"))
+            .build()
+            .unwrap();
+        assert!(local.files()[0].1.contains("aw-sdk = { path = \"/sdk\" }"));
+        assert!(released.files()[1].1.contains(TOOLCHAIN_CHANNEL));
     }
 }

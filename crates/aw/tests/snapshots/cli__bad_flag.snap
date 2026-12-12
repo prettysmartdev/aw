@@ -5,5 +5,5 @@ expression: "transcript(&home, aw(&home).args(&args))"
 exit: 2
 --- stdout
 --- stderr
-error[AW0500]: unexpected argument '--frobnicate' found
-help: run `aw --help` to see the commands and flags
+error[AW0500]: unknown flag `--frobnicate`
+help: run `aw run --help` to see what it takes

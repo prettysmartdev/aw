@@ -42,9 +42,10 @@ Welcome to aw. Let's set up your first agent.
 
 ? Model provider  › Anthropic   (ANTHROPIC_API_KEY found)
                     OpenAI
-                    OpenRouter
-                    Ollama      (running on localhost:11434)
-? Model           › <provider's recommended default>
+                    Ollama      (local, at localhost:11434)
+✓ Anthropic  12 models listed
+? Model           › claude-fable-5-2 (recommended)
+                    …
 ? Let the agent read and edit files in the current directory? › Yes
 
 ✓ Saved ~/.aw/manifests/default.toml
@@ -53,11 +54,13 @@ Welcome to aw. Let's set up your first agent.
 ›
 ```
 
-- At most three questions, each with a sensible preselected default. Providers whose API key variable is already set, or that are reachable locally, are listed first and marked. A question with only one possible answer, such as the provider while aw ships one, is not asked.
-- If the chosen provider's key is missing, setup says which variable to set and how, and exits with code 2 instead of asking for the secret.
-- The result is a normal named manifest in the aw home; `aw init` runs the same flow on demand, and `aw init --global <name>` creates further named manifests.
+- At most three questions, each with a sensible preselected default. The providers are the setup presets of the default model components (or of the component given with `aw init --model <source>`), read from their metadata: the host keeps no list of providers. Presets whose API key variable is set come first, marked; then hosted ones whose key is missing; then local servers, marked with the address they would use, which aw does not probe. A question with only one possible answer is not asked.
+- Once a provider is picked, its model hook lists the models its backend offers (`model.models()`), sandboxed with only the preset's grants, while a status line shows `listing`. The preset's recommended model comes first, then the listed ones, at most 20. Listing is skipped when the key is missing; when it fails or the hook cannot list, a warning says why and setup offers the models the preset suggests.
+- If the chosen provider's key is missing, setup saves the manifest, says which variable to set and how, and exits with code 2 instead of asking for the secret.
+- A variable that moves a provider's endpoint, such as `OLLAMA_HOST`, `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`, is followed, and the hook is granted the moved host; an address aw cannot read is AW0130.
+- The result is a normal named manifest in the aw home; `aw init` runs the same flow on demand, and `aw init --global <name>` creates further named manifests. `aw add <model component>` asks the same provider and model questions for the component it adds, and offers the preset's grants for consent.
 - Without a terminal, first run does not prompt: it fails with exit code 2 and tells the user to run `aw init`.
-- `aw init` without a terminal takes the first provider and its default model, and grants no file access: nobody answered the question, so the default of deny applies.
+- `aw init` without a terminal takes the first provider and its recommended model, and grants no file access: nobody answered the question, so the default of deny applies.
 
 ## Fetching and preparing components
 
@@ -117,7 +120,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Input
 - Prompt marker `› ` in bold. Line editing, history (persisted per manifest in the aw home), and bracketed paste come from the host line editor.
 - Enter sends. Alt-Enter or Ctrl-J inserts a newline; pasted multi-line text stays one message.
-- Tab completes slash commands, their arguments and file paths.
+- Tab completes slash commands, their arguments and file paths. The slash commands are the ones the main input hook declares in its metadata, never a list in the host.
 - The line editor returns each line as typed, and the input hook dispatches slash commands. `aw-input-stdin` handles `/help`, which lists every slash command with a one-line summary, and `/quit`; it answers any other `/word` with `unknown command /word; /help lists the commands`, and sends a line such as `/etc/hosts: what is it?` as a message.
 - Pickers read single keys: characters, Enter, Escape, Tab, the arrows, and named keys such as `page-up` or `f1`.
 
@@ -171,3 +174,6 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - `aw --help` fits on one screen: the five most-used commands first, then the rest.
 - Every command's help starts with one sentence, then usage, then flags, then one or two examples.
 - Flags use `--kebab-case`; boolean flags have no value; every flag with an environment variable shows it.
+- `aw --version` (`-V`) prints `aw <version>`; like every flag it comes from the catalogue.
+- A command line aw cannot read is AW0500 with one sentence naming what is wrong (an unknown command or flag, a missing value or argument, a value outside its choices, listing them) and a fix pointing at `aw --help` or the command's own help. The parser's own words are never shown.
+- `docs/commands.md` lists every environment variable aw reads, from the catalogue.

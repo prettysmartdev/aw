@@ -75,7 +75,7 @@ impl ProcessPolicy {
     pub(crate) fn new(hook: &ResolvedHook, host: &ProcessEnv) -> Self {
         Self {
             allowed: hook.grants.process.clone(),
-            path: host.var("PATH").map(str::to_string),
+            path: host.var(aw_data::vars::PATH).map(str::to_string),
             env: hook
                 .grants
                 .env

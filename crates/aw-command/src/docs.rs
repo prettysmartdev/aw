@@ -45,6 +45,12 @@ pub fn commands_markdown() -> String {
         "\nBare `aw` runs `aw run`. `aw --help` and `aw <command> --help` show the same text in the terminal.\n\n## Flags every command takes\n\n{}",
         flag_table(catalogue.global_flags)
     ));
+    text.push_str(
+        "\n## Environment variables\n\nBesides those the flags above name, aw reads:\n\n| Variable | Meaning |\n|---|---|\n",
+    );
+    for var in catalogue.env_vars {
+        text.push_str(&format!("| `{}` | {}. |\n", var.name, var.help));
+    }
     for command in catalogue.commands {
         let args: String = command
             .args

@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 use crate::digest::Digest;
 use crate::env::ProcessEnv;
 use crate::manifest::SourceRef;
+use crate::metadata::{ComponentMetadata, MetadataError};
 use crate::oci::{AW_NAMESPACE, AW_REGISTRY, OciReference, Reference};
 use crate::published;
+use crate::setup::ModelSetup;
 
 /// The variable that points aw at locally built components instead of the
 /// published ones, for developing aw itself.
-pub const DEV_COMPONENTS_VAR: &str = "AW_DEV_COMPONENTS";
+pub const DEV_COMPONENTS_VAR: &str = crate::vars::AW_DEV_COMPONENTS;
 
 /// Where aw's own components come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +37,16 @@ const DEFAULT_HOOKS: [(&str, &str, bool); 5] = [
     ("ui", "output-cli", true),
 ];
 
+/// The model components `aw init` offers, in the order it lists their
+/// setup presets when none is ready.
+pub const STARTER_MODELS: [&str; 2] = ["model-anthropic", "model-openai"];
+
+/// The component of the file tools `aw init` offers.
+pub const STARTER_FILES: &str = "tools-fs";
+
+/// Where the file tools `aw init` offers see the current directory.
+pub const STARTER_FILES_GUEST: &str = "/work";
+
 impl Components {
     /// The local directory in [`DEV_COMPONENTS_VAR`] when it is set, else
     /// the published components. A build that no release pinned has none
@@ -52,17 +64,44 @@ impl Components {
     }
 
     /// The source of component `name` (such as `tools-fs`) at exactly this
-    /// release's version, with the digest the release pins it to.
-    fn pinned(&self, name: &str) -> (SourceRef, Option<Digest>) {
+    /// release's version, with the digest the release pins it to; none for
+    /// local components.
+    pub fn pinned(&self, name: &str) -> (SourceRef, Option<Digest>) {
         match self {
             Components::Published => {
                 let digest = published::COMPONENTS
                     .iter()
-                    .find(|(component, _)| *component == name)
-                    .and_then(|(_, digest)| digest.and_then(|digest| digest.parse().ok()));
+                    .find(|(component, _, _)| *component == name)
+                    .and_then(|(_, digest, _)| digest.and_then(|digest| digest.parse().ok()));
                 (aw_source(name, published::VERSION), digest)
             }
             Components::Local(dir) => (local_source(dir, name), None),
+        }
+    }
+
+    /// The setup presets of component `name` as this release pinned them,
+    /// copied from its metadata when it was published, so setup needs no
+    /// fetch. `None` for local components, whose own metadata holds them,
+    /// and for a component without presets.
+    pub fn published_setup(&self, name: &str) -> Option<Result<Vec<ModelSetup>, MetadataError>> {
+        match self {
+            Components::Published => published::COMPONENTS
+                .iter()
+                .find(|(component, _, _)| *component == name)
+                .and_then(|(_, _, setup)| *setup)
+                .map(ComponentMetadata::parse_setup),
+            Components::Local(_) => None,
+        }
+    }
+
+    /// The file of component `name`, for local components.
+    pub fn local_file(&self, name: &str) -> Option<PathBuf> {
+        match self {
+            Components::Published => None,
+            Components::Local(dir) => match local_source(dir, name) {
+                SourceRef::Path { resolved, .. } => Some(resolved),
+                SourceRef::Oci { .. } => None,
+            },
         }
     }
 
@@ -120,7 +159,7 @@ fn local_source(dir: &Path, name: &str) -> SourceRef {
 /// from, when no release pinned this build. The repository's
 /// `.cargo/config.toml` sets [`DEV_COMPONENTS_VAR`] at build time.
 fn unreleased_checkout() -> Option<&'static Path> {
-    let released = published::COMPONENTS.iter().any(|(_, digest)| digest.is_some());
+    let released = published::COMPONENTS.iter().any(|(_, digest, _)| digest.is_some());
     option_env!("AW_DEV_COMPONENTS").filter(|_| !released).map(Path::new)
 }
 
@@ -136,7 +175,8 @@ pub struct Defaults {
     hooks: Vec<DefaultHook>,
 }
 
-/// One default hook. A manifest entry with the same name replaces it in place.
+/// One default hook. A manifest entry replaces it, in its place, only with
+/// the same name and `replace = true`; [`layers`](crate::layers) merges them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultHook {
     /// The hook's name, conventionally its kind.
@@ -256,14 +296,26 @@ mod tests {
             .filter_map(|name| name.strip_prefix("aw-").map(str::to_string))
             .collect();
         built.sort();
-        let listed: Vec<&str> = published::COMPONENTS.iter().map(|(name, _)| *name).collect();
+        let listed: Vec<&str> = published::COMPONENTS.iter().map(|(name, _, _)| *name).collect();
         assert_eq!(listed, built);
-        for (name, digest) in published::COMPONENTS {
+        for (name, digest, setup) in published::COMPONENTS {
             assert!(digest.is_none_or(|digest| digest.parse::<Digest>().is_ok()), "{name}");
+            assert!(
+                setup.is_none_or(|setup| ComponentMetadata::parse_setup(setup).is_ok()),
+                "{name}"
+            );
         }
         for (_, component, _) in DEFAULT_HOOKS {
             assert!(listed.contains(&component), "{component}");
         }
+        for model in STARTER_MODELS {
+            let setup = Components::Published.published_setup(model);
+            assert!(
+                setup.is_some_and(|setup| setup.is_ok_and(|setup| !setup.is_empty())),
+                "{model}"
+            );
+        }
+        assert!(listed.contains(&STARTER_FILES));
         assert_eq!(published::VERSION, env!("CARGO_PKG_VERSION"));
     }
 }

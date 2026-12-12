@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 aw-cli.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "signal"] }
 
 [dev-dependencies]
 assert_cmd = "2"

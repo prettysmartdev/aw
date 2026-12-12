@@ -44,12 +44,13 @@ impl aw::Input for Trim {
 - Return `Ok(None)` to end the session cleanly; an error ends it with that error.
 - Read the terminal only through `aw::terminal`, which keeps line editing and history in the host. Reading and writing it needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant each call fails with `TerminalError::Io` (AW0223). `aw::terminal::info()` needs no grant.
 - `read_line` returns the line as typed: slash commands are yours to dispatch. Handle `/help` and `/quit` as `aw-input-stdin` does, answer an unknown `/word` with a hint through `write_status`, and send a line like `/etc/hosts: …` as a message. `Ok(None)` means Ctrl-D or the end of a one-shot input; `TerminalError::Interrupted` means Ctrl-C cleared the line, so read again.
+- Declare the slash commands you dispatch in the attribute, `#[aw::hook(permissions(terminal), commands(help = "list these commands", quit = "end the chat"))]`, names without the `/`. The chat completes them on Tab; aw never dispatches them itself.
 - Keep anything that must outlive the component instance, such as a read position, in `aw::State<T>`.
 
 ## Build, test and add
 
 ```sh
-aw new --kind context my-input   # then implement `aw::Input` instead
+aw new --kind input [--middleware] my-input   # crate, test case and manifest entry
 cd my-input && aw test                 # build for wasm32-wasip3, run tests/*.toml
 aw add target/wasm32-wasip3/release/my_input.wasm
 ```

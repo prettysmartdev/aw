@@ -17,4 +17,5 @@ Tests are fast, deterministic and offline. They cover user journeys and failure 
 - Terminal output is checked with snapshot tests in both terminal and plain modes, with colour on and off.
 - Model behaviour is replayed from recorded transcripts (`aw test --record` captures them). No test depends on a live model.
 - Tests never touch the developer's home, network or clock without going through the harness.
+- Setup lists models through the model hook, so end-to-end tests point every provider's endpoint variable (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OLLAMA_HOST`) at a fake server or an address nothing listens on.
 - A flaky test is fixed or deleted the same week; it is never retried into green.

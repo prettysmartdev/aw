@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::hooks::{
-    CheckRequest, Decision, Event, Message, ModelEvent, Question, Request, ToolCall, ToolResult, ToolSpec,
+    CheckRequest, Decision, Event, Message, ModelEvent, ModelInfo, Question, Request, ToolCall, ToolResult, ToolSpec,
 };
 use crate::{
     ComponentInfo, ComponentStore, HookCall, HookFailure, LiveHook, LiveHooks, LockPolicy, Runtime, Session,
@@ -469,6 +469,12 @@ impl Running {
         let events = async move { hook.complete(request).await.map(Ok) };
         let traced = self.traced("complete", Some(params), events).await;
         traced.map(Result::unwrap_or_default)
+    }
+
+    /// `model.models`.
+    pub async fn models(&mut self) -> HookCall<Vec<ModelInfo>> {
+        let hook = self.hook.clone();
+        self.traced("models", None, hook.models()).await
     }
 
     /// `tools.list`.

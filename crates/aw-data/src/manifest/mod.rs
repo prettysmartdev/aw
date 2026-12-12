@@ -279,6 +279,19 @@ impl ConversationAccess {
     }
 }
 
+/// Checks that `name` is an environment variable name: ASCII letters,
+/// digits and `_`, not starting with a digit. Manifests and component
+/// metadata name variables the same way.
+pub fn validate_env_name(name: &str) -> Result<(), String> {
+    let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("`{name}` is not an environment variable name"))
+    }
+}
+
 /// Checks a `process` grant: a program name the host looks up on its
 /// `PATH`, such as `git`, or an absolute path without `.` or `..` parts.
 /// Hooks must name the program exactly as granted.

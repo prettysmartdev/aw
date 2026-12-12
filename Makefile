@@ -19,6 +19,7 @@ guest:
 	cd guest && cargo build --release
 
 test: guest
+	cargo xtask sync
 ifdef NEXTEST
 	cargo nextest run --workspace --no-fail-fast
 	cargo test --workspace --doc

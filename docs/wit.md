@@ -18,7 +18,7 @@ Every function is `async`. Each returns `result<_, hook-error>` except `model.co
 | `driver` | `run()`: runs the session to completion |
 | `input` | `next() -> option<message>`: the next user message, or none to end the session |
 | `context` | `prepare(request) -> request` |
-| `model` | `complete(request) -> stream<model-event>`: every failure, also one before anything streamed, is the stream's `error` event |
+| `model` | `complete(request) -> stream<model-event>`: every failure, also one before anything streamed, is the stream's `error` event. `models() -> list<model-info>`: the models the backend offers, newest or best first, for `aw init` and `aw add` to pick from; a middleware passes it on, and the end of the stack, or a hook that cannot list, returns `unsupported` |
 | `tools` | `list() -> list<tool-spec>`, `call(tool-call) -> tool-result`; a call no hook of the stack has fails at its end with `invalid-input` |
 | `gate` | `check(check-request) -> decision` (`allow(tool-call)` or `deny(reason)`); a middleware with no opinion returns what the gates below decide, and the end of the stack denies |
 | `prompt` | `ask(question) -> string`: the key of the chosen answer |
@@ -33,6 +33,7 @@ Every function is `async`. Each returns `result<_, hook-error>` except `model.co
 - `tool-spec`: a name, a description, a JSON Schema and `ext`; `tool-call` carries JSON arguments.
 - `check-request`: the `call`, the `spec` of the tool called, the call's `origin` when not the model, and `ext`.
 - `question`: the `text`, `choices`, `default-key`, the `source` that asks, and `ext`.
+- `model-info`: a model's `id`, as the hook's config names it, an optional `label` to show, and `ext`. aw reads `aw.context-window` (tokens, a number) and `aw.pricing` (an object of prices) from it; other keys are namespaced like every `ext`.
 - `ext`: a list of `(key, value)` pairs, the key namespaced (`mcp.annotations`, `anthropic.cache`) and the value JSON. `custom` is a namespaced `type` with JSON `data`. Both carry data the other types have no field for, so it needs no new version.
 
 ## Worlds
@@ -63,6 +64,26 @@ A component may carry `aw:metadata` custom sections holding JSON. `permissions` 
 ```
 
 `aw` is the version of this format, 1 (an object without it is read as 1). `requires` lists semver requirements on aw's version, all of which must hold. aw refuses a component whose metadata version it does not know, or whose `requires` it does not meet, with [AW0316](errors.md#aw0316). `"conversation": "write"` asks to write the conversation and `"status": N` to show N status lines. Requests grant nothing; `aw inspect` shows them and `aw add` offers them.
+
+A model component may also carry `setup`: presets that `aw init` and `aw add` set its hook up from. Each names the provider, the config key its model id goes in, the models it suggests (the first is recommended), and optionally where its API key comes from, where its endpoint is, the hosts it talks to and literal config:
+
+```json
+{"setup": [
+  {"id": "openai", "label": "OpenAI", "model": "model", "models": ["gpt-6.2-astra"],
+   "key": {"env": "OPENAI_API_KEY", "config": "api_key"},
+   "endpoint": {"config": "base_url", "default": "https://api.openai.com/v1", "env": "OPENAI_BASE_URL"}},
+  {"id": "ollama", "label": "Ollama", "model": "model", "models": ["qwen3:8b"],
+   "endpoint": {"config": "base_url", "default": "http://localhost:11434/v1", "env": "OLLAMA_HOST"}}
+]}
+```
+
+`id` is a lowercase name, `label` what setup shows. `key` writes `{ env = "<env>" }` to config key `config`: aw never reads or writes the key itself, only checks that the variable is set. `endpoint` writes its URL to config key `config`; when the variable `env` is set, its scheme, host and port (and path, if it has one) replace the default's, and an address it cannot read is [AW0130](errors.md#aw0130). The hook is offered an `http` grant for the endpoint's host and port, and for each `host:port` in `http`. `config` holds literal strings, numbers and booleans only: no tables, so no secret references. aw refuses a component with invalid presets or commands with [AW0309](errors.md#aw0309). The presets of aw's default model components are copied into each release, pinned with their digests, so first-run setup needs nothing fetched.
+
+An input component may carry `commands`: the slash commands its input hook dispatches, each a `name` without the `/` and a one-line `summary`. The chat completes and lists them:
+
+```json
+{"commands": [{"name": "help", "summary": "list these commands"}, {"name": "quit", "summary": "end the chat"}]}
+```
 
 ## Session files
 

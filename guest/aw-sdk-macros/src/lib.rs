@@ -1,6 +1,7 @@
 //! The procedural macros of `aw-sdk`, used as `#[aw::hook]` and
 //! `#[aw::tools]`. See the `aw` crate for their documentation.
 
+mod metadata;
 mod permissions;
 
 use proc_macro::TokenStream;
@@ -12,7 +13,7 @@ use syn::{
     parse_macro_input, parse_quote,
 };
 
-use crate::permissions::Args;
+use crate::metadata::Args;
 
 /// The hook kinds, by the name of their trait.
 const KINDS: [&str; 8] = [
@@ -36,6 +37,16 @@ const KINDS: [&str; 8] = [
 /// only the manifest grants anything. `requires = [">=0.2"]` names the aw
 /// versions the component needs, which the host checks before anything
 /// else.
+///
+/// On a model hook, each `setup(…)` is a preset `aw init` and `aw add` offer
+/// to set the hook up for one provider: `id`, `label`, `model` (the config
+/// key of the model id), `models` (recommended first), and optionally
+/// `key(env, config)`, `endpoint(config, default, env)`, `http` and literal
+/// `config(…)`. A model hook that does not implement `models` gets one: a
+/// middleware's passes the call on, an end's lists its presets' models.
+///
+/// On an input hook, `commands(name = "summary", …)` names the slash
+/// commands it dispatches, without the `/`, for help and completion.
 ///
 /// The examples are on `aw::hook`, where they compile against the SDK.
 #[proc_macro_attribute]
@@ -65,6 +76,18 @@ fn expand_hook(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
                 format!("#[aw::hook] needs a hook trait: one of {}", KINDS.join(", ")),
             )
         })?;
+    if let (Some(span), false) = (args.setup_span, kind == "Model") {
+        return Err(Error::new(span, "`setup(…)` goes on a model hook: `impl Model for …`"));
+    }
+    if let (Some((span, _)), false) = (&args.commands, kind == "Input") {
+        return Err(Error::new(
+            *span,
+            "`commands(…)` goes on an input hook: `impl Input for …`",
+        ));
+    }
+    if kind == "Model" {
+        add_models(&mut item, args);
+    }
     if kind != "Driver" {
         for method in item.items.iter_mut().filter_map(|item| match item {
             ImplItem::Fn(method) => Some(method),
@@ -82,6 +105,40 @@ fn expand_hook(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
         ::aw::__export!(#kind, #self_ty);
         #metadata
     })
+}
+
+/// Gives a model hook without `models` one: a middleware's, whose
+/// `complete` takes `next`, passes the call on; an end's lists its setup
+/// presets' models, or is the trait's default, unsupported, without them.
+fn add_models(item: &mut ItemImpl, args: &Args) {
+    let methods = || {
+        item.items.iter().filter_map(|item| match item {
+            ImplItem::Fn(method) => Some(method),
+            _ => None,
+        })
+    };
+    if methods().any(|method| method.sig.ident == "models") {
+        return;
+    }
+    let middleware = methods().any(|method| method.sig.ident == "complete" && takes_next(method));
+    let models: ImplItemFn = if middleware {
+        parse_quote! {
+            async fn models(&self, next: &::aw::Next<Self>) -> ::aw::Result<::std::vec::Vec<::aw::ModelInfo>> {
+                next.models().await
+            }
+        }
+    } else {
+        let presets = args.preset_models();
+        if presets.is_empty() {
+            return;
+        }
+        parse_quote! {
+            async fn models(&self, _next: &::aw::Next<Self>) -> ::aw::Result<::std::vec::Vec<::aw::ModelInfo>> {
+                ::core::result::Result::Ok(::std::vec![#(::aw::ModelInfo::new(#presets)),*])
+            }
+        }
+    };
+    item.items.push(ImplItem::Fn(models));
 }
 
 /// Whether the method's last parameter is a `&Next<…>`.
@@ -137,6 +194,9 @@ struct Tool {
 }
 
 fn expand_tools(item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
+    if let Some(span) = args.setup_span.or(args.commands.as_ref().map(|(span, _)| *span)) {
+        return Err(Error::new(span, "#[aw::tools] takes only `permissions(…)`"));
+    }
     if let Some((_, path, _)) = &item.trait_ {
         return Err(Error::new(
             path.span(),
@@ -346,6 +406,93 @@ mod tests {
             },
         );
         assert!(!out.contains("_next"), "{out}");
+    }
+
+    fn expand_with(
+        f: fn(ItemImpl, &Args) -> syn::Result<TokenStream2>,
+        args: TokenStream2,
+        item: TokenStream2,
+    ) -> String {
+        let args: Args = syn::parse2(args).expect("test arguments parse");
+        match f(syn::parse2(item).expect("test input parses"), &args) {
+            Ok(tokens) => tokens.to_string(),
+            Err(error) => format!("error: {error}"),
+        }
+    }
+
+    #[test]
+    fn model_middleware_passes_models_on() {
+        let out = expand(
+            expand_hook,
+            quote! {
+                impl Model for Retry {
+                    async fn complete(&self, req: Request, next: &Next<Self>) -> aw::Result<Events> { todo!() }
+                }
+            },
+        );
+        assert!(
+            out.contains("async fn models (& self , next : & :: aw :: Next < Self >)"),
+            "{out}"
+        );
+        assert!(out.contains("next . models () . await"), "{out}");
+    }
+
+    #[test]
+    fn model_ends_list_their_presets() {
+        let out = expand_with(
+            expand_hook,
+            quote! { setup(id = "a", label = "A", model = "model", models = ["m1", "m2"]) },
+            quote! {
+                impl Model for End {
+                    async fn complete(&self, req: Request) -> aw::Result<Events> { todo!() }
+                }
+            },
+        );
+        assert!(
+            out.contains(r#":: aw :: ModelInfo :: new ("m1") , :: aw :: ModelInfo :: new ("m2")"#),
+            "{out}"
+        );
+        let without = expand(
+            expand_hook,
+            quote! { impl Model for End { async fn complete(&self, req: Request) -> aw::Result<Events> { todo!() } } },
+        );
+        assert!(!without.contains("fn models"), "{without}");
+        let own = expand_with(
+            expand_hook,
+            quote! { setup(id = "a", label = "A", model = "model", models = ["m1"]) },
+            quote! {
+                impl Model for End {
+                    async fn complete(&self, req: Request) -> aw::Result<Events> { todo!() }
+                    async fn models(&self) -> aw::Result<Vec<ModelInfo>> { todo!() }
+                }
+            },
+        );
+        assert!(!own.contains("ModelInfo :: new"), "{own}");
+    }
+
+    #[test]
+    fn setup_and_commands_go_on_their_kinds() {
+        let out = expand_with(
+            expand_hook,
+            quote! { setup(id = "a", label = "A", model = "model", models = ["m"]) },
+            quote! { impl Gate for Mine { async fn check(&self, request: CheckRequest) -> aw::Result<Decision> { todo!() } } },
+        );
+        assert!(out.starts_with("error: `setup(…)` goes on a model hook"), "{out}");
+        let out = expand_with(
+            expand_hook,
+            quote! { commands(help = "Help") },
+            quote! { impl Model for Mine { async fn complete(&self, req: Request) -> aw::Result<Events> { todo!() } } },
+        );
+        assert!(out.starts_with("error: `commands(…)` goes on an input hook"), "{out}");
+        let out = expand_with(
+            expand_tools,
+            quote! { commands(help = "Help") },
+            quote! { impl Files {} },
+        );
+        assert!(
+            out.starts_with("error: #[aw::tools] takes only `permissions(…)`"),
+            "{out}"
+        );
     }
 
     #[test]

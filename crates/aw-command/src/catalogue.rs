@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use aw_data::{HookKind, vars};
+
 /// A command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CommandId {
@@ -68,6 +70,10 @@ pub enum FlagId {
     Verbose,
     /// `-h, --help`.
     Help,
+    /// `-V, --version`.
+    Version,
+    /// `--model <source>`.
+    Model,
     /// `-p, --prompt <text>`.
     Prompt,
     /// `--json`.
@@ -138,6 +144,15 @@ pub struct ArgSpec {
     pub choices: Option<&'static [&'static str]>,
 }
 
+/// An environment variable aw reads that no flag sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvVarSpec {
+    /// Its name.
+    pub name: &'static str,
+    /// One line saying what it does.
+    pub help: &'static str,
+}
+
 /// One command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandSpec {
@@ -171,6 +186,9 @@ pub struct CommandCatalogue {
     pub commands: &'static [CommandSpec],
     /// Flags every command takes.
     pub global_flags: &'static [FlagSpec],
+    /// Environment variables aw reads that no flag sets; those a flag sets
+    /// are its [`FlagSpec::env`].
+    pub env_vars: &'static [EnvVarSpec],
 }
 
 /// How many commands, from the start of [`CommandCatalogue::commands`], help
@@ -235,11 +253,11 @@ const JSON: FlagSpec = switch(FlagId::Json, "json", "Print the result as JSON");
 /// The `--color` values.
 pub const COLOR_CHOICES: &[&str] = &["auto", "always", "never"];
 
-/// The hook kinds `aw new` scaffolds.
-pub const NEW_KINDS: &[&str] = &["model", "tools", "gate", "output", "context", "driver"];
-
 /// The `aw cache` actions.
 pub const CACHE_ACTIONS: &[&str] = &["prune", "clean"];
+
+/// The hook kinds, as manifests name them: what `--kind` takes.
+const HOOK_KINDS: &[&str] = &HookKind::NAMES;
 
 const CATALOGUE: CommandCatalogue = CommandCatalogue {
     name: "aw",
@@ -267,17 +285,29 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: "init",
             about: "Set up an agent by answering up to three questions, and save it as a named manifest.",
             args: &[],
-            flags: &[value(
-                FlagId::Global,
-                "global",
-                "NAME",
-                "Save it as manifests/NAME.toml instead of manifests/default.toml",
-            )],
+            flags: &[
+                value(
+                    FlagId::Global,
+                    "global",
+                    "NAME",
+                    "Save it as manifests/NAME.toml instead of manifests/default.toml",
+                ),
+                value(
+                    FlagId::Model,
+                    "model",
+                    "SOURCE",
+                    "Also offer this model component, a .wasm file or registry source, with its setup presets",
+                ),
+            ],
             examples: &[
                 ("aw init", "create the default agent"),
                 (
                     "aw init --global work",
                     "create manifests/work.toml, run it with `aw run work`",
+                ),
+                (
+                    "aw init --model oci://ghcr.io/acme/aw-model-acme:1",
+                    "set the agent up with a third-party model component",
                 ),
             ],
         },
@@ -361,7 +391,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
                 FlagSpec {
                     kind: FlagKind::Value {
                         name: "KIND",
-                        choices: Some(NEW_KINDS),
+                        choices: Some(HOOK_KINDS),
                         default: None,
                     },
                     ..value(FlagId::Kind, "kind", "KIND", "The kind of hook")
@@ -450,11 +480,11 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
     global_flags: &[
         FlagSpec {
             short: Some('m'),
-            env: Some("AW_MANIFEST"),
+            env: Some(vars::AW_MANIFEST),
             ..value(FlagId::Manifest, "manifest", "PATH", "Use the manifest at this path")
         },
         FlagSpec {
-            env: Some("AW_STATE_DIR"),
+            env: Some(vars::AW_STATE_DIR),
             ..value(
                 FlagId::StateDir,
                 "state-dir",
@@ -463,11 +493,11 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             )
         },
         FlagSpec {
-            env: Some("AW_DATA_DIR"),
+            env: Some(vars::AW_DATA_DIR),
             ..value(FlagId::DataDir, "data-dir", "DIR", "Keep plugin data in this directory")
         },
         FlagSpec {
-            env: Some("AW_CACHE_DIR"),
+            env: Some(vars::AW_CACHE_DIR),
             ..value(
                 FlagId::CacheDir,
                 "cache-dir",
@@ -476,7 +506,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             )
         },
         FlagSpec {
-            env: Some("AW_LOG_FILE"),
+            env: Some(vars::AW_LOG_FILE),
             ..value(
                 FlagId::LogFile,
                 "log-file",
@@ -501,13 +531,50 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             short: Some('h'),
             ..switch(FlagId::Help, "help", "Show help")
         },
+        FlagSpec {
+            short: Some('V'),
+            ..switch(FlagId::Version, "version", "Show aw's version")
+        },
+    ],
+    env_vars: &[
+        EnvVarSpec {
+            name: vars::AW_HOME,
+            help: "The aw home, where named manifests, sessions and the cache live",
+        },
+        EnvVarSpec {
+            name: vars::AW_REGISTRY_AUTH,
+            help: "Tokens for private registries, as `registry=token` pairs separated by commas",
+        },
+        EnvVarSpec {
+            name: vars::AW_DEV_COMPONENTS,
+            help: "A directory of default components built from source, used instead of the published ones",
+        },
+        EnvVarSpec {
+            name: vars::NO_COLOR,
+            help: "Set to anything to turn colour off, unless --color says otherwise",
+        },
+        EnvVarSpec {
+            name: vars::CLICOLOR_FORCE,
+            help: "Set to anything but 0 to use colour even when output is not a terminal",
+        },
+        EnvVarSpec {
+            name: vars::XDG_CONFIG_HOME,
+            help: "Where the aw home is, as $XDG_CONFIG_HOME/aw, when AW_HOME is not set",
+        },
+        EnvVarSpec {
+            name: vars::XDG_STATE_HOME,
+            help: "Where sessions and logs go when AW_HOME is not set",
+        },
+        EnvVarSpec {
+            name: vars::XDG_DATA_HOME,
+            help: "Where plugin data goes when AW_HOME is not set",
+        },
+        EnvVarSpec {
+            name: vars::XDG_CACHE_HOME,
+            help: "Where compiled and fetched components go when AW_HOME is not set",
+        },
     ],
 };
-
-/// The hook kinds, as manifests name them.
-const HOOK_KINDS: &[&str] = &[
-    "driver", "input", "context", "model", "tools", "gate", "prompt", "output",
-];
 
 impl CommandCatalogue {
     /// The catalogue of this release.
@@ -523,6 +590,19 @@ impl CommandCatalogue {
     /// The command named `name`.
     pub fn command_named(&self, name: &str) -> Option<&CommandSpec> {
         self.commands.iter().find(|command| command.name == name)
+    }
+
+    /// The flag with id `id`, global or a command's.
+    pub fn flag(&self, id: FlagId) -> Option<&FlagSpec> {
+        self.global_flags
+            .iter()
+            .chain(self.commands.iter().flat_map(|command| command.flags))
+            .find(|flag| flag.id == id)
+    }
+
+    /// What `aw --version` prints.
+    pub fn version_text(&self) -> String {
+        format!("{} {}\n", self.name, self.version)
     }
 }
 

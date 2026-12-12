@@ -1,15 +1,15 @@
 //! `aw cache`: free space in the cache of compiled code and fetched
-//! components.
-
-use std::path::{Path, PathBuf};
+//! components. What the cache holds is the engine's business: it prunes and
+//! cleans its own store.
 
 use aw_data::manifest::{LogSettings, ManifestPaths};
-use aw_data::{AwHome, PathOverrides, ProcessEnv, RolePaths};
-use aw_engine::Runtime;
+use aw_data::{AwHome, LocateError, Manifest, ManifestLocator, PathOverrides, ProcessEnv, RolePaths};
+use aw_engine::{ComponentStore, Runtime};
 
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Status, StatusKind, count};
 use crate::prepare::size;
+use crate::target::ManifestTarget;
 
 /// Where aw keeps its files outside any manifest: the aw home's, moved by
 /// `overrides` and the `AW_*` variables.
@@ -22,6 +22,31 @@ pub(crate) fn role_paths(env: &ProcessEnv, overrides: &PathOverrides) -> Result<
         &ManifestPaths::default(),
         &LogSettings::default(),
     ))
+}
+
+/// Where aw keeps its files for `target`: the `[aw.paths]` of the manifest
+/// it selects, when there is one, else the aw home's; moved by its
+/// overrides and the `AW_*` variables.
+pub(crate) fn target_paths(env: &ProcessEnv, target: &ManifestTarget) -> Result<RolePaths, AwError> {
+    let home = AwHome::resolve(env)?;
+    let located = ManifestLocator::new()
+        .path(target.path.clone())
+        .name(target.name.clone())
+        .locate(env, &home);
+    match located {
+        Ok(located) => {
+            let manifest = Manifest::load(&located.path)?;
+            Ok(RolePaths::resolve(
+                &home,
+                &target.overrides,
+                env,
+                &manifest.paths,
+                &manifest.log,
+            ))
+        }
+        Err(LocateError::NoManifest { .. }) => role_paths(env, &target.overrides),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// What `aw cache` removes.
@@ -38,9 +63,15 @@ pub enum CacheAction {
 pub struct CacheCommand {
     env: ProcessEnv,
     action: CacheAction,
-    cache_dir: PathBuf,
-    compiled_dir: PathBuf,
-    blobs_dir: PathBuf,
+    paths: RolePaths,
+}
+
+/// Builds a [`CacheCommand`].
+#[derive(Debug)]
+pub struct CacheCommandBuilder {
+    env: ProcessEnv,
+    action: CacheAction,
+    target: ManifestTarget,
 }
 
 /// What `aw cache` removed.
@@ -53,43 +84,30 @@ pub struct CacheOutcome {
 }
 
 impl CacheCommand {
-    /// `aw cache <action>` in `env`, with the cache moved by `overrides`.
-    pub fn new(env: ProcessEnv, action: CacheAction, overrides: &PathOverrides) -> Result<Self, AwError> {
-        let paths = role_paths(&env, overrides)?;
-        Ok(Self {
+    /// Starts building `aw cache <action>` in `env`.
+    pub fn builder(env: ProcessEnv, action: CacheAction) -> CacheCommandBuilder {
+        CacheCommandBuilder {
             env,
             action,
-            cache_dir: paths.cache_dir().to_path_buf(),
-            compiled_dir: paths.compiled_dir(),
-            blobs_dir: paths.blobs_dir(),
-        })
+            target: ManifestTarget::default(),
+        }
     }
 
     /// Removes what the action names and reports how much.
     pub fn run_with_frontend(self, frontend: &mut dyn Frontend) -> Result<CacheOutcome, AwError> {
-        let usable = format!("-{}.cwasm", Runtime::new()?.engine_hash());
-        let removed = |path: &Path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            match self.action {
-                CacheAction::Prune => {
-                    (name.ends_with(".cwasm") && !name.ends_with(usable.as_str())) || name.ends_with(".partial")
-                }
-                CacheAction::Clean => true,
-            }
+        let runtime = Runtime::new()?;
+        let store = ComponentStore::new(&runtime, &self.paths);
+        let removed = match self.action {
+            CacheAction::Prune => store.prune()?,
+            CacheAction::Clean => store.clean()?,
         };
-        let mut outcome = CacheOutcome { files: 0, bytes: 0 };
-        for path in files(&self.compiled_dir)?.into_iter().chain(files(&self.blobs_dir)?) {
-            if !removed(&path) {
-                continue;
-            }
-            let bytes = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
-            std::fs::remove_file(&path).map_err(AwError::io("remove", &path))?;
-            outcome.files += 1;
-            outcome.bytes += bytes;
-        }
+        let outcome = CacheOutcome {
+            files: removed.files,
+            bytes: removed.bytes,
+        };
         frontend.status(Status {
             kind: StatusKind::Done,
-            subject: Some(display_path(&self.cache_dir, &self.env)),
+            subject: Some(display_path(self.paths.cache_dir(), &self.env)),
             text: format!("removed {}", count(outcome.files, "file")),
             detail: Some(size(outcome.bytes)),
         });
@@ -97,19 +115,36 @@ impl CacheCommand {
     }
 }
 
-/// The files in `dir`; none when it does not exist.
-fn files(dir: &Path) -> Result<Vec<PathBuf>, AwError> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => return Err(AwError::io("read", dir)(source)),
-    };
-    let mut files = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(AwError::io("read", dir))?;
-        if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            files.push(entry.path());
+impl CacheCommandBuilder {
+    /// Uses the cache of the manifest `target` selects, when it selects
+    /// one, moved by its overrides.
+    pub fn target(mut self, target: ManifestTarget) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Finds the cache.
+    pub fn build(self) -> Result<CacheCommand, AwError> {
+        Ok(CacheCommand {
+            paths: target_paths(&self.env, &self.target)?,
+            env: self.env,
+            action: self.action,
+        })
+    }
+}
+
+impl std::str::FromStr for CacheAction {
+    type Err = crate::usage::UsageError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "prune" => Ok(CacheAction::Prune),
+            "clean" => Ok(CacheAction::Clean),
+            other => Err(crate::usage::UsageError::InvalidChoice {
+                what: "<ACTION>".to_string(),
+                value: other.to_string(),
+                choices: crate::catalogue::CACHE_ACTIONS,
+            }),
         }
     }
-    Ok(files)
 }

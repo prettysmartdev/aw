@@ -17,9 +17,17 @@ fn agent() -> String {
 #[test]
 fn init_without_a_terminal_takes_the_defaults_and_names_a_missing_key() {
     let home = TestHome::new();
-    snapshot!("init_missing_key", transcript(&home, aw(&home).arg("init")));
+    // Without a key nothing is listed, so the real endpoint is never asked.
+    snapshot!(
+        "init_missing_key",
+        transcript(&home, aw(&home).arg("init").env_remove("ANTHROPIC_BASE_URL"))
+    );
     let manifest = std::fs::read_to_string(home.aw_home().join("manifests/default.toml")).unwrap();
     assert!(manifest.contains(r#"model = "claude-fable-5-2""#), "{manifest}");
+    assert!(
+        manifest.contains(r#"base_url = "https://api.anthropic.com""#),
+        "{manifest}"
+    );
     assert!(manifest.contains(r#"permissions = { http = ["api.anthropic.com:443"] }"#));
     assert!(
         !manifest.contains("tools-fs") && !manifest.contains("fs = "),

@@ -1,46 +1,87 @@
 //! The command line, parsed with a clap definition projected from the
-//! catalogue.
+//! catalogue. clap only splits the line: what is wrong with it is a
+//! [`UsageError`] layer 2 words, and choices are checked there too.
 
 use std::ffi::OsString;
 
-use aw_command::{CommandCatalogue, FlagKind, FlagSpec, FlagValue, Invocation};
+use aw_command::{CommandCatalogue, CommandId, FlagKind, FlagSpec, FlagValue, Invocation, UsageError};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgMatches};
 
-/// What the command line asks for.
-pub(crate) enum Parsed {
-    /// Run a command.
-    Invocation(Invocation),
-    /// Print help or the version, already rendered.
-    Print(String),
-    /// The command line is invalid.
-    Error(String),
-}
-
 /// Parses `args`, including the program name.
-pub(crate) fn parse(args: Vec<OsString>) -> Parsed {
+pub(crate) fn parse(args: Vec<OsString>) -> Result<Invocation, UsageError> {
     let catalogue = CommandCatalogue::get();
-    match command(catalogue).try_get_matches_from(args) {
-        Ok(matches) => Parsed::Invocation(invocation(catalogue, &matches)),
-        Err(error) => match error.kind() {
-            clap::error::ErrorKind::DisplayHelp
-            | clap::error::ErrorKind::DisplayVersion
-            | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => Parsed::Print(error.to_string()),
-            _ => Parsed::Error(message(&error)),
-        },
-    }
+    let named = command_named(catalogue, &args);
+    let matches = command(catalogue)
+        .try_get_matches_from(args)
+        .map_err(|error| usage_error(&error, named))?;
+    invocation(catalogue, &matches)
 }
 
-/// The parser's one-line description of an error, without clap's own prefix.
-fn message(error: &clap::Error) -> String {
-    let rendered = error.to_string();
-    let first = rendered.lines().next().unwrap_or_default();
-    first.strip_prefix("error: ").unwrap_or(first).to_string()
+/// The command the arguments name: the first word that is not a flag or a
+/// flag's value.
+fn command_named(catalogue: &CommandCatalogue, args: &[OsString]) -> Option<CommandId> {
+    let takes_value = |word: &str| {
+        catalogue.global_flags.iter().any(|flag| {
+            matches!(flag.kind, FlagKind::Value { .. })
+                && (word.strip_prefix("--") == Some(flag.long)
+                    || flag.short.is_some_and(|short| word == format!("-{short}")))
+        })
+    };
+    let mut words = args.iter().skip(1).filter_map(|arg| arg.to_str());
+    while let Some(word) = words.next() {
+        if word.starts_with('-') {
+            if takes_value(word) {
+                words.next();
+            }
+            continue;
+        }
+        return catalogue.command_named(word).map(|spec| spec.id);
+    }
+    None
+}
+
+/// What clap found wrong, without its words.
+fn usage_error(error: &clap::Error, command: Option<CommandId>) -> UsageError {
+    let context = |kind| match error.get(kind) {
+        Some(ContextValue::String(value)) => Some(value.clone()),
+        Some(ContextValue::Strings(values)) => values.first().cloned(),
+        _ => None,
+    };
+    // clap names an argument with its placeholder, as `--manifest <PATH>`.
+    let flag = || {
+        context(ContextKind::InvalidArg)
+            .and_then(|arg| arg.split_whitespace().next().map(str::to_string))
+            .unwrap_or_default()
+    };
+    match error.kind() {
+        ErrorKind::InvalidSubcommand => UsageError::UnknownCommand {
+            name: context(ContextKind::InvalidSubcommand).unwrap_or_default(),
+        },
+        ErrorKind::UnknownArgument => {
+            let arg = flag();
+            if arg.starts_with('-') {
+                UsageError::UnknownFlag { flag: arg, command }
+            } else {
+                UsageError::UnexpectedArgument { value: arg, command }
+            }
+        }
+        ErrorKind::InvalidValue | ErrorKind::NoEquals | ErrorKind::WrongNumberOfValues => {
+            UsageError::MissingValue { flag: flag() }
+        }
+        ErrorKind::TooManyValues => UsageError::UnexpectedArgument {
+            value: context(ContextKind::InvalidValue).unwrap_or_default(),
+            command,
+        },
+        ErrorKind::ArgumentConflict => UsageError::Repeated { flag: flag() },
+        ErrorKind::InvalidUtf8 => UsageError::NotUtf8,
+        _ => UsageError::Malformed,
+    }
 }
 
 fn command(catalogue: &CommandCatalogue) -> clap::Command {
     let mut root = clap::Command::new(catalogue.name)
-        .version(catalogue.version)
-        .about(catalogue.about)
+        .disable_version_flag(true)
         .disable_colored_help(true)
         .disable_help_flag(true)
         .disable_help_subcommand(true)
@@ -54,16 +95,9 @@ fn command(catalogue: &CommandCatalogue) -> clap::Command {
         }
     }
     for spec in catalogue.commands {
-        let mut command = clap::Command::new(spec.name).about(spec.about).disable_help_flag(true);
+        let mut command = clap::Command::new(spec.name).disable_help_flag(true);
         for positional in spec.args {
-            let mut arg = Arg::new(positional.name)
-                .value_name(positional.name)
-                .help(positional.help)
-                .required(false);
-            if let Some(choices) = positional.choices {
-                arg = arg.value_parser(clap::builder::PossibleValuesParser::new(choices.iter().copied()));
-            }
-            command = command.arg(arg);
+            command = command.arg(Arg::new(positional.name).value_name(positional.name).required(false));
         }
         for flag in spec.flags {
             command = command.arg(arg(flag));
@@ -74,36 +108,25 @@ fn command(catalogue: &CommandCatalogue) -> clap::Command {
 }
 
 fn arg(flag: &FlagSpec) -> Arg {
-    let help = match flag.env {
-        Some(env) => format!("{} [env: {env}]", flag.help),
-        None => flag.help.to_string(),
-    };
-    let mut arg = Arg::new(flag.long).long(flag.long).help(help);
+    let mut arg = Arg::new(flag.long).long(flag.long);
     if let Some(short) = flag.short {
         arg = arg.short(short);
     }
     match flag.kind {
-        FlagKind::Value { name, choices, default } => {
-            arg = arg.value_name(name).action(ArgAction::Set);
-            if let Some(choices) = choices {
-                arg = arg.value_parser(clap::builder::PossibleValuesParser::new(choices.iter().copied()));
-            }
-            if let Some(default) = default {
-                arg = arg.default_value(default);
-            }
-            arg
-        }
+        FlagKind::Value { name, .. } => arg.value_name(name).action(ArgAction::Set),
         FlagKind::Switch => arg.action(ArgAction::SetTrue),
         FlagKind::Count => arg.action(ArgAction::Count),
     }
 }
 
-fn invocation(catalogue: &CommandCatalogue, matches: &ArgMatches) -> Invocation {
+fn invocation(catalogue: &CommandCatalogue, matches: &ArgMatches) -> Result<Invocation, UsageError> {
     let (id, sub) = match matches.subcommand() {
-        Some((name, sub)) => match catalogue.command_named(name) {
-            Some(spec) => (spec.id, Some(sub)),
-            None => (catalogue.default_command, None),
-        },
+        Some((name, sub)) => {
+            let spec = catalogue
+                .command_named(name)
+                .ok_or_else(|| UsageError::UnknownCommand { name: name.to_string() })?;
+            (spec.id, Some(sub))
+        }
         None => (catalogue.default_command, None),
     };
     let mut invocation = match sub {
@@ -121,10 +144,7 @@ fn invocation(catalogue: &CommandCatalogue, matches: &ArgMatches) -> Invocation 
     let command_flags = catalogue.command(id).map_or(&[][..], |spec| spec.flags);
     for flag in catalogue.global_flags.iter().chain(command_flags) {
         let value = match flag.kind {
-            FlagKind::Value { .. } if explicit(matched, flag.long) => {
-                matched.get_one::<String>(flag.long).cloned().map(FlagValue::Text)
-            }
-            FlagKind::Value { .. } => None,
+            FlagKind::Value { .. } => matched.get_one::<String>(flag.long).cloned().map(FlagValue::Text),
             FlagKind::Switch => matched.get_flag(flag.long).then_some(FlagValue::On),
             FlagKind::Count => {
                 Some(FlagValue::Count(matched.get_count(flag.long))).filter(|count| *count != FlagValue::Count(0))
@@ -134,19 +154,22 @@ fn invocation(catalogue: &CommandCatalogue, matches: &ArgMatches) -> Invocation 
             invocation = invocation.with_flag(flag.id, value);
         }
     }
-    invocation
-}
-
-/// Whether the flag was given rather than defaulted.
-fn explicit(matches: &ArgMatches, id: &str) -> bool {
-    matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
+    Ok(invocation)
 }
 
 #[cfg(test)]
 fn parse_ok(args: &[&str]) -> Invocation {
     match parse(args.iter().map(OsString::from).collect()) {
-        Parsed::Invocation(invocation) => invocation,
-        Parsed::Print(text) | Parsed::Error(text) => panic!("{text}"),
+        Ok(invocation) => invocation,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[cfg(test)]
+fn parse_err(args: &[&str]) -> UsageError {
+    match parse(args.iter().map(OsString::from).collect()) {
+        Ok(invocation) => panic!("parsed: {invocation:?}"),
+        Err(error) => error,
     }
 }
 
@@ -190,33 +213,65 @@ mod tests {
             parse_ok(&["aw", "run", "--prompt", "hi"]),
             Invocation::new(CommandId::Run).with_flag(FlagId::Prompt, prompt)
         );
-        assert!(matches!(
-            parse(vec!["aw".into(), "check".into(), "-p".into(), "x".into()]),
-            Parsed::Error(_)
-        ));
+        assert_eq!(
+            parse_err(&["aw", "check", "-p", "x"]),
+            UsageError::UnknownFlag {
+                flag: "-p".into(),
+                command: Some(CommandId::Check)
+            }
+        );
     }
 
     #[test]
-    fn errors_and_help() {
-        assert!(
-            matches!(parse(vec!["aw".into(), "--nope".into()]), Parsed::Error(message) if message.contains("--nope"))
+    fn errors_are_typed_not_worded_by_clap() {
+        assert_eq!(
+            parse_err(&["aw", "--nope"]),
+            UsageError::UnknownFlag {
+                flag: "--nope".into(),
+                command: None
+            }
         );
-        assert!(matches!(
-            parse(vec!["aw".into(), "--color".into(), "sometimes".into()]),
-            Parsed::Error(_)
-        ));
+        assert_eq!(
+            parse_err(&["aw", "sweep"]),
+            UsageError::UnknownCommand { name: "sweep".into() }
+        );
+        assert_eq!(
+            parse_err(&["aw", "check", "-m"]),
+            UsageError::MissingValue {
+                flag: "--manifest".into()
+            }
+        );
+        assert_eq!(
+            parse_err(&["aw", "explain", "AW0100", "AW0101"]),
+            UsageError::UnexpectedArgument {
+                value: "AW0101".into(),
+                command: Some(CommandId::Explain)
+            }
+        );
+    }
+
+    #[test]
+    fn choices_and_help_and_version_are_layer_2s() {
+        assert_eq!(
+            parse_ok(&["aw", "--color", "sometimes"]),
+            Invocation::bare().with_flag(FlagId::Color, FlagValue::Text("sometimes".into()))
+        );
+        assert_eq!(
+            parse_ok(&["aw", "cache", "sweep"]),
+            Invocation::new(CommandId::Cache).with_arg(ArgId::CacheAction, "sweep")
+        );
         assert_eq!(
             parse_ok(&["aw", "--help"]),
             Invocation::bare().with_flag(FlagId::Help, FlagValue::On)
         );
         assert_eq!(
+            parse_ok(&["aw", "-V"]),
+            Invocation::bare().with_flag(FlagId::Version, FlagValue::On)
+        );
+        assert_eq!(
             parse_ok(&["aw", "add", "-h"]),
             Invocation::new(CommandId::Add).with_flag(FlagId::Help, FlagValue::On)
         );
-        assert!(matches!(
-            parse(vec!["aw".into(), "cache".into(), "sweep".into()]),
-            Parsed::Error(_)
-        ));
         assert_eq!(
             parse_ok(&["aw", "new", "--kind", "gate", "--middleware", "no-rm"]),
             Invocation::new(CommandId::New)

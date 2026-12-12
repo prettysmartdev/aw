@@ -1,0 +1,206 @@
+//! [`UsageError`]: a command line aw cannot run, worded here so that no
+//! parser's own text reaches the user.
+
+use crate::catalogue::{ArgSpec, CommandCatalogue, CommandId, FlagKind, FlagSpec, Invocation};
+
+/// What is wrong with a command line. Frontends translate their parser's
+/// failures into it; layer 2 finds the rest, such as a value outside a
+/// flag's choices.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum UsageError {
+    /// A flag aw does not have, or not for this command.
+    #[error("unknown flag `{flag}`")]
+    UnknownFlag {
+        /// The flag as typed.
+        flag: String,
+        /// The command it was given to, if one was named.
+        command: Option<CommandId>,
+    },
+    /// A command aw does not have.
+    #[error("unknown command `{name}`")]
+    UnknownCommand {
+        /// The word as typed.
+        name: String,
+    },
+    /// A positional argument the command does not take.
+    #[error("unexpected argument `{value}`")]
+    UnexpectedArgument {
+        /// The argument as typed.
+        value: String,
+        /// The command it was given to, if one was named.
+        command: Option<CommandId>,
+    },
+    /// A flag that takes a value was given none.
+    #[error("{flag} needs a value")]
+    MissingValue {
+        /// The flag, as `--name`.
+        flag: String,
+    },
+    /// A switch was given a value.
+    #[error("{flag} takes no value")]
+    UnexpectedValue {
+        /// The flag, as `--name`.
+        flag: String,
+    },
+    /// A flag was given twice.
+    #[error("{flag} is given more than once")]
+    Repeated {
+        /// The flag, as `--name`.
+        flag: String,
+    },
+    /// A command was not given an argument it needs.
+    #[error("aw {command} needs <{arg}>")]
+    MissingArgument {
+        /// The command.
+        command: &'static str,
+        /// The argument's placeholder.
+        arg: &'static str,
+    },
+    /// A flag or argument was given a value outside its choices.
+    #[error("{what} cannot be `{value}`: use one of {}", choices.join(", "))]
+    InvalidChoice {
+        /// The flag as `--name`, or the argument as `<NAME>`.
+        what: String,
+        /// The value as given.
+        value: String,
+        /// The values it takes.
+        choices: &'static [&'static str],
+    },
+    /// `aw new` was not told which kind of hook to create.
+    #[error("aw new needs --kind <KIND>, one of {}", choices.join(", "))]
+    MissingKind {
+        /// The kinds it creates.
+        choices: &'static [&'static str],
+    },
+    /// The prompt given with `-p` is empty.
+    #[error("the prompt given with -p/--prompt is empty")]
+    EmptyPrompt,
+    /// The command line is not text aw can read.
+    #[error("the command line is not valid UTF-8")]
+    NotUtf8,
+    /// The parser refused the command line for another reason.
+    #[error("aw cannot read this command line")]
+    Malformed,
+}
+
+impl UsageError {
+    /// The fix: the help to read.
+    pub fn help(&self) -> String {
+        let command = match self {
+            UsageError::UnknownFlag { command, .. } | UsageError::UnexpectedArgument { command, .. } => *command,
+            _ => None,
+        };
+        let catalogue = CommandCatalogue::get();
+        match command.and_then(|id| catalogue.command(id)) {
+            Some(spec) => format!("run `aw {} --help` to see what it takes", spec.name),
+            None => "run `aw --help` to see the commands and flags".to_string(),
+        }
+    }
+}
+
+/// Checks the values of `invocation` against the catalogue: arguments a
+/// command needs, and values with a fixed set of choices.
+pub(crate) fn check(invocation: &Invocation) -> Result<(), UsageError> {
+    let catalogue = CommandCatalogue::get();
+    let Some(spec) = catalogue.command(invocation.command) else {
+        return Ok(());
+    };
+    if let Some(missing) = spec
+        .args
+        .iter()
+        .find(|arg| arg.required && invocation.arg(arg.id).is_none())
+    {
+        return Err(UsageError::MissingArgument {
+            command: spec.name,
+            arg: missing.name,
+        });
+    }
+    for arg in spec.args {
+        if let (Some(value), Some(choices)) = (invocation.arg(arg.id), arg.choices) {
+            in_choices(&placeholder(arg), value, choices)?;
+        }
+    }
+    for flag in catalogue.global_flags.iter().chain(spec.flags) {
+        if let (
+            Some(value),
+            FlagKind::Value {
+                choices: Some(choices), ..
+            },
+        ) = (invocation.text(flag.id), flag.kind)
+        {
+            in_choices(&long(flag), value, choices)?;
+        }
+    }
+    Ok(())
+}
+
+fn in_choices(what: &str, value: &str, choices: &'static [&'static str]) -> Result<(), UsageError> {
+    if choices.contains(&value) {
+        Ok(())
+    } else {
+        Err(UsageError::InvalidChoice {
+            what: what.to_string(),
+            value: value.to_string(),
+            choices,
+        })
+    }
+}
+
+fn placeholder(arg: &ArgSpec) -> String {
+    format!("<{}>", arg.name)
+}
+
+fn long(flag: &FlagSpec) -> String {
+    format!("--{}", flag.long)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalogue::{ArgId, FlagId, FlagValue};
+
+    #[test]
+    fn choices_are_checked_from_the_catalogue() {
+        let color = Invocation::bare().with_flag(FlagId::Color, FlagValue::Text("sometimes".into()));
+        assert_eq!(
+            check(&color).unwrap_err().to_string(),
+            "--color cannot be `sometimes`: use one of auto, always, never"
+        );
+        let cache = Invocation::new(CommandId::Cache).with_arg(ArgId::CacheAction, "sweep");
+        assert_eq!(
+            check(&cache).unwrap_err().to_string(),
+            "<ACTION> cannot be `sweep`: use one of prune, clean"
+        );
+        let kind = Invocation::new(CommandId::Add)
+            .with_arg(ArgId::Source, "a.wasm")
+            .with_flag(FlagId::Kind, FlagValue::Text("modle".into()));
+        assert!(
+            check(&kind)
+                .unwrap_err()
+                .to_string()
+                .starts_with("--kind cannot be `modle`")
+        );
+        assert_eq!(
+            check(&Invocation::new(CommandId::Explain)).unwrap_err(),
+            UsageError::MissingArgument {
+                command: "explain",
+                arg: "CODE"
+            }
+        );
+        assert!(check(&Invocation::new(CommandId::Cache).with_arg(ArgId::CacheAction, "clean")).is_ok());
+    }
+
+    #[test]
+    fn help_names_the_command() {
+        let error = UsageError::UnknownFlag {
+            flag: "--nope".into(),
+            command: Some(CommandId::Add),
+        };
+        assert_eq!(error.help(), "run `aw add --help` to see what it takes");
+        assert_eq!(
+            UsageError::Malformed.help(),
+            "run `aw --help` to see the commands and flags"
+        );
+    }
+}

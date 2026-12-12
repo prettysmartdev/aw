@@ -1,22 +1,21 @@
 //! `aw run`: run an agent.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{EngineError, LockPolicy, Runtime, Session, SessionEvent, SessionFrontend};
 
-use crate::chat::{ChatTerminal, Console, Interrupts};
+use crate::chat::{ChatTerminal, Console, ConsoleSettings, HISTORY_SIZE, Interrupts, SlashCommands};
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
 use crate::target::ManifestTarget;
+use crate::usage::UsageError;
 
 /// What `aw run` shows while an agent runs.
 pub trait RunFrontend: Frontend {
-    /// The user's console, with the line editor keeping its history in
-    /// `history`.
-    fn console(&mut self, history: &Path) -> Arc<dyn Console>;
+    /// The user's console, its line editor set up as `settings` say.
+    fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console>;
 }
 
 /// `aw run`, ready to run.
@@ -89,7 +88,20 @@ impl RunCommand {
                 });
             }
         }
-        let console = frontend.console(&self.manifest.history_file());
+        let history = self.manifest.history_file();
+        if let Some(dir) = history.parent()
+            && let Err(error) = std::fs::create_dir_all(dir)
+        {
+            frontend.notice(Notice::Warning(format!(
+                "could not create {}, so this chat's lines are not kept: {error}",
+                display_path(dir, &self.env)
+            )));
+        }
+        let console = frontend.console(ConsoleSettings {
+            history,
+            history_size: HISTORY_SIZE,
+            commands: SlashCommands::of(&self.manifest, &prepared),
+        });
         let terminal = ChatTerminal::new(console, self.interrupts, self.prompt);
         let session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
             .terminal(Arc::new(terminal))
@@ -133,7 +145,7 @@ impl RunCommandBuilder {
     /// Checks the prompt, then finds and resolves the manifest.
     pub fn build(self) -> Result<RunCommand, AwError> {
         if self.prompt.as_ref().is_some_and(|prompt| prompt.trim().is_empty()) {
-            return Err(AwError::usage("the prompt given with -p/--prompt is empty"));
+            return Err(UsageError::EmptyPrompt.into());
         }
         let manifest = self.target.resolve_with(&self.env, self.defaults)?;
         Ok(RunCommand {

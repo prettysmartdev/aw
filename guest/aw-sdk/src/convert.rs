@@ -8,8 +8,8 @@
 
 use crate::bindings::types as wit;
 use crate::types::{
-    Blob, CheckRequest, Choice, Custom, Decision, Event, Message, ModelEvent, Part, Question, Request, ResultPart,
-    Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun, ToolSpec, Usage,
+    Blob, CheckRequest, Choice, Custom, Decision, Event, Message, ModelEvent, ModelInfo, Part, Question, Request,
+    ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun, ToolSpec, Usage,
 };
 
 /// Converts both ways between an SDK record and its binding, when every
@@ -80,6 +80,7 @@ record!(ToolSpec {
     ext
 });
 record!(ToolCall { id, name, arguments });
+record!(ModelInfo { id, label, ext });
 record!(Blob { mime, data });
 record!(Thinking { text, signature });
 record!(Choice { key, label });

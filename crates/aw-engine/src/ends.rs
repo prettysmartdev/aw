@@ -5,7 +5,8 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 
 use crate::bindings::types::{
-    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Question, Request, ToolCall, ToolResult, ToolSpec,
+    CheckRequest, Decision, Event, HookError, Message, ModelEvent, ModelInfo, Question, Request, ToolCall, ToolResult,
+    ToolSpec,
 };
 
 /// Answers calls that reach the end of a stack: a middleware hook calls the
@@ -30,6 +31,11 @@ pub trait StackEnds: Send + Sync + 'static {
     /// events are streamed to the caller.
     fn complete(self: Arc<Self>, _request: Request) -> BoxFuture<'static, Vec<ModelEvent>> {
         Box::pin(async { vec![ModelEvent::Error(HookError::Unsupported)] })
+    }
+
+    /// `model.models`: unsupported.
+    fn models(self: Arc<Self>) -> BoxFuture<'static, Result<Vec<ModelInfo>, HookError>> {
+        Box::pin(async { Err(HookError::Unsupported) })
     }
 
     /// `tools.list`: no tools.
