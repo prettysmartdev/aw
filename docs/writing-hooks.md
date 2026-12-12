@@ -353,7 +353,7 @@ impl Dreams {
 }
 ```
 
-`Outcome::done(text)` shows the text (`Outcome::quiet()` nothing), `Outcome::submit(text)` sends it to the agent as the user's message, `Outcome::choose(question, command)` asks the question and runs `/<command> <key>` with the answer, and `Outcome::Exit` ends the session. An error is shown to the user as the command's failure. A command runs in the hook's own instance with its own grants, between turns. A component may offer only commands and implement no kind.
+`Outcome::done(text)` shows the text (`Outcome::quiet()` nothing), `Outcome::submit(text)` sends it to the agent as the user's message, `Outcome::choose(question, command)` asks the question and runs `/<command> <key>` with the answer, and `Outcome::Exit` ends the session. An error is shown to the user as the command's failure. A command runs in the hook's own instance with its own grants, between turns. A component may offer only commands and implement no kind. For commands known only at run time, such as one per file, implement `aw::Commands` (`list` and `invoke`) yourself and export it with `aw::export_commands!(Type)`; `aw-skills` does this. A component exports one set of commands.
 
 An input hook dispatches the lines it reads with `aw::commands::run(line)`, which returns `None` for a line that is not a command, and lists every command with `aw::commands::list()`. `run` needs the `terminal = true` grant, since it acts for the user; `list` needs none. See `aw-input-stdin`.
 

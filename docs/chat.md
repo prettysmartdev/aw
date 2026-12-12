@@ -33,6 +33,8 @@ Slash commands are never sent to the model. The input hook answers its own and s
 | `/effort [<level>]` | the model hook | Changes how much the model thinks, from the next turn. |
 | `/usage` | `aw-status-usage` | Shows what the session used and cost per model, and how full the context is. |
 | `/compact` | `aw-context-compact`, when you add it | Summarises older turns now. |
+| `/skills [off [name]]` | `aw-skills`, when you add it | Alone, lists the skills, the active ones marked `●`, and any problems with them. `off` unloads every active skill, `off <name>` one. |
+| `/<skill> [request]` | `aw-skills`, when you add it | Loads the skill and sends the request, or `Use the <skill> skill.` without one. See [Skills](manifest.md#skills). |
 | `/manifest [undo]` | `aw-tools-manifest`, when you add it | Alone, shows the manifest file and the default hooks below it. `undo` restores the file as it was before the last edit the agent made, asking first when that widens; see [Edits from the agent](manifest.md#edits-from-the-agent). |
 
 Other hooks add their own: a setting a component lets change during a session gets a command, and a component can offer commands of its own (see [Writing a hook](writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](errors.md#aw0227)).

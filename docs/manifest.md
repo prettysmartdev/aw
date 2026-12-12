@@ -135,6 +135,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
 | `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
+| `aw-skills` | `dirs`: where skills are looked for, each relative to every granted directory or absolute; `allowed_tools`: let an active skill's `allowed-tools` skip the gates below (experimental); `tools`: the tool each `allowed-tools` name stands for; `catalog`: list the skills in the system prompt, else in the `skill_activate` tool's description; `max_body_bytes`: the most of a skill's instructions sent. Context, tools, gate and commands in one instance; see [Skills](#skills). Needs an `fs` grant of each directory to read. | `[".agents/skills", "skills"]`; `false`; `Read` → `read_file`, `Write` → `write_file`, `Edit` → `edit_file`, `Bash` → `shell`; `true`; `65536` |
 | `aw-tools-manifest` | none. Tools: `manifest_show`, `manifest_add_hook`, `manifest_remove_hook`, `manifest_set_config`, `manifest_set_permissions`, `manifest_set_limits`, `manifest_move_hook`, `manifest_bind`, `manifest_preview`; command `/manifest [undo]`. Lets the model change the agent; needs `permissions = { manifest = true }`. See [Edits from the agent](#edits-from-the-agent). | |
 
 #### Ollama
@@ -144,6 +145,16 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 - It cuts requests longer than its context length, a few thousand tokens by default, without an error. Start it with a larger `OLLAMA_CONTEXT_LENGTH` and add `aw-context-compact` with a `threshold` below it.
 - A model that is not pulled fails with the `ollama pull` command to run; a server that is not running fails with `ollama serve`.
 - Only models trained for tool calls (such as Qwen 3 and Llama 3.1) can use tools.
+
+#### Skills
+
+`aw-skills` serves [Agent Skills](https://agentskills.io/specification): directories with a `SKILL.md` whose frontmatter has a `name` and a `description`. [`examples/skills.toml`](../examples/skills.toml) adds it.
+
+- **Where.** For each granted directory, in grant order, it looks in each relative `dirs` entry under it, then in the granted directory itself, then in each absolute `dirs` entry; so a grant of `{cwd}` finds `.agents/skills/*/SKILL.md` and `skills/*/SKILL.md`, and a grant of `{home}/.agents/skills` finds the skills in it. When two skills share a name the first found is used and `/skills` names the other. Files are read again when they change, so an edited skill applies from the next step.
+- **Loading.** The system prompt lists each skill's name, description and location. The model loads a skill with the `skill_activate` tool, and reads the files in its directory with `skill_read`; `/<skill> [request]` loads it for you and sends the request. An active skill's instructions stay in the system prompt for the rest of the session, so `aw-context-compact` never summarises them; `/skills off [name]` unloads them.
+- **Lenient.** A skill whose name does not match its directory, has characters the specification does not allow, or is too long, or whose frontmatter has unknown fields, still loads, with a warning that `/skills` repeats. One with no description or frontmatter that does not parse is skipped. A skill whose name is not a valid command name has no `/<skill>` command.
+- **`allowed-tools`.** With `allowed_tools = true`, an active skill's `allowed-tools` allow matching calls without asking: `Read` and the other names `tools` maps allow every call of that tool, and `Bash(git:*)` allows `shell` commands that start with `git` and contain none of `;`, `&`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)` or a line break. A name `tools` does not map is ignored and listed by `/skills`. The gate sits where the `skills` entry is, above the default `ask` gate. Turning this on lets the skills you install decide what runs without asking. Since the entry is a gate, any change to its config is a widening reload.
+- **Scripts.** A skill's scripts run only through the tools you add, such as `aw-tools-shell`, through the gates as any other call.
 
 #### MCP servers
 
@@ -200,7 +211,7 @@ An `fs` grant has these fields:
 
 | Field | Meaning |
 |---|---|
-| `host` | The directory to grant. `{cwd}` is the directory aw was started in; a relative path is relative to the manifest's directory. It must exist ([AW0404](errors.md#aw0404)). |
+| `host` | The directory to grant. `{cwd}` is the directory aw was started in and `{home}` your home directory ([AW0161](errors.md#aw0161) if aw cannot tell it); any other `{…}` is an error ([AW0160](errors.md#aw0160)). A relative path is relative to the manifest's directory. It must exist ([AW0404](errors.md#aw0404)). |
 | `guest` | Optional. The absolute path the hook sees the directory at. Left out, the hook sees it at its host path with symbolic links resolved, the path `pwd` prints there, so the files a tool names are the ones the shell and the programs it starts name. A directory whose path is not UTF-8 or does not start with `/` (as on Windows) needs a `guest` ([AW0143](errors.md#aw0143)). Two grants of one hook may not share a guest path ([AW0144](errors.md#aw0144)). |
 | `mode` | `ro` (default) or `rw`. |
 
