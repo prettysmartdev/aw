@@ -329,6 +329,7 @@ fn first_run_onboarding_adds_the_usage_line_with_the_users_approval() {
     aw.send("hi\r").unwrap();
     expect(&mut aw, "manifest reloaded: usage added to output");
     expect(&mut aw, "Done.");
+    expect(&mut aw, READING);
     expect_re(&mut aw, r"anthropic · [\w.-]+ · \d+ in / \d+ out");
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
