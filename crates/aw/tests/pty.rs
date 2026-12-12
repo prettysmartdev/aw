@@ -54,12 +54,14 @@ fn spawn_with(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> Session 
     session
 }
 
+#[track_caller]
 fn expect(session: &mut Session, text: &str) {
     if let Err(error) = session.expect(text) {
         panic!("waiting for {text:?}: {error}");
     }
 }
 
+#[track_caller]
 fn expect_re(session: &mut Session, pattern: &str) {
     if let Err(error) = session.expect(expectrl::Regex(pattern)) {
         panic!("waiting for /{pattern}/: {error}");
@@ -908,6 +910,38 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     assert_eq!(exit_code(&aw), 0);
 }
 
+/// Waits for every one of `texts`, in any order: aw draws the prompt and
+/// tells the terminal its state from different tasks, so their order is
+/// not fixed.
+#[track_caller]
+fn expect_all(session: &mut Session, texts: &[&str]) {
+    let escape = |text: &str| {
+        text.chars()
+            .map(|c| {
+                if "\\.+*?()|[]{}^$".contains(c) {
+                    format!("\\{c}")
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect::<String>()
+    };
+    let mut left: Vec<&str> = texts.to_vec();
+    while !left.is_empty() {
+        let pattern = left.iter().map(|text| escape(text)).collect::<Vec<_>>().join("|");
+        match session.expect(expectrl::Regex(pattern.as_str())) {
+            // A regex consumes every match in what was read, not only the
+            // first, so each one counts.
+            Ok(found) => {
+                for matched in found.matches() {
+                    left.retain(|text| text.as_bytes() != matched);
+                }
+            }
+            Err(error) => panic!("waiting for {left:?}: {error}"),
+        }
+    }
+}
+
 /// OSC 9;4 progress in `state`.
 fn progress(state: u8) -> String {
     format!("\x1b]9;4;{state};0\x1b\\")
@@ -919,6 +953,7 @@ fn title(title: &str) -> String {
 }
 
 /// Waits for `text`, adding everything read on the way to `seen`.
+#[track_caller]
 fn expect_seen(session: &mut Session, text: &str, seen: &mut Vec<u8>) {
     match session.expect(text) {
         Ok(found) => {
@@ -954,10 +989,7 @@ fn a_terminal_that_shows_progress_is_told_when_aw_works_waits_and_is_done() {
     expect(&mut aw, &title("aw · working"));
     expect(&mut aw, &progress(3));
     expect(&mut aw, "milk**.");
-    expect(&mut aw, &title("aw"));
-    expect(&mut aw, &progress(0));
-
-    expect(&mut aw, "› ");
+    expect_all(&mut aw, &[&title("aw"), &progress(0), "› "]);
     aw.send("\x04").unwrap();
     expect(&mut aw, "\x1b[23;0t");
     expect(&mut aw, "session ");
@@ -976,18 +1008,14 @@ fn a_failed_turn_shows_as_an_error_until_the_next_one_and_ctrl_c_clears_progress
 
     expect(&mut aw, "› ");
     aw.send("hello\r").unwrap();
-    expect(&mut aw, &title("aw · error"));
-    expect(&mut aw, &progress(2));
-    expect(&mut aw, "› ");
+    expect_all(&mut aw, &[&title("aw · error"), &progress(2), "› "]);
 
     aw.send("what do my notes say?\r").unwrap();
     expect(&mut aw, &progress(3));
     expect(&mut aw, "The notes say");
     aw.send("\x03").unwrap();
     expect(&mut aw, "interrupted");
-    expect(&mut aw, &progress(0));
-
-    expect(&mut aw, "› ");
+    expect_all(&mut aw, &[&progress(0), "› "]);
     aw.send("\x03").unwrap();
     expect(&mut aw, "› ");
     aw.send("\x03").unwrap();
