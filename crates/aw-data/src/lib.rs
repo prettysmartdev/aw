@@ -17,6 +17,7 @@ pub mod manifest;
 mod metadata;
 mod oci;
 mod paths;
+pub mod plugin;
 mod published;
 mod resolve;
 pub mod session;
@@ -35,8 +36,8 @@ pub use home::{AwHome, HomeError};
 pub use locate::{LocateError, LocatedManifest, ManifestLocator};
 pub use lock::{LockError, Lockfile, Pin, lock_path};
 pub use manifest::{
-    Alias, AliasTarget, ConversationAccess, Exposure, HookKind, LogLevel, Manifest, ManifestError, SettingOverride,
-    StackName,
+    Alias, AliasTarget, ConversationAccess, Exposure, HookKind, LogLevel, Manifest, ManifestError, PluginEntry,
+    PluginSource, SettingOverride, StackName,
 };
 pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
 pub use oci::{
@@ -45,7 +46,7 @@ pub use oci::{
 pub use paths::{PathOverrides, RolePaths};
 pub use resolve::{
     DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ResolvedHook, ResolvedManifest,
-    ResolvedManifestBuilder, merged_names,
+    ResolvedManifestBuilder, ResolvedPlugin, merged_names,
 };
 pub use settings::{
     CurrentValue, Reserved, Setting, SettingDecl, SettingError, SettingLayer, SettingType, SettingValues, Settings,

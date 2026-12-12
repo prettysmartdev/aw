@@ -42,6 +42,8 @@ pub struct Manifest {
     pub paths: ManifestPaths,
     /// The hooks, in file order.
     pub hooks: Vec<HookEntry>,
+    /// The Agent Plugins the manifest loads (`[[plugin]]`), in file order.
+    pub plugins: Vec<PluginEntry>,
     /// Names given to settings and commands that more than one hook claims
     /// (`[aw.aliases]`), in name order.
     pub aliases: Vec<Alias>,
@@ -183,6 +185,65 @@ pub struct HookEntry {
     pub location: Location,
 }
 
+/// One `[[plugin]]` entry: an Agent Plugin directory and what the user
+/// grants its parts. The plugin itself grants nothing (`security.md` rule
+/// 2).
+#[derive(Debug, Clone)]
+pub struct PluginEntry {
+    /// Where the plugin directory is.
+    pub source: PluginSource,
+    /// The grants of the plugin's MCP servers: `http`, `env` and `process`,
+    /// where `process` may name a program in the plugin as `./bin/x`.
+    pub permissions: Permissions,
+    /// Grants and config for the aw hooks the plugin ships, by the hook's
+    /// name in the plugin.
+    pub hooks: BTreeMap<String, PluginHookGrants>,
+    /// Whether the plugin's skills are loaded (`skills = false` leaves them
+    /// out).
+    pub skills: bool,
+    /// Whether the plugin's MCP servers are loaded (`mcp = false` leaves
+    /// them out).
+    pub mcp: bool,
+    /// The entry's `[[plugin]]` header.
+    pub location: Location,
+}
+
+/// Where a plugin's directory is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginSource {
+    /// `path = "…"`: a directory, relative to the manifest.
+    Path {
+        /// As written.
+        written: String,
+        /// Made absolute against the manifest's directory.
+        resolved: PathBuf,
+    },
+    /// `name = "…"`: `<aw config>/plugins/<name>`.
+    Named(String),
+}
+
+impl PluginSource {
+    /// The source as written: the path, or `name:<name>`.
+    pub fn written(&self) -> String {
+        match self {
+            PluginSource::Path { written, .. } => written.clone(),
+            PluginSource::Named(name) => format!("name:{name}"),
+        }
+    }
+}
+
+/// `hooks.<name>` of a `[[plugin]]` entry: what the manifest gives one of
+/// the plugin's own aw hooks.
+#[derive(Debug, Clone)]
+pub struct PluginHookGrants {
+    /// The hook's grants; a plugin hook has no others.
+    pub permissions: Permissions,
+    /// Config keys that replace the plugin's.
+    pub config: Option<HookConfig>,
+    /// Where `hooks.<name>` is written.
+    pub location: Location,
+}
+
 /// Where a component's bytes come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceRef {
@@ -279,7 +340,9 @@ pub const NAMESPACE_SEPARATOR: char = ':';
 /// by [`NAMESPACE_SEPARATOR`].
 pub fn validate_namespaced_name(name: &str) -> Result<(), InvalidName> {
     let (namespace, hook) = name.split_once(NAMESPACE_SEPARATOR).ok_or(InvalidName)?;
-    validate_name(namespace)?;
+    if !crate::plugin::valid_plugin_name(namespace) {
+        return Err(InvalidName);
+    }
     validate_name(hook)
 }
 

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::config::ResolvedConfig;
 use crate::defaults::{DefaultHook, Defaults};
@@ -11,11 +12,13 @@ use crate::env::ProcessEnv;
 use crate::home::AwHome;
 use crate::layers::{Layer, LayerHook, UserLayer, merge};
 use crate::manifest::{
-    Alias, ConversationAccess, FsMode, HookEntry, HookKind, HttpGrant, LogSettings, Manifest, ManifestError,
-    SettingOverride, SourceRef, StackName,
+    Alias, ConversationAccess, FsMode, HookConfig, HookEntry, HookKind, HttpGrant, LogSettings, Manifest,
+    ManifestError, NAMESPACE_SEPARATOR, PluginEntry, PluginSource, SettingOverride, SourceRef, StackName,
 };
 use crate::paths::{PathOverrides, RolePaths};
+use crate::plugin::PluginManifest;
 use crate::source::Location;
+use crate::source::SourceFile;
 
 /// The default memory cap of a hook, in MiB.
 pub const DEFAULT_MEMORY_MB: u32 = 256;
@@ -40,6 +43,26 @@ pub struct ResolvedManifest {
     removed: Vec<String>,
     requires: Option<String>,
     pins: BTreeMap<String, Digest>,
+    plugins: Vec<ResolvedPlugin>,
+    warnings: Vec<Arc<ManifestError>>,
+}
+
+/// A plugin the manifest loads, read and checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPlugin {
+    /// Its name, from `plugin.json`: the prefix of its hooks' names.
+    pub name: String,
+    /// The `[[plugin]]` entry's source as written, which the lock pins it
+    /// by.
+    pub source: String,
+    /// The plugin directory, symbolic links resolved.
+    pub root: PathBuf,
+    /// Its own data directory, `<data>/plugins/<name>`.
+    pub data: PathBuf,
+    /// The digest of its files when it was read.
+    pub digest: Digest,
+    /// The `[[plugin]]` entry.
+    pub location: Location,
 }
 
 /// One hook, ready to load.
@@ -92,6 +115,7 @@ impl ResolvedHook {
     pub fn location(&self) -> Option<&Location> {
         match &self.origin {
             HookOrigin::Manifest(location) => Some(location),
+            HookOrigin::Plugin { location, .. } => Some(location),
             HookOrigin::Default => None,
         }
     }
@@ -126,6 +150,13 @@ pub enum HookOrigin {
     Manifest(Location),
     /// The release's defaults.
     Default,
+    /// A plugin's part or one of its own aw hooks.
+    Plugin {
+        /// The plugin's name.
+        plugin: String,
+        /// Its `[[plugin]]` entry.
+        location: Location,
+    },
 }
 
 /// Capabilities granted to one hook.
@@ -341,6 +372,46 @@ impl ResolvedManifest {
             .collect();
     }
 
+    /// The plugins the manifest loads, in file order.
+    pub fn plugins(&self) -> &[ResolvedPlugin] {
+        &self.plugins
+    }
+
+    /// What was left out of the plugins and why: warnings to show, never
+    /// fatal.
+    pub fn warnings(&self) -> &[Arc<ManifestError>] {
+        &self.warnings
+    }
+
+    /// Checks each plugin's files against the tree digest `lock` pins
+    /// (AW0325) when `verify`, and pins the digest of each plugin as it is
+    /// otherwise. Drops pins of plugins no longer loaded.
+    pub fn check_plugins(&self, lock: &mut crate::Lockfile, verify: bool) -> Result<(), ManifestError> {
+        for plugin in &self.plugins {
+            if verify
+                && let Some(pinned) = lock.plugin_pin(&plugin.name, &plugin.source)
+                && *pinned != plugin.digest
+            {
+                return Err(ManifestError::PluginChanged {
+                    plugin: plugin.name.clone(),
+                    location: plugin.location.clone(),
+                });
+            }
+            lock.set_plugin(&plugin.name, &plugin.source, plugin.digest);
+        }
+        lock.retain_plugins(self.plugins.iter().map(|plugin| plugin.name.as_str()));
+        Ok(())
+    }
+
+    /// The files of the plugins whose change needs a reload: each
+    /// `plugin.json` and `mcp.json`.
+    pub fn plugin_files(&self) -> Vec<PathBuf> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| [plugin.root.join("plugin.json"), plugin.root.join("mcp.json")])
+            .collect()
+    }
+
     /// The digest `hook`'s bytes must match: its `sha256`, else the one the
     /// lock pins, once [`pin`](Self::pin) has read the lock.
     pub fn digest_of(&self, hook: &ResolvedHook) -> Option<Digest> {
@@ -398,6 +469,19 @@ impl ResolvedManifestBuilder<'_> {
                     .map(|default| (default.name.clone(), from_default(default))),
             ));
         }
+        let paths = RolePaths::resolve(self.home, &self.overrides, self.env, &manifest.paths, &manifest.log);
+        let mut plugins = Vec::new();
+        let mut warnings = Vec::new();
+        for entry in &manifest.plugins {
+            let (plugin, hooks) = self.plugin(entry, &paths, &mut warnings)?;
+            layers.push(Layer::plugin(
+                &plugin.name,
+                hooks
+                    .into_iter()
+                    .map(|(name, hook)| (name, Some(entry.location.clone()), hook)),
+            ));
+            plugins.push(plugin);
+        }
         let entries = manifest
             .hooks
             .iter()
@@ -418,7 +502,6 @@ impl ResolvedManifestBuilder<'_> {
                 .file_stem()
                 .map_or_else(|| "manifest".to_string(), |stem| stem.to_string_lossy().into_owned())
         });
-        let paths = RolePaths::resolve(self.home, &self.overrides, self.env, &manifest.paths, &manifest.log);
         Ok(ResolvedManifest {
             manifest_path: manifest.path().to_path_buf(),
             label,
@@ -434,6 +517,8 @@ impl ResolvedManifestBuilder<'_> {
             removed: manifest.remove.iter().map(|removal| removal.name.clone()).collect(),
             requires: manifest.requires.clone(),
             pins: BTreeMap::new(),
+            plugins,
+            warnings: warnings.into_iter().map(Arc::new).collect(),
         })
     }
 
@@ -517,6 +602,343 @@ impl ResolvedManifestBuilder<'_> {
             terminal: entry.permissions.terminal,
             manifest: entry.permissions.manifest,
         })
+    }
+}
+
+impl ResolvedManifestBuilder<'_> {
+    /// Reads the plugin `entry` names and expands it into its hooks, named
+    /// as in the plugin: `skills` for its skills, `mcp` for its MCP
+    /// servers, and the aw hooks it ships under `dev.prettysmart.aw`. A
+    /// broken part is left out with a warning in `warnings`; a broken
+    /// `plugin.json` is an error.
+    fn plugin(
+        &self,
+        entry: &PluginEntry,
+        paths: &RolePaths,
+        warnings: &mut Vec<ManifestError>,
+    ) -> Result<(ResolvedPlugin, Vec<(String, ResolvedHook)>), ManifestError> {
+        let written = entry.source.written();
+        let dir = match &entry.source {
+            PluginSource::Path { resolved, .. } => resolved.clone(),
+            PluginSource::Named(name) => self.home.config_dir().join("plugins").join(name),
+        };
+        let missing = || ManifestError::PluginMissing {
+            path: dir.clone(),
+            location: entry.location.clone(),
+        };
+        if !dir.is_dir() {
+            return Err(missing());
+        }
+        let root = dir.canonicalize().map_err(|_| missing())?;
+        let (plugin_json, _) = PluginManifest::read(&root, &written, &entry.location)?;
+        let name = plugin_json.name.clone();
+        let origin = HookOrigin::Plugin {
+            plugin: name.clone(),
+            location: entry.location.clone(),
+        };
+        let ignored = |message: String| ManifestError::PluginIgnored {
+            plugin: name.clone(),
+            message,
+            location: entry.location.clone(),
+        };
+        warnings.extend(plugin_json.ignored.iter().cloned().map(ignored));
+        if root.join("hooks.json").exists() {
+            warnings.push(ignored(
+                "its hooks.json (Agent Plugins 1.1.0, a draft) is not run".to_string(),
+            ));
+        }
+        let digest = crate::plugin::tree_digest(&root).map_err(|error| ManifestError::InvalidPlugin {
+            plugin: name.clone(),
+            message: format!("could not read its files: {error}"),
+            location: entry.location.clone(),
+        })?;
+        let data = paths.data_dir().join("plugins").join(&name);
+        let data_missing = || ManifestError::GrantPathMissing {
+            hook: format!("{name}{NAMESPACE_SEPARATOR}mcp"),
+            path: data.clone(),
+            location: entry.location.clone(),
+        };
+        std::fs::create_dir_all(&data).map_err(|_| data_missing())?;
+        let data = data.canonicalize().map_err(|_| data_missing())?;
+
+        let components = self.defaults.components();
+        let builtin = |hook: &str, component: &str, kinds: Vec<HookKind>, config: toml::Table, grants: Grants| {
+            let (source, sha256) = components.pinned(component);
+            let config = HookConfig {
+                table: config,
+                location: entry.location.clone(),
+            };
+            Ok::<_, ManifestError>(ResolvedHook {
+                name: format!("{name}{NAMESPACE_SEPARATOR}{hook}"),
+                declared_kinds: kinds,
+                kinds: Vec::new(),
+                stack: StackName::main(),
+                source,
+                sha256,
+                uses: BTreeMap::new(),
+                config: ResolvedConfig::resolve(&config, hook, self.env)?,
+                grants,
+                limits: Limits::default(),
+                origin: origin.clone(),
+                written: WrittenAt::default(),
+                settings: BTreeMap::new(),
+            })
+        };
+        let preopen = |host: &Path, mode| Preopen {
+            guest: host.to_string_lossy().into_owned(),
+            host: host.to_path_buf(),
+            mode,
+        };
+        let text = |path: &Path| toml::Value::String(path.to_string_lossy().into_owned());
+        let mut hooks = Vec::new();
+
+        let skills = root.join("skills");
+        if entry.skills
+            && crate::plugin::has_skills(&root)
+            && let Ok(skills) = skills.canonicalize()
+            && skills.starts_with(&root)
+        {
+            let mut config = toml::Table::new();
+            config.insert("dirs".to_string(), toml::Value::Array(vec![text(&skills)]));
+            let grants = Grants {
+                fs: vec![preopen(&skills, FsMode::ReadOnly)],
+                ..Grants::default()
+            };
+            hooks.push((
+                "skills".to_string(),
+                builtin(
+                    "skills",
+                    "skills",
+                    vec![HookKind::Context, HookKind::Tools],
+                    config,
+                    grants,
+                )?,
+            ));
+        }
+
+        let mcp = root.join("mcp.json");
+        if entry.mcp && mcp.exists() {
+            match self.plugin_mcp(&name, &root, &mcp) {
+                Err(warning) => warnings.push(warning),
+                Ok(0) => {}
+                Ok(_) => {
+                    let mut process = Vec::new();
+                    for program in &entry.permissions.process {
+                        process.push(match program.strip_prefix("./") {
+                            None => program.clone(),
+                            Some(relative) => root
+                                .join(relative)
+                                .canonicalize()
+                                .ok()
+                                .filter(|path| path.starts_with(&root) && path.is_file())
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .ok_or_else(|| ManifestError::PluginProgramOutside {
+                                    plugin: name.clone(),
+                                    program: program.clone(),
+                                    location: entry.location.clone(),
+                                })?,
+                        });
+                    }
+                    let mut config = toml::Table::new();
+                    config.insert("file".to_string(), text(&mcp));
+                    let mut dirs = toml::Table::new();
+                    dirs.insert("root".to_string(), text(&root));
+                    dirs.insert("data".to_string(), text(&data));
+                    config.insert("plugin".to_string(), toml::Value::Table(dirs));
+                    let grants = Grants {
+                        fs: vec![preopen(&root, FsMode::ReadOnly), preopen(&data, FsMode::ReadWrite)],
+                        http: entry.permissions.http.clone(),
+                        env: entry.permissions.env.clone(),
+                        process,
+                        ..Grants::default()
+                    };
+                    hooks.push((
+                        "mcp".to_string(),
+                        builtin("mcp", "mcp", vec![HookKind::Tools], config, grants)?,
+                    ));
+                }
+            }
+        }
+
+        let shipped = self.plugin_hooks(&name, &root, &plugin_json, entry, &hooks, warnings);
+        for (hook_name, grants) in &entry.hooks {
+            if !shipped.iter().any(|(shipped, _)| shipped == hook_name) {
+                return Err(ManifestError::UnknownPluginHook {
+                    plugin: name.as_str().into(),
+                    hook: hook_name.as_str().into(),
+                    ships: shipped.iter().map(|(name, _)| name.clone()).collect(),
+                    location: grants.location.clone(),
+                });
+            }
+        }
+        for (hook_name, hook) in shipped.into_iter() {
+            let Some(hook) = hook else { continue };
+            let mut resolved = self.resolve_entry(&hook)?;
+            resolved.name = format!("{name}{NAMESPACE_SEPARATOR}{hook_name}");
+            resolved.origin = origin.clone();
+            resolved.written = WrittenAt::default();
+            hooks.push((hook_name, resolved));
+        }
+
+        let plugin = ResolvedPlugin {
+            name,
+            source: written,
+            root,
+            data,
+            digest,
+            location: entry.location.clone(),
+        };
+        Ok((plugin, hooks))
+    }
+
+    /// How many servers the plugin's `mcp.json` names, or the warning that
+    /// leaves it out (AW0321).
+    fn plugin_mcp(&self, plugin: &str, root: &Path, mcp: &Path) -> Result<usize, ManifestError> {
+        let at_entry = |message: String| ManifestError::PluginMcpInvalid {
+            plugin: plugin.to_string(),
+            message,
+            location: SourceFile::new(mcp, String::new()).location(0..0),
+        };
+        let inside = mcp
+            .canonicalize()
+            .ok()
+            .filter(|path| path.starts_with(root) && path.is_file());
+        if inside.is_none() {
+            return Err(at_entry("it is not a file inside the plugin".to_string()));
+        }
+        let text = std::fs::read_to_string(mcp).map_err(|error| at_entry(error.to_string()))?;
+        let file = SourceFile::new(mcp, text);
+        crate::plugin::check_mcp(file.text()).map_err(|problem| ManifestError::PluginMcpInvalid {
+            plugin: plugin.to_string(),
+            message: problem.message,
+            location: file.location(problem.span),
+        })
+    }
+
+    /// The aw hooks the plugin ships, by their name in the plugin, each as
+    /// the manifest entry the user's `hooks.<name>` makes of it, or `None`
+    /// when it is invalid and left out with a warning (AW0322). The
+    /// plugin's entry is a `[[hook]]` table whose `path` is relative to
+    /// `<root>/dev.prettysmart.aw/`; the grants it declares are not
+    /// applied, only those the manifest gives.
+    fn plugin_hooks(
+        &self,
+        plugin: &str,
+        root: &Path,
+        plugin_json: &PluginManifest,
+        entry: &PluginEntry,
+        parts: &[(String, ResolvedHook)],
+        warnings: &mut Vec<ManifestError>,
+    ) -> Vec<(String, Option<HookEntry>)> {
+        let Some(list) = plugin_json
+            .extensions
+            .get(crate::plugin::EXTENSION)
+            .and_then(|extension| extension.get("hooks"))
+        else {
+            return Vec::new();
+        };
+        let location = SourceFile::new(root.join("plugin.json"), String::new()).location(0..0);
+        let warn = |hook: String, message: String| ManifestError::PluginHookInvalid {
+            plugin: plugin.into(),
+            hook: hook.into(),
+            message: message.into(),
+            location: location.clone(),
+        };
+        let Some(list) = list.as_array() else {
+            warnings.push(warn(
+                "list".to_string(),
+                format!(
+                    "`extensions.\"{}\".hooks` must be a list of hook tables",
+                    crate::plugin::EXTENSION
+                ),
+            ));
+            return Vec::new();
+        };
+        let base = root.join(crate::plugin::EXTENSION);
+        let mut out: Vec<(String, Option<HookEntry>)> = Vec::new();
+        for (index, item) in list.iter().enumerate() {
+            let label = item
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(|| format!("number {}", index + 1), |name| format!("`{name}`"));
+            match self.plugin_hook(&base, root, item) {
+                Err(message) => {
+                    warnings.push(warn(label, message));
+                    if let Some(name) = item.get("name").and_then(serde_json::Value::as_str) {
+                        out.push((name.to_string(), None));
+                    }
+                }
+                Ok(mut hook) => {
+                    let taken = parts.iter().any(|(part, _)| *part == hook.name)
+                        || out.iter().any(|(name, _)| *name == hook.name);
+                    if taken {
+                        warnings.push(warn(label, "its name is already used in the plugin".to_string()));
+                        continue;
+                    }
+                    let grants = entry.hooks.get(&hook.name);
+                    hook.permissions = grants.map(|grants| grants.permissions.clone()).unwrap_or_default();
+                    if let Some(config) = grants.and_then(|grants| grants.config.as_ref()) {
+                        for (key, value) in &config.table {
+                            hook.config.table.insert(key.clone(), value.clone());
+                        }
+                        hook.config.location = config.location.clone();
+                    }
+                    hook.location = grants.map_or_else(|| entry.location.clone(), |grants| grants.location.clone());
+                    out.push((hook.name.clone(), Some(hook)));
+                }
+            }
+        }
+        out
+    }
+
+    /// One of the plugin's aw hook entries, as a `[[hook]]` entry pinned
+    /// to the digest of its file, or what is wrong with it.
+    fn plugin_hook(&self, base: &Path, root: &Path, item: &serde_json::Value) -> Result<HookEntry, String> {
+        let hook: toml::Value = serde_json::from_value(item.clone()).map_err(|error| error.to_string())?;
+        if hook.get("config").is_some_and(reads_env) {
+            return Err(
+                "its `config` reads an environment variable; only the manifest's `hooks.<name>.config` may".to_string(),
+            );
+        }
+        if hook.get("source").is_some() {
+            return Err("only `path` is supported for a plugin's hook, inside the plugin".to_string());
+        }
+        let mut aw = toml::Table::new();
+        aw.insert("manifest".to_string(), toml::Value::Integer(1));
+        aw.insert("defaults".to_string(), toml::Value::Boolean(false));
+        let mut table = toml::Table::new();
+        table.insert("aw".to_string(), toml::Value::Table(aw));
+        table.insert("hook".to_string(), toml::Value::Array(vec![hook]));
+        let text = toml::to_string(&table).map_err(|error| error.to_string())?;
+        let parsed =
+            Manifest::parse(SourceFile::new(base.join("plugin.toml"), text)).map_err(|error| error.to_string())?;
+        let mut hook = parsed
+            .hooks
+            .into_iter()
+            .next()
+            .ok_or_else(|| "it is not a hook table".to_string())?;
+        let SourceRef::Path { resolved, .. } = &hook.source else {
+            return Err("only `path` is supported for a plugin's hook".to_string());
+        };
+        let file = resolved
+            .canonicalize()
+            .ok()
+            .filter(|file| file.starts_with(root) && file.is_file())
+            .ok_or_else(|| format!("`{}` is not a file inside the plugin", hook.source.written()))?;
+        let bytes = std::fs::read(&file).map_err(|error| error.to_string())?;
+        hook.sha256 = Some(Digest::of(&bytes));
+        // Limits, like grants, are the user's to raise.
+        hook.limits = crate::manifest::LimitOverrides::default();
+        Ok(hook)
+    }
+}
+
+/// Whether `value` holds a `{ env = "NAME" }` reference at any depth.
+fn reads_env(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::Table(table) => table.contains_key("env") || table.values().any(reads_env),
+        toml::Value::Array(items) => items.iter().any(reads_env),
+        _ => false,
     }
 }
 
@@ -1089,5 +1511,264 @@ mod tests {
         assert_eq!(resolved.label(), "aw");
         assert_eq!(resolved.lock_path(), f.dir.path().join("aw.lock"));
         assert_eq!(resolved.paths().state_dir(), f.dir.path().join("home/state"));
+    }
+
+    /// Writes a plugin called `name` under `<dir>/plugins/<name>`, with
+    /// `extra` fields in its `plugin.json`, a skill, an `mcp.json` with one
+    /// server, a program and an aw hook file.
+    fn write_plugin(f: &Fixture, name: &str, extra: &str) -> PathBuf {
+        let root = f.dir.path().join("plugins").join(name);
+        for (path, text) in [
+            (
+                "plugin.json",
+                format!(
+                    r#"{{"$schema": "{}", "name": "{name}"{extra}}}"#,
+                    crate::plugin::PLUGIN_SCHEMA
+                ),
+            ),
+            (
+                "skills/pdf/SKILL.md",
+                "---\nname: pdf\ndescription: d\n---\n".to_string(),
+            ),
+            (
+                "mcp.json",
+                format!(
+                    r#"{{"$schema": "{}", "mcpServers": {{"v": {{"type": "stdio", "command": "./bin/server"}}}}}}"#,
+                    crate::plugin::MCP_SCHEMA
+                ),
+            ),
+            ("bin/server", "#!/bin/sh\n".to_string()),
+            ("dev.prettysmart.aw/lint.wasm", "not really wasm".to_string()),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        root
+    }
+
+    const LINT: &str = r#", "extensions": {"dev.prettysmart.aw": {"hooks": [{"name": "lint", "kind": "gate", "path": "lint.wasm", "config": {"strict": true}, "permissions": {"process": ["sh"]}, "limits": {"memory_mb": 4000}}]}, "com.other": {"x": 1}}"#;
+
+    #[test]
+    fn a_plugin_expands_into_its_parts_between_the_defaults_and_the_manifest() {
+        let f = Fixture::new();
+        let root = write_plugin(&f, "acme.tools", LINT).canonicalize().unwrap();
+        let text = format!(
+            "{}[[plugin]]\npath = \"plugins/acme.tools\"\npermissions = {{ process = [\"./bin/server\", \"npx\"], http = [\"deploy.example.com:443\"] }}\nhooks.lint = {{ permissions = {{ env = [\"LANG\"] }}, config = {{ level = 2 }} }}\n",
+            hook("driver", "driver")
+        );
+        let resolved = f.resolve(&text, Defaults::new(vec![default("context")])).unwrap();
+        assert_eq!(
+            names(&resolved),
+            [
+                "driver",
+                "acme.tools:skills",
+                "acme.tools:mcp",
+                "acme.tools:lint",
+                "context"
+            ],
+            "plugins sit between the defaults and the manifest"
+        );
+        let plugin = &resolved.plugins()[0];
+        assert_eq!((plugin.name.as_str(), &plugin.root), ("acme.tools", &root));
+        assert!(
+            plugin.data.ends_with("plugins/acme.tools") && plugin.data.is_dir(),
+            "{:?}",
+            plugin.data
+        );
+        assert!(resolved.warnings().is_empty(), "{:?}", resolved.warnings());
+
+        let skills = resolved.hook("acme.tools:skills").unwrap();
+        assert!(matches!(&skills.origin, HookOrigin::Plugin { plugin, .. } if plugin == "acme.tools"));
+        assert_eq!(skills.declared_kinds, [HookKind::Context, HookKind::Tools]);
+        assert_eq!(skills.grants.fs.len(), 1);
+        assert_eq!(skills.grants.fs[0].host, root.join("skills"));
+        assert_eq!(skills.grants.fs[0].mode, FsMode::ReadOnly);
+        assert!(skills.source.written().starts_with("aw:skills@"));
+
+        let mcp = resolved.hook("acme.tools:mcp").unwrap();
+        let fs: Vec<_> = mcp.grants.fs.iter().map(|grant| (&grant.host, grant.mode)).collect();
+        assert_eq!(fs, [(&root, FsMode::ReadOnly), (&plugin.data, FsMode::ReadWrite)]);
+        assert_eq!(
+            mcp.grants.process,
+            [
+                root.join("bin/server").to_string_lossy().into_owned(),
+                "npx".to_string()
+            ],
+            "`./` programs resolve in the plugin"
+        );
+        assert_eq!(mcp.grants.http.len(), 1);
+        assert!(mcp.grants.env.is_empty() && !mcp.grants.terminal);
+        assert_eq!(
+            mcp.config.get("file").map(str::to_string),
+            Some(root.join("mcp.json").to_string_lossy().into_owned())
+        );
+
+        let lint = resolved.hook("acme.tools:lint").unwrap();
+        assert_eq!(lint.grants.env, ["LANG"], "the manifest's grants");
+        assert!(lint.grants.process.is_empty(), "never the plugin's own");
+        assert_eq!(lint.limits, Limits::default(), "nor its limits");
+        assert_eq!(lint.config.get("strict"), Some("true"));
+        assert_eq!(lint.config.get("level"), Some("2"));
+        assert_eq!(lint.sha256, Some(Digest::of(b"not really wasm")));
+        assert_eq!(lint.declared_kinds, [HookKind::Gate]);
+    }
+
+    #[test]
+    fn the_manifest_names_a_plugins_hooks_in_full_to_replace_or_remove_them() {
+        let f = Fixture::new();
+        write_plugin(&f, "acme.tools", "");
+        let plugin = "[[plugin]]\npath = \"plugins/acme.tools\"\n";
+        let text = format!("{}{plugin}", hook("driver", "driver"));
+        let resolved = f.resolve(&text, Defaults::default()).unwrap();
+        assert!(resolved.hook("acme.tools:mcp").is_some());
+        let removed = format!("remove = [\"acme.tools:mcp\"]\n{}{plugin}", hook("driver", "driver"));
+        let resolved = f.resolve(&removed, Defaults::default()).unwrap();
+        assert_eq!(names(&resolved), ["driver", "acme.tools:skills"]);
+        let replaced = format!(
+            "{}{plugin}{}replace = true\n",
+            hook("driver", "driver"),
+            hook("acme.tools:mcp", "tools")
+        );
+        let resolved = f.resolve(&replaced, Defaults::default()).unwrap();
+        assert!(matches!(
+            resolved.hook("acme.tools:mcp").unwrap().origin,
+            HookOrigin::Manifest(_)
+        ));
+    }
+
+    #[test]
+    fn broken_parts_are_left_out_with_warnings() {
+        let f = Fixture::new();
+        let root = write_plugin(
+            &f,
+            "p",
+            r#", "homepage": "h", "skills": "./s", "extensions": {"dev.prettysmart.aw": {"hooks": [{"name": "a", "path": "../../outside.wasm"}, {"name": "b", "path": "lint.wasm", "config": {"key": {"env": "HOME"}}}, {"name": "skills", "path": "lint.wasm"}, {"nope": 1}]}}"#,
+        );
+        std::fs::write(root.join("mcp.json"), r#"{"mcpServers": {}}"#).unwrap();
+        std::fs::write(root.join("hooks.json"), "{}").unwrap();
+        std::fs::write(f.dir.path().join("plugins/outside.wasm"), "x").unwrap();
+        let text = format!("{}[[plugin]]\npath = \"plugins/p\"\n", hook("driver", "driver"));
+        let resolved = f.resolve(&text, Defaults::default()).unwrap();
+        assert_eq!(names(&resolved), ["driver", "p:skills"]);
+        let codes: Vec<String> = resolved
+            .warnings()
+            .iter()
+            .map(|warning| match &**warning {
+                ManifestError::PluginIgnored { message, .. } => format!("ignored {message}"),
+                ManifestError::PluginMcpInvalid { .. } => "mcp".to_string(),
+                ManifestError::PluginHookInvalid { hook, message, .. } => format!("hook {hook}: {message}"),
+                other => other.to_string(),
+            })
+            .collect();
+        assert_eq!(codes.len(), 7, "{codes:#?}");
+        assert!(
+            codes[0].contains("`skills` is not in the Agent Plugins 1.0.0 schema"),
+            "{codes:#?}"
+        );
+        assert!(codes[1].contains("hooks.json"), "{codes:#?}");
+        assert_eq!(codes[2], "mcp");
+        assert!(
+            codes[3].starts_with("hook `a`: `../../outside.wasm` is not a file inside"),
+            "{codes:#?}"
+        );
+        assert!(
+            codes[4].starts_with("hook `b`: its `config` reads an environment variable"),
+            "{codes:#?}"
+        );
+        assert!(
+            codes[5].starts_with("hook `skills`: its name is already used"),
+            "{codes:#?}"
+        );
+        assert!(codes[6].starts_with("hook number 4"), "{codes:#?}");
+    }
+
+    #[test]
+    fn plugin_errors() {
+        let f = Fixture::new();
+        let root = write_plugin(&f, "p", LINT);
+        let driver = hook("driver", "driver");
+        let resolve = |entry: &str| f.resolve(&format!("{driver}[[plugin]]\n{entry}"), Defaults::default());
+        assert!(matches!(
+            resolve("path = \"plugins/none\"\n"),
+            Err(ManifestError::PluginMissing { .. })
+        ));
+        let parse = |entry: &str| {
+            Manifest::parse(SourceFile::new(
+                f.dir.path().join("aw.toml"),
+                format!("[aw]\nmanifest = 1\n[[plugin]]\n{entry}"),
+            ))
+        };
+        assert!(matches!(
+            parse("path = \"plugins/p\"\nname = \"p\"\n"),
+            Err(ManifestError::PluginSource { .. })
+        ));
+        assert!(matches!(
+            parse("skills = false\n"),
+            Err(ManifestError::PluginSource { .. })
+        ));
+        assert!(matches!(
+            parse("name = \"Bad\"\n"),
+            Err(ManifestError::InvalidName { .. })
+        ));
+        assert!(matches!(
+            resolve("path = \"plugins/p\"\nhooks.other = {}\n"),
+            Err(ManifestError::UnknownPluginHook { ships, .. }) if *ships == ["lint".to_string()]
+        ));
+        assert!(matches!(
+            resolve("path = \"plugins/p\"\npermissions = { process = [\"./../../x\"] }\n"),
+            Err(ManifestError::PluginProgramOutside { .. })
+        ));
+        assert!(matches!(
+            parse("path = \"plugins/p\"\npermissions = { fs = [{ host = \"{cwd}\" }] }\n"),
+            Err(ManifestError::InvalidGrant { .. })
+        ));
+        std::fs::write(root.join("plugin.json"), r#"{"name": "p"}"#).unwrap();
+        match resolve("path = \"plugins/p\"\n") {
+            Err(ManifestError::InvalidPlugin { message, .. }) => assert!(message.contains("`$schema` is missing")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_named_plugin_is_in_the_aw_config_and_its_files_are_pinned() {
+        let f = Fixture::new();
+        let root = f.home.config_dir().join("plugins/devtools");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("plugin.json"),
+            format!(
+                r#"{{"$schema": "{}", "name": "devtools"}}"#,
+                crate::plugin::PLUGIN_SCHEMA
+            ),
+        )
+        .unwrap();
+        let text = format!("{}[[plugin]]\nname = \"devtools\"\n", hook("driver", "driver"));
+        let resolved = f.resolve(&text, Defaults::default()).unwrap();
+        assert_eq!(names(&resolved), ["driver"], "a plugin with no parts adds no hooks");
+        let mut lock = crate::Lockfile::default();
+        resolved.check_plugins(&mut lock, true).unwrap();
+        assert_eq!(
+            lock.plugin_pin("devtools", "name:devtools"),
+            Some(&resolved.plugins()[0].digest)
+        );
+        std::fs::write(root.join("README.md"), "changed").unwrap();
+        let changed = f.resolve(&text, Defaults::default()).unwrap();
+        assert!(matches!(
+            changed.check_plugins(&mut lock.clone(), true),
+            Err(ManifestError::PluginChanged { .. })
+        ));
+        changed.check_plugins(&mut lock, false).unwrap();
+        assert_eq!(
+            lock.plugin_pin("devtools", "name:devtools"),
+            Some(&changed.plugins()[0].digest)
+        );
+        let without = f.resolve(&hook("driver", "driver"), Defaults::default()).unwrap();
+        without.check_plugins(&mut lock, true).unwrap();
+        assert_eq!(
+            lock.plugin_pin("devtools", "name:devtools"),
+            None,
+            "dropped with the entry"
+        );
     }
 }
