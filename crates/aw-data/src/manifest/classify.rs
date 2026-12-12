@@ -672,6 +672,9 @@ fn settings(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManife
     } else if before.log() != after.log() {
         out.push(None, Class::Neutral, "[aw.log] levels changed");
     }
+    if before.terminal() != after.terminal() {
+        out.push(None, Class::Neutral, "[aw.terminal] changed");
+    }
     if before.aliases() != after.aliases() {
         out.push(None, Class::Neutral, "[aw.aliases] changed");
     }
@@ -1119,6 +1122,17 @@ path = "second.wasm"
                 "retry: stack main → cheap",
             ),
         ]);
+    }
+
+    #[test]
+    fn terminal_settings_are_neutral() {
+        let fixture = Fixture::new();
+        let before = fixture.resolve("", BASE);
+        let after = fixture.resolve("[aw.terminal]\nosc = \"off\"", BASE);
+        let classification = classify(&before, &after);
+        assert_eq!(classification.class, Class::Neutral);
+        assert_eq!(classification.changes[0].to_string(), "[aw.terminal] changed");
+        assert!(classification.restart.is_empty());
     }
 
     #[test]

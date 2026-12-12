@@ -41,6 +41,18 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 | `log` | `{ level, stderr, file }`: the lowest level written to the session log (default `info`), the lowest level also shown on stderr (default `warn`), and a log file replacing the default one. Levels are `trace`, `debug`, `info`, `warn`, `error`. |
 | `paths` | `{ state, data, cache }`: move these directories for this manifest. See [Files and locations](07-command-reference.md#files-and-locations). |
 | `aliases` | `[aw.aliases]`: which hook owns a flag or command name that several claim. See [`settings` and flags](#settings-and-flags). |
+| `terminal` | `[aw.terminal]`: progress and title sent to the terminal. See [`[aw.terminal]`](#awterminal). |
+
+### `[aw.terminal]`
+
+What aw tells the terminal during a chat (see [Chatting with an agent](02-chatting.md#your-terminals-tab-and-title)).
+
+| Field | Meaning |
+|---|---|
+| `osc` | `"auto"` (default): progress and titles in terminals aw recognises from their environment variables. `"on"`: also in others, progress only. `"off"`: never. |
+| `title` | The window title while aw runs. Default `"aw · {state}"`. `{state}` is `working`, `needs you`, `error`, or empty when idle (a separator such as ` · ` next to it goes too); `{manifest}` is the manifest's name. `""` leaves the title alone. |
+
+An unknown `osc` value or placeholder is [AW0145](08-error-reference.md#aw0145). A change applies on reload without asking.
 
 ## `[[hook]]`
 

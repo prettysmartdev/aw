@@ -14,6 +14,7 @@ use crate::layers::{Layer, LayerHook, UserLayer, merge};
 use crate::manifest::{
     Alias, ConversationAccess, FsMode, HookConfig, HookEntry, HookKind, HttpGrant, LogSettings, Manifest,
     ManifestError, NAMESPACE_SEPARATOR, PluginEntry, PluginSource, SettingOverride, SourceRef, StackName,
+    TerminalSettings,
 };
 use crate::paths::{PathOverrides, RolePaths};
 use crate::plugin::PluginManifest;
@@ -38,6 +39,7 @@ pub struct ResolvedManifest {
     log: LogSettings,
     paths: RolePaths,
     aliases: Vec<Alias>,
+    terminal: TerminalSettings,
     text: String,
     defaults: bool,
     removed: Vec<String>,
@@ -335,6 +337,11 @@ impl ResolvedManifest {
         &self.paths
     }
 
+    /// How aw reports its state to the terminal (`[aw.terminal]`).
+    pub fn terminal(&self) -> &TerminalSettings {
+        &self.terminal
+    }
+
     /// The manifest's `[aw.aliases]`, in name order.
     pub fn aliases(&self) -> &[Alias] {
         &self.aliases
@@ -514,6 +521,7 @@ impl ResolvedManifestBuilder<'_> {
             log: manifest.log.clone(),
             paths,
             aliases: manifest.aliases.clone(),
+            terminal: manifest.terminal.clone(),
             text: manifest.file().text().to_string(),
             defaults: manifest.defaults,
             removed: manifest.remove.iter().map(|removal| removal.name.clone()).collect(),

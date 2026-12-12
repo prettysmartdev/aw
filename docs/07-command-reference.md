@@ -48,6 +48,11 @@ Besides those the flags above name, aw reads:
 | `XDG_STATE_HOME` | Where sessions and logs go when AW_HOME is not set. |
 | `XDG_DATA_HOME` | Where plugin data goes when AW_HOME is not set. |
 | `XDG_CACHE_HOME` | Where compiled and fetched components go when AW_HOME is not set. |
+| `WT_SESSION` | Set by Windows Terminal: aw shows its state in the tab and title. |
+| `TERM_PROGRAM` | The terminal program; vscode, ghostty, iTerm.app and WezTerm show aw's state. |
+| `TERM_FEATURES` | iTerm2's features; with P, aw shows its progress. |
+| `VTE_VERSION` | Set by VTE terminals; from 5000, aw shows its state. |
+| `KITTY_WINDOW_ID` | Set by kitty: aw shows its state. |
 
 ## `aw run`
 

@@ -72,6 +72,20 @@ The notes say **buy milk**.
 - An error during a turn, such as the provider rejecting the key, is shown in place and the prompt returns.
 - Hooks granted `status` lines keep them under the input while you type and under the spinner and the answer during a turn, such as usage and cost after each turn. They are not part of the scrollback and go away when the chat ends.
 
+## Your terminal's tab and title
+
+In Windows Terminal, Ghostty, kitty, WezTerm, VS Code, iTerm2 and VTE terminals (GNOME Terminal, Tilix), aw shows what it is doing in the tab or taskbar while you chat: busy while it works, paused while it waits for you to answer, an error when a turn failed, and nothing when it waits for your next message. Where the terminal keeps a stack of titles, the window title reads `aw · working`, `aw · needs you`, `aw · error` or `aw`, and goes back to what it was when aw exits.
+
+Turn it off, on for a terminal aw does not recognise, or change the title in the manifest:
+
+```toml
+[aw.terminal]
+osc = "off"                       # "auto" (default), "on" or "off"
+title = "{manifest} · {state}"    # "" leaves the title alone
+```
+
+Nothing is sent with `-p`, piped input or output on stderr that is not a terminal. See [Manifests](03-manifests.md#awterminal).
+
 ## The status line
 
 `aw-status-usage` keeps one line under the input from the first answer on. It is not one of the default hooks; add it to your manifest (or ask the agent to, with the manifest tools) with one status line:

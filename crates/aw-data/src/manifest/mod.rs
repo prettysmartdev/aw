@@ -6,6 +6,7 @@ mod error;
 mod history;
 mod kind;
 mod parse;
+mod terminal;
 mod write;
 
 use std::collections::BTreeMap;
@@ -18,6 +19,7 @@ pub use edit::{Edit, Edited, Position, edit};
 pub use error::ManifestError;
 pub use history::{Backup, HISTORY_DIR, ManifestHistory, ManifestLock};
 pub use kind::{HookKind, UnknownKind};
+pub use terminal::{MAX_TITLE, OscMode, TITLE_PLACEHOLDERS, TerminalSettings, TitleTemplate};
 pub use write::{NEW_MANIFEST_HEADER, NewHook, REQUESTED_FS_HOST};
 
 use crate::digest::Digest;
@@ -40,6 +42,8 @@ pub struct Manifest {
     pub log: LogSettings,
     /// Role directories the manifest moves (`[aw.paths]`).
     pub paths: ManifestPaths,
+    /// How aw reports its state to the terminal (`[aw.terminal]`).
+    pub terminal: TerminalSettings,
     /// The hooks, in file order.
     pub hooks: Vec<HookEntry>,
     /// The Agent Plugins the manifest loads (`[[plugin]]`), in file order.

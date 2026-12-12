@@ -35,6 +35,30 @@ pub enum SessionEvent {
     /// A slash command, or a change it asked for, did not happen. The
     /// session went on as it was.
     Rejected(Rejection),
+    /// What the session is doing changed, for a frontend that reports it
+    /// to the terminal.
+    Activity(Activity),
+}
+
+/// What the session is doing, as the host sees it: the driver's calls to
+/// the output stack and hooks' reads of the terminal. Hooks cannot report
+/// it themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Activity {
+    /// The driver started a turn (`turn-start`).
+    TurnStarted,
+    /// The driver ended a turn (`turn-end`).
+    TurnEnded,
+    /// The driver reported the failure that ended a turn (`error`).
+    TurnFailed,
+    /// A hook waits for the user's next line.
+    Reading,
+    /// A hook waits for the user to press a key: a question, an approval
+    /// or a picker.
+    Asking,
+    /// The key was pressed, or reading it failed.
+    Answered,
 }
 
 /// Why a slash command, or the change it asked for, did not happen.

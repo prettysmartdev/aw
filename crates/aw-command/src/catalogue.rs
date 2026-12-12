@@ -573,6 +573,26 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: vars::XDG_CACHE_HOME,
             help: "Where compiled and fetched components go when AW_HOME is not set",
         },
+        EnvVarSpec {
+            name: vars::WT_SESSION,
+            help: "Set by Windows Terminal: aw shows its state in the tab and title",
+        },
+        EnvVarSpec {
+            name: vars::TERM_PROGRAM,
+            help: "The terminal program; vscode, ghostty, iTerm.app and WezTerm show aw's state",
+        },
+        EnvVarSpec {
+            name: vars::TERM_FEATURES,
+            help: "iTerm2's features; with P, aw shows its progress",
+        },
+        EnvVarSpec {
+            name: vars::VTE_VERSION,
+            help: "Set by VTE terminals; from 5000, aw shows its state",
+        },
+        EnvVarSpec {
+            name: vars::KITTY_WINDOW_ID,
+            help: "Set by kitty: aw shows its state",
+        },
     ],
 };
 

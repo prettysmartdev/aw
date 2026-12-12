@@ -10,6 +10,7 @@ mod ask;
 mod console;
 mod frontend;
 mod live;
+mod osc;
 mod parse;
 mod render;
 mod statusline;
@@ -65,6 +66,8 @@ pub async fn run(args: Vec<OsString>, env: ProcessEnv, interrupts: Interrupts) -
         Ok(command) => interruptible(command.run_with_frontend(&mut terminal), interrupts.forced()).await,
         Err(error) => Err(error),
     };
+    // Whatever ended the command, the terminal is left as aw found it.
+    reset_terminal();
     match result {
         Ok(()) => 0,
         Err(error) => {
@@ -72,6 +75,12 @@ pub async fn run(args: Vec<OsString>, env: ProcessEnv, interrupts: Interrupts) -
             error.exit_class().code()
         }
     }
+}
+
+/// Clears the progress and restores the window title aw set, if it set
+/// any. The binary also calls it from its panic hook.
+pub fn reset_terminal() {
+    osc::reset();
 }
 
 fn terminal(
