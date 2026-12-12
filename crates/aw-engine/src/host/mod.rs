@@ -6,6 +6,7 @@ mod process;
 mod state;
 mod status;
 mod terminal;
+mod text;
 
 pub(crate) use conversation::ConversationStore;
 pub use log::LogRecord;

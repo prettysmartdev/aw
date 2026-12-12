@@ -55,9 +55,13 @@ impl SourceFile {
         self.location(first.start..last.end.max(first.end))
     }
 
-    /// One-based line and column of a byte offset.
+    /// One-based line and column of a byte offset. An offset inside a
+    /// multi-byte character counts as that character's start.
     fn line_and_column(&self, offset: usize) -> (usize, usize) {
-        let offset = offset.min(self.text.len());
+        let mut offset = offset.min(self.text.len());
+        while !self.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
         let before = &self.text[..offset];
         let line = before.matches('\n').count() + 1;
         let line_start = before.rfind('\n').map_or(0, |index| index + 1);
@@ -85,6 +89,19 @@ mod tests {
     use super::*;
 
     const TEXT: &str = "[aw]\nmanifest = 1\n\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\n";
+
+    #[test]
+    fn offsets_inside_a_character_count_as_its_start() {
+        let text = "[[hook]]\nname = \"café\"\n";
+        let file = SourceFile::new("aw.toml", text);
+        let e = text.find('é').unwrap();
+        for offset in [e, e + 1] {
+            let location = file.location(offset..offset + 1);
+            assert_eq!((location.line, location.column), (2, 12), "offset {offset}");
+        }
+        let location = file.location(e + 1..text.len() + 5);
+        assert_eq!(location.excerpt, vec![(2, "name = \"café\"".to_string())]);
+    }
 
     #[test]
     fn location_points_at_line_and_column() {

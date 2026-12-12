@@ -44,7 +44,10 @@ fn tools_of_http_and_stdio_servers_are_offered_and_called() {
                 r#"web = {{ type = "streamable-http", url = "{}" }}, local = {{ command = '{stdio}' }}"#,
                 fake.url()
             ),
-            &format!("http = [\"{}\"]\nprocess = ['{stdio}']", fake.address()),
+            &format!(
+                "http = [\"{}\"]\nprocess = ['{stdio}']\nfs = [{{ host = '{{cwd}}', guest = '/work' }}]",
+                fake.address()
+            ),
         )
         .await;
         let tools = hook.list().await.unwrap().unwrap();

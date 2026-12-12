@@ -44,6 +44,7 @@ impl aw::Prompt for Remember {
 ## Kind-specific guidance
 
 - Always return one of the question's choice keys.
+- Asking in the terminal needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant `read_key` and `write` fail with `TerminalError::Io` (AW0223).
 - `aw::terminal::read_key()` returns `Key::Char`, `Enter`, `Escape`, `Tab`, the arrows (`Up`, `Down`, `Left`, `Right`) and `Key::Named` for keys such as `page-up` or `f1` (`key.is_named("page-up")`). Match with a `_` arm: `Key` is `#[non_exhaustive]`.
 - Without a person to ask, return the default or `aw::Error::Unsupported`; never invent consent.
 

@@ -30,41 +30,14 @@ const KINDS: [&str; 8] = [
 ///
 /// `permissions(…)` names the capabilities the hook asks for, in the shape
 /// of a manifest's `permissions`, with `fs` requests naming only the path
-/// the hook sees. They are embedded in the component, where `aw inspect`
-/// shows them, `aw add` offers them and `aw check` compares them with what
-/// the manifest grants; only the manifest grants anything.
+/// the hook sees, and `terminal` alone for `terminal = true`. They are
+/// embedded in the component, where `aw inspect` shows them, `aw add`
+/// offers them and `aw check` compares them with what the manifest grants;
+/// only the manifest grants anything. `requires = [">=0.2"]` names the aw
+/// versions the component needs, which the host checks before anything
+/// else.
 ///
-/// ```
-/// use aw::prelude::*;
-///
-/// /// Answers from a fixed service.
-/// #[derive(serde::Deserialize)]
-/// struct Oracle;
-///
-/// #[aw::hook(permissions(http = ["oracle.example.com:443"], env = ["LANG"]))]
-/// impl Model for Oracle {
-///     async fn complete(&self, _req: Request) -> aw::Result<Events> {
-///         Ok(Events::new([ModelEvent::TextDelta("42".into()), ModelEvent::Stop(StopReason::EndTurn)]))
-///     }
-/// }
-/// ```
-///
-/// A hook that asks for nothing:
-///
-/// ```
-/// use aw::prelude::*;
-///
-/// /// Answers every question with its default.
-/// #[derive(serde::Deserialize)]
-/// struct Defaults;
-///
-/// #[aw::hook]
-/// impl Prompt for Defaults {
-///     async fn ask(&self, question: Question) -> aw::Result<String> {
-///         question.default_key.ok_or(aw::Error::Unsupported)
-///     }
-/// }
-/// ```
+/// The examples are on `aw::hook`, where they compile against the SDK.
 #[proc_macro_attribute]
 pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as Args);
@@ -144,27 +117,7 @@ fn takes_next(method: &ImplItemFn) -> bool {
 ///
 /// It takes `permissions(…)` as [`macro@hook`] does.
 ///
-/// ```
-/// use aw::prelude::*;
-///
-/// #[derive(serde::Deserialize)]
-/// struct Clock;
-///
-/// #[derive(serde::Deserialize, schemars::JsonSchema)]
-/// struct Zone {
-///     /// Hours east of UTC.
-///     offset: i8,
-/// }
-///
-/// #[aw::tools]
-/// impl Clock {
-///     /// Says which hour of the day it is in a time zone.
-///     fn hour(&self, zone: Zone) -> Result<String, String> {
-///         let utc = 12;
-///         Ok(format!("{}:00", (utc + i32::from(zone.offset)).rem_euclid(24)))
-///     }
-/// }
-/// ```
+/// The example is on `aw::tools`, where it compiles against the SDK.
 #[proc_macro_attribute]
 pub fn tools(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as Args);

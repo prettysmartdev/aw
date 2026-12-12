@@ -196,7 +196,10 @@ fn case(kind: HookKind, middleware: bool) -> String {
             "# Lists the tools, then calls one of the next hook's.\n\n[[tools]]\nname = \"read_file\"\nresult = \"# README\"\n\n[[call]]\nlist = true\n\n[[call]]\ncall = { name = \"read_file\", arguments = '{\"path\":\"README.md\"}' }\n"
         }
         (HookKind::Gate, _) => "# The default call: gate.check of read_file.\n",
-        (HookKind::Output, _) => "# The default call: output.render of the text \"Hello\".\n",
+        (HookKind::Output, false) => {
+            "# The default call: output.render of the text \"Hello\", on a terminal\n# the hook is granted.\npermissions = { terminal = true }\n"
+        }
+        (HookKind::Output, true) => "# The default call: output.render of the text \"Hello\".\n",
         (HookKind::Context, _) => "# The default call: context.prepare of the prompt \"Hello\".\n",
         (HookKind::Driver, _) => {
             "# The default call: driver.run, reading these lines as input.\ninput = [\"Hello\"]\nreplies = [\"Hi! How can I help?\"]\n"
@@ -355,11 +358,13 @@ impl aw::Gate for __TYPE__ {
 use aw::prelude::*;
 
 /// Writes the reply's text to the terminal, and a line for each tool call.
-/// Its fields are the hook's `config`.
+/// Its fields are the hook's `config`. Writing to the terminal needs
+/// `permissions = { terminal = true }` in the hook's manifest entry, which
+/// `aw add` offers.
 #[derive(serde::Deserialize)]
 struct __TYPE__ {}
 
-#[aw::hook]
+#[aw::hook(permissions(terminal))]
 impl aw::Output for __TYPE__ {
     async fn render(&self, mut events: Events) -> aw::Result<()> {
         while let Some(event) = events.next().await {

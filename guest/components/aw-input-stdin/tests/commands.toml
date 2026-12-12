@@ -1,4 +1,5 @@
 # The host returns lines as typed; this hook dispatches the slash commands.
+permissions = { terminal = true }
 input = ["/help", "/nope", "/etc/hosts: what is it?", "/quit"]
 
 [[call]]

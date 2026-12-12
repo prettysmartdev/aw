@@ -226,8 +226,12 @@ async fn serve(
                     if !pending.iter().any(|pending| Arc::ptr_eq(pending, &reply)) {
                         pending.push(reply);
                     }
-                    accessor.with(|mut store| store.data_mut().budget.start_call());
-                    running.push(run(accessor, instance));
+                    let call = accessor.with(|mut store| store.data_mut().budget.start_call());
+                    running.push(Box::pin(async move {
+                        let done = run(accessor, instance).await;
+                        accessor.with(|mut store| store.data_mut().budget.end_call(call));
+                        done
+                    }) as JobFuture<'_>);
                 }
                 tokio::select! {
                     job = inbox.recv() => match job {

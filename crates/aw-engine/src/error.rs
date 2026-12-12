@@ -258,6 +258,11 @@ impl FetchError {
             FetchFailure::NotAComponent { detail } => {
                 format!("{source} is not a WebAssembly component artifact: {detail}")
             }
+            FetchFailure::TooLarge { size, max } => format!(
+                "{registry} says {source} is {} MiB, and aw fetches components of at most {} MiB",
+                size.div_ceil(1 << 20),
+                max >> 20
+            ),
         }
     }
 }
@@ -301,6 +306,14 @@ pub enum FetchFailure {
     NotAComponent {
         /// What it is instead.
         detail: String,
+    },
+    /// The registry's manifest gives the component a size larger than aw
+    /// fetches.
+    TooLarge {
+        /// The size the manifest gives, in bytes.
+        size: u64,
+        /// The most aw fetches, in bytes.
+        max: u64,
     },
 }
 
@@ -381,6 +394,15 @@ pub enum DeniedCapability {
         /// How many it is granted.
         granted: u8,
     },
+    /// Reading from or writing to the terminal without a
+    /// `terminal = true` grant.
+    Terminal,
+    /// Starting `program` without a working directory, with no granted
+    /// directory to run it in.
+    ProcessDirectory {
+        /// The program, as the hook named it.
+        program: String,
+    },
 }
 
 impl fmt::Display for Denial {
@@ -401,6 +423,14 @@ impl fmt::Display for Denial {
             DeniedCapability::Status { lines, granted } => write!(
                 f,
                 "hook {} was denied showing {lines} status lines; it is granted {granted}",
+                self.hook
+            ),
+            DeniedCapability::Terminal => {
+                write!(f, "hook {} was denied the terminal", self.hook)
+            }
+            DeniedCapability::ProcessDirectory { program } => write!(
+                f,
+                "hook {} started `{program}` without a working directory, and it is granted no directory to run it in",
                 self.hook
             ),
         }

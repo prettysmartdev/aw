@@ -50,7 +50,7 @@ impl Line {
     }
 }
 
-#[aw::hook]
+#[aw::hook(permissions(terminal))]
 impl Input for Stdin {
     async fn next(&self) -> aw::Result<Option<Message>> {
         let info = terminal::info();

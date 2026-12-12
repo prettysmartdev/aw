@@ -22,6 +22,8 @@ struct Permissions {
     process: Vec<String>,
     conversation: Option<String>,
     status: Option<u8>,
+    terminal: bool,
+    requires: Vec<String>,
 }
 
 /// The most status lines a hook may ask for, as the host grants them.
@@ -61,6 +63,20 @@ impl Parse for Permissions {
         let mut permissions = Permissions::default();
         while !input.is_empty() {
             let key: Ident = input.parse()?;
+            if key == "terminal" {
+                // `terminal` alone, or `terminal = true` as the manifest
+                // writes it.
+                permissions.terminal = if input.peek(Token![=]) {
+                    input.parse::<Token![=]>()?;
+                    input.parse::<syn::LitBool>()?.value
+                } else {
+                    true
+                };
+                if !input.is_empty() {
+                    input.parse::<Token![,]>()?;
+                }
+                continue;
+            }
             input.parse::<Token![=]>()?;
             if key == "conversation" {
                 let access: LitStr = input.parse()?;
@@ -114,10 +130,15 @@ impl Parse for Permissions {
                         permissions.process.push(program_name(&program)?);
                     }
                 }
+                "requires" => {
+                    for requirement in strings(&content)? {
+                        permissions.requires.push(requires(&requirement)?);
+                    }
+                }
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected `http`, `env`, `fs`, `process`, `conversation` or `status`",
+                        "expected `http`, `env`, `fs`, `process`, `conversation`, `status`, `terminal` or `requires`",
                     ));
                 }
             }
@@ -205,6 +226,24 @@ fn env(name: &LitStr) -> syn::Result<String> {
     }
 }
 
+/// Checks an aw version requirement, such as `>=0.2` or `>=0.2, <0.4`: the
+/// host parses it, so this only refuses what cannot be one.
+fn requires(requirement: &LitStr) -> syn::Result<String> {
+    let value = requirement.value();
+    let valid = value.chars().any(|c| c.is_ascii_digit())
+        && value.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | ',' | ' ' | '<' | '>' | '=' | '^' | '~' | '*' | '-' | '+')
+        });
+    if valid {
+        Ok(value)
+    } else {
+        Err(Error::new(
+            requirement.span(),
+            "a requirement is a version requirement on aw, as in \">=0.2\"",
+        ))
+    }
+}
+
 /// Checks a program request: a name looked up on `PATH`, or an absolute
 /// path, as the manifest's `process` grant takes it.
 fn program_name(program: &LitStr) -> syn::Result<String> {
@@ -282,8 +321,14 @@ impl Permissions {
             .status
             .map(|lines| format!(",\"status\":{lines}"))
             .unwrap_or_default();
+        let terminal = if self.terminal { ",\"terminal\":true" } else { "" };
+        let requires = if self.requires.is_empty() {
+            String::new()
+        } else {
+            format!(",\"requires\":{}", list(&self.requires))
+        };
         format!(
-            "{{\"aw\":1,\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}}}}}",
+            "{{\"aw\":1{requires},\"permissions\":{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}{terminal}}}}}",
             list(&self.http),
             list(&self.env),
             fs.join(","),
@@ -325,13 +370,19 @@ mod tests {
                 process = ["git", "/usr/bin/env"],
                 conversation = "write",
                 status = 2,
+                terminal,
+                requires = [">=0.2", "<0.9"],
             )
         })
         .unwrap();
         assert_eq!(
             args.permissions.unwrap().json(),
-            r#"{"aw":1,"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"],"conversation":"write","status":2}}"#
+            r#"{"aw":1,"requires":[">=0.2","<0.9"],"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"guest":"/work","mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"],"conversation":"write","status":2,"terminal":true}}"#
         );
+        let spelled = parse(quote! { permissions(terminal = true) }).unwrap();
+        assert!(spelled.permissions.unwrap().json().ends_with(r#""terminal":true}}"#));
+        let off = parse(quote! { permissions(terminal = false, http = []) }).unwrap();
+        assert!(!off.permissions.unwrap().json().contains("terminal"));
         assert!(parse(TokenStream2::new()).unwrap().metadata().is_empty());
     }
 
@@ -351,8 +402,11 @@ mod tests {
             (quote! { permissions(process = ["./bin/x"]) }, "program name"),
             (
                 quote! { permissions(net = ["x"]) },
-                "expected `http`, `env`, `fs`, `process`, `conversation` or `status`",
+                "expected `http`, `env`, `fs`, `process`, `conversation`, `status`, `terminal` or `requires`",
             ),
+            (quote! { permissions(terminal = "yes") }, "expected boolean literal"),
+            (quote! { permissions(requires = ["soon"]) }, "version requirement"),
+            (quote! { permissions(requires = ">=0.2") }, "expected square brackets"),
             (quote! { permissions(status = 0) }, "1 to 8"),
             (quote! { permissions(status = 9) }, "1 to 8"),
             (quote! { permissions(status = "2") }, "expected integer literal"),

@@ -42,7 +42,7 @@ impl Model for Example { /* … */ }
 impl Files { /* … */ }
 ```
 
-An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`). A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it.
+An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`). A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it; a program started without a working directory runs in the hook's first granted directory, so a hook that starts programs usually asks for an `fs` grant too. `terminal` asks to read and write the terminal. `requires = [">=0.2"]` names the aw versions the component needs; an older aw refuses it (AW0316) instead of ignoring a permission it does not know.
 
 ## The hook's value and its config
 
@@ -173,6 +173,7 @@ if !output.status.success() {
 
 ## The terminal and status lines
 
+- Reading and writing the terminal needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest, as the default `input` and `ui` hooks have; without it each call fails with `TerminalError::Io` and aw shows AW0223 once. `aw::terminal::info()` and Ctrl-C need no grant. Written text keeps colours and styling, `\r` and erase-line; aw removes every other control character and escape sequence.
 - `aw::terminal::read_line(prompt)` returns the line as the user typed it, slash commands included, or `None` at Ctrl-D or the end of a one-shot input. The input hook dispatches slash commands; the default one handles `/help` and `/quit`.
 - `aw::terminal::read_key()` returns an `aw::terminal::Key`: `Char(c)`, `Enter`, `Escape`, `Tab`, `Up`, `Down`, `Left`, `Right`, or `Named(name)` for `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert` and `f1` to `f12` (`key.is_named("page-up")`). `Key` is `#[non_exhaustive]`, so a `match` needs a `_` arm.
 - `aw::status::set(&lines)` keeps a few lines on screen under the input and the spinner, such as usage after each turn; `aw::status::clear()` removes them. A line is spans of text with a `Color` (`Accent`, `Success`, `Warning`, `Error`, `Muted`) and `bold()`. The hook needs `#[aw::hook(permissions(status = 1))]` and the manifest grant, at most 8 lines; setting more lines than granted is refused whole with `aw::Error::Denied`. aw removes control characters, cuts lines to the width and draws nothing without a terminal.
@@ -246,7 +247,7 @@ check = { name = "run", arguments = '{"command":"rm -rf /"}' }
 | `replies` | Text replies of the scripted model, one per completion. |
 | `input` | Lines of user input, for `input.next` and the terminal. |
 | `keys` | Keys the terminal reads: one character, `enter`, `escape`, `tab`, `up`, `down`, `left`, `right`, or a named key such as `page-up` or `f1`. |
-| `files` | Files in the granted directory, by relative path. |
+| `files` | Files in the granted directory, by relative path inside it; an absolute path or `..` is refused (AW0125). |
 | `[[tools]]` | Tools the next tools hook offers: `name`, `description`, `schema`, and the `result` it returns. |
 | `[[call]]` | The calls to make, in order; each sets one of `run`, `next`, `prepare`, `complete`, `list`, `call`, `check`, `ask`, `render`, `notify` (`session-start`, `session-end`, `turn-start`, `turn-end`), `notify-tool` (a tool call starting and finishing). Without any, the kind's main function runs with a short prompt. |
 

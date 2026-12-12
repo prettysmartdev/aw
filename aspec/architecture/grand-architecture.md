@@ -108,8 +108,10 @@ Presentation and input only.
 ## Guest side
 - `guest/aw-sdk` and `guest/aw-sdk-macros` are the only way components touch WIT: one trait per kind, `Next<…>` for middleware, `#[aw::hook]` and `#[aw::tools]` (with `permissions(…)` for the metadata), typed config with `Secret<T>`, `aw::log!`, `State<T>`, `aw::terminal`, `aw::status`, `aw::driver::render` to assemble a completion, and the HTTP and server-sent-event helpers providers build on (`aw::http`, `aw::sse`, `aw::provider`). The SDK owns its types (`#[non_exhaustive]`, with builders) and converts them to the generated bindings at the boundary; it re-exports no generated type.
 - `guest/aw-provider-anthropic` and `guest/aw-provider-openai` are the provider clients, outside the SDK so a hook that calls no provider does not carry them and a provider can change without an SDK release. They depend only on `aw-sdk` and ordinary crates.
-- `guest/components/<name>` holds one crate per default component, depending only on `aw-sdk` and ordinary crates. Their unit tests run natively in the crate; their golden transcript tests run the built components through `aw-test`, in `crates/aw-test/tests/`, because a guest crate cannot depend on a host crate.
+- `guest/components/<name>` holds one crate per default component, depending only on `aw-sdk`, the provider clients and ordinary crates. Their unit tests run natively in the crate; their golden transcript tests run the built components through `aw-test`, in `crates/aw-test/tests/`, because a guest crate cannot depend on a host crate.
+- `guest/fixtures/<name>` holds test components that use `wit-bindgen` directly and no workspace crate, to test the contract without the SDK.
 - `guest/` is its own Cargo workspace with its own toolchain file and the `wasm32-wasip3` target.
+- `cargo xtask layers` checks both workspaces against this document: host crates by the layer table, guest crates by place (`aw-sdk-macros` uses no workspace crate, `aw-sdk` only the macros, providers only `aw-sdk`, components `aw-sdk` and providers; only `aw-sdk` and fixtures use `wit-bindgen`), and neither side on the other, by name or by path. Dev-dependencies follow the same rules; the one exception is `aw-test`, which host crates may use from their tests.
 
 ## Where things go
 

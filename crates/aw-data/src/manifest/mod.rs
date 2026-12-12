@@ -250,6 +250,9 @@ pub struct Permissions {
     /// The most status lines the hook may show through `aw:host/status`;
     /// 0 for none.
     pub status: u8,
+    /// Whether the hook may read from and write to the user's terminal
+    /// through `aw:host/terminal`.
+    pub terminal: bool,
 }
 
 /// The most status lines one hook may be granted.

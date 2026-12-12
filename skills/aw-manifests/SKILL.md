@@ -50,6 +50,7 @@ Prefer `aw add` over writing an entry by hand: it pins the digest in the lock fi
 - After changing a component, run `aw update`; a digest that differs from the lock file is an error, never a warning.
 - A private registry needs `AW_REGISTRY_AUTH=<registry>=<token>` in the environment, never a token in the manifest.
 - `status = N` lets a hook keep N status lines on screen (at most 8); grant only what the component requests.
+- `terminal = true` lets a hook read the user's lines and keys and write to the terminal. The default `input` and `ui` hooks have it; a hook that replaces one with `replace = true` gets only its own grants, so give it `terminal = true` when it reads input or shows output.
 - Hook names are lowercase letters, digits, `-` and `_`, unique in the manifest; `:` is reserved for plugin hooks (`<plugin>:<hook>`). To replace a default or plugin hook, use its name with `replace = true` (it keeps its place in the stack); to drop one, `[aw] remove = ["gate"]`. Reusing a lower layer's name without `replace` is an error (AW0118).
 - `[aw] requires = ">=0.2"` says which aw the manifest needs, so an older aw says to update instead of failing on unknown fields.
 

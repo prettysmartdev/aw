@@ -7,9 +7,11 @@ use futures::future::BoxFuture;
 use wasmtime::component::{Accessor, HasSelf};
 
 use crate::bindings::terminal::{self, Error, Info, Key as WitKey, StreamInfo as WitStreamInfo};
-use crate::error::{EngineError, HookRef};
+use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
 use crate::host::StatusLine;
+use crate::host::text::{Keep, sanitize};
 use crate::sandbox::{HookCtx, Services};
+use crate::session::SessionEvent;
 
 /// How text written to one stream may be decorated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,18 +228,40 @@ fn wit_stream_info(info: StreamInfo) -> WitStreamInfo {
     }
 }
 
-/// The session's terminal and what a call needs to report through it.
-fn terminal_of<T>(accessor: &Accessor<T, HasSelf<HookCtx>>) -> (Arc<dyn Terminal>, HookRef, Arc<Services>) {
+/// A granted call's terminal, the calling hook and the session services.
+type Granted = (Arc<dyn Terminal>, HookRef, Arc<Services>);
+
+/// The session's terminal and what a call needs to report through it, if
+/// the hook is granted the terminal. A hook without the grant is refused
+/// with an error naming the grant; the user is told once per instance, so a
+/// hook that writes every token does not repeat the same error.
+fn terminal_of<T>(accessor: &Accessor<T, HasSelf<HookCtx>>) -> Result<Granted, Error> {
     accessor.with(|mut access| {
         let ctx = access.get();
-        (
+        if !ctx.terminal {
+            let denial = Denial {
+                hook: ctx.hook.clone(),
+                capability: DeniedCapability::Terminal,
+            };
+            let message = denial.to_string();
+            if !std::mem::replace(&mut ctx.terminal_denied, true) {
+                let _ = ctx.services.events.send(SessionEvent::Denied(denial));
+            }
+            return Err(Error::Io(format!(
+                "{message}; grant it with `permissions = {{ terminal = true }}`"
+            )));
+        }
+        Ok((
             Arc::clone(&ctx.services.terminal),
             ctx.hook.clone(),
             Arc::clone(&ctx.services),
-        )
+        ))
     })
 }
 
+/// `get-info` and `interrupted` need no grant: they show and read nothing
+/// of the user's, and the driver needs both to know whether the user chats
+/// and to stop a turn on Ctrl-C.
 impl terminal::Host for HookCtx {
     fn get_info(&mut self) -> Info {
         let info = self.services.terminal.info();
@@ -253,12 +277,15 @@ impl terminal::Host for HookCtx {
 
 impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
     async fn read_line(accessor: &Accessor<T, Self>, prompt: String) -> Result<Option<String>, Error> {
-        let (terminal, _, _) = terminal_of(accessor);
-        terminal.read_line(prompt).await.map_err(wit_error)
+        let (terminal, _, _) = terminal_of(accessor)?;
+        terminal
+            .read_line(sanitize(&prompt, Keep::Styled))
+            .await
+            .map_err(wit_error)
     }
 
     async fn read_key(accessor: &Accessor<T, Self>) -> Result<WitKey, Error> {
-        let (terminal, hook, services) = terminal_of(accessor);
+        let (terminal, hook, services) = terminal_of(accessor)?;
         match terminal.read_key().await {
             Ok(key) => Ok(wit_key(key)),
             Err(TerminalError::Unavailable) => {
@@ -270,17 +297,21 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
     }
 
     async fn write(accessor: &Accessor<T, Self>, text: String) -> Result<(), Error> {
-        let (terminal, _, _) = terminal_of(accessor);
-        terminal.write(TerminalStream::Output, &text).map_err(wit_error)
+        let (terminal, _, _) = terminal_of(accessor)?;
+        terminal
+            .write(TerminalStream::Output, &sanitize(&text, Keep::Styled))
+            .map_err(wit_error)
     }
 
     async fn write_status(accessor: &Accessor<T, Self>, text: String) -> Result<(), Error> {
-        let (terminal, _, _) = terminal_of(accessor);
-        terminal.write(TerminalStream::Status, &text).map_err(wit_error)
+        let (terminal, _, _) = terminal_of(accessor)?;
+        terminal
+            .write(TerminalStream::Status, &sanitize(&text, Keep::Styled))
+            .map_err(wit_error)
     }
 
     async fn interrupted(accessor: &Accessor<T, Self>) {
-        let (terminal, _, _) = terminal_of(accessor);
+        let terminal = accessor.with(|mut access| Arc::clone(&access.get().services.terminal));
         terminal.interrupted().await;
     }
 }

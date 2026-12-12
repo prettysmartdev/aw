@@ -53,6 +53,11 @@ pub(crate) struct HookCtx {
     pub(crate) writes_conversation: bool,
     /// The most status lines the hook may show; 0 for none.
     pub(crate) status_lines: u8,
+    /// Whether the hook may read from and write to the terminal.
+    pub(crate) terminal: bool,
+    /// Whether the user has been told this instance was denied the
+    /// terminal.
+    pub(crate) terminal_denied: bool,
     config: WasiConfigVariables,
 }
 
@@ -144,6 +149,8 @@ impl Sandbox {
             process: self.process.clone(),
             writes_conversation: self.writes_conversation,
             status_lines: self.grants.status,
+            terminal: self.grants.terminal,
+            terminal_denied: false,
             config: self.config.iter().cloned().collect(),
             services,
         };

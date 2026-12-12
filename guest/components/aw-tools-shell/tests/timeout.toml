@@ -1,5 +1,5 @@
 # A command past the hook's deadline is killed.
-permissions = { process = ["sh"], env = ["PATH"] }
+permissions = { process = ["sh"], env = ["PATH"], fs = [{ host = "{cwd}", guest = "/work" }] }
 limits = { call_timeout_ms = 200 }
 
 [[call]]

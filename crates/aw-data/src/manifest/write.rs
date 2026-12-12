@@ -57,6 +57,7 @@ impl NewHook {
         let mut process = Vec::new();
         let mut conversation = None;
         let mut status = None;
+        let mut terminal = false;
         for grant in &self.grants {
             match grant {
                 PermissionRequest::Http(grant) => http.push(toml::Value::from(grant.to_string())),
@@ -75,6 +76,7 @@ impl NewHook {
                 PermissionRequest::Process(program) => process.push(toml::Value::from(program.as_str())),
                 PermissionRequest::ConversationWrite => conversation = Some(ConversationAccess::Write),
                 PermissionRequest::Status(lines) => status = status.max(Some(*lines)),
+                PermissionRequest::Terminal => terminal = true,
             }
         }
         let mut table: toml::Table = [("fs", fs), ("http", http), ("env", env), ("process", process)]
@@ -87,6 +89,9 @@ impl NewHook {
         }
         if let Some(lines) = status {
             table.insert("status".into(), i64::from(lines).into());
+        }
+        if terminal {
+            table.insert("terminal".into(), true.into());
         }
         table
     }
@@ -119,12 +124,13 @@ mod tests {
                 PermissionRequest::Process("git".into()),
                 PermissionRequest::ConversationWrite,
                 PermissionRequest::Status(2),
+                PermissionRequest::Terminal,
             ],
         };
         let text = format!("{NEW_MANIFEST_HEADER}{}", hook.to_toml());
         assert!(text.contains("\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\n"), "{text}");
         assert!(
-            text.contains(r#"permissions = { conversation = "write", env = ["LANG"], fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], process = ["git"], status = 2 }"#),
+            text.contains(r#"permissions = { conversation = "write", env = ["LANG"], fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], process = ["git"], status = 2, terminal = true }"#),
             "{text}"
         );
         let manifest = Manifest::parse(SourceFile::new("/m/aw.toml", text)).unwrap();
@@ -141,6 +147,7 @@ mod tests {
         assert_eq!(entry.permissions.process, ["git"]);
         assert_eq!(entry.permissions.conversation, ConversationAccess::Write);
         assert_eq!(entry.permissions.status, 2);
+        assert!(entry.permissions.terminal);
     }
 
     #[test]

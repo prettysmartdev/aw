@@ -11,7 +11,7 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 | `aw:host/state` | the hook's own key-value store for the session: keys of 1 to 128 characters, values up to 16 MiB. No hook sees another's keys. |
 | `aw:host/conversation` | reading the conversation; the driver also writes it |
 | `aw:host/log` | records in the session log, tagged with the hook's name |
-| `aw:host/terminal` | the user's terminal, when aw runs in one: lines, keys, size and colour |
+| `aw:host/terminal` | the terminal's size and colour capability, whether the user chats, and Ctrl-C; reading lines or keys and writing need the `terminal` grant |
 | `wasi:config/store` | the hook's own `config` values, with secrets resolved |
 | `wasi:clocks`, `wasi:random` | time and randomness |
 | `wasi:cli` | only the variables its `env` grant names; no standard input or output |
@@ -29,12 +29,13 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 | `http` | `["host:port"]` | outgoing HTTP requests to exactly that host and port. Each request, including a redirect, is checked. |
 | `env` | `["NAME"]` | the named environment variables, also for the programs the hook starts. |
 | `conversation` | `"write"` | appending to and replacing the conversation, as compaction does. The driver writes it without the grant. |
+| `terminal` | `true` | reading the user's lines and keys and writing to the terminal. The default `input` and `ui` hooks have it; a hook that replaces one needs it in its own entry. Written text keeps colours and styling, carriage returns and erase-line; every other control character and escape sequence is removed. |
 | `status` | `1` to `8` | up to that many status lines kept on screen under the input and the spinner, in a slot of the hook's own, drawn in manifest order. Control characters are removed and lines are cut to the terminal width. |
-| `process` | `["git", "/usr/bin/env"]` | starting exactly these programs: a name found on aw's `PATH`, or an absolute path. Arguments are passed as they are, with no shell. A program sees only the `env` grant's variables and those the hook sets, runs in a granted directory or where aw started, and is killed when waiting for it takes longer than `call_timeout_ms` or the hook ends. |
+| `process` | `["git", "/usr/bin/env"]` | starting exactly these programs: a name found on aw's `PATH`, or an absolute path. Arguments are passed as they are, with no shell. A program sees only the `env` grant's variables and those the hook sets, which may not be ones that make it load or run other code, such as `PATH`, `LD_*`, `BASH_ENV`, `NODE_OPTIONS`, `PYTHONPATH` or `GIT_SSH_COMMAND`; runs in a granted directory (the first one the hook is granted unless it names another; a hook with no `fs` grant cannot start one without naming a directory), and is killed when waiting for it takes longer than `call_timeout_ms` or the hook ends. |
 
 Components built with `aw-sdk` can say which permissions they need. That grants nothing: `aw check` shows each request the manifest leaves ungranted, `aw inspect` lists them and `aw add` asks before granting each one (`--yes` grants them all).
 
-A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Writing the conversation without the grant fails the same way with [AW0220](errors.md#aw0220), and showing status lines without the grant, or more than granted, with [AW0222](errors.md#aw0222); none of those lines are shown. Without an `fs` grant a component sees no files, and without an `env` grant no variables.
+A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Writing the conversation without the grant fails the same way with [AW0220](errors.md#aw0220), showing status lines without the grant, or more than granted, with [AW0222](errors.md#aw0222), none of those lines being shown, and reading or writing the terminal without the grant with [AW0223](errors.md#aw0223), shown once per instance. Starting a program without naming a directory, with no `fs` grant, fails with [AW0224](errors.md#aw0224). Without an `fs` grant a component sees no files, and without an `env` grant no variables.
 
 A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself, and keep a gate in front of tools that start them.
 
@@ -45,10 +46,10 @@ A granted program runs natively, outside the sandbox, with your rights: grant on
 | `memory_mb` | 256 | 1–4096 |
 | `call_timeout_ms` | 30000 | 1–3600000 |
 
-`memory_mb` caps the component's total linear memory. `call_timeout_ms` caps the time the component itself computes during one call; time spent waiting on other hooks, the network or the user does not count. A hook that breaks a limit fails that call ([AW0202](errors.md#aw0202), [AW0203](errors.md#aw0203)) and the next call gets a fresh instance; the session continues unless the hook was the driver. It also bounds waiting for a program the hook started, which is then killed.
+`memory_mb` caps the component's linear memories and tables together. `call_timeout_ms` caps the time the component itself computes during one call; time spent waiting on other hooks, the network or the user does not count. Calls into one component can overlap, and each is charged with everything the component computes while it runs, so other calls never give a long one more time. A hook that breaks a limit fails that call ([AW0202](errors.md#aw0202), [AW0203](errors.md#aw0203)) and the next call gets a fresh instance; the session continues unless the hook was the driver. It also bounds waiting for a program the hook started, which is then killed.
 
 ## Fetching
 
-A component from a registry is checked before it is cached or compiled: its bytes must hash to the digest it was fetched by. A component is at most 256 MiB when the registry does not give its size. aw tries a download up to three times, resuming from the bytes it already has.
+A component from a registry is checked before it is cached or compiled: its bytes must hash to the digest it was fetched by. A download is at most 256 MiB; a component the registry declares larger is refused before it is fetched ([AW0317](errors.md#aw0317)). aw tries a download up to three times, resuming from the bytes it already has.
 
-Private components need a token for their registry in `AW_REGISTRY_AUTH`, as comma-separated `<registry>=<token>` or `<registry>=<user>:<token>` entries, for example `ghcr.io=ghp_…` (a GitHub token with `read:packages`). Each token goes only to its own registry and the token service it names over HTTPS. aw talks plain HTTP only to registries on `localhost`, `127.0.0.1` or `[::1]`.
+Private components need a token for their registry in `AW_REGISTRY_AUTH`, as comma-separated `<registry>=<token>` or `<registry>=<user>:<token>` entries, for example `ghcr.io=ghp_…` (a GitHub token with `read:packages`). Each token goes only to its own registry and the token service it names, over HTTPS unless that service is itself on the loopback interface. aw talks plain HTTP only to hosts on `localhost`, `127.0.0.1` or `[::1]`, and refuses a redirect to any other host over plain HTTP.

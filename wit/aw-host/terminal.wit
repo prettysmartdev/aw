@@ -2,6 +2,12 @@
 ///
 /// Raw-mode line editing, terminal size, colour capability and Ctrl-C belong
 /// to the host's terminal, so they cannot live in a component.
+///
+/// Reading and writing need the hook's `terminal = true` grant; without it
+/// they fail with `error.io` naming the grant. `get-info` and `interrupted`
+/// need no grant. Written text keeps only newlines, tabs, carriage returns,
+/// styling (`ESC [ ... m`) and erase-line (`ESC [ 2K`); the host removes
+/// every other control character and escape sequence.
 interface terminal {
     /// How text written to one stream may be decorated.
     record stream-info {

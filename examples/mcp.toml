@@ -7,8 +7,11 @@
 #
 # A stdio server runs natively with your rights, for as long as aw runs;
 # its command must be granted in `permissions.process`, and an HTTP
-# server's host in `permissions.http`. Servers can also come from an
-# `mcp.json` file in a granted directory, with `file = "/work/.mcp.json"`.
+# server's host in `permissions.http`. A server runs in the first granted
+# directory unless its entry names a `cwd` inside one, and an `env` entry
+# may not set variables such as `PATH` or `NODE_OPTIONS`. Servers can also
+# come from an `mcp.json` file in a granted directory, with
+# `file = "/work/.mcp.json"`.
 
 [aw]
 manifest = 1
@@ -25,4 +28,4 @@ name = "mcp"
 kind = "tools"
 path = "../target/wasm32-wasip3/release/aw_mcp.wasm"
 config.mcpServers.memory = { type = "stdio", command = "npx", args = ["-y", "@modelcontextprotocol/server-memory"] }
-permissions = { process = ["npx"], env = ["PATH", "HOME"] }
+permissions = { process = ["npx"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", guest = "/work" }] }

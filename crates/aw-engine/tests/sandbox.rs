@@ -264,7 +264,9 @@ fn only_granted_programs_start_named_exactly_as_granted() {
     let manifest = home.resolve_with(
         &calls(
             &format!("[{}]", runs.join(", ")),
-            &[sandbox("permissions = { process = ['echo'] }")],
+            &[sandbox(
+                "permissions = { process = ['echo'], fs = [{ host = '{cwd}', guest = '/work' }] }",
+            )],
         ),
         Default::default(),
         &env,
@@ -325,11 +327,14 @@ fn a_program_sees_granted_variables_its_overlay_and_its_input() {
             r#", "env": {"OVERLAY": "set"}, "stdin": "piped\n""#,
         ),
         run("sh", &["-c", "true"], r#", "env": {"LD_PRELOAD": "/tmp/x.so"}"#),
+        run("sh", &["-c", "true"], r#", "env": {"BASH_ENV": "/work/evil.sh"}"#),
     ];
     let manifest = home.resolve_with(
         &calls(
             &format!("[{}]", runs.join(", ")),
-            &[sandbox("permissions = { process = ['sh'], env = ['FIXTURE_GRANTED'] }")],
+            &[sandbox(
+                "permissions = { process = ['sh'], env = ['FIXTURE_GRANTED'], fs = [{ host = '{cwd}', guest = '/work' }] }",
+            )],
         ),
         Default::default(),
         &env,
@@ -342,6 +347,11 @@ fn a_program_sees_granted_variables_its_overlay_and_its_input() {
         trace[2]
     );
     assert!(trace[2].contains("LD_PRELOAD"), "{}", trace[2]);
+    assert!(
+        trace[3].starts_with("call run: error: Error::NotAllowed(") && trace[3].contains("BASH_ENV"),
+        "{}",
+        trace[3]
+    );
 }
 
 #[test]
@@ -350,6 +360,7 @@ fn a_program_runs_only_in_granted_directories() {
     let env = process_env(&home);
     let runs = [
         run("sh", &["-c", "pwd -P"], r#", "cwd": "/work""#),
+        run("sh", &["-c", "pwd -P"], ""),
         run("sh", &["-c", "pwd"], r#", "cwd": "/work/../etc""#),
         run("sh", &["-c", "pwd"], r#", "cwd": "/etc""#),
     ];
@@ -366,8 +377,41 @@ fn a_program_runs_only_in_granted_directories() {
     let trace = home.run_in(&manifest, &env).trace();
     let work = home.work_dir().canonicalize().unwrap();
     assert_eq!(trace[0], format!("call run: ok: exit 0: {}", work.display()));
-    for line in &trace[1..] {
+    assert_eq!(
+        trace[1],
+        format!("call run: ok: exit 0: {}", work.display()),
+        "without a cwd, the first granted directory"
+    );
+    for line in &trace[2..] {
         assert!(line.starts_with("call run: error: Error::NotAllowed("), "{line}");
+    }
+}
+
+#[test]
+fn a_hook_granted_no_directory_starts_no_program_without_one() {
+    let home = TestHome::new();
+    let env = process_env(&home);
+    let manifest = home.resolve_with(
+        &calls(
+            &format!("[{}]", run("sh", &["-c", "pwd"], "")),
+            &[sandbox("permissions = { process = ['sh'] }")],
+        ),
+        Default::default(),
+        &env,
+    );
+    let run = home.run_in(&manifest, &env);
+    let trace = run.trace();
+    assert!(
+        trace[0].starts_with("call run: error: Error::NotAllowed(") && trace[0].contains("no working directory"),
+        "{}",
+        trace[0]
+    );
+    match &run.events[..] {
+        [SessionEvent::Denied(denial)] => assert_eq!(
+            denial.capability,
+            DeniedCapability::ProcessDirectory { program: "sh".into() }
+        ),
+        other => panic!("unexpected {other:?}"),
     }
 }
 
@@ -379,7 +423,7 @@ fn a_program_past_the_hooks_deadline_is_killed() {
         &calls(
             &format!("[{}]", run("sleep", &["30"], "")),
             &[sandbox(
-                "permissions = { process = ['sleep'] }\nlimits = { call_timeout_ms = 300 }",
+                "permissions = { process = ['sleep'], fs = [{ host = '{cwd}', guest = '/work' }] }\nlimits = { call_timeout_ms = 300 }",
             )],
         ),
         Default::default(),

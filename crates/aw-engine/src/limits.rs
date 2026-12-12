@@ -1,5 +1,6 @@
 //! Per-hook memory caps and per-call compute deadlines.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use aw_data::Limits;
@@ -35,7 +36,14 @@ pub(crate) fn failure_reason(error: &wasmtime::Error, limits: &Limits) -> Failur
     }
 }
 
-/// Caps the total linear memory of one hook's store.
+/// The most bytes one table element can take: wasmtime 51 stores a
+/// `funcref` as one pointer, a GC reference in four bytes and a
+/// continuation as two words, and the limiter is not told which a table
+/// holds, so every element counts as the largest.
+const TABLE_ELEMENT_BYTES: usize = 2 * std::mem::size_of::<usize>();
+
+/// Caps what one hook's store may allocate for WebAssembly: its linear
+/// memories and its tables together.
 pub(crate) struct MemoryCap {
     limit_bytes: usize,
     used_bytes: usize,
@@ -48,10 +56,10 @@ impl MemoryCap {
             used_bytes: 0,
         }
     }
-}
 
-impl ResourceLimiter for MemoryCap {
-    fn memory_growing(&mut self, current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
+    /// Grows the count from `current` to `desired` bytes, or fails when the
+    /// store would pass its cap.
+    fn grow(&mut self, current: usize, desired: usize) -> wasmtime::Result<bool> {
         let used = self.used_bytes.saturating_sub(current).saturating_add(desired);
         if used > self.limit_bytes {
             return Err(LimitExceeded::Memory.into());
@@ -59,20 +67,49 @@ impl ResourceLimiter for MemoryCap {
         self.used_bytes = used;
         Ok(true)
     }
+}
 
-    fn table_growing(&mut self, _current: usize, _desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
-        Ok(true)
+impl ResourceLimiter for MemoryCap {
+    fn memory_growing(&mut self, current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
+        self.grow(current, desired)
+    }
+
+    fn table_growing(&mut self, current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
+        self.grow(
+            current.saturating_mul(TABLE_ELEMENT_BYTES),
+            desired.saturating_mul(TABLE_ELEMENT_BYTES),
+        )
     }
 }
 
-/// Tracks how long a hook's own code has run during the current call.
+/// Identifies one call in a [`ComputeBudget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct CallId(u64);
+
+/// Tracks how long a hook's own code has run during each call.
 ///
 /// Time spent waiting on the host, on other hooks or on the user does not
 /// count: the clock runs only between entering WebAssembly and leaving it.
+///
+/// Calls into one instance run concurrently, and wasmtime reports when the
+/// store enters and leaves WebAssembly, not for which call, so a call's
+/// compute is not told apart from the others'. Each call is charged with
+/// everything the store computes while it is in flight, which bounds its
+/// own compute from above: a call that computes past the limit always
+/// fails, and a new call never gives an older one more time. With no call
+/// in flight, what the store computes (its background tasks) is bounded
+/// the same way from the end of the last call.
 pub(crate) struct ComputeBudget {
     limit: Duration,
+    /// Compute so far, not counting the stretch running now.
     used: Duration,
     running_since: Option<Instant>,
+    next: u64,
+    /// The calls in flight, by id, with `used` when each started. Ids grow
+    /// with time, so the first is the oldest.
+    calls: BTreeMap<CallId, Duration>,
+    /// `used` when the last call ended.
+    idle_since: Duration,
 }
 
 impl ComputeBudget {
@@ -81,13 +118,32 @@ impl ComputeBudget {
             limit: Duration::from_millis(limit_ms),
             used: Duration::ZERO,
             running_since: None,
+            next: 0,
+            calls: BTreeMap::new(),
+            idle_since: Duration::ZERO,
         }
     }
 
-    /// Starts the budget of a new call. Concurrent calls into one hook share
-    /// the budget of the most recent.
-    pub(crate) fn start_call(&mut self) {
-        self.used = Duration::ZERO;
+    /// Compute so far, the stretch running now included.
+    fn total(&self) -> Duration {
+        self.used + self.running_since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    /// Starts the budget of a new call, leaving those of the calls in
+    /// flight as they are.
+    pub(crate) fn start_call(&mut self) -> CallId {
+        let id = CallId(self.next);
+        self.next += 1;
+        self.calls.insert(id, self.total());
+        id
+    }
+
+    /// Ends call `id`'s budget.
+    pub(crate) fn end_call(&mut self, id: CallId) {
+        self.calls.remove(&id);
+        if self.calls.is_empty() {
+            self.idle_since = self.total();
+        }
     }
 
     /// Records a transition between host and guest code.
@@ -101,10 +157,11 @@ impl ComputeBudget {
         }
     }
 
-    /// Whether the current call has run for longer than the limit.
+    /// Whether a call in flight, or the store with none, has run for
+    /// longer than the limit.
     pub(crate) fn exceeded(&self) -> bool {
-        let running = self.running_since.map_or(Duration::ZERO, |since| since.elapsed());
-        self.used + running > self.limit
+        let start = self.calls.values().next().copied().unwrap_or(self.idle_since);
+        self.total().saturating_sub(start) > self.limit
     }
 }
 
@@ -122,6 +179,19 @@ mod tests {
     }
 
     #[test]
+    fn tables_count_against_the_memory_cap() {
+        let mut cap = MemoryCap::new(1);
+        let elements = (1 << 20) / TABLE_ELEMENT_BYTES;
+        assert!(cap.table_growing(0, elements / 2, None).unwrap());
+        assert!(cap.memory_growing(0, 256 << 10, None).unwrap());
+        let error = cap.table_growing(elements / 2, elements, None).unwrap_err();
+        assert_eq!(error.downcast_ref::<LimitExceeded>(), Some(&LimitExceeded::Memory));
+        assert!(cap.table_growing(elements / 2, elements / 2 + 1000, None).unwrap());
+        let huge = cap.table_growing(0, usize::MAX, Some(usize::MAX)).unwrap_err();
+        assert_eq!(huge.downcast_ref::<LimitExceeded>(), Some(&LimitExceeded::Memory));
+    }
+
+    #[test]
     fn budget_counts_only_guest_time() {
         // Wide margins: sleeps overshoot on loaded CI runners.
         let mut budget = ComputeBudget::new(200);
@@ -134,8 +204,54 @@ mod tests {
         std::thread::sleep(Duration::from_millis(250));
         assert!(budget.exceeded());
         budget.observe(CallHook::ReturningFromWasm);
-        budget.start_call();
+        let call = budget.start_call();
         assert!(!budget.exceeded());
+        budget.end_call(call);
+        assert!(!budget.exceeded());
+    }
+
+    /// Runs the guest for `millis`, as the store's call hooks report it.
+    fn compute(budget: &mut ComputeBudget, millis: u64) {
+        budget.observe(CallHook::CallingWasm);
+        std::thread::sleep(Duration::from_millis(millis));
+        budget.observe(CallHook::ReturningFromWasm);
+    }
+
+    #[test]
+    fn a_long_call_times_out_while_other_calls_keep_arriving() {
+        // Wide margins: sleeps overshoot on loaded CI runners.
+        let mut budget = ComputeBudget::new(500);
+        let long = budget.start_call();
+        for _ in 0..6 {
+            let short = budget.start_call();
+            compute(&mut budget, 100);
+            budget.end_call(short);
+        }
+        assert!(budget.exceeded(), "new calls never give the long call more time");
+        budget.end_call(long);
+        assert!(!budget.exceeded(), "the next call has a budget of its own");
+        let next = budget.start_call();
+        compute(&mut budget, 20);
+        assert!(!budget.exceeded());
+        budget.end_call(next);
+    }
+
+    #[test]
+    fn the_oldest_call_in_flight_sets_the_budget() {
+        let mut budget = ComputeBudget::new(1000);
+        let first = budget.start_call();
+        compute(&mut budget, 700);
+        let second = budget.start_call();
+        compute(&mut budget, 400);
+        assert!(budget.exceeded(), "the first call is past its limit");
+        budget.end_call(first);
+        assert!(!budget.exceeded(), "the second has run for 400 ms of its own");
+        budget.end_call(second);
+        compute(&mut budget, 1100);
+        assert!(
+            budget.exceeded(),
+            "background work with no call in flight is bounded too"
+        );
     }
 
     #[test]

@@ -87,6 +87,18 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
     };
     let work_dir = tempfile::tempdir().map_err(HarnessError::io("create", std::env::temp_dir()))?;
     for (name, contents) in &raw.files {
+        if !stays_inside(name) {
+            let span = file
+                .text()
+                .find(&format!("\"{name}\""))
+                .map_or(0..0, |at| at..at + name.len() + 2);
+            return Err(HarnessError::InvalidCase {
+                message: format!(
+                    "`files` names `{name}`, which is not inside the hook's directory: name files by relative paths without `..`, as in `src/main.rs`"
+                ),
+                location: file.location(span),
+            });
+        }
         let path = work_dir.path().join(name);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(HarnessError::io("create", dir))?;
@@ -172,6 +184,19 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
 
 fn write(path: &Path, text: &str) -> Result<(), HarnessError> {
     aw_data::write_atomic(path, text.as_bytes()).map_err(HarnessError::io("write", path))
+}
+
+/// Whether `name` is a relative path that stays inside the directory it is
+/// joined to: no root, no drive and no `..`.
+fn stays_inside(name: &str) -> bool {
+    let path = Path::new(name);
+    !name.is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))
+        && path
+            .components()
+            .any(|part| matches!(part, std::path::Component::Normal(_)))
 }
 
 fn parse_key(key: &str) -> Option<Key> {
@@ -552,5 +577,33 @@ mod tests {
         assert_eq!(parse_key("down"), Some(Key::Down));
         assert_eq!(parse_key("backspace"), Some(Key::Named("backspace".into())));
         assert_eq!(parse_key("yes"), None);
+    }
+
+    #[test]
+    fn case_files_stay_in_the_work_directory() {
+        for inside in ["notes.txt", "src/main.rs", "./a/b", "a/./b"] {
+            assert!(stays_inside(inside), "{inside}");
+        }
+        for outside in ["", ".", "/etc/passwd", "../escape", "a/../../b", "a/..", "//x"] {
+            assert!(!stays_inside(outside), "{outside}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_case_writing_outside_its_directory_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["../escaped.txt", "/tmp/escaped.txt"] {
+            let case = dir.path().join("case.toml");
+            std::fs::write(&case, format!("[files]\n\"{name}\" = \"x\"\n")).unwrap();
+            let error = run_case(&dir.path().join("hook.wasm"), &case, &CaseOptions::default())
+                .await
+                .unwrap_err();
+            let HarnessError::InvalidCase { message, location } = error else {
+                panic!("unexpected {error:?}");
+            };
+            assert!(message.contains("not inside the hook's directory"), "{message}");
+            assert_eq!((location.line, location.column), (2, 1), "{name}");
+        }
+        assert!(!dir.path().join("escaped.txt").exists());
     }
 }

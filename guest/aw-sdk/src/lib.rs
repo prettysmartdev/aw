@@ -114,7 +114,64 @@ pub mod status;
 pub mod terminal;
 pub mod tools;
 
-pub use aw_sdk_macros::{hook, tools};
+/// `#[aw::hook]` on a hook that asks for permissions:
+///
+/// ```
+/// use aw::prelude::*;
+///
+/// /// Answers from a fixed service.
+/// #[derive(serde::Deserialize)]
+/// struct Oracle;
+///
+/// #[aw::hook(permissions(http = ["oracle.example.com:443"], env = ["LANG"]))]
+/// impl Model for Oracle {
+///     async fn complete(&self, _req: Request) -> aw::Result<Events> {
+///         Ok(Events::new([ModelEvent::TextDelta("42".into()), ModelEvent::Stop(StopReason::EndTurn)]))
+///     }
+/// }
+/// ```
+///
+/// A hook that asks for nothing:
+///
+/// ```
+/// use aw::prelude::*;
+///
+/// /// Answers every question with its default.
+/// #[derive(serde::Deserialize)]
+/// struct Defaults;
+///
+/// #[aw::hook]
+/// impl Prompt for Defaults {
+///     async fn ask(&self, question: Question) -> aw::Result<String> {
+///         question.default_key.ok_or(aw::Error::Unsupported)
+///     }
+/// }
+/// ```
+pub use aw_sdk_macros::hook;
+/// `#[aw::tools]` on a tools hook:
+///
+/// ```
+/// use aw::prelude::*;
+///
+/// #[derive(serde::Deserialize)]
+/// struct Clock;
+///
+/// #[derive(serde::Deserialize, schemars::JsonSchema)]
+/// struct Zone {
+///     /// Hours east of UTC.
+///     offset: i8,
+/// }
+///
+/// #[aw::tools]
+/// impl Clock {
+///     /// Says which hour of the day it is in a time zone.
+///     fn hour(&self, zone: Zone) -> Result<String, String> {
+///         let utc = 12;
+///         Ok(format!("{}:00", (utc + i32::from(zone.offset)).rem_euclid(24)))
+///     }
+/// }
+/// ```
+pub use aw_sdk_macros::tools;
 pub use config::{Secret, config};
 pub use context::Context;
 pub use conversation::Conversation;
