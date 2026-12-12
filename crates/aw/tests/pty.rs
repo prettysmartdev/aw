@@ -42,12 +42,14 @@ fn spawn_with(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> Session 
         .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
         .env("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
         .env("AW_DEV_COMPONENTS", aw_test::components_dir())
+        // Compile each component once for the whole suite, not once per test.
+        .env("AW_CACHE_DIR", aw_test::shared_cache_dir())
         .current_dir(home.work_dir());
     for (name, value) in vars {
         command.env(name, value);
     }
     let mut session = Session::spawn(command).unwrap();
-    // The first run compiles every component.
+    // A test with its own cache compiles every component.
     session.set_expect_timeout(Some(Duration::from_secs(120)));
     session
 }
@@ -284,7 +286,9 @@ fn fetching_draws_a_live_block_that_collapses_to_one_summary_line() {
             hook("output", "output", "output", ""),
         ),
     );
-    let mut aw = spawn(&home, &["check"]);
+    // Its own cache, so it fetches and compiles everything.
+    let cache = home.aw_home().join("cache");
+    let mut aw = spawn_with(&home, &["check"], &[("AW_CACHE_DIR", cache.to_str().unwrap())]);
 
     expect_re(&mut aw, r"hooks/model:1\.0  fetching .");
     let summary = match aw.expect(expectrl::Regex(r"[✓+] Ready  1 fetched, 3 compiled  \d+\.\ds")) {

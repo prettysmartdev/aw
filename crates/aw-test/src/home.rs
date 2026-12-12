@@ -20,6 +20,18 @@ pub fn components_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip3/release")
 }
 
+/// An owner-only aw cache shared by every test that runs the `aw` binary,
+/// so each component is compiled once per build rather than once per test.
+///
+/// Compiled components are keyed by digest and engine and written
+/// atomically, so concurrent tests and stale entries are safe. A test that
+/// asserts what is fetched or compiled uses its own home's cache instead.
+pub fn shared_cache_dir() -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/aw-test-cache");
+    aw_data::create_private_dir(&dir).unwrap_or_else(|error| panic!("creating {}: {error}", dir.display()));
+    dir
+}
+
 /// The fixture component `name`, e.g. `driver` for `guest/fixtures/fixture-driver`.
 ///
 /// Panics with instructions when the fixtures have not been built.
