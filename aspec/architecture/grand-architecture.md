@@ -47,9 +47,10 @@ Every change upholds these.
 - **Stacks.** Hooks of one kind stack in manifest order. A middleware imports and exports the same interface; the host links import N to export N+1. A kind can have several named stacks, and a hook binds its imports to a named stack with `uses`.
 - **State.** The conversation lives in `aw:host/conversation` and each hook's own values in `aw:host/state`, never in component memory, so any hook can be swapped without losing the session. State is scoped per hook; the conversation is shared, read by every hook and written by the driver and hooks granted `conversation = "write"`.
 - **Names and layers.** A hook's name is unique in its manifest and scopes its state. `:` is reserved: a plugin's hooks are named `<plugin>:<hook>`, so a plugin hook never takes the place of a default or a manifest hook by accident. Hooks come from one ordered stack of layers, resolved in `aw-data` (`aw_data::layers`): the release's defaults, `extends` bases, plugins, the manifest, agent overrides and run-time settings, lowest first. Each layer adds hooks above those below; it replaces one below only with `replace = true` on an entry of the same name, which keeps the replaced hook's place, and it drops hooks below with `[aw] remove = ["name", …]`. A name already used below without `replace` is an error (AW0118), as is replacing or removing a name nothing below has (AW0119). Plugins only add; a user's layer replaces or removes a plugin hook by its full name. Every layer above the manifest uses the same two syntaxes.
-- **Slash commands.** The host's line editor returns lines as typed, and the input hook dispatches slash commands: the default `aw-input-stdin` handles `/help` and `/quit`. Settings (typed config keys declared in component metadata, changed by run-time commands such as `/model`) and code-backed commands such as `/compact` are not designed yet; a changed setting will re-create the hook's instance at the next turn boundary (`wit.md` rule 10) and never touch grants.
+- **Slash commands.** The host's line editor returns lines as typed, and the input hook dispatches slash commands: the default `aw-input-stdin` handles `/help` and `/quit`. The input hook declares the commands it dispatches in its metadata (`commands`); Layer 2 reads them from the main input stack into a registry the line editor completes from, so the host names no command of its own. Settings (typed config keys declared in component metadata, changed by run-time commands such as `/model`) and code-backed commands such as `/compact` are not designed yet; a changed setting will re-create the hook's instance at the next turn boundary (`wit.md` rule 10) and never touch grants.
 - **Status lines.** A hook granted `status = N` keeps up to N lines on screen through `aw:host/status`, in a slot of its own, slots ordered as in the manifest. The engine checks the grant, counts the lines and strips control characters; the frontend draws them under the input while the user types and under the spinner during a turn, cuts them to the width and coalesces redraws, and draws nothing without a terminal.
 - **Skills and plugins.** Agent Skills are served by a component (`aw-skills`). Agent Plugins are manifest entries that the host expands into skills and MCP configuration; plugins can carry aw hooks under the `dev.prettysmart.aw` namespace.
+- **Model setup.** A model component declares how to set it up in its metadata (`setup` presets: provider, model config key, suggested models, key variable, endpoint, grants) and can list its backend's models through `model.models()`. `aw init` and `aw add` read the presets and ask the component for its models through Layer 1's `ModelCatalog`, which runs it sandboxed with exactly the preset's grants; the host has no table of providers and probes nothing. The release copies the presets of its default model components into the published-components table, pinned with their digests, so first-run setup reads them without fetching.
 - **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>`. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
 - **Packaging.** `awpkg` turns a manifest and its components into a single branded binary with frozen grants, and forks packaged agents through `extends`.
 
@@ -63,7 +64,8 @@ Values, file formats and resolution rules. No Wasmtime, no network, no terminal.
 - `AwHome`: the aw home (`$AW_HOME`, else `~/.aw` if present, else the XDG base directories) and each role's override (flag, then `AW_*` variable, then manifest `[aw.paths]`, then default).
 - `ManifestLocator`: `-m` → name → `$AW_MANIFEST` → `./aw.toml` → `manifests/default.toml`.
 - `SourceRef` (`path`, `oci://`, `aw:<name>@<version>`, plugin references), `OciReference`, registry credentials (`AW_REGISTRY_AUTH`) and digests.
-- `ComponentMetadata`: the metadata format version, aw version requirements and requested permissions read from a component's custom sections.
+- `ComponentMetadata`: the metadata format version, aw version requirements, requested permissions, model `setup` presets (`ModelSetup`, which works out a preset's config, grants and endpoint) and declared slash `commands`, read from a component's custom sections.
+- `vars`: the name of every environment variable aw reads, defined once.
 - `Defaults` and `Components`: the release's default components and their digests from the published-components table, or a local build named by `AW_DEV_COMPONENTS`.
 - On-disk formats: the session store (`session`: per-hook state files; the conversation as an append-only `conversation.jsonl` with a version header, its blobs in `blobs/<sha256>`, and the session's exclusive `lock`), JSONL log records, cache layout, plugin data directories, package bundles.
 - `layers`: the ordered layer stack and its one merge (add, `replace = true`, `remove`), used by every source of hooks.
@@ -74,7 +76,8 @@ Values, file formats and resolution rules. No Wasmtime, no network, no terminal.
 Mechanics, with no knowledge of how anything is presented. It reports progress and asks questions only through traits passed in from above.
 
 - `Runtime`: the shared Wasmtime engine (WASI 0.3, epoch interruption, pooling where useful), with or without the Cranelift compiler.
-- `ComponentStore`: fetch, verify against the lock, compile, and cache by digest and engine hash; reports through `FetchObserver`.
+- `ComponentStore`: fetch, verify against the lock, compile, and cache by digest and engine hash; reports through `FetchObserver`. It also prunes and cleans its own cache.
+- `ModelCatalog` (`EngineCatalog`): lists a model component's models by running one entry, sandboxed with exactly that entry's grants, and calling `model.models()`.
 - `OciClient`: registry pulls, anonymous or with a token, with retries and resumable downloads into the content-addressed cache (`cache/blobs/sha256/`), every byte verified against its digest.
 - `Graph`: stacks, named stacks, `uses`, host-linked trampolines, terminal defaults, and atomic replacement at turn boundaries for reloads.
 - `Sandbox`: per-component preopens, HTTP allowlist, process allowlist, host-resolved secrets, memory caps and per-call deadlines.
@@ -89,16 +92,19 @@ What aw does, independent of how it is shown.
 - One type per command (`RunCommand`, `InitCommand`, `AddCommand`, `CheckCommand`, `InspectCommand`, `LsCommand`, `UpdateCommand`, `CacheCommand`, `NewCommand`, `TestCommand`), built with everything it needs and run with its own frontend trait.
 - `AwError`: the error taxonomy. Each variant carries a stable code, an exit-code class, a message, an optional manifest span and a fix. Exit-code mapping is an exhaustive `match`.
 - First run: detecting that no manifest exists and driving setup through `InitFrontend`.
+- `UsageError`: what is wrong with a command line, typed by the frontend's parser and worded here, with the choices a value takes checked from the catalogue.
+- `Command`: the parsed invocation, built into its command type and run through one dispatch, `Command::run_with_frontend`, with `HelpCommand` for help and version text.
+- The slash-command registry, line-editor settings (history size and place) and every label a frontend shows.
 
 ### Layer 3: frontend (`crates/aw-cli`)
 Presentation and input only.
 
-- Builds clap from the catalogue and turns argv into command options.
+- Builds clap from the catalogue and turns argv into an `Invocation`; clap's own errors become `UsageError` values, never clap text. Exposes `run(args, env, interrupts)`.
 - Implements every frontend trait for a terminal: progress, spinners, prompts and pickers, colour, error rendering, TTY and plain modes, and the line editor behind `aw:host/terminal`.
 - Holds no business strings, defaults or validation.
 
 ### Layer 4: binary (`crates/aw`)
-`main()` installs logging and signal handling, builds the CLI frontend and runs it.
+`main()` captures the process environment, owns the async runtime and Ctrl-C handling (the `Interrupts` it passes down), and runs the CLI frontend. It installs no logger: sessions log through the engine's session log.
 
 ### Other host crates
 - `crates/aw-test`: offline test support for `cargo test`. It re-exports `aw_engine::harness` and adds fakes and fixtures (a fake Anthropic API, temporary aw homes, the fixture components). It is only ever a dev-dependency: no shipped crate links it, and `xtask` rejects any other dependency on it.

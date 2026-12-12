@@ -50,6 +50,35 @@ impl aw::Model for Short {
 - Fill `Usage::reasoning_tokens` when the provider counts them. Data the types have no field for goes in `ext` (namespaced keys, JSON values) or a `Custom` event, never in text.
 - Report a retryable failure (rate limit, overload) as `aw::Error::Unavailable` so `aw-model-retry` can retry it.
 
+## Setup presets and `models()`
+
+Give a provider hook `setup(…)` presets so `aw init --model <source>` and `aw add` can configure it: the provider's `id` and `label`, the config key the model id goes in (`model`), the suggested `models` (first is recommended), and optionally `key(env, config)` for the API key variable, `endpoint(config, default, env)` for the API's URL and a variable that moves it, `http = ["host:443"]` for other hosts and `config(name = value, …)` for literal config. The hook is offered `http` grants for the endpoint and `http`. Several presets may share one component.
+
+```rust
+#[aw::hook(
+    setup(
+        id = "example",
+        label = "Example",
+        model = "model",
+        models = ["example-large", "example-small"],
+        key(env = "EXAMPLE_API_KEY", config = "api_key"),
+        endpoint(config = "base_url", default = "https://api.example.com/v1", env = "EXAMPLE_BASE_URL"),
+    ),
+)]
+impl aw::Model for Example {
+    async fn complete(&self, req: Request) -> aw::Result<Events> { /* … */ }
+
+    /// The models this key can use, best first.
+    async fn models(&self) -> aw::Result<Vec<ModelInfo>> {
+        Ok(vec![ModelInfo::new("example-large").with_label("Example Large")])
+    }
+}
+```
+
+- Implement `models()` by asking the provider (`aw_provider_anthropic::list_models`, `aw_provider_openai::list_models`); put a context window in `ext` as `aw.context-window`. Without it, a hook with presets lists their models and one without returns `Unsupported`; a middleware passes it on.
+- Setup runs `models()` sandboxed with exactly the preset's grants, only when the key variable is set, and falls back to the preset's models if it fails.
+- Preset `config` holds literal values only, never secrets: the key always comes from `key(env, …)` as `{ env = "NAME" }`.
+
 ## Build, test and add
 
 ```sh

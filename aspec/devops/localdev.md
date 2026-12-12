@@ -18,12 +18,12 @@
 | `make docs` | Regenerate `docs/commands.md` and `docs/errors.md` from the catalogue |
 | `make release VERSION=x.y.z` | Check the versions, tag the commit and push the tag (see `cicd.md`) |
 
-`cargo xtask <task>` runs the repository's own tooling: `wit-check`, `layers`, `skills`, `published` (writes the published-components table from a guest build) and `release`. Workflows are checked with `actionlint`.
+`cargo xtask <task>` runs the repository's own tooling: `wit-check`, `layers`, `skills`, `published` (writes the published-components table from a guest build), `sync` (checks what the host copies from the guest: the default model components' setup presets in the published-components table, the toolchain channel and `aw-sdk` version `aw new` scaffolds; `--write` rewrites the presets; `make test` runs it) and `release`. Workflows are checked with `actionlint`.
 
 ## Running a local build
 - `cargo run -p aw -- <args>` runs the host.
 - `AW_HOME=$(mktemp -d) cargo run -p aw` gives a clean first-run experience without touching the real aw home.
-- `AW_DEV_COMPONENTS` points aw at a directory of locally built components, which replace the published defaults and the components `aw init` writes into new manifests. The repository's `.cargo/config.toml` sets it to `target/wasm32-wasip3/release` for `cargo run` and `cargo test`, so `make guest` followed by `cargo run` exercises local changes on both sides. Local defaults are not pinned, so rebuilding them needs no `aw update`.
+- `AW_DEV_COMPONENTS` points aw at a directory of locally built components, which replace the published defaults and the components `aw init` writes into new manifests; setup reads the model presets from their metadata instead of the published table. The repository's `.cargo/config.toml` sets it to `target/wasm32-wasip3/release` for `cargo run` and `cargo test`, so `make guest` followed by `cargo run` exercises local changes on both sides. Local defaults are not pinned, so rebuilding them needs no `aw update`.
 - A build whose published-components table has no digests has nothing to fetch, so it uses the components `make guest` built in the checkout it was built from: `make build guest` followed by `target/debug/aw` works without setting anything. Without them it refuses to fetch from the registry and says to set `AW_DEV_COMPONENTS`.
 
 ## Conventions

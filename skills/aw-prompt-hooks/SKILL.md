@@ -51,7 +51,7 @@ impl aw::Prompt for Remember {
 ## Build, test and add
 
 ```sh
-aw new --kind context my-prompt   # then implement `aw::Prompt` instead
+aw new --kind prompt [--middleware] my-prompt   # crate, test case and manifest entry
 cd my-prompt && aw test                 # build for wasm32-wasip3, run tests/*.toml
 aw add target/wasm32-wasip3/release/my_prompt.wasm
 ```

@@ -13,7 +13,7 @@ aw new --kind gate no-rm               # a gate that ends its stack
 aw new --kind model --middleware short # a model middleware that wraps the next model hook
 ```
 
-The kinds are `model`, `tools`, `gate`, `output`, `context` and `driver`; every kind but `driver` has a middleware form. The crate pins the nightly toolchain aw's own components use and builds for `wasm32-wasip3` (`rustup target add wasm32-wasip3` once). Until `aw-sdk` is published it depends on the copy in your aw checkout by path.
+Every kind can be created: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt` and `output`; every kind but `driver` has a middleware form. The crate pins the nightly toolchain aw's own components use, builds for `wasm32-wasip3` (`rustup target add wasm32-wasip3` once) and depends on the `aw-sdk` version released with your aw.
 
 ```sh
 cd no-rm
@@ -219,6 +219,30 @@ impl Model for Claude {
 ```
 
 The hook needs an `http` grant for each host it calls, such as `permissions = { http = ["api.anthropic.com:443"] }`.
+
+A model hook can say how to set it up, so that `aw init --model <source>` and `aw add` can configure it without anyone reading its docs. Each `setup(…)` preset names a provider, the config key the model id goes in and the models it suggests, the first one recommended; `key(…)` names the variable the API key comes from and the config key that reads it, and `endpoint(…)` where the API is, which a variable can move. The hook is offered an `http` grant for the endpoint, and for each host in `http = [...]`; `config(…)` adds literal config. A component can carry several presets, as `aw-model-openai` does for OpenAI and Ollama:
+
+```rust
+#[aw::hook(
+    setup(
+        id = "example",
+        label = "Example",
+        model = "model",
+        models = ["example-large", "example-small"],
+        key(env = "EXAMPLE_API_KEY", config = "api_key"),
+        endpoint(config = "base_url", default = "https://api.example.com/v1", env = "EXAMPLE_BASE_URL"),
+    ),
+)]
+impl Model for Example {
+    async fn complete(&self, req: Request) -> aw::Result<Events> { /* … */ }
+
+    async fn models(&self) -> aw::Result<Vec<ModelInfo>> {
+        Ok(vec![ModelInfo::new("example-large").with_label("Example Large")])
+    }
+}
+```
+
+`models()` lists the models the backend offers, for setup to pick from; `aw-provider-anthropic` and `aw-provider-openai` have `list_models`. A hook that leaves it out returns `aw::Error::Unsupported` when it has no presets, and its presets' models when it has; setup then offers the presets' models. `aw init` and `aw add` run `models()` in a sandbox with exactly the preset's grants, and only when the key's variable is set. A model middleware passes `models()` on to the next model hook unless it overrides it.
 
 `aw-provider-openai` does the same for the Chat Completions API of OpenAI and compatible servers: `openai::complete(base_url, api_key, &req, &Options::new(model))`, with `openai::BASE_URL` or `openai::OLLAMA_URL`; `api_key` is an `Option`, since local servers need none. It absorbs the differences between servers, such as tool calls that arrive whole, and names the fix in its errors: the key's variable, `ollama pull <model>`, `ollama serve`.
 
