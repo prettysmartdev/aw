@@ -8,6 +8,9 @@
 //! requests this hook prepared in the session, in its state, so it shows
 //! that state outlives a re-created instance.
 //!
+//! A `bool` setting, `whisper`, adds `whisper` to the system prompt when on;
+//! `/whisper` alone toggles it.
+//!
 //! - `/dream <topic>` sends `Dream about <topic>.` to the agent;
 //! - `/mood` asks which mood, then runs `/mood <answer>`, which says it;
 //! - `/broken` fails.
@@ -26,6 +29,10 @@ struct Tone {
     #[setting(flag, runtime, command, one_of = ["plain", "pirate"], default = "plain")]
     #[serde(default = "plain")]
     tone: String,
+    /// Whether the agent whispers.
+    #[setting(runtime, command, default = false)]
+    #[serde(default)]
+    whisper: bool,
 }
 
 fn plain() -> String {
@@ -38,6 +45,9 @@ impl Context for Tone {
         let turn = TURNS.get()?.unwrap_or_default() + 1;
         TURNS.set(&turn)?;
         req.system.push(format!("tone: {}", self.tone));
+        if self.whisper {
+            req.system.push("whisper".to_string());
+        }
         req.system.push(format!("turn: {turn}"));
         next.prepare(req).await
     }

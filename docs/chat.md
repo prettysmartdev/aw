@@ -32,7 +32,7 @@ Slash commands are never sent to the model. The input hook answers its own and s
 | `/effort [<level>]` | the model hook | Changes how much the model thinks, from the next turn. |
 | `/compact` | `aw-context-compact`, when you add it | Summarises older turns now. |
 
-Other hooks add their own: a setting a component lets change during a session gets a command, and a component can offer commands of its own (see [Writing a hook](writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](errors.md#aw0227)).
+Other hooks add their own: a setting a component lets change during a session gets a command, and the command of an on-or-off setting typed alone switches it on, and typed again, off; and a component can offer commands of its own (see [Writing a hook](writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](errors.md#aw0227)).
 
 ```
 › /model claude-sonnet-5-5
