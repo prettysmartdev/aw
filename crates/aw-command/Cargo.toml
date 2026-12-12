@@ -15,11 +15,12 @@ futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["process", "sync"] }
+tokio = { version = "1", features = ["process", "sync", "time"] }
 toml = "0.9"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["rt", "time"] }
 wasmtime = { version = "51.0.1", default-features = false, features = ["std"] }
 
 [lints]

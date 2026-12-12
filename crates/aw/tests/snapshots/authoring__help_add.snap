@@ -1,6 +1,5 @@
 ---
 source: crates/aw/tests/authoring.rs
-assertion_line: 121
 expression: "transcript(&home, aw(&home).args([\"add\", \"--help\"]))"
 ---
 exit: 0
@@ -25,6 +24,7 @@ Options:
       --color <WHEN>     When to use colour: auto, always, never [default: auto]
   -v, --verbose          Show the causes beneath errors
   -h, --help             Show help
+  -V, --version          Show aw's version
 
 Examples:
   aw add target/wasm32-wasip3/release/my_gate.wasm  add a hook to the manifest selected here

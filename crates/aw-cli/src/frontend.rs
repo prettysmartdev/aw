@@ -1,12 +1,12 @@
 //! The terminal frontend every command runs with.
 
 use std::io::{IsTerminal, Write};
-use std::path::Path;
 use std::sync::Arc;
 
 use aw_command::{
-    Ask, AwError, CheckFrontend, CheckReport, Console, Frontend, InspectFrontend, Inspection, LsFrontend, ManifestList,
-    Notice, ProcessEnv, Question, RunFrontend, Status, StatusKind, UpdateFrontend,
+    AddFrontend, Ask, AwError, CheckFrontend, CheckReport, Console, ConsoleSettings, Frontend, InitFrontend,
+    InspectFrontend, Inspection, LsFrontend, ManifestList, Notice, ProcessEnv, Question, RunFrontend, Status,
+    StatusKind, UpdateFrontend,
 };
 
 use crate::console::ChatConsole;
@@ -137,18 +137,22 @@ impl<O: Write, E: Write> InspectFrontend for Terminal<O, E> {
 }
 
 impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
-    fn console(&mut self, history: &Path) -> Arc<dyn Console> {
+    fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console> {
         self.end_live();
         let block = StatusBlock::new(self.err_painter.style(), self.out_painter.style().terminal);
         self.block = Some(Arc::clone(&block));
         Arc::new(ChatConsole::new(
             self.out_painter.style(),
             self.err_painter.style(),
-            history,
+            settings,
             block,
         ))
     }
 }
+
+impl<O: Write, E: Write> InitFrontend for Terminal<O, E> {}
+
+impl<O: Write, E: Write> AddFrontend for Terminal<O, E> {}
 
 impl<O: Write, E: Write> UpdateFrontend for Terminal<O, E> {}
 

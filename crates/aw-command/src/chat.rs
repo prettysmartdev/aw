@@ -17,10 +17,82 @@ use crate::frontend::{Status, StatusKind};
 /// How soon a second Ctrl-C must follow the first to exit.
 pub const DOUBLE_PRESS: Duration = Duration::from_secs(2);
 
-/// The slash commands the line editor completes: those of the default
-/// input hook, `aw-input-stdin`, which dispatches them. `read-line` returns
-/// them as typed, like any other line.
-pub const SLASH_COMMANDS: &[(&str, &str)] = &[("/help", "list these commands"), ("/quit", "end the chat")];
+/// How many lines the line editor's history keeps.
+pub const HISTORY_SIZE: usize = 1000;
+
+/// One slash command an input hook declares in its `aw:metadata`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashCommand {
+    /// As typed, with the `/`.
+    pub name: String,
+    /// What it does, in one line.
+    pub summary: String,
+}
+
+/// The slash commands of a session: those its input stack's hooks declare,
+/// head first, for the line editor to complete. The hooks dispatch them;
+/// `read-line` returns them as typed, like any other line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlashCommands(Vec<SlashCommand>);
+
+impl SlashCommands {
+    /// The commands the main input stack of `manifest` declares, from the
+    /// metadata in `prepared`. A name a hook nearer the head declares wins.
+    pub(crate) fn of(manifest: &aw_data::ResolvedManifest, prepared: &aw_engine::Prepared) -> Self {
+        let mut commands: Vec<SlashCommand> = Vec::new();
+        for hook in manifest.stack(aw_data::HookKind::Input, &aw_data::StackName::main()) {
+            for declared in prepared
+                .metadata(&hook.name)
+                .map(|metadata| &metadata.commands)
+                .into_iter()
+                .flatten()
+            {
+                let name = format!("/{}", declared.name);
+                if !commands.iter().any(|known| known.name == name) {
+                    commands.push(SlashCommand {
+                        name,
+                        summary: declared.summary.clone(),
+                    });
+                }
+            }
+        }
+        Self(commands)
+    }
+
+    /// Every command, in the order declared.
+    pub fn all(&self) -> &[SlashCommand] {
+        &self.0
+    }
+
+    /// The commands that complete `typed`, a word starting with `/`; none
+    /// for anything else.
+    pub fn completing(&self, typed: &str) -> Vec<&SlashCommand> {
+        if !typed.starts_with('/') || typed.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+        self.0
+            .iter()
+            .filter(|command| command.name.starts_with(typed))
+            .collect()
+    }
+}
+
+impl FromIterator<SlashCommand> for SlashCommands {
+    fn from_iter<I: IntoIterator<Item = SlashCommand>>(commands: I) -> Self {
+        Self(commands.into_iter().collect())
+    }
+}
+
+/// How the console reads lines for one session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleSettings {
+    /// The file the line editor keeps its history in; its directory exists.
+    pub history: std::path::PathBuf,
+    /// How many lines the history keeps.
+    pub history_size: usize,
+    /// The slash commands to complete.
+    pub commands: SlashCommands,
+}
 
 /// The user's terminal as the frontend provides it.
 pub trait Console: Send + Sync {

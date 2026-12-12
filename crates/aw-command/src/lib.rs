@@ -35,6 +35,7 @@ mod help;
 mod init;
 mod inspect;
 mod ls;
+mod models;
 mod new;
 mod prepare;
 mod run;
@@ -42,30 +43,35 @@ mod style;
 mod target;
 mod test;
 mod update;
+mod usage;
 
-pub use add::{AddCommand, AddCommandBuilder, Added};
+pub use add::{AddCommand, AddCommandBuilder, AddFrontend, Added};
 pub use aw_data::{HookKind, LogLevel, ProcessEnv};
-pub use aw_engine::{Key, StatusColor, StatusLine, StatusSpan, StreamInfo, TerminalError, TerminalStream};
-pub use cache::{CacheAction, CacheCommand, CacheOutcome};
+pub use aw_engine::{Key, NamedKey, StatusColor, StatusLine, StatusSpan, StreamInfo, TerminalError, TerminalStream};
+pub use cache::{CacheAction, CacheCommand, CacheCommandBuilder, CacheOutcome};
 pub use catalogue::{
-    ArgId, ArgSpec, CACHE_ACTIONS, COLOR_CHOICES, CommandCatalogue, CommandId, CommandSpec, FlagId, FlagKind, FlagSpec,
-    FlagValue, Invocation, MOST_USED, NEW_KINDS,
+    ArgId, ArgSpec, CACHE_ACTIONS, COLOR_CHOICES, CommandCatalogue, CommandId, CommandSpec, EnvVarSpec, FlagId,
+    FlagKind, FlagSpec, FlagValue, Invocation, MOST_USED,
 };
-pub use chat::{ChatTerminal, Console, ConsoleInfo, DOUBLE_PRESS, Interrupts, SLASH_COMMANDS};
+pub use chat::{
+    ChatTerminal, Console, ConsoleInfo, ConsoleSettings, DOUBLE_PRESS, HISTORY_SIZE, Interrupts, SlashCommand,
+    SlashCommands,
+};
 pub use check::{CheckCommand, CheckCommandBuilder, CheckFrontend, CheckReport, CheckedHook};
 pub use docs::{commands_markdown, errors_markdown};
 pub use error::{AwError, ExitClass, Report, ReportLocation};
-pub use explain::{ERRORS, ErrorDoc, ExplainCommand, error_doc};
+pub use explain::{ERRORS, ErrorDoc, ExplainCommand, ExplainCommandBuilder, error_doc};
 pub use frontend::{Answer, Ask, Frontend, Notice, Question, Status, StatusKind};
-pub use init::{DEFAULT_MANIFEST, InitCommand, InitCommandBuilder, Initialised, PROVIDERS, Provider};
-pub use inspect::{InspectCommand, InspectFrontend, InspectedHook, InspectedTool, Inspection};
-pub use ls::{ListedManifest, LsCommand, LsFrontend, ManifestList};
+pub use init::{DEFAULT_MANIFEST, InitCommand, InitCommandBuilder, InitFrontend, Initialised};
+pub use inspect::{InspectCommand, InspectCommandBuilder, InspectFrontend, InspectedHook, InspectedTool, Inspection};
+pub use ls::{ListedManifest, LsCommand, LsCommandBuilder, LsFrontend, ManifestList};
 pub use new::{Created, NewCommand, NewCommandBuilder, SCAFFOLD_KINDS};
 pub use run::{RunCommand, RunCommandBuilder, RunFrontend, RunOutcome};
 pub use style::{ColorChoice, OutputStyle};
 pub use target::ManifestTarget;
 pub use test::{TestCommand, TestCommandBuilder, TestOutcome};
 pub use update::{UpdateCommand, UpdateCommandBuilder, UpdateFrontend, UpdateOutcome};
+pub use usage::UsageError;
 
 /// Options every command takes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -77,6 +83,18 @@ pub struct GlobalOptions {
 }
 
 impl GlobalOptions {
+    /// The global options of `invocation`, each one that is invalid at its
+    /// default, for showing the error that says so.
+    pub fn lenient(invocation: &Invocation) -> Self {
+        Self {
+            color: invocation
+                .text(FlagId::Color)
+                .and_then(|color| color.parse().ok())
+                .unwrap_or_default(),
+            verbose: invocation.count(FlagId::Verbose),
+        }
+    }
+
     /// Reads the global options of `invocation`.
     pub fn from_invocation(invocation: &Invocation) -> Result<Self, AwError> {
         Ok(Self {
@@ -90,11 +108,61 @@ impl GlobalOptions {
     }
 }
 
+/// Everything a frontend shows and asks for, whichever command runs: what
+/// [`Command::run_with_frontend`] needs.
+pub trait CommandFrontend:
+    RunFrontend + InitFrontend + AddFrontend + CheckFrontend + LsFrontend + InspectFrontend + UpdateFrontend
+{
+}
+
+impl<F> CommandFrontend for F where
+    F: RunFrontend + InitFrontend + AddFrontend + CheckFrontend + LsFrontend + InspectFrontend + UpdateFrontend
+{
+}
+
+/// Printing help or the version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpCommand {
+    text: String,
+}
+
+impl HelpCommand {
+    /// Help for `invocation`'s command when it was named, else for aw.
+    pub fn help(invocation: &Invocation) -> Self {
+        let catalogue = CommandCatalogue::get();
+        Self {
+            text: if invocation.named {
+                catalogue.command_help(invocation.command)
+            } else {
+                catalogue.help()
+            },
+        }
+    }
+
+    /// aw's version.
+    pub fn version() -> Self {
+        Self {
+            text: CommandCatalogue::get().version_text(),
+        }
+    }
+
+    /// The text it prints.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Prints the text.
+    pub fn run_with_frontend(self, frontend: &mut dyn Frontend) -> Result<(), AwError> {
+        frontend.print(&self.text);
+        Ok(())
+    }
+}
+
 /// A command, ready to run with its frontend.
 #[derive(Debug)]
 pub enum Command {
-    /// Printing help: the text to print.
-    Help(String),
+    /// Printing help or the version.
+    Help(HelpCommand),
     /// `aw run`.
     Run(RunCommand),
     /// Bare `aw` with no manifest anywhere: setup, then `aw run`.
@@ -130,8 +198,11 @@ pub struct FirstRunCommand {
 
 impl FirstRunCommand {
     /// Asks the setup questions, saves the manifest and runs it.
-    pub async fn run_with_frontend<F: Ask + RunFrontend>(self, frontend: &mut F) -> Result<RunOutcome, AwError> {
-        let initialised = self.init.run_with_frontend(frontend)?;
+    pub async fn run_with_frontend<F: InitFrontend + RunFrontend>(
+        self,
+        frontend: &mut F,
+    ) -> Result<RunOutcome, AwError> {
+        let initialised = self.init.run_with_frontend(frontend).await?;
         let target = ManifestTarget {
             path: Some(initialised.path),
             ..ManifestTarget::default()
@@ -141,39 +212,28 @@ impl FirstRunCommand {
 }
 
 impl Command {
-    /// Builds the command `invocation` names in `env`. Ctrl-C presses the
-    /// frontend feeds `interrupts` stop chat turns and runs.
+    /// Builds the command `invocation` names in `env`: checks its values
+    /// against the catalogue, then builds the command, which checks the
+    /// rest. Ctrl-C presses the frontend feeds `interrupts` stop chat turns
+    /// and runs.
     pub fn from_invocation(
         invocation: &Invocation,
         env: &ProcessEnv,
         interrupts: &Interrupts,
     ) -> Result<Self, AwError> {
-        let catalogue = CommandCatalogue::get();
         if invocation.switch(FlagId::Help) {
-            return Ok(Command::Help(if invocation.named {
-                catalogue.command_help(invocation.command)
-            } else {
-                catalogue.help()
-            }));
+            return Ok(Command::Help(HelpCommand::help(invocation)));
         }
-        if let Some(spec) = catalogue.command(invocation.command)
-            && let Some(missing) = spec
-                .args
-                .iter()
-                .find(|arg| arg.required && invocation.arg(arg.id).is_none())
-        {
-            return Err(AwError::usage(format!("aw {} needs <{}>", spec.name, missing.name)));
+        if invocation.switch(FlagId::Version) {
+            return Ok(Command::Help(HelpCommand::version()));
         }
+        usage::check(invocation)?;
         let target = ManifestTarget::from_invocation(invocation, env);
         let json = invocation.switch(FlagId::Json);
         let arg = |id| invocation.arg(id).unwrap_or_default();
-        let kind = invocation
-            .text(FlagId::Kind)
-            .map(|kind| {
-                kind.parse::<HookKind>()
-                    .map_err(|_| AwError::usage(format!("unknown hook kind `{kind}`")))
-            })
-            .transpose()?;
+        let kind = invocation.text(FlagId::Kind).map(str::parse::<HookKind>).transpose();
+        // `--kind` was checked against the kinds above.
+        let kind = kind.ok().flatten();
         let env = env.clone();
         Ok(match invocation.command {
             CommandId::Run => {
@@ -184,7 +244,10 @@ impl Command {
                 match run.clone().build() {
                     Err(AwError::Locate(aw_data::LocateError::NoManifest { .. })) if !invocation.named => {
                         Command::FirstRun(FirstRunCommand {
-                            init: InitCommand::builder(env).first_run(true).build()?,
+                            init: InitCommand::builder(env)
+                                .first_run(true)
+                                .overrides(target.overrides)
+                                .build()?,
                             run,
                         })
                     }
@@ -194,6 +257,8 @@ impl Command {
             CommandId::Init => Command::Init(
                 InitCommand::builder(env)
                     .name(invocation.text(FlagId::Global).map(str::to_string))
+                    .model(invocation.text(FlagId::Model).map(str::to_string))
+                    .overrides(target.overrides)
                     .build()?,
             ),
             CommandId::Add => Command::Add(
@@ -208,10 +273,10 @@ impl Command {
                     .build()?,
             ),
             CommandId::Check => Command::Check(CheckCommand::builder(env).target(target).json(json).build()?),
-            CommandId::Ls => Command::Ls(LsCommand::new(env, json)),
+            CommandId::Ls => Command::Ls(LsCommand::builder(env).json(json).build()?),
             CommandId::New => {
-                let kind = kind.ok_or_else(|| {
-                    AwError::usage(format!("aw new needs --kind <KIND>, one of {}", NEW_KINDS.join(", ")))
+                let kind = kind.ok_or(UsageError::MissingKind {
+                    choices: &HookKind::NAMES,
                 })?;
                 Command::New(
                     NewCommand::builder(env, arg(ArgId::CrateName), kind)
@@ -226,17 +291,40 @@ impl Command {
                     .record(invocation.switch(FlagId::Record))
                     .build()?,
             ),
-            CommandId::Inspect => Command::Inspect(InspectCommand::new(env, arg(ArgId::Component), json)),
+            CommandId::Inspect => Command::Inspect(
+                InspectCommand::builder(env, arg(ArgId::Component))
+                    .target(target)
+                    .json(json)
+                    .build()?,
+            ),
             CommandId::Update => Command::Update(UpdateCommand::builder(env).target(target).build()?),
-            CommandId::Cache => {
-                let action = match arg(ArgId::CacheAction) {
-                    "clean" => CacheAction::Clean,
-                    _ => CacheAction::Prune,
-                };
-                Command::Cache(CacheCommand::new(env, action, &target.overrides)?)
-            }
-            CommandId::Explain => Command::Explain(ExplainCommand::new(arg(ArgId::Code))),
+            CommandId::Cache => Command::Cache(
+                CacheCommand::builder(env, arg(ArgId::CacheAction).parse()?)
+                    .target(target)
+                    .build()?,
+            ),
+            CommandId::Explain => Command::Explain(ExplainCommand::builder(arg(ArgId::Code)).build()?),
         })
+    }
+
+    /// Runs the command with `frontend`, dropping what it returns: the one
+    /// call a frontend makes once it has a command.
+    pub async fn run_with_frontend<F: CommandFrontend>(self, frontend: &mut F) -> Result<(), AwError> {
+        match self {
+            Command::Help(command) => command.run_with_frontend(frontend),
+            Command::Run(command) => command.run_with_frontend(frontend).await.map(drop),
+            Command::FirstRun(command) => command.run_with_frontend(frontend).await.map(drop),
+            Command::Init(command) => command.run_with_frontend(frontend).await.map(drop),
+            Command::Add(command) => command.run_with_frontend(frontend).await.map(drop),
+            Command::Check(command) => command.run_with_frontend(frontend).await.map(drop),
+            Command::Ls(command) => command.run_with_frontend(frontend).map(drop),
+            Command::New(command) => command.run_with_frontend(frontend).map(drop),
+            Command::Test(command) => command.run_with_frontend(frontend).await.map(drop),
+            Command::Inspect(command) => command.run_with_frontend(frontend).await.map(drop),
+            Command::Update(command) => command.run_with_frontend(frontend).await.map(drop),
+            Command::Cache(command) => command.run_with_frontend(frontend).map(drop),
+            Command::Explain(command) => command.run_with_frontend(frontend).map(drop),
+        }
     }
 }
 

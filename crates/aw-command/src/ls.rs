@@ -19,6 +19,30 @@ pub struct LsCommand {
     json: bool,
 }
 
+/// Builds an [`LsCommand`].
+#[derive(Debug)]
+pub struct LsCommandBuilder {
+    env: ProcessEnv,
+    json: bool,
+}
+
+impl LsCommandBuilder {
+    /// Prints JSON when `json` is set.
+    pub fn json(mut self, json: bool) -> Self {
+        self.json = json;
+        self
+    }
+
+    /// Checks that there is an aw home to list.
+    pub fn build(self) -> Result<LsCommand, AwError> {
+        AwHome::resolve(&self.env)?;
+        Ok(LsCommand {
+            env: self.env,
+            json: self.json,
+        })
+    }
+}
+
 /// The named manifests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ManifestList {
@@ -38,9 +62,9 @@ pub struct ListedManifest {
 }
 
 impl LsCommand {
-    /// `aw ls` in `env`, printing JSON when `json` is set.
-    pub fn new(env: ProcessEnv, json: bool) -> Self {
-        Self { env, json }
+    /// Starts building `aw ls` in `env`.
+    pub fn builder(env: ProcessEnv) -> LsCommandBuilder {
+        LsCommandBuilder { env, json: false }
     }
 
     /// Lists the manifests.

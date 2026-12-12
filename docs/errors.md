@@ -125,6 +125,15 @@ A test case file in a hook crate's `tests/` directory is not valid TOML or has a
 ## AW0129
 Hooks a plugin brings are named `<plugin>:<hook>`, so they never share a name with your own hooks and never replace one by accident. A manifest entry may use such a name only to replace that plugin hook, with `replace = true`. Name your own hooks without `:`.
 
+## AW0130
+A model setup preset can read its endpoint from an environment variable, as the Ollama preset reads `OLLAMA_HOST`. The variable is set but holds neither a host and port, such as `localhost:11434`, nor an `http://` or `https://` URL, so aw cannot tell where the model runs. Set it to an address, or unset it to use the preset's default endpoint.
+
+## AW0131
+The test case's `kind` names a kind the hook crate's component does not export. Fix `kind` in the case, or leave it out when the component exports one kind; `aw inspect` lists the kinds it exports.
+
+## AW0132
+`aw init --model <source>` and `aw add` set a model hook up from the setup presets its component declares in its `aw:metadata`: the model to use, where its API key comes from and the hosts it talks to. This component declares none. Build it with a preset, `#[aw::hook(setup(id = "...", label = "...", model = "..."))]` in aw-sdk, or add it with `aw add` and write its `config` by hand.
+
 ## Runtime
 
 ## AW0200
@@ -143,7 +152,7 @@ A hook computed for longer than its per-call deadline (`limits.call_timeout_ms`,
 The driver returned an error, ending the session. Check the hooks it calls and the session log.
 
 ## AW0205
-A file in the aw home, such as the compile cache, session state or a named manifest, or a file of a new hook crate could not be written or removed. Check that the directory is writable, or move the aw home's directories with `--cache-dir` or `--state-dir`.
+A file in the aw home, such as the compile cache, session state or a named manifest, or a file of a new hook crate could not be written or removed. Files aw could not read are AW0225. Check that the directory is writable, or move the aw home's directories with `--cache-dir` or `--state-dir`.
 
 ## AW0206
 The lock file could not be read or written. Check that its directory is writable.
@@ -202,6 +211,12 @@ Hooks read lines and keys from the user's terminal and write to it through `aw:h
 ## AW0224
 A program a hook starts through `aw:host/process` runs in the working directory the hook names, which must be inside a directory the hook is granted, or else in the hook's first granted directory. This hook named none and is granted no directory, so the program did not start: aw never runs it in the directory aw itself was started in. Grant the hook the directory the program should work in, with `permissions = { fs = [{ host = "{cwd}", guest = "/work" }] }`; `mode = "ro"` is the default.
 
+## AW0225
+A file aw reads outside a session, such as a component given on the command line, a hook crate's test case or a manifest to record with, exists but could not be read. Check that it exists and that you can read it.
+
+## AW0226
+aw asked a question, such as which model to use during first-run setup, but could not read the answer from the terminal or write the question to it. Run aw in a terminal it can read keys from, or write a manifest and pass it with `-m <path>`.
+
 ## Integrity
 
 ## AW0301
@@ -235,7 +250,7 @@ The component carries an `aw:metadata` custom section that is not the JSON aw ex
 The component is a valid WASI 0.3 component, but it exports none of the `aw:hooks` interfaces, so it cannot be a hook. Build it with `aw-sdk` and `#[aw::hook]` or `#[aw::tools]`.
 
 ## AW0311
-The bytes a registry sent do not hash to the digest they were fetched by, or there were more of them than the registry announced. aw discards them and caches nothing. A one-off can be a broken transfer; if it repeats, the registry or something between it and you is serving modified content.
+The bytes a registry sent do not hash to the digest they were fetched by. aw discards them and caches nothing. A one-off can be a broken transfer; if it repeats, the registry or something between it and you is serving modified content.
 
 ## AW0312
 The artifact the source names is not a WebAssembly component: it has no single `application/wasm` layer, for example because it is a container image. Push components with one `application/wasm` layer, as `oras push` or `wkg oci push` do.
@@ -254,6 +269,12 @@ A component's `aw:metadata` section says which aw it is for: `"aw"`, the version
 
 ## AW0317
 The registry's manifest gives the component a size larger than 256 MiB, the most aw downloads, so aw fetched none of it. No component aw runs is that large: check that the source names the component you meant, and the registry it comes from.
+
+## AW0318
+The component given to `aw add`, `aw init --model` or `aw test` is a valid WASI 0.3 component, but it exports none of the `aw:hooks` interfaces, so it cannot be a hook. Build it with `aw-sdk` and `#[aw::hook]` or `#[aw::tools]`.
+
+## AW0319
+The registry's manifest gives the component a size, and the registry sent more bytes than that. aw discards them and caches nothing. A one-off can be a broken transfer; if it repeats, the registry or something between it and you is serving modified content.
 
 ## Not found
 
@@ -281,7 +302,7 @@ The registry has no component with that name and tag, or no longer has the exact
 ## Usage
 
 ## AW0500
-The command line is invalid. Run `aw --help`.
+The command line is invalid: an unknown command or flag, a flag without its value, a missing argument, or a value that is not one of the choices it takes. The error names what is wrong; run `aw --help`, or `aw <command> --help`, to see what each command takes.
 
 ## AW0501
 A hook asked the user something, such as whether a tool call may run, but aw is not running in a terminal: its input or output is piped. Run aw in a terminal, or use hooks that do not ask, such as a gate that allows the tools you trust.
@@ -299,7 +320,10 @@ A test case without `[[call]]` makes the default call of one kind, and the compo
 `aw new` names the crate, its directory and the hook after its argument. Names are 1 to 64 lowercase letters, digits, `-` and `_`, starting with a letter.
 
 ## AW0506
-`aw new` creates `model`, `tools`, `gate`, `output`, `context` and `driver` hooks, and middleware of each kind but `driver`: a session has one driver, so there is no next driver to wrap.
+`aw new` creates hooks of every kind, and middleware of each kind but `driver`: a session has one driver, so there is no next driver to wrap.
+
+## AW0507
+`--kind` picks which of a component's hook interfaces to use, and the component does not export the one given. `aw inspect` lists the kinds it exports; pick one of them, or leave `--kind` out when it exports one.
 
 ## Interrupts
 

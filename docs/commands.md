@@ -31,6 +31,23 @@ Bare `aw` runs `aw run`. `aw --help` and `aw <command> --help` show the same tex
 | `--color <WHEN>` |  | When to use colour: `auto` (default), `always`, `never`. |
 | `-v, --verbose` |  | Show the causes beneath errors. |
 | `-h, --help` |  | Show help. |
+| `-V, --version` |  | Show aw's version. |
+
+## Environment variables
+
+Besides those the flags above name, aw reads:
+
+| Variable | Meaning |
+|---|---|
+| `AW_HOME` | The aw home, where named manifests, sessions and the cache live. |
+| `AW_REGISTRY_AUTH` | Tokens for private registries, as `registry=token` pairs separated by commas. |
+| `AW_DEV_COMPONENTS` | A directory of default components built from source, used instead of the published ones. |
+| `NO_COLOR` | Set to anything to turn colour off, unless --color says otherwise. |
+| `CLICOLOR_FORCE` | Set to anything but 0 to use colour even when output is not a terminal. |
+| `XDG_CONFIG_HOME` | Where the aw home is, as $XDG_CONFIG_HOME/aw, when AW_HOME is not set. |
+| `XDG_STATE_HOME` | Where sessions and logs go when AW_HOME is not set. |
+| `XDG_DATA_HOME` | Where plugin data goes when AW_HOME is not set. |
+| `XDG_CACHE_HOME` | Where compiled and fetched components go when AW_HOME is not set. |
 
 ## `aw run`
 
@@ -65,10 +82,12 @@ aw init [OPTIONS]
 | Flag | Meaning |
 |---|---|
 | `--global <NAME>` | Save it as manifests/NAME.toml instead of manifests/default.toml. |
+| `--model <SOURCE>` | Also offer this model component, a .wasm file or registry source, with its setup presets. |
 
 ```sh
-aw init                # create the default agent
-aw init --global work  # create manifests/work.toml, run it with `aw run work`
+aw init                                             # create the default agent
+aw init --global work                               # create manifests/work.toml, run it with `aw run work`
+aw init --model oci://ghcr.io/acme/aw-model-acme:1  # set the agent up with a third-party model component
 ```
 
 ## `aw add`
@@ -147,7 +166,7 @@ aw new <NAME> [OPTIONS]
 
 | Flag | Meaning |
 |---|---|
-| `--kind <KIND>` | The kind of hook: `model`, `tools`, `gate`, `output`, `context`, `driver`. |
+| `--kind <KIND>` | The kind of hook: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`. |
 | `--middleware` | Wrap the next hook of the stack instead of ending it. |
 
 ```sh

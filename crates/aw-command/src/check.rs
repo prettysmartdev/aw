@@ -61,6 +61,21 @@ pub struct CheckedHook {
     pub ungranted: Vec<String>,
 }
 
+impl CheckedHook {
+    /// Its digest, labelled: `sha256:<short>`.
+    pub fn digest_label(&self) -> String {
+        format!("sha256:{}", self.digest)
+    }
+
+    /// Each ungranted request, saying so.
+    pub fn ungranted_lines(&self) -> Vec<String> {
+        self.ungranted
+            .iter()
+            .map(|request| format!("{request} (asked for, not granted)"))
+            .collect()
+    }
+}
+
 impl CheckCommand {
     /// Starts building `aw check` in `env`.
     pub fn builder(env: ProcessEnv) -> CheckCommandBuilder {

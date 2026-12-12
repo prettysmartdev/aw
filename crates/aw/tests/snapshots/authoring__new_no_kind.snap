@@ -5,5 +5,5 @@ expression: "transcript(&home, aw(&home).args([\"new\", \"x\"]))"
 exit: 2
 --- stdout
 --- stderr
-error[AW0500]: aw new needs --kind <KIND>, one of model, tools, gate, output, context, driver
+error[AW0500]: aw new needs --kind <KIND>, one of driver, input, context, model, tools, gate, prompt, output
 help: run `aw --help` to see the commands and flags

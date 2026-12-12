@@ -19,11 +19,11 @@ enum Step {
 /// index of the answer.
 pub(crate) fn ask(painter: Painter, question: &Question, stderr: &mut impl Write) -> Result<usize, AwError> {
     let mut selected = question.default.min(question.options.len().saturating_sub(1));
-    crossterm::terminal::enable_raw_mode().map_err(AwError::Startup)?;
+    crossterm::terminal::enable_raw_mode().map_err(AwError::Terminal)?;
     let result = pick(painter, question, &mut selected, stderr);
     let restored = crossterm::terminal::disable_raw_mode();
-    let picked = result.map_err(AwError::Startup)?;
-    restored.map_err(AwError::Startup)?;
+    let picked = result.map_err(AwError::Terminal)?;
+    restored.map_err(AwError::Terminal)?;
     if !picked {
         return Err(AwError::Interrupted);
     }

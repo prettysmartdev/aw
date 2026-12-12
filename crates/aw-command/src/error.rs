@@ -5,11 +5,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use aw_data::session::ConversationError;
-use aw_data::{HomeError, HookKind, LocateError, Location, LockError, ManifestError, ProcessEnv};
+use aw_data::{HomeError, HookKind, InvalidEndpoint, LocateError, Location, LockError, ManifestError, ProcessEnv};
 use aw_engine::harness::HarnessError;
 use aw_engine::{
     Denial, DeniedCapability, EngineError, FailureReason, FetchError, FetchFailure, HookFailure, InspectError, PinnedBy,
 };
+
+use crate::usage::UsageError;
 
 impl From<EngineError> for AwError {
     fn from(error: EngineError) -> Self {
@@ -96,10 +98,19 @@ pub enum AwError {
     /// The chosen model provider's API key variable is not set.
     #[error("{provider} reads its API key from {var}, which is not set")]
     MissingKey {
-        /// The provider.
-        provider: &'static str,
+        /// The provider, as its setup preset labels it.
+        provider: String,
         /// The environment variable.
-        var: &'static str,
+        var: String,
+    },
+    /// The variable that moves a model's endpoint holds no address.
+    #[error(transparent)]
+    InvalidEndpoint(#[from] InvalidEndpoint),
+    /// A model component offers no setup presets to set it up with.
+    #[error("{component} declares no model setup presets")]
+    NoSetup {
+        /// The component, as given.
+        component: String,
     },
     /// The manifest already has a hook with the name `aw add` would give.
     #[error("{} already has a hook named `{name}`", manifest.display())]
@@ -121,13 +132,13 @@ pub enum AwError {
         /// The name.
         name: String,
     },
-    /// The component exports no hook interface.
+    /// The component given on the command line exports no hook interface.
     #[error("{} exports no hook interface", path.display())]
     NoHookExport {
         /// The component.
         path: PathBuf,
     },
-    /// The picked kind is not one the component exports.
+    /// The kind picked with `--kind` is not one the component exports.
     #[error("{} does not export the {kind} interface", path.display())]
     KindNotExported {
         /// The component.
@@ -205,11 +216,12 @@ pub enum AwError {
         message: String,
     },
     /// The command line is invalid.
-    #[error("{message}")]
-    Usage {
-        /// The parser's description of the problem.
-        message: String,
-    },
+    #[error(transparent)]
+    Usage(#[from] UsageError),
+    /// The terminal could not be read or written while aw asked a
+    /// question.
+    #[error("could not use the terminal")]
+    Terminal(#[source] io::Error),
     /// The working directory could not be read.
     #[error("could not read the current directory")]
     CurrentDir(#[source] io::Error),
@@ -258,13 +270,6 @@ pub struct ReportLocation {
 }
 
 impl AwError {
-    /// A command-line error, from the argument parser's description.
-    pub fn usage(message: impl Into<String>) -> Self {
-        AwError::Usage {
-            message: message.into(),
-        }
-    }
-
     /// A file error, for `map_err`.
     pub(crate) fn io(action: &'static str, path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
         let path = path.into();
@@ -299,14 +304,15 @@ impl AwError {
             AwError::Inspect(error) => inspect_code(error),
             AwError::Harness(error) => match error.as_ref() {
                 HarnessError::Inspect(error) => inspect_code(error),
-                HarnessError::NoHook { .. } => ("AW0310", Integrity),
+                HarnessError::NoHook { .. } => ("AW0318", Integrity),
                 HarnessError::SeveralKinds { .. } => ("AW0503", Usage),
-                HarnessError::KindNotExported { .. } => ("AW0305", Integrity),
+                HarnessError::KindNotExported { .. } => ("AW0131", Usage),
                 HarnessError::NoModel { .. } => ("AW0126", Usage),
                 HarnessError::Manifest(error) => manifest_code(error),
                 HarnessError::Home(HomeError::NoHome) => ("AW0121", Usage),
                 HarnessError::Engine(error) => engine_code(error),
                 HarnessError::InvalidCase { .. } => ("AW0125", Usage),
+                HarnessError::Io { action: "read", .. } => ("AW0225", Runtime),
                 HarnessError::Io { .. } => ("AW0205", Runtime),
             },
             AwError::Denied(denial) => match denial.capability {
@@ -317,14 +323,17 @@ impl AwError {
                 DeniedCapability::Terminal => ("AW0223", Runtime),
                 DeniedCapability::ProcessDirectory { .. } => ("AW0224", Runtime),
             },
+            AwError::Io { action: "read", .. } => ("AW0225", Runtime),
             AwError::Io { .. } => ("AW0205", Runtime),
             AwError::ManifestExists { .. } => ("AW0122", Usage),
             AwError::MissingKey { .. } => ("AW0123", Usage),
+            AwError::InvalidEndpoint(_) => ("AW0130", Usage),
+            AwError::NoSetup { .. } => ("AW0132", Usage),
             AwError::HookExists { .. } => ("AW0124", Usage),
             AwError::InvalidHookName { .. } => ("AW0109", Usage),
             AwError::InvalidManifestName { .. } => ("AW0127", Usage),
-            AwError::NoHookExport { .. } => ("AW0310", Integrity),
-            AwError::KindNotExported { .. } => ("AW0305", Integrity),
+            AwError::NoHookExport { .. } => ("AW0318", Integrity),
+            AwError::KindNotExported { .. } => ("AW0507", Usage),
             AwError::CrateExists { .. } => ("AW0504", Usage),
             AwError::NotACrate { .. } => ("AW0405", NotFound),
             AwError::BuildFailed { .. } => ("AW0212", Runtime),
@@ -336,7 +345,8 @@ impl AwError {
             AwError::FirstRunNeedsTerminal => ("AW0502", Usage),
             AwError::InvalidSource { .. } => ("AW0107", Usage),
             AwError::InvalidRegistryAuth { .. } => ("AW0128", Usage),
-            AwError::Usage { .. } => ("AW0500", Usage),
+            AwError::Usage(_) => ("AW0500", Usage),
+            AwError::Terminal(_) => ("AW0226", Runtime),
             AwError::CurrentDir(_) => ("AW0210", Runtime),
             AwError::Startup(_) => ("AW0211", Runtime),
             AwError::Interrupted => ("AW0600", Interrupted),
@@ -386,9 +396,17 @@ impl AwError {
                         .to_string()
                 }
             },
+            AwError::Io { action: "read", path, .. } => format!("check that {} exists and is readable", path.display()),
             AwError::Io { path, .. } => format!("check that {} exists and is writable", dir_of(path)),
             AwError::ManifestExists { .. } => "edit it, or create another:\naw init --global <name>".to_string(),
             AwError::MissingKey { var, .. } => format!("set it, then run aw again:\nexport {var}=…"),
+            AwError::NoSetup { .. } => {
+                "give its model hook a preset with aw-sdk's `#[aw::hook(setup(…))]`, or add it with `aw add` and set its config by hand"
+                    .to_string()
+            }
+            AwError::InvalidEndpoint(error) => {
+                format!("set it to a host and port or a URL, or unset it:\nexport {}=localhost:11434", error.var)
+            }
             AwError::HookExists { .. } => "name the new hook:\naw add <source> --name <name>".to_string(),
             AwError::InvalidHookName { .. } => {
                 "name it with lowercase letters, digits, `-` and `_`:\naw add <source> --name my-hook".to_string()
@@ -417,9 +435,7 @@ impl AwError {
                 "name it with lowercase letters, digits, `-` and `_`, starting with a letter:\naw new --kind gate no-rm"
                     .to_string()
             }
-            AwError::CannotScaffold { .. } => {
-                "pick one of model, tools, gate, output, context and driver; drivers have no middleware".to_string()
-            }
+            AwError::CannotScaffold { .. } => "drivers have no middleware: leave out --middleware".to_string(),
             AwError::UnknownCode { .. } => "codes look like AW0213; see docs/errors.md for every code".to_string(),
             AwError::FirstRunNeedsTerminal => {
                 "run `aw init` in a terminal, or pass a manifest with -m <path>".to_string()
@@ -429,7 +445,10 @@ impl AwError {
                 "list each registry and its token, separated by commas:\nexport AW_REGISTRY_AUTH=ghcr.io=<token>"
                     .to_string()
             }
-            AwError::Usage { .. } => "run `aw --help` to see the commands and flags".to_string(),
+            AwError::Usage(error) => error.help(),
+            AwError::Terminal(_) => {
+                "run aw in a terminal it can read keys from, or give the manifest to use with -m <path>".to_string()
+            }
             AwError::CurrentDir(_) => "run aw from a directory that exists and you can read".to_string(),
             AwError::Startup(_) => "run with -v to see why; check the process's resource limits".to_string(),
             AwError::Interrupted => return None,
@@ -558,6 +577,7 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
         EngineError::InvalidMetadata { .. } => ("AW0309", Integrity),
         EngineError::Link { .. } => ("AW0208", Runtime),
         EngineError::Preopen { .. } => ("AW0209", Runtime),
+        EngineError::Read { .. } => ("AW0225", Runtime),
         EngineError::Write { .. } => ("AW0205", Runtime),
         EngineError::SessionInUse { .. } => ("AW0221", Runtime),
         EngineError::Conversation(error) => match error {
@@ -580,7 +600,8 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
             FetchFailure::Denied { .. } => ("AW0218", Runtime),
             FetchFailure::Status { .. } => ("AW0219", Runtime),
             FetchFailure::NotFound { .. } => ("AW0407", NotFound),
-            FetchFailure::Tampered { .. } | FetchFailure::Oversized { .. } => ("AW0311", Integrity),
+            FetchFailure::Tampered { .. } => ("AW0311", Integrity),
+            FetchFailure::Oversized { .. } => ("AW0319", Integrity),
             FetchFailure::NotAComponent { .. } => ("AW0312", Integrity),
             FetchFailure::TooLarge { .. } => ("AW0317", Integrity),
         },
@@ -637,6 +658,9 @@ fn harness_help(error: &HarnessError) -> Option<String> {
         HarnessError::Home(HomeError::NoHome) => "set AW_HOME to a directory aw can use".to_string(),
         HarnessError::Engine(error) => return engine_help(error),
         HarnessError::InvalidCase { .. } => "see the test case format in docs/writing-hooks.md".to_string(),
+        HarnessError::Io {
+            action: "read", path, ..
+        } => format!("check that {} exists and is readable", path.display()),
         HarnessError::Io { path, .. } => format!("check that {} exists and is writable", dir_of(path)),
     };
     Some(help)
@@ -644,8 +668,6 @@ fn harness_help(error: &HarnessError) -> Option<String> {
 
 /// The ways to name a hook's component.
 const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a local file:\nsource = \"aw:tools-fs@0.1\"\nsource = \"oci://ghcr.io/<owner>/<repository>:<tag>\"\npath = \"hook.wasm\"";
-
-const KINDS: &str = "driver, input, context, model, tools, gate, prompt, output";
 
 fn manifest_help(error: &ManifestError) -> String {
     match error {
@@ -681,7 +703,7 @@ fn manifest_help(error: &ManifestError) -> String {
             )
         }
         ManifestError::DuplicateName { .. } => "give each [[hook]] a unique `name`".to_string(),
-        ManifestError::UnknownKind { .. } => format!("use one of: {KINDS}"),
+        ManifestError::UnknownKind { .. } => format!("use one of: {}", HookKind::NAMES.join(", ")),
         ManifestError::MissingSource { .. } => SOURCE_FORMS.to_string(),
         ManifestError::InvalidSource { .. } => SOURCE_FORMS.to_string(),
         ManifestError::UnknownStack { kind, stack, .. } => {
@@ -744,6 +766,7 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         EngineError::HookFailed(failure) => Some(&failure.hook),
         EngineError::Fetch(error) => error.hook.as_ref(),
         EngineError::Runtime(_)
+        | EngineError::Read { .. }
         | EngineError::Write { .. }
         | EngineError::NoDriver
         | EngineError::SessionInUse { .. }
@@ -763,7 +786,10 @@ fn engine_location(error: &EngineError) -> Option<&Location> {
 
 fn engine_help(error: &EngineError) -> Option<String> {
     let help = match error {
-        EngineError::Runtime(_) => return None,
+        EngineError::Runtime(_) => {
+            "aw could not set up WebAssembly on this machine; run with -v to see why, and report it at https://github.com/prettysmartdev/aw/issues"
+                .to_string()
+        }
         EngineError::ComponentNotFound { hook, .. } if hook.location.is_none() => {
             "it is one of aw's default hooks: build them with `make guest`, or set `defaults = false` under [aw]"
                 .to_string()
@@ -805,6 +831,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
         }
         EngineError::Link { .. } => "rebuild the component against aw:hooks@0.1.0".to_string(),
         EngineError::Preopen { path, .. } => format!("check that {} is readable", path.display()),
+        EngineError::Read { path, .. } => format!("check that {} exists and is readable", path.display()),
         EngineError::Write { path, .. } => {
             format!("check that {} is writable, or move it with a path flag", dir_of(path))
         }
@@ -1166,7 +1193,12 @@ mod tests {
             (AwError::Home(HomeError::NoHome), "AW0121", Usage, "AW_HOME"),
             (AwError::CurrentDir(io()), "AW0210", Runtime, "directory"),
             (AwError::Startup(io()), "AW0211", Runtime, "resource limits"),
-            (e(EngineError::Runtime(wasmtime_error())), "AW0200", Runtime, ""),
+            (
+                e(EngineError::Runtime(wasmtime_error())),
+                "AW0200",
+                Runtime,
+                "report it",
+            ),
             (
                 failure(FailureReason::Trap {
                     detail: "unreachable".into(),
@@ -1205,6 +1237,36 @@ mod tests {
                 Runtime,
                 "writable",
             ),
+            (
+                e(EngineError::Read {
+                    path: path(),
+                    source: io(),
+                }),
+                "AW0225",
+                Runtime,
+                "readable",
+            ),
+            (
+                AwError::Io {
+                    action: "read",
+                    path: path(),
+                    source: io(),
+                },
+                "AW0225",
+                Runtime,
+                "readable",
+            ),
+            (
+                AwError::from(HarnessError::Io {
+                    action: "read",
+                    path: path(),
+                    source: io(),
+                }),
+                "AW0225",
+                Runtime,
+                "readable",
+            ),
+            (AwError::Terminal(io()), "AW0226", Runtime, "in a terminal"),
             (
                 e(EngineError::SessionInUse { dir: path() }),
                 "AW0221",
@@ -1489,7 +1551,15 @@ mod tests {
                 NotFound,
                 "`path`",
             ),
-            (AwError::usage("unexpected argument"), "AW0500", Usage, "aw --help"),
+            (
+                AwError::Usage(UsageError::UnexpectedArgument {
+                    value: "x".into(),
+                    command: None,
+                }),
+                "AW0500",
+                Usage,
+                "aw --help",
+            ),
             (
                 e(EngineError::NeedsTerminal { hook: hook() }),
                 "AW0501",
@@ -1504,8 +1574,8 @@ mod tests {
             ),
             (
                 AwError::MissingKey {
-                    provider: "Anthropic",
-                    var: "ANTHROPIC_API_KEY",
+                    provider: "Anthropic".into(),
+                    var: "ANTHROPIC_API_KEY".into(),
                 },
                 "AW0123",
                 Usage,
@@ -1594,13 +1664,13 @@ mod tests {
             ),
             (
                 AwError::NoHookExport { path: path() },
-                "AW0310",
+                "AW0318",
                 Integrity,
                 "#[aw::hook]",
             ),
             (
                 AwError::from(HarnessError::NoHook { path: path() }),
-                "AW0310",
+                "AW0318",
                 Integrity,
                 "#[aw::tools]",
             ),
@@ -1631,9 +1701,35 @@ mod tests {
                     path: path(),
                     kind: HookKind::Gate,
                 },
-                "AW0305",
-                Integrity,
+                "AW0507",
+                Usage,
                 "aw inspect",
+            ),
+            (
+                AwError::from(HarnessError::KindNotExported {
+                    path: path(),
+                    kind: HookKind::Gate,
+                }),
+                "AW0131",
+                Usage,
+                "`kind`",
+            ),
+            (
+                AwError::InvalidEndpoint(InvalidEndpoint {
+                    var: "OLLAMA_HOST".into(),
+                    value: "::".into(),
+                }),
+                "AW0130",
+                Usage,
+                "export OLLAMA_HOST=",
+            ),
+            (
+                AwError::NoSetup {
+                    component: "./m.wasm".into(),
+                },
+                "AW0132",
+                Usage,
+                "setup(",
             ),
             (AwError::CrateExists { path: path() }, "AW0504", Usage, "another name"),
             (
@@ -1723,7 +1819,7 @@ mod tests {
             ),
             (
                 fetch(FetchFailure::Oversized { size: 3 }),
-                "AW0311",
+                "AW0319",
                 Integrity,
                 "kept none",
             ),
@@ -1799,10 +1895,7 @@ mod tests {
             assert_eq!(error.exit_class(), class, "{error:?}");
             let help = error.help().unwrap_or_default();
             assert!(help.contains(fix), "{code}: `{help}` lacks `{fix}`");
-            assert!(
-                error.help().is_some() || matches!(code, "AW0200" | "AW0600"),
-                "{code} has no fix"
-            );
+            assert!(error.help().is_some() || code == "AW0600", "{code} has no fix");
         }
     }
 

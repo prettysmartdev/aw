@@ -16,8 +16,11 @@ pub fn aw(home: &TestHome) -> Command {
         .env("AW_HOME", home.aw_home())
         .env("HOME", home.user_home())
         .env("LANG", "C.UTF-8")
-        // Nothing listens there, so setup offers no local Ollama.
+        // Nothing listens there: setup lists no models from a provider or a
+        // local Ollama, and offers the ones the presets suggest.
         .env("OLLAMA_HOST", "127.0.0.1:9")
+        .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+        .env("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
         // The default components as `make guest` built them, as the
         // repository's cargo config sets for `cargo run`.
         .env("AW_DEV_COMPONENTS", aw_test::components_dir())

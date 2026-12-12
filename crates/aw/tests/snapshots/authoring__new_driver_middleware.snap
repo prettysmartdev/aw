@@ -6,4 +6,4 @@ exit: 2
 --- stdout
 --- stderr
 error[AW0506]: aw new cannot create a driver middleware
-help: pick one of model, tools, gate, output, context and driver; drivers have no middleware
+help: drivers have no middleware: leave out --middleware

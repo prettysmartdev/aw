@@ -2,7 +2,8 @@
 //! `aw test` builds it and runs its case, `aw check` loads it in a manifest,
 //! and `aw test --record` records with a model.
 //!
-//! Each crate builds offline against aw-sdk in this checkout, with the guest
+//! Each crate builds offline against aw-sdk in this checkout (patched in
+//! for the released version `aw new` names), with the guest
 //! workspace's lock file and one shared target directory, so after the first
 //! crate each build takes seconds. Set `AW_SKIP_SCAFFOLD=1` to skip them.
 
@@ -51,6 +52,14 @@ fn scaffold(home: &TestHome, name: &str, kind: &str, middleware: bool) -> (PathB
     let output = command.output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let dir = home.work_dir().join(name);
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/aw-sdk");
+    let cargo = dir.join("Cargo.toml");
+    let text = std::fs::read_to_string(&cargo).unwrap();
+    let patch = format!(
+        "\n[patch.crates-io]\naw-sdk = {{ path = '{}' }}\n",
+        sdk.canonicalize().unwrap().display()
+    );
+    std::fs::write(&cargo, text + &patch).unwrap();
     let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/Cargo.lock");
     std::fs::copy(lock, dir.join("Cargo.lock")).unwrap();
     (dir, String::from_utf8(output.stdout).unwrap())
@@ -73,7 +82,9 @@ fn every_kind_scaffolds_builds_tests_and_checks() {
         return;
     }
     let home = TestHome::new();
-    for kind in ["model", "tools", "gate", "output", "context", "driver"] {
+    for kind in [
+        "model", "tools", "gate", "output", "context", "driver", "input", "prompt",
+    ] {
         for middleware in [false, true] {
             if kind == "driver" && middleware {
                 continue;

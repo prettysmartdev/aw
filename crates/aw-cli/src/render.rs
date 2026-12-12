@@ -238,19 +238,14 @@ impl Painter {
                 out,
                 "{name}  {:kind_width$}  {}",
                 hook.kind,
-                self.paint(&format!("sha256:{}", hook.digest), Paint::Dim)
+                self.paint(&hook.digest_label(), Paint::Dim)
             );
             let indent = name_width + kind_width + 2;
             for grant in &hook.grants {
                 let _ = writeln!(out, "{:indent$}  {grant}", "");
             }
-            for request in &hook.ungranted {
-                let _ = writeln!(
-                    out,
-                    "{:indent$}  {}",
-                    "",
-                    self.paint(&format!("{request} (asked for, not granted)"), Paint::Warning)
-                );
+            for line in hook.ungranted_lines() {
+                let _ = writeln!(out, "{:indent$}  {}", "", self.paint(&line, Paint::Warning));
             }
         }
         out
@@ -343,29 +338,11 @@ impl Painter {
         let field = |out: &mut String, label: &str, value: &str| {
             let _ = writeln!(out, "  {:9}  {value}", self.paint(label, Paint::Dim));
         };
-        field(&mut out, "sha256", &report.sha256);
-        field(&mut out, "size", &format!("{} bytes", report.size));
-        field(&mut out, "world", &report.world);
-        let hooks: Vec<String> = report
-            .hooks
-            .iter()
-            .map(|hook| {
-                if hook.middleware {
-                    format!("{} (middleware)", hook.kind)
-                } else {
-                    hook.kind.clone()
-                }
-            })
-            .collect();
-        field(&mut out, "hooks", &hooks.join(", "));
-        let requested = if report.requested.is_empty() {
-            "nothing".to_string()
-        } else {
-            report.requested.join(", ")
-        };
-        field(&mut out, "requests", &requested);
+        for (label, value) in report.fields() {
+            field(&mut out, label, &value);
+        }
         if !report.tools.is_empty() {
-            let _ = writeln!(out, "  {}", self.paint("tools", Paint::Dim));
+            let _ = writeln!(out, "  {}", self.paint(Inspection::TOOLS, Paint::Dim));
             let width = report.tools.iter().map(|tool| tool.name.len()).max().unwrap_or(0);
             for tool in &report.tools {
                 let _ = writeln!(
@@ -376,7 +353,7 @@ impl Painter {
                 );
             }
         }
-        let _ = writeln!(out, "  {}", self.paint("imports", Paint::Dim));
+        let _ = writeln!(out, "  {}", self.paint(Inspection::IMPORTS, Paint::Dim));
         for import in &report.imports {
             let _ = writeln!(out, "    {import}");
         }

@@ -63,7 +63,7 @@ impl TestCommand {
         let options = CaseOptions {
             cache_dir: Some(self.cache_dir.clone()),
             live_model: live.as_ref(),
-            path: self.env.var("PATH").map(str::to_string),
+            path: self.env.var(aw_data::vars::PATH).map(str::to_string),
         };
         let (mut passed, mut recorded, mut failed) = (0, 0, 0);
         for case in &cases {
@@ -225,7 +225,7 @@ impl TestCommandBuilder {
         if !Path::new(&dir).join("Cargo.toml").is_file() {
             return Err(AwError::NotACrate { path: dir });
         }
-        let cache_dir = crate::cache::role_paths(&self.env, &self.target.overrides)?
+        let cache_dir = crate::cache::target_paths(&self.env, &self.target)?
             .cache_dir()
             .to_path_buf();
         Ok(TestCommand {
