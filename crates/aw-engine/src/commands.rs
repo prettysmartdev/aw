@@ -309,11 +309,7 @@ impl Registry {
         }
         let setting = lock(&self.settings).by_command(name).map(aw_data::Setting::name);
         if let Some(setting) = setting {
-            return self
-                .setting_command(&setting, name, args)
-                .await
-                .map(Some)
-                .map_err(reject);
+            return self.setting_alias(&setting, name, args).await.map(Some).map_err(reject);
         }
         let alias = lock(&self.settings)
             .command_alias(name)
@@ -335,7 +331,7 @@ impl Registry {
                 .map(aw_data::Setting::name);
             if let Some(setting) = setting {
                 return self
-                    .setting_command(&setting, command, args)
+                    .setting_alias(&setting, command, args)
                     .await
                     .map(Some)
                     .map_err(reject);
@@ -396,6 +392,28 @@ impl Registry {
             }));
         };
         self.setting_command(&setting, &format!("set {setting}"), value).await
+    }
+
+    /// A setting's own command, such as `/model` or `/show-usage`: without a
+    /// value it toggles a `bool` setting, and otherwise does what
+    /// `setting_command` does.
+    async fn setting_alias(&self, setting: &str, command: &str, value: &str) -> Result<Outcome, Rejection> {
+        if value.trim().is_empty() {
+            let toggled = {
+                let settings = lock(&self.settings);
+                settings
+                    .named(setting)
+                    .filter(|known| known.decl.ty == aw_data::SettingType::Bool)
+                    .map(|known| {
+                        let on = settings.current(known).is_some_and(|current| current.text == "true");
+                        if on { "false" } else { "true" }
+                    })
+            };
+            if let Some(toggled) = toggled {
+                return self.setting_command(setting, command, toggled).await;
+            }
+        }
+        self.setting_command(setting, command, value).await
     }
 
     /// A setting's command: with a value, changes it; without one, asks for

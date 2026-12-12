@@ -46,7 +46,7 @@ choose which hook owns the name instead of getting a silent winner.
 
 ## UX
 - Help: "From your manifest:" lists each component flag with its doc, choices and hook, for `aw --help` and `aw run --help`.
-- Chat: `/help` lists every command with its source; `/set` lists run-time settings; a change answers `llm.model is now X, from the next turn`; a setting command without a value opens a picker with the current value marked.
+- Chat: `/help` lists every command with its source; `/set` lists run-time settings; a change answers `llm.model is now X, from the next turn`; a setting command without a value toggles a `bool` setting and otherwise opens a picker with the current value marked (`/set <hook>.<key>` without a value always opens the picker).
 - New codes: AW0133 unknown setting override, AW0134 flag or command collision, AW0135 invalid alias, AW0136 a setting or alias shadows a built-in, AW0137 the manifest tries to unlock a setting, AW0138 value of the wrong type, AW0139 a reference where a literal is required, AW0140 unknown setting, AW0141 locked setting (usage class); AW0227 re-creation failed, AW0228 a hook command failed, AW0229 ambiguous command (runtime class); AW0320 invalid setting declaration (integrity class).
 
 ## Security
@@ -62,7 +62,7 @@ choose which hook owns the name instead of getting a silent winner.
 
 ## Tests
 - Unit: declaration parser and errors, collisions and aliases, precedence, literal-only, `Secret`, grant property test (`aw-data`); registry line parsing (`aw-engine`); flags and help (`aw-command`, `aw-cli`); derive and `#[aw::commands]` expansion (`aw-sdk-macros`); picker keys (`aw-output-cli`); input dispatch (`aw-input-stdin`).
-- Harness and integration (`crates/aw-test/tests/settings.rs`): `/model`, `/effort` and a third-party setting change the next request with state and conversation intact; the `/model` picker from `models()`; `submit` and `choose`; refused values and failing commands; a failed re-creation keeps the old instance.
+- Harness and integration (`crates/aw-test/tests/settings.rs`): a `bool` setting's command alone toggles it, while `/set` alone and other types keep the picker; `/model`, `/effort` and a third-party setting change the next request with state and conversation intact; the `/model` picker from `models()`; `submit` and `choose`; refused values and failing commands; a failed re-creation keeps the old instance.
 - PTY (`crates/aw/tests/pty.rs`): the `/model` picker with arrow keys; `--model` overrides config; `aw --help` lists component flags.
 
 ## Documentation
