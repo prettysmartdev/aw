@@ -90,6 +90,7 @@ Mechanics, with no knowledge of how anything is presented. It reports progress a
 - `Registry` and `TurnBoundary` (`commands`): the session's slash commands (built-ins `/set` and `/reload`, setting commands, hook commands), the queue of hooks to re-create with new config when the turn ends, and the queued reload (`TurnBoundary::reload`, whatever triggered it).
 - `Session::reconfigure`: swaps a running session's graph for a reloaded manifest's at the turn boundary, keeping the conversation, every hook's state and the run-time settings of hooks still there; a hook that cannot link or start, or a changed driver, leaves the old graph untouched. At a boundary with a reload queued, the session asks its frontend (`SessionFrontend::reload`) for the manifest to swap to.
 - `Session`: one running agent (graph, state store, conversation, log, status board), run with `session.run_with_frontend(&mut impl SessionFrontend)`. The frontend supplies terminal I/O and interrupts; the engine never touches the terminal.
+- Session activity (`SessionEvent::Activity`): the engine observes, and only observes, what the terminal state is made of: the driver's calls to the output stack's `notify` (`turn-start`, `turn-end`, `error`) and `ModelEvent::Error` in the stream it renders, marked on the driver's own import so no other hook can fake them, and `aw:host/terminal` line and key reads (`Reading`, `Asking`, `Answered`). Activity goes through the session's event channel; it adds no WIT.
 - `harness`: the hook test harness (`Harness`, `run_case`, `Transcript`, `LiveModel`, a scripted terminal and the scripted ends that answer a hook's stacks). Runs one hook in-process against scripted neighbours; `aw test` and `aw inspect` are built on it.
 
 ### Layer 2: command (`crates/aw-command`)
@@ -104,6 +105,7 @@ What aw does, independent of how it is shown.
 - Component flags (`component_flags`) and the settings a run starts with (flags applied, collisions reported), and the slash-command list a frontend completes from.
 - Line-editor settings (history size and place) and every label a frontend shows.
 - Reloads (`reload`): the watcher on the manifest and its lock, `SIGHUP` and `/reload` queue a reload; at the boundary Layer 2 resolves the file, classifies it (`aw_data::manifest::classify`), asks through `ReloadApproval` (implemented by the frontend) when it widens, before anything is fetched from a new place, refuses it without a chat (AW0230), prepares the components and hands the manifest to `Session::reconfigure`.
+- Terminal state (`terminal_state`): `TerminalReporter::decide` reads `[aw.terminal]`, the environment and whether the run is a chat with stderr on a terminal, and says whether the terminal is told; a `StateMachine` turns session activity and the `Reloader`'s approvals into working, waiting, idle, error and done, and each change goes to the frontend as a `TerminalSignal` (progress and title changes, the title expanded and stripped here) through `RunFrontend::terminal_state`. `RunCommand` reports done after the session on every path.
 - Manifest edits (`edits`, on the `Reloader`): answers `aw:host/manifest`. Under the file's lock, over the text the session runs or the last edit wrote, it makes the edits (`aw_data::manifest::edit`), refuses edits of the caller's own entry or of any entry holding `manifest`, then stages them as a reload does (classify, `ReloadApproval`, prepare and pin), writes the file and lock atomically with a history backup, records the bytes so the watcher does not see them as a new change, and queues `TurnBoundary::reload`. A reload of staged edits that fails at the boundary puts the file and lock back.
 
 ### Layer 3: frontend (`crates/aw-cli`)
@@ -111,10 +113,11 @@ Presentation and input only.
 
 - Builds clap from the catalogue and turns argv into an `Invocation`; clap's own errors become `UsageError` values, never clap text. Exposes `run(args, env, interrupts)`.
 - Implements every frontend trait for a terminal: progress, spinners, prompts and pickers, colour, error rendering, TTY and plain modes, the line editor behind `aw:host/terminal`, and the reload approval prompt (`ReloadApproval`).
+- Turns a `TerminalSignal` into OSC bytes (`osc`), written under the status block's lock so they never land inside a redraw, and remembers what it changed so `reset_terminal` puts the terminal back on every exit of `run`.
 - Holds no business strings, defaults or validation.
 
 ### Layer 4: binary (`crates/aw`)
-`main()` captures the process environment, owns the async runtime and signal handling (Ctrl-C, and `SIGHUP` on Unix, which reloads the manifest, both through the `Interrupts` it passes down), and runs the CLI frontend. It installs no logger: sessions log through the engine's session log.
+`main()` captures the process environment, owns the async runtime and signal handling (Ctrl-C, and `SIGHUP` on Unix, which reloads the manifest, both through the `Interrupts` it passes down), and runs the CLI frontend. It installs no logger: sessions log through the engine's session log. Its one panic hook calls `aw_cli::reset_terminal` before the default report, so a panic leaves no progress or title behind.
 
 ### Other host crates
 - `crates/aw-test`: offline test support for `cargo test`. It re-exports `aw_engine::harness` and adds fakes and fixtures (a fake Anthropic API, temporary aw homes, the fixture components). It is only ever a dev-dependency: no shipped crate links it, and `xtask` rejects any other dependency on it.

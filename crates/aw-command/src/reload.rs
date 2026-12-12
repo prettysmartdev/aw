@@ -26,6 +26,7 @@ use crate::prepare::prepare;
 use crate::run::RunFrontend;
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
+use crate::terminal_state::SharedStates;
 
 /// Asks the user whether to apply a reload that widens what the agent can
 /// do. The chat frontend draws it: never a prompt hook, which is a
@@ -107,6 +108,8 @@ pub(crate) struct Reloader<'r> {
     /// The manifest a reload handed to the session, and what to say once
     /// it applies.
     pending: Option<(ResolvedManifest, String)>,
+    /// What the terminal is told of the session's state.
+    terminal: SharedStates,
 }
 
 /// Edits written through `aw:host/manifest`, not yet running.
@@ -199,7 +202,14 @@ impl<'r> Reloader<'r> {
             staged: None,
             applying: None,
             pending: None,
+            terminal: SharedStates::default(),
         }
+    }
+
+    /// Reports to `states` while aw asks the user to approve a change.
+    pub(crate) fn reporting(mut self, states: SharedStates) -> Self {
+        self.terminal = states;
+        self
     }
 
     /// The manifest to reload to, after asking the user if it widens; none
@@ -340,7 +350,10 @@ impl<'r> Reloader<'r> {
         }
         let mut request = ApprovalRequest::of(classification);
         request.title.clone_from(&ask.title);
-        if frontend.approve(&request).await {
+        self.terminal.borrow_mut().asking(frontend);
+        let approved_now = frontend.approve(&request).await;
+        self.terminal.borrow_mut().answered(frontend);
+        if approved_now {
             approved.extend(classification.widening().map(ToString::to_string));
             Ok(true)
         } else {
@@ -365,6 +378,9 @@ impl<'r> Reloader<'r> {
             Ok(_) => {
                 self.applying = None;
                 if let Some((manifest, summary)) = pending {
+                    self.terminal
+                        .borrow_mut()
+                        .reconfigure(manifest.terminal(), manifest.label(), frontend);
                     self.running = manifest;
                     frontend.status(Status {
                         kind: StatusKind::Reloaded,

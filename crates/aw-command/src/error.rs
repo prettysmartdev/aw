@@ -702,6 +702,7 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::NotInFile { .. } => ("AW0142", Usage),
         ManifestError::GrantGuestPath { .. } => ("AW0143", Usage),
         ManifestError::DuplicateGuestPath { .. } => ("AW0144", Usage),
+        ManifestError::InvalidTerminal { .. } => ("AW0145", Usage),
         ManifestError::UnknownPlaceholder { .. } => ("AW0160", Usage),
         ManifestError::InvalidHttpPattern { .. } => ("AW0180", Usage),
         ManifestError::InvalidScheme { .. } => ("AW0181", Usage),
@@ -917,6 +918,14 @@ fn manifest_help(error: &ManifestError) -> String {
                 "name it without `:`, such as `{suggestion}`; to replace a plugin's hook, add `replace = true`"
             )
         }
+        ManifestError::InvalidTerminal { .. } => format!(
+            "[aw.terminal] takes:\nosc = \"auto\"  # or \"on\" or \"off\"\ntitle = \"aw · {{state}}\"  # placeholders: {}",
+            aw_data::manifest::TITLE_PLACEHOLDERS
+                .iter()
+                .map(|name| format!("{{{name}}}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         ManifestError::DuplicateName { .. } => "give each [[hook]] a unique `name`".to_string(),
         ManifestError::UnknownKind { .. } => format!("use one of: {}", HookKind::NAMES.join(", ")),
         ManifestError::MissingSource { .. } => SOURCE_FORMS.to_string(),
@@ -1279,6 +1288,15 @@ mod tests {
                 "AW0102",
                 Usage,
                 "docs/03-manifests.md",
+            ),
+            (
+                m(ManifestError::InvalidTerminal {
+                    message: "`osc` is \"auto\", \"on\" or \"off\", not \"always\"".into(),
+                    location: location(),
+                }),
+                "AW0145",
+                Usage,
+                "{state}, {manifest}",
             ),
             (
                 m(ManifestError::NotInFile {

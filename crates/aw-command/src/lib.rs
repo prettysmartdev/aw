@@ -44,6 +44,7 @@ mod run;
 mod settings;
 mod style;
 mod target;
+mod terminal_state;
 mod test;
 mod update;
 mod usage;
@@ -76,6 +77,9 @@ pub use run::{RunCommand, RunCommandBuilder, RunFrontend, RunOutcome};
 pub use settings::{ComponentFlag, component_flags};
 pub use style::{ColorChoice, OutputStyle};
 pub use target::ManifestTarget;
+pub use terminal_state::{
+    Progress, StateMachine, TerminalReporter, TerminalSignal, TerminalState, TerminalSupport, TitleChange,
+};
 pub use test::{TestCommand, TestCommandBuilder, TestOutcome};
 pub use update::{UpdateCommand, UpdateCommandBuilder, UpdateFrontend, UpdateOutcome};
 pub use usage::UsageError;

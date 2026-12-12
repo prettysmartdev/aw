@@ -415,6 +415,14 @@ pub enum ManifestError {
         /// The entry.
         location: Location,
     },
+    /// An `[aw.terminal]` value aw does not take.
+    #[error("[aw.terminal] {message}")]
+    InvalidTerminal {
+        /// What is wrong.
+        message: String,
+        /// The value.
+        location: Location,
+    },
     /// A `{ env = "NAME" }` config value names an unset variable.
     #[error("hook `{hook}` reads its config from {var}, which is not set")]
     MissingSecret {
@@ -486,7 +494,8 @@ impl ManifestError {
             | ManifestError::InvalidPlugin { location, .. }
             | ManifestError::PluginIgnored { location, .. }
             | ManifestError::PluginChanged { location, .. }
-            | ManifestError::PluginMissing { location, .. } => Some(location),
+            | ManifestError::PluginMissing { location, .. }
+            | ManifestError::InvalidTerminal { location, .. } => Some(location),
         }
     }
 }

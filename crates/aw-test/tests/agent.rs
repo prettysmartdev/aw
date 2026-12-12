@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use aw_data::session;
-use aw_engine::{DeniedCapability, SessionEvent};
+use aw_engine::{Activity, DeniedCapability, SessionEvent};
 use aw_test::hooks::{
     CheckRequest, HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec,
 };
@@ -151,6 +151,32 @@ fn an_approved_tool_call_runs_and_its_result_goes_back() {
     agent(&home, &fake, "", &terminal).outcome();
     snapshot!("approved_screen", terminal.screen());
     snapshot!("approved_requests", requests(&fake));
+}
+
+#[test]
+fn the_session_reports_turns_questions_and_failures_as_activity() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("summary")]);
+    home.write("notes.txt", "buy milk\n");
+    let terminal = ScriptedTerminal::chat(["what do my notes say?"]).keys([Key::Char('y')]);
+    let run = agent(&home, &fake, "", &terminal);
+    run.outcome();
+    use Activity::*;
+    assert_eq!(
+        run.activity,
+        [Reading, TurnStarted, Asking, Answered, TurnEnded, Reading]
+    );
+
+    let fake = FakeAnthropic::start([Reply::error(401, "authentication_error", "invalid x-api-key")]);
+    let terminal = ScriptedTerminal::chat(["hi"]);
+    let run = agent(&home, &fake, "", &terminal);
+    run.outcome();
+    let seen = &run.activity;
+    let failed = seen.iter().position(|a| *a == TurnFailed);
+    assert!(
+        failed.is_some_and(|failed| seen[..failed].contains(&TurnStarted)),
+        "{seen:?}"
+    );
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! `aw run`: run an agent.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
@@ -17,6 +18,7 @@ use crate::prepare::prepare;
 use crate::reload::{HostWrites, ReloadApproval, Reloader, check_watchable, watch};
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
+use crate::terminal_state::{SharedStates, TerminalSignal, TerminalStates};
 use crate::usage::UsageError;
 
 /// What `aw run` shows while an agent runs, and how it asks the user to
@@ -24,6 +26,13 @@ use crate::usage::UsageError;
 pub trait RunFrontend: Frontend + ReloadApproval {
     /// The user's console, its line editor set up as `settings` say.
     fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console>;
+
+    /// Tells the terminal the session's state changed, as `signal` says.
+    /// Called only when the terminal is to be told; a frontend without a
+    /// terminal ignores it.
+    fn terminal_state(&mut self, signal: &TerminalSignal) {
+        let _ = signal;
+    }
 }
 
 /// `aw run`, ready to run.
@@ -124,6 +133,13 @@ impl RunCommand {
         self.manifest.pin(&lock);
         let settings = settings_of(&self.manifest, &prepared, &self.flags)?;
         let chat = self.prompt.is_none() && console.info().input_terminal;
+        let states = TerminalStates::new(
+            self.manifest.terminal(),
+            &self.env,
+            chat,
+            console.info().status.terminal,
+            self.manifest.label(),
+        );
         let hang_ups = self.interrupts.hang_ups();
         let terminal = ChatTerminal::new(console, self.interrupts, self.prompt);
         if let Some(text) = self.suggestion {
@@ -148,6 +164,7 @@ impl RunCommand {
         let writes = Arc::new(HostWrites::default());
         let mut events = Events {
             frontend,
+            states: Rc::clone(&states),
             reloader: Reloader::new(
                 &runtime,
                 self.env.clone(),
@@ -158,14 +175,17 @@ impl RunCommand {
                 self.manifest.clone(),
                 Arc::clone(&boundary),
                 Arc::clone(&writes),
-            ),
+            )
+            .reporting(states),
         };
         let triggers = futures::future::join(watch(files, Arc::clone(&boundary), writes), signals(hang_ups, boundary));
         let run = session.run_with_frontend(&mut events);
         let outcome = match futures::future::select(std::pin::pin!(run), std::pin::pin!(triggers)).await {
-            Either::Left((outcome, _)) => outcome?,
-            Either::Right((_, run)) => run.await?,
+            Either::Left((outcome, _)) => outcome,
+            Either::Right((_, run)) => run.await,
         };
+        events.states.borrow_mut().done(&mut *events.frontend);
+        let outcome = outcome?;
         let frontend = events.frontend;
         frontend.status(Status {
             kind: StatusKind::Info,
@@ -252,11 +272,12 @@ async fn signals(mut hang_ups: HangUps, boundary: Arc<TurnBoundary>) {
 struct Events<'a, 'r> {
     frontend: &'a mut dyn RunFrontend,
     reloader: Reloader<'r>,
+    states: SharedStates,
 }
 
 impl SessionFrontend for Events<'_, '_> {
     fn reload(&mut self, _trigger: ReloadTrigger) -> LocalBoxFuture<'_, Option<Reload>> {
-        let Events { frontend, reloader } = self;
+        let Events { frontend, reloader, .. } = self;
         Box::pin(reloader.reload(&mut **frontend))
     }
 
@@ -265,7 +286,7 @@ impl SessionFrontend for Events<'_, '_> {
     }
 
     fn manifest(&mut self, request: ManifestRequest) -> LocalBoxFuture<'_, Result<ManifestAnswer, ManifestRefusal>> {
-        let Events { frontend, reloader } = self;
+        let Events { frontend, reloader, .. } = self;
         Box::pin(reloader.manifest(request, &mut **frontend))
     }
 
@@ -279,6 +300,9 @@ impl SessionFrontend for Events<'_, '_> {
             SessionEvent::Denied(denial) => Notice::Error(AwError::Denied(denial)),
             SessionEvent::HookFailed(failure) => Notice::Error(AwError::Engine(EngineError::HookFailed(failure))),
             SessionEvent::Rejected(rejection) => Notice::Error(AwError::Rejected(rejection)),
+            SessionEvent::Activity(activity) => {
+                return self.states.borrow_mut().on(activity, &mut *self.frontend);
+            }
         };
         self.frontend.notice(notice);
     }

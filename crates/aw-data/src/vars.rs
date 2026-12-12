@@ -45,3 +45,15 @@ pub const XDG_CACHE_HOME: &str = "XDG_CACHE_HOME";
 pub const XDG_DATA_HOME: &str = "XDG_DATA_HOME";
 /// The XDG state base directory.
 pub const XDG_STATE_HOME: &str = "XDG_STATE_HOME";
+
+/// Set by Windows Terminal; aw reports its state to it.
+pub const WT_SESSION: &str = "WT_SESSION";
+/// The terminal program, such as `vscode`, `ghostty`, `iTerm.app` or
+/// `WezTerm`, which says whether aw may report its state.
+pub const TERM_PROGRAM: &str = "TERM_PROGRAM";
+/// The features iTerm2 says it has; `P` is progress.
+pub const TERM_FEATURES: &str = "TERM_FEATURES";
+/// Set by terminals built on VTE, to its version.
+pub const VTE_VERSION: &str = "VTE_VERSION";
+/// Set by kitty in each of its windows.
+pub const KITTY_WINDOW_ID: &str = "KITTY_WINDOW_ID";

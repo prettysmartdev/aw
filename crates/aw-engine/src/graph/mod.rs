@@ -23,12 +23,13 @@ use wasmtime::component::{
     ComponentNamedList, ComponentType, HasSelf, Lift, Linker, LinkerInstance, Lower, StreamReader, TypedFunc,
 };
 
-use crate::bindings::types::{HookError, ModelEvent, Request};
+use crate::bindings::types::{Event, HookError, ModelEvent, Request};
 use crate::bindings::{commands, conversation, grants, log, manifest, process, state, status, terminal};
 use crate::component_store::Prepared;
 use crate::ends::StackEnds;
 use crate::error::{EngineError, HookFailure, HookRef};
 use crate::sandbox::{HookCtx, Sandbox, Services};
+use crate::session::{Activity, SessionEvent};
 use crate::wit;
 
 pub(crate) use actor::HookHandle;
@@ -156,6 +157,10 @@ impl Graph {
             // The driver's call to the head of `input` ends a turn: what
             // waits for the turn boundary applies when it returns.
             let turn = (kind == HookKind::Input && hook.joins(HookKind::Driver)).then(|| Arc::clone(&self.services));
+            // The driver tells the output stack when turns start, end and
+            // fail: the session's activity, which only its calls report.
+            let activity =
+                (kind == HookKind::Output && hook.joins(HookKind::Driver)).then(|| self.services.events.clone());
             let route = Route {
                 interface: wit::interface(kind),
                 hook: hook.name.clone(),
@@ -163,6 +168,7 @@ impl Graph {
                 routes: Arc::clone(&self.routes),
                 ends: Arc::clone(&self.ends),
                 turn,
+                activity,
             };
             link_kind(&mut linker, kind, route).map_err(link_error)?;
         }
@@ -336,7 +342,17 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasm
         HookKind::Prompt => route.forward(&mut instance, "ask", |ends, (question,)| ends.ask(question)),
         HookKind::Output => {
             route.render(&mut instance)?;
-            route.forward(&mut instance, "notify", |ends, (event,)| ends.notify(event))
+            route.forward_observed(
+                &mut instance,
+                "notify",
+                |ends, (event,)| ends.notify(event),
+                |(event,): &(Event,)| match event {
+                    Event::TurnStart => Some(Activity::TurnStarted),
+                    Event::TurnEnd => Some(Activity::TurnEnded),
+                    Event::Error(_) => Some(Activity::TurnFailed),
+                    _ => None,
+                },
+            )
         }
     }
 }
@@ -354,6 +370,9 @@ struct Route {
     /// Set on the driver's `input` route: after each call, the changes
     /// that wait for the turn boundary apply.
     turn: Option<Arc<Services>>,
+    /// Set on the driver's `output` route: where the session's activity
+    /// goes.
+    activity: Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>,
 }
 
 /// The hook that answers a route, or the stack ends when there is none.
@@ -392,9 +411,30 @@ impl Route {
         P: ComponentNamedList + Lift + Lower + Send + Sync + 'static,
         T: ComponentType + Lift + Lower + Send + Sync + 'static,
     {
+        self.forward_observed(instance, function, end, |_| None)
+    }
+
+    /// Like [`forward`](Self::forward), and reports the activity `observe`
+    /// sees in each call's parameters when the route reports activity.
+    fn forward_observed<P, T>(
+        &self,
+        instance: &mut LinkerInstance<'_, HookCtx>,
+        function: &'static str,
+        end: EndCall<P, T>,
+        observe: fn(&P) -> Option<Activity>,
+    ) -> wasmtime::Result<()>
+    where
+        P: ComponentNamedList + Lift + Lower + Send + Sync + 'static,
+        T: ComponentType + Lift + Lower + Send + Sync + 'static,
+    {
         let route = self.clone();
         instance.func_wrap_concurrent(function, move |_, params: P| {
             let route = route.clone();
+            if let Some(events) = &route.activity
+                && let Some(activity) = observe(&params)
+            {
+                let _ = events.send(SessionEvent::Activity(activity));
+            }
             Box::pin(async move {
                 let result = match &route.target() {
                     Target::End(ends) => end(Arc::clone(ends), params).await,
@@ -436,7 +476,16 @@ impl Route {
         instance.func_wrap_concurrent("render", move |accessor, (events,): (StreamReader<ModelEvent>,)| {
             let route = route.clone();
             Box::pin(async move {
-                let events = bridge(accessor, events)?;
+                let mut events = bridge(accessor, events)?;
+                if let Some(activity) = route.activity.clone() {
+                    // A completion's failure ends the turn without a
+                    // separate `error` event: it is in the stream.
+                    events = events.inspect(move |event| {
+                        if matches!(event, ModelEvent::Error(_)) {
+                            let _ = activity.send(SessionEvent::Activity(Activity::TurnFailed));
+                        }
+                    });
+                }
                 let shown = match route.target() {
                     Target::End(ends) => ends.render(events.collect().await).await,
                     Target::Hook(target) => render(&target, route.interface, events)
