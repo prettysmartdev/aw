@@ -34,7 +34,7 @@ const KINDS: [&str; 8] = [
 /// of a manifest's `permissions`, with `fs` requests naming only the mode
 /// and, optionally, the `guest` path the hook expects (without it, the hook
 /// sees whatever directory it is granted at its host path), and `terminal`
-/// alone for `terminal = true`. They are
+/// alone for `terminal = true` (`manifest` and `suggest` the same). They are
 /// embedded in the component, where `aw inspect` shows them, `aw add`
 /// offers them and `aw check` compares them with what the manifest grants;
 /// only the manifest grants anything. `requires = [">=0.2"]` names the aw

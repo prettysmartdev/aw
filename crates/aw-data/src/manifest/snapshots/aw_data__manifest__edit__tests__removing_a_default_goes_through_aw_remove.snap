@@ -1,0 +1,21 @@
+---
+source: crates/aw-data/src/manifest/edit.rs
+expression: diff(&text)
+---
+--- aw.toml
++++ aw.toml
+@@ -1,13 +1,8 @@
+ # My agent.
+ [aw]
+ manifest = 1
++remove = ["gate"]
+ 
+-# Retries the model when it is busy.
+-[[hook]]
+-name = "retry"
+-kind = "model"
+-path = "retry.wasm"
+-
+ # The model, talking to Anthropic.
+ [[hook]]
+ name = "llm"

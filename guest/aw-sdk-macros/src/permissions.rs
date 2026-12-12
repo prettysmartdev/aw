@@ -15,6 +15,8 @@ pub(crate) struct Permissions {
     conversation: Option<String>,
     status: Option<u8>,
     terminal: bool,
+    manifest: bool,
+    suggest: bool,
     requires: Vec<String>,
 }
 
@@ -33,15 +35,22 @@ impl Parse for Permissions {
         let mut permissions = Permissions::default();
         while !input.is_empty() {
             let key: Ident = input.parse()?;
-            if key == "terminal" {
+            if key == "terminal" || key == "manifest" || key == "suggest" {
                 // `terminal` alone, or `terminal = true` as the manifest
-                // writes it.
-                permissions.terminal = if input.peek(Token![=]) {
+                // writes it; `manifest` and `suggest` the same.
+                let value = if input.peek(Token![=]) {
                     input.parse::<Token![=]>()?;
                     input.parse::<syn::LitBool>()?.value
                 } else {
                     true
                 };
+                if key == "terminal" {
+                    permissions.terminal = value;
+                } else if key == "manifest" {
+                    permissions.manifest = value;
+                } else {
+                    permissions.suggest = value;
+                }
                 if !input.is_empty() {
                     input.parse::<Token![,]>()?;
                 }
@@ -108,7 +117,7 @@ impl Parse for Permissions {
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected `http`, `env`, `fs`, `process`, `conversation`, `status`, `terminal` or `requires`",
+                        "expected `http`, `env`, `fs`, `process`, `conversation`, `status`, `terminal`, `manifest`, `suggest` or `requires`",
                     ));
                 }
             }
@@ -266,8 +275,10 @@ impl Permissions {
             .map(|lines| format!(",\"status\":{lines}"))
             .unwrap_or_default();
         let terminal = if self.terminal { ",\"terminal\":true" } else { "" };
+        let manifest = if self.manifest { ",\"manifest\":true" } else { "" };
+        let suggest = if self.suggest { ",\"suggest\":true" } else { "" };
         format!(
-            "{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}{terminal}}}",
+            "{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}{terminal}{manifest}{suggest}}}",
             list(&self.http),
             list(&self.env),
             fs.join(","),

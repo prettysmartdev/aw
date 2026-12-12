@@ -17,6 +17,7 @@ use crate::error::{Denial, EngineError, FailureReason, HookFailure, HookRef};
 use crate::graph::{Graph, Reconfigured};
 use crate::host::{ConversationStore, LogRecord, LogSink, NoTerminal, StateStore, StatusBoard, Terminal};
 use crate::live::{LiveHook, LiveHooks};
+use crate::manifest::{ManifestAnswer, ManifestMessage, ManifestRefusal, ManifestRequest};
 use crate::runtime::Runtime;
 use crate::sandbox::Services;
 
@@ -113,6 +114,19 @@ pub trait SessionFrontend {
     fn reloaded(&mut self, result: Result<Reconfigured, EngineError>) {
         let _ = result;
     }
+
+    /// A hook granted `manifest` called `aw:host/manifest`: the answer, or
+    /// why nothing changed. Nothing else happens in the session until it
+    /// answers, so it may ask the user. By default, the manifest cannot be
+    /// read or changed.
+    fn manifest(&mut self, request: ManifestRequest) -> LocalBoxFuture<'_, Result<ManifestAnswer, ManifestRefusal>> {
+        let _ = request;
+        Box::pin(async {
+            Err(ManifestRefusal::Failed(
+                "this session cannot read or change its manifest".to_string(),
+            ))
+        })
+    }
 }
 
 /// Ignores every event.
@@ -178,6 +192,7 @@ struct Receivers {
     events: mpsc::UnboundedReceiver<SessionEvent>,
     aborts: mpsc::UnboundedReceiver<EngineError>,
     reloads: mpsc::UnboundedReceiver<ReloadRequest>,
+    manifest: mpsc::UnboundedReceiver<ManifestMessage>,
 }
 
 /// How a session that ran to completion ended.
@@ -304,6 +319,7 @@ impl Session {
                     mut events,
                     mut aborts,
                     mut reloads,
+                    mut manifest,
                 },
             session_dir,
         } = self;
@@ -332,6 +348,13 @@ impl Session {
                         frontend.reloaded(result);
                     }
                     let _ = request.done.send(());
+                }
+                Some(message) = manifest.recv() => {
+                    while let Ok(event) = events.try_recv() {
+                        dispatch(frontend, &driver, event);
+                    }
+                    let answer = frontend.manifest(message.request).await;
+                    let _ = message.reply.send(answer);
                 }
                 result = &mut run => break Ok(result),
             }
@@ -456,6 +479,7 @@ impl SessionBuilder<'_> {
         let session_dir = paths.session_dir(&id);
         let (sender, events) = mpsc::unbounded_channel();
         let (abort_sender, aborts) = mpsc::unbounded_channel();
+        let (manifest_sender, manifest_calls) = mpsc::unbounded_channel();
         let lock = session::SessionLock::acquire(&session_dir)?;
         let services = Arc::new(Services {
             _lock: lock,
@@ -473,6 +497,7 @@ impl SessionBuilder<'_> {
             events: sender,
             aborts: abort_sender,
             registry,
+            manifest: manifest_sender,
         });
         let graph = Graph::link(
             self.runtime.engine(),
@@ -497,6 +522,7 @@ impl SessionBuilder<'_> {
                 events,
                 aborts,
                 reloads,
+                manifest: manifest_calls,
             },
             session_dir,
         })

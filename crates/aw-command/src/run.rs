@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{
-    EngineError, LockPolicy, Reconfigured, Reload, ReloadTrigger, Runtime, Session, SessionEvent, SessionFrontend,
-    TurnBoundary,
+    EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest, Reconfigured, Reload, ReloadTrigger,
+    Runtime, Session, SessionEvent, SessionFrontend, Terminal, TurnBoundary,
 };
 use futures::future::{Either, LocalBoxFuture};
 
@@ -14,7 +14,7 @@ use crate::chat::{ChatTerminal, Console, ConsoleSettings, HISTORY_SIZE, HangUps,
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
-use crate::reload::{ReloadApproval, Reloader, check_watchable, watch};
+use crate::reload::{HostWrites, ReloadApproval, Reloader, check_watchable, watch};
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 use crate::usage::UsageError;
@@ -36,6 +36,7 @@ pub struct RunCommand {
     prompt: Option<String>,
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
+    suggestion: Option<String>,
 }
 
 /// Builds a [`RunCommand`].
@@ -47,6 +48,7 @@ pub struct RunCommandBuilder {
     prompt: Option<String>,
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
+    suggestion: Option<String>,
 }
 
 /// How a run that completed ended.
@@ -66,6 +68,7 @@ impl RunCommand {
             prompt: None,
             flags: BTreeMap::new(),
             interrupts: Interrupts::default(),
+            suggestion: None,
         }
     }
 
@@ -120,6 +123,10 @@ impl RunCommand {
         let chat = self.prompt.is_none() && console.info().input_terminal;
         let hang_ups = self.interrupts.hang_ups();
         let terminal = ChatTerminal::new(console, self.interrupts, self.prompt);
+        if let Some(text) = self.suggestion {
+            // Shown only in a chat; the terminal drops it otherwise.
+            terminal.suggest(text);
+        }
         let session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
             .settings(settings)
             .terminal(Arc::new(terminal))
@@ -134,6 +141,7 @@ impl RunCommand {
             )));
         }
         let files = vec![manifest_path, self.manifest.lock_path()];
+        let writes = Arc::new(HostWrites::default());
         let mut events = Events {
             frontend,
             reloader: Reloader::new(
@@ -144,9 +152,11 @@ impl RunCommand {
                 self.flags,
                 chat,
                 self.manifest.clone(),
+                Arc::clone(&boundary),
+                Arc::clone(&writes),
             ),
         };
-        let triggers = futures::future::join(watch(files, Arc::clone(&boundary)), signals(hang_ups, boundary));
+        let triggers = futures::future::join(watch(files, Arc::clone(&boundary), writes), signals(hang_ups, boundary));
         let run = session.run_with_frontend(&mut events);
         let outcome = match futures::future::select(std::pin::pin!(run), std::pin::pin!(triggers)).await {
             Either::Left((outcome, _)) => outcome?,
@@ -190,6 +200,18 @@ impl RunCommandBuilder {
         self
     }
 
+    /// Suggests `suggestion` as the chat's first message, as a hook granted
+    /// `suggest` can; nothing without a chat.
+    pub fn suggestion(mut self, suggestion: Option<String>) -> Self {
+        self.suggestion = suggestion;
+        self
+    }
+
+    /// The first message it suggests, if any.
+    pub fn suggested(&self) -> Option<&str> {
+        self.suggestion.as_deref()
+    }
+
     /// Uses `defaults` instead of the release's default hooks.
     pub fn defaults(mut self, defaults: Defaults) -> Self {
         self.defaults = defaults;
@@ -210,6 +232,7 @@ impl RunCommandBuilder {
             prompt: self.prompt,
             flags: self.flags,
             interrupts: self.interrupts,
+            suggestion: self.suggestion,
         })
     }
 }
@@ -235,6 +258,11 @@ impl SessionFrontend for Events<'_, '_> {
 
     fn reloaded(&mut self, result: Result<Reconfigured, EngineError>) {
         self.reloader.reloaded(result, &mut *self.frontend);
+    }
+
+    fn manifest(&mut self, request: ManifestRequest) -> LocalBoxFuture<'_, Result<ManifestAnswer, ManifestRefusal>> {
+        let Events { frontend, reloader } = self;
+        Box::pin(reloader.manifest(request, &mut **frontend))
     }
 
     fn event(&mut self, event: SessionEvent) {

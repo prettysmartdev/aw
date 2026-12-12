@@ -1,0 +1,36 @@
+---
+source: crates/aw-data/src/manifest/edit.rs
+expression: diff(&text)
+---
+--- aw.toml
++++ aw.toml
+@@ -2,6 +2,15 @@
+ [aw]
+ manifest = 1
+ 
++[[hook]]
++name = "fs"
++kind = "tools"
++path = "fs.wasm"
++
++[hook.permissions]
++# The project, read-write.
++fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
++
+ # Retries the model when it is busy.
+ [[hook]]
+ name = "retry"
+@@ -16,13 +25,4 @@
+ config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+ permissions = { http = ["api.anthropic.com:443"] }
+ 
+-[[hook]]
+-name = "fs"
+-kind = "tools"
+-path = "fs.wasm"
+-
+-[hook.permissions]
+-# The project, read-write.
+-fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
+-
+ # Trailing words.

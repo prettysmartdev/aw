@@ -31,6 +31,8 @@ pub(crate) struct Services {
     pub(crate) aborts: UnboundedSender<EngineError>,
     /// The session's slash commands and the changes they wait to apply.
     pub(crate) registry: crate::commands::Registry,
+    /// Where `aw:host/manifest` calls go: the session's run loop.
+    pub(crate) manifest: UnboundedSender<crate::manifest::ManifestMessage>,
 }
 
 impl Services {
@@ -60,6 +62,12 @@ pub(crate) struct HookCtx {
     /// Whether the user has been told this instance was denied the
     /// terminal.
     pub(crate) terminal_denied: bool,
+    /// Whether the hook may read and edit the manifest.
+    pub(crate) manifest: bool,
+    /// Whether the hook may suggest the user's next message.
+    pub(crate) suggest: bool,
+    /// Whether the user was told this instance may not suggest.
+    pub(crate) suggest_denied: bool,
     config: WasiConfigVariables,
 }
 
@@ -165,6 +173,9 @@ impl Sandbox {
             status_lines: self.grants.status,
             terminal: self.grants.terminal,
             terminal_denied: false,
+            manifest: self.grants.manifest,
+            suggest: self.grants.suggest,
+            suggest_denied: false,
             config: config.unwrap_or(&self.config).iter().cloned().collect(),
             services,
         };

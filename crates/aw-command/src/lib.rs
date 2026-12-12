@@ -28,6 +28,7 @@ mod chat;
 mod check;
 mod component;
 mod docs;
+mod edits;
 mod error;
 mod explain;
 mod frontend;
@@ -56,8 +57,8 @@ pub use catalogue::{
     FlagKind, FlagSpec, FlagValue, Invocation, MOST_USED,
 };
 pub use chat::{
-    ChatTerminal, Console, ConsoleInfo, ConsoleSettings, DOUBLE_PRESS, HISTORY_SIZE, Interrupts, SlashCommand,
-    SlashCommands,
+    ChatTerminal, Console, ConsoleInfo, ConsoleSettings, DOUBLE_PRESS, HISTORY_SIZE, Interrupts, ONBOARDING_SUGGESTION,
+    SlashCommand, SlashCommands, Suggestion,
 };
 pub use check::{CheckCommand, CheckCommandBuilder, CheckFrontend, CheckReport, CheckedHook};
 pub use docs::{commands_markdown, errors_markdown};
@@ -211,6 +212,16 @@ pub struct FirstRunCommand {
 }
 
 impl FirstRunCommand {
+    /// Setup with `init`, then `run` on the manifest it saves. The chat that
+    /// follows suggests its first message, [`ONBOARDING_SUGGESTION`], to
+    /// show that the agent can change itself; later runs suggest nothing.
+    pub fn new(init: InitCommand, run: RunCommandBuilder) -> Self {
+        Self {
+            init,
+            run: run.suggestion(Some(ONBOARDING_SUGGESTION.to_string())),
+        }
+    }
+
     /// Asks the setup questions, saves the manifest and runs it.
     pub async fn run_with_frontend<F: InitFrontend + RunFrontend>(
         self,
@@ -261,13 +272,13 @@ impl Command {
                     .interrupts(interrupts.clone());
                 match run.clone().build() {
                     Err(AwError::Locate(aw_data::LocateError::NoManifest { .. })) if !invocation.named => {
-                        Command::FirstRun(FirstRunCommand {
-                            init: InitCommand::builder(env)
+                        Command::FirstRun(FirstRunCommand::new(
+                            InitCommand::builder(env)
                                 .first_run(true)
                                 .overrides(target.overrides)
                                 .build()?,
                             run,
-                        })
+                        ))
                     }
                     built => Command::Run(built?),
                 }
@@ -351,4 +362,23 @@ pub(crate) fn json(value: &impl serde::Serialize) -> String {
     let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
     text.push('\n');
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_run_after_first_time_setup_suggests_a_first_message() {
+        let home = tempfile::tempdir().unwrap();
+        let env = ProcessEnv::new(home.path()).with_var("AW_HOME", home.path().to_string_lossy().into_owned());
+        let init = InitCommand::builder(env.clone()).first_run(true).build().unwrap();
+        let first = FirstRunCommand::new(init, RunCommand::builder(env.clone()));
+        assert_eq!(first.run.suggested(), Some(ONBOARDING_SUGGESTION));
+        assert_eq!(
+            RunCommand::builder(env).suggested(),
+            None,
+            "a later run suggests nothing"
+        );
+    }
 }

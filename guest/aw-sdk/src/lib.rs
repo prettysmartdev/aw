@@ -105,6 +105,7 @@ pub mod gate;
 pub mod http;
 pub mod input;
 pub mod log;
+pub mod manifest;
 pub mod model;
 pub mod output;
 pub mod process;

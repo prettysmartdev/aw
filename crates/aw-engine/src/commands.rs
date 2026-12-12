@@ -103,6 +103,8 @@ pub enum ReloadTrigger {
     Command,
     /// aw received `SIGHUP`.
     Signal,
+    /// A hook edited the manifest through `aw:host/manifest`.
+    Manifest,
 }
 
 /// A reload that reached the turn boundary, for the session to carry out.

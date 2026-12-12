@@ -147,10 +147,21 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
             let Some(console) = self.console.clone() else {
                 return false;
             };
-            let text = self.err_painter.approval(request);
+            // A hook may be drawing a tool call's line: it waits, and the
+            // prompt starts on a clean line.
+            if let Some(block) = &self.block {
+                block.hold(true);
+            }
+            let mut text = self.err_painter.approval(request);
+            if self.err_painter.style().terminal {
+                text.insert_str(0, "\r\x1b[2K");
+            }
             self.err(&text);
             let yes = matches!(console.read_key().await, Ok(Key::Char('y' | 'Y')));
             self.err(if yes { "yes\n" } else { "no\n" });
+            if let Some(block) = &self.block {
+                block.hold(false);
+            }
             yes
         })
     }

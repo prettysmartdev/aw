@@ -40,12 +40,35 @@ impl ManifestTarget {
 
     /// Finds, loads and resolves the manifest with `defaults`.
     pub fn resolve_with(&self, env: &ProcessEnv, defaults: Defaults) -> Result<ResolvedManifest, AwError> {
+        self.resolve_from(env, defaults, None)
+    }
+
+    /// Finds the manifest and resolves `text` as its contents, with
+    /// `defaults`: what the file would load as if it held `text`.
+    pub(crate) fn resolve_text(
+        &self,
+        env: &ProcessEnv,
+        defaults: Defaults,
+        text: String,
+    ) -> Result<ResolvedManifest, AwError> {
+        self.resolve_from(env, defaults, Some(text))
+    }
+
+    fn resolve_from(
+        &self,
+        env: &ProcessEnv,
+        defaults: Defaults,
+        text: Option<String>,
+    ) -> Result<ResolvedManifest, AwError> {
         let home = AwHome::resolve(env)?;
         let located = ManifestLocator::new()
             .path(self.path.clone())
             .name(self.name.clone())
             .locate(env, &home)?;
-        let manifest = Manifest::load(&located.path)?;
+        let manifest = match text {
+            Some(text) => Manifest::parse(aw_data::SourceFile::new(&located.path, text))?,
+            None => Manifest::load(&located.path)?,
+        };
         Ok(ResolvedManifest::builder(manifest, env, &home)
             .defaults(defaults)
             .overrides(self.overrides.clone())

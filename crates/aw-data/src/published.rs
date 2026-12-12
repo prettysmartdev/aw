@@ -7,30 +7,34 @@
 pub(crate) const VERSION: &str = "0.1.0";
 
 /// Each component published to `ghcr.io/prettysmartdev/aw-<name>`, the
-/// SHA-256 of its bytes (`None` until a release publishes it), and the
+/// SHA-256 of its bytes (`None` until a release publishes it), the
 /// `setup` presets and `settings` of its `aw:metadata`, as JSON, when it
-/// has any.
+/// has any, and what the model is told of it: its one-line description
+/// (the crate's), the hook kinds it exports and the permissions its
+/// `aw:metadata` asks for, as JSON.
 #[rustfmt::skip]
 pub(crate) const COMPONENTS: &[Published] = &[
-    ("context-basic", None, None, None),
-    ("context-compact", None, None, None),
-    ("driver-default", None, None, None),
-    ("gate-ask", None, None, None),
-    ("input-stdin", None, None, None),
-    ("mcp", None, None, None),
-    ("model-anthropic", None, Some(r#"[{"endpoint":{"config":"base_url","default":"https://api.anthropic.com","env":"ANTHROPIC_BASE_URL"},"id":"anthropic","key":{"config":"api_key","env":"ANTHROPIC_API_KEY"},"label":"Anthropic","model":"model","models":["claude-fable-5-2","claude-opus-5-5","claude-sonnet-5-5","claude-haiku-5-5"]}]"#), Some(r#"[{"command":true,"doc":"The model to use.","flag":true,"key":"model","runtime":true,"type":"string","values":"models"},{"command":true,"doc":"How much effort the model spends","flag":true,"key":"effort","runtime":true,"type":{"enum":["low","medium","high","xhigh","max"]}}]"#)),
-    ("model-openai", None, Some(r#"[{"endpoint":{"config":"base_url","default":"https://api.openai.com/v1","env":"OPENAI_BASE_URL"},"id":"openai","key":{"config":"api_key","env":"OPENAI_API_KEY"},"label":"OpenAI","model":"model","models":["gpt-6.2-astra","gpt-6.2-sol","gpt-6.1-terra","gpt-6-luna"]},{"config":{"provider":"ollama"},"endpoint":{"config":"base_url","default":"http://localhost:11434/v1","env":"OLLAMA_HOST"},"id":"ollama","label":"Ollama","model":"model","models":["qwen3:8b","llama3.1:8b"]}]"#), Some(r#"[{"command":true,"doc":"The model to use.","flag":true,"key":"model","runtime":true,"type":"string","values":"models"},{"command":"effort","doc":"How much the model reasons","flag":"effort","key":"reasoning_effort","runtime":true,"type":{"enum":["minimal","low","medium","high"]}}]"#)),
-    ("model-retry", None, None, None),
-    ("output-cli", None, None, None),
-    ("status-usage", None, None, Some(r#"[{"command":"show-usage","default":false,"doc":"Shows the session's usage after the provider and model: tokens, cache, cost and context fill, as `fields` says.","key":"show_usage","runtime":true,"type":"bool"},{"doc":"The usage fields of the status line, in order, as a JSON list.","key":"fields","runtime":true,"type":"json"}]"#)),
-    ("tools-fs", None, None, None),
-    ("tools-shell", None, None, None),
+    ("context-basic", None, None, None, r#"{"description":"The default context hook: the system prompt.","kinds":["context"],"permissions":{}}"#),
+    ("context-compact", None, None, None, r#"{"description":"A context hook that summarises older turns once the conversation grows too long.","kinds":["context","commands"],"permissions":{"conversation":"write","env":[],"fs":[],"http":[],"process":[]}}"#),
+    ("driver-default", None, None, None, r#"{"description":"The default driver: the agent loop.","kinds":["driver"],"permissions":{}}"#),
+    ("gate-ask", None, None, None, r#"{"description":"The default gate: asks the user before each tool call.","kinds":["gate"],"permissions":{}}"#),
+    ("input-stdin", None, None, None, r#"{"description":"The default input hook: user messages from the terminal.","kinds":["input"],"permissions":{"env":[],"fs":[],"http":[],"process":[],"terminal":true}}"#),
+    ("mcp", None, None, None, r#"{"description":"Tools from MCP servers, over stdio and streamable HTTP.","kinds":["tools"],"permissions":{"env":["PATH","HOME"],"fs":[{"mode":"ro"}],"http":[],"process":[]}}"#),
+    ("model-anthropic", None, Some(r#"[{"endpoint":{"config":"base_url","default":"https://api.anthropic.com","env":"ANTHROPIC_BASE_URL"},"id":"anthropic","key":{"config":"api_key","env":"ANTHROPIC_API_KEY"},"label":"Anthropic","model":"model","models":["claude-fable-5-2","claude-opus-5-5","claude-sonnet-5-5","claude-haiku-5-5"]}]"#), Some(r#"[{"command":true,"doc":"The model to use.","flag":true,"key":"model","runtime":true,"type":"string","values":"models"},{"command":true,"doc":"How much effort the model spends","flag":true,"key":"effort","runtime":true,"type":{"enum":["low","medium","high","xhigh","max"]}}]"#), r#"{"description":"A model hook for the Anthropic Messages API.","kinds":["model"],"permissions":{"env":[],"fs":[],"http":["api.anthropic.com:443"],"process":[]}}"#),
+    ("model-openai", None, Some(r#"[{"endpoint":{"config":"base_url","default":"https://api.openai.com/v1","env":"OPENAI_BASE_URL"},"id":"openai","key":{"config":"api_key","env":"OPENAI_API_KEY"},"label":"OpenAI","model":"model","models":["gpt-6.2-astra","gpt-6.2-sol","gpt-6.1-terra","gpt-6-luna"]},{"config":{"provider":"ollama"},"endpoint":{"config":"base_url","default":"http://localhost:11434/v1","env":"OLLAMA_HOST"},"id":"ollama","label":"Ollama","model":"model","models":["qwen3:8b","llama3.1:8b"]}]"#), Some(r#"[{"command":true,"doc":"The model to use.","flag":true,"key":"model","runtime":true,"type":"string","values":"models"},{"command":"effort","doc":"How much the model reasons","flag":"effort","key":"reasoning_effort","runtime":true,"type":{"enum":["minimal","low","medium","high"]}}]"#), r#"{"description":"A model hook for the OpenAI Chat Completions API, and compatible servers such as Ollama.","kinds":["model"],"permissions":{}}"#),
+    ("model-retry", None, None, None, r#"{"description":"Model middleware that retries failures that may pass.","kinds":["model"],"permissions":{}}"#),
+    ("output-cli", None, None, None, r#"{"description":"The default output and prompt hooks: the terminal chat.","kinds":["prompt","output"],"permissions":{"env":[],"fs":[],"http":[],"process":[],"terminal":true}}"#),
+    ("status-usage", None, None, Some(r#"[{"command":"show-usage","default":false,"doc":"Shows the session's usage after the provider and model: tokens, cache, cost and context fill, as `fields` says.","key":"show_usage","runtime":true,"type":"bool"},{"doc":"The usage fields of the status line, in order, as a JSON list.","key":"fields","runtime":true,"type":"json"}]"#), r#"{"description":"A status line with the provider and model of each answer, and the session's tokens, cache, cost and context fill when switched on.","kinds":["output","commands"],"permissions":{"env":[],"fs":[],"http":[],"process":[],"status":1}}"#),
+    ("tools-fs", None, None, None, r#"{"description":"Tools that read, write, list and edit files in a granted directory.","kinds":["tools"],"permissions":{"env":[],"fs":[{"mode":"rw"}],"http":[],"process":[]}}"#),
+    ("tools-manifest", None, None, None, r#"{"description":"Tools and commands that let the agent read and change its own manifest.","kinds":["tools","commands"],"permissions":{"env":[],"fs":[],"http":[],"manifest":true,"process":[]}}"#),
+    ("tools-shell", None, None, None, r#"{"description":"A tool that runs shell commands with the shell the hook is granted.","kinds":["tools"],"permissions":{"env":["PATH","HOME"],"fs":[{"mode":"rw"}],"http":[],"process":["sh"]}}"#),
 ];
 
-/// A component's name, digest, setup presets and settings.
+/// A component's name, digest, setup presets, settings and info.
 pub(crate) type Published = (
     &'static str,
     Option<&'static str>,
     Option<&'static str>,
     Option<&'static str>,
+    &'static str,
 );

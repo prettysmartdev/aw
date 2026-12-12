@@ -3,6 +3,7 @@
 mod commands;
 mod conversation;
 pub(crate) mod log;
+mod manifest;
 mod process;
 mod state;
 mod status;

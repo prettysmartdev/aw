@@ -43,6 +43,9 @@ struct State {
     last_draw: Option<Instant>,
     /// Whether a drawing of changed lines is waiting for its turn.
     pending: bool,
+    /// Whether aw asks the user something, so hooks' progress on stderr
+    /// waits.
+    held: bool,
 }
 
 impl StatusBlock {
@@ -54,6 +57,17 @@ impl StatusBlock {
             output_terminal,
             state: Mutex::new(State::default()),
         })
+    }
+
+    /// Holds hooks' writes to stderr, such as a tool call's spinner, while
+    /// aw itself asks the user something; `false` lets them through again.
+    pub(crate) fn hold(&self, held: bool) {
+        self.lock().held = held;
+    }
+
+    /// Whether hooks' writes to stderr are held.
+    pub(crate) fn held(&self) -> bool {
+        self.lock().held
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

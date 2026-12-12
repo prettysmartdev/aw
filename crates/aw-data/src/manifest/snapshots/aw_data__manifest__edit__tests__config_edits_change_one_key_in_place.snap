@@ -1,0 +1,22 @@
+---
+source: crates/aw-data/src/manifest/edit.rs
+expression: diff(&text)
+---
+--- aw.toml
++++ aw.toml
+@@ -7,13 +7,14 @@
+ name = "retry"
+ kind = "model"
+ path = "retry.wasm"
++config = { attempts = 3 }
+ 
+ # The model, talking to Anthropic.
+ [[hook]]
+ name = "llm"
+ kind = "model"
+ path = "llm.wasm" # built locally
+-config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
++config = { model = "claude-sonnet-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+ permissions = { http = ["api.anthropic.com:443"] }
+ 
+ [[hook]]

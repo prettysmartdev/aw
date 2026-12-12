@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use aw_data::manifest::{NewHook, SourceRef, validate_name};
+use aw_data::manifest::{Edit, NewHook, SourceRef, validate_name};
 use aw_data::{
     AwHome, HookKind, Lockfile, Manifest, ManifestError, ManifestLocator, ModelSetup, PathOverrides, PermissionRequest,
     ProcessEnv, RolePaths, lock_path, merged_names,
@@ -89,14 +89,19 @@ impl AddCommand {
         }
     }
 
-    /// The manifest's text with `hook` added, checked: a name the manifest,
-    /// its plugins or its defaults already use is [`AwError::HookExists`].
+    /// The manifest's text with `hook` added after its other hooks, its
+    /// comments and layout kept, checked: a name the manifest, its plugins
+    /// or its defaults already use is [`AwError::HookExists`].
     fn added(&self, manifest: &Manifest, hook: &NewHook) -> Result<String, AwError> {
-        let mut text = manifest.file().text().to_string();
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&hook.to_toml());
+        let text = aw_data::manifest::edit(
+            manifest.file(),
+            &[Edit::AddHook {
+                toml: hook.to_toml(),
+                position: None,
+            }],
+            &[],
+        )?
+        .text;
         let added = Manifest::parse(aw_data::SourceFile::new(&self.manifest, text.clone()))
             .map_err(|error| name_taken(error, &hook.name, &self.manifest))?;
         merged_names(&added, &aw_data::Defaults::builtin(&self.env))

@@ -35,6 +35,7 @@ mod host;
 mod inspect;
 mod limits;
 mod live;
+mod manifest;
 mod oci;
 mod runtime;
 mod sandbox;
@@ -59,5 +60,6 @@ pub use host::{
 };
 pub use inspect::{ComponentInfo, ExportedHook, InspectError};
 pub use live::{HookCall, LiveHook, LiveHooks};
+pub use manifest::{EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest};
 pub use runtime::Runtime;
 pub use session::{Rejection, Reload, Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome};

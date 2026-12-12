@@ -47,20 +47,23 @@ Welcome to aw. Let's set up your first agent.
 ? Model           › claude-fable-5-2 (recommended)
                     …
 ? Let the agent read and edit files in the current directory? › Yes
+? Let the agent add hooks and change its own setup? › Yes
 
 ✓ Saved ~/.aw/manifests/default.toml
-✓ Ready  7 fetched, 7 compiled  3.8s
+✓ Ready  8 fetched, 8 compiled  3.8s
 
-›
+› add a model and usage status line  ⇥ tab
 ```
 
-- At most three questions, each with a sensible preselected default. An OpenRouter preset of `aw-model-openai` is planned (#13); until it lands OpenRouter is not offered. The providers are the setup presets of the default model components (or of the component given with `aw init --model <source>`), read from their metadata: the host keeps no list of providers. Presets whose API key variable is set come first, marked; then hosted ones whose key is missing; then local servers, marked with the address they would use, which aw does not probe. A question with only one possible answer is not asked.
+- At most four questions, each with a sensible preselected default. An OpenRouter preset of `aw-model-openai` is planned (#13); until it lands OpenRouter is not offered. The providers are the setup presets of the default model components (or of the component given with `aw init --model <source>`), read from their metadata: the host keeps no list of providers. Presets whose API key variable is set come first, marked; then hosted ones whose key is missing; then local servers, marked with the address they would use, which aw does not probe. A question with only one possible answer is not asked.
 - Once a provider is picked, its model hook lists the models its backend offers (`model.models()`), sandboxed with only the preset's grants, while a status line shows `listing`. The preset's recommended model comes first, then the listed ones, at most 20. Listing is skipped when the key is missing; when it fails or the hook cannot list, a warning says why and setup offers the models the preset suggests.
 - If the chosen provider's key is missing, setup saves the manifest, says which variable to set and how, and exits with code 2 instead of asking for the secret.
 - A variable that moves a provider's endpoint, such as `OLLAMA_HOST`, `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`, is followed, and the hook is granted the moved host; an address aw cannot read is AW0130.
 - The result is a normal named manifest in the aw home; `aw init` runs the same flow on demand, and `aw init --global <name>` creates further named manifests. `aw add <model component>` asks the same provider and model questions for the component it adds, and offers the preset's grants for consent.
 - Without a terminal, first run does not prompt: it fails with exit code 2 and tells the user to run `aw init`.
-- `aw init` without a terminal takes the first provider and its recommended model, and grants no file access: nobody answered the question, so the default of deny applies.
+- `aw init` without a terminal takes the first provider and its recommended model, and grants no file access and leaves out the manifest tools: nobody answered the questions, so the default of deny applies.
+- The last question adds `aw-tools-manifest` with `permissions = { manifest = true }`, written into the new manifest as its own entry (never a default hook), so the agent can add hooks and change its setup when asked; every widening change it makes is still approved at the terminal (`security.md` rule 23).
+- The first line read after the very first run's setup shows the suggestion `add a model and usage status line` (see Input below): a first message that asks the agent, through the manifest tools, to add `aw-status-usage`. It is shown once, in that session only; `aw init` and later runs never show it.
 
 ## Fetching and preparing components
 
@@ -120,6 +123,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Input
 - Prompt marker `› ` in bold. Line editing, history (persisted per manifest in the aw home), and bracketed paste come from the host line editor.
 - Enter sends. Alt-Enter or Ctrl-J inserts a newline; pasted multi-line text stays one message.
+- A suggested next message shows in the empty input line as a dim placeholder followed by a dim `⇥ tab` (`tab` without Unicode). Tab puts it into the line, Enter then sends it; typing anything else replaces it, and it never sends itself. Layer 2 decides what is suggested and when, the host's first-run onboarding or a hook granted `suggest = true` (`aw:host/terminal.suggest`); the frontend only draws it and binds Tab. It applies to the next line read only, and never to a one-shot run.
 - Tab completes slash commands and file paths; completing a command's arguments is planned (no issue yet). The slash commands are the session's registry (`aw:host/commands`): the main input hook's own, the built-in `/set`, each setting's command and each hook's commands, never a list in the host's frontend.
 - The line editor returns each line as typed, and the input hook dispatches slash commands. `aw-input-stdin` handles `/help`, which lists every slash command with its arguments, a one-line summary and where it comes from, and `/quit`; it sends any other `/word` line to the registry. A command's text is shown as it returns; a command that submits a message starts a turn with it; a command that asks a question shows the picker, then runs with the answer. The input hook answers a name no one offers with `unknown command /word; /help lists the commands`, and sends a line such as `/etc/hosts: what is it?` as a message.
 - A refused command (a value of the wrong type, a reference, an unknown setting, a failing hook command) is shown as an error, with its code and fix, and the chat goes on. A setting changed with `/set <hook>.<key> <value>` or its command (`/model claude-sonnet-5-5`) answers `llm.model is now claude-sonnet-5-5, from the next turn`; `/set` alone lists the settings that may change, their values and where each comes from. A setting command without a value toggles a `bool` setting (it answers `<hook>.<key> is now true, from the next turn`, then `false` the next time); for any other type, such as `/model`, it opens a picker of its values with the current one marked and chosen by Enter; `/model` lists the models the hook's backend offers, else its preset's suggestions.
@@ -144,6 +148,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   ```
   Widening lines are marked, removals red, additions green. `y` applies; any other key, Enter included, declines with `manifest reload declined; the agent runs as before`. The file is not changed back.
 - Without a chat (`-p`, piped input) a widening reload is refused with AW0230; a manifest that cannot be read, resolved, fetched or started, or a change the session cannot take (the driver, `[aw.paths]`, `[aw.log]`), is AW0231. Both keep the agent as it was. A manifest that cannot be watched is the warning AW0232.
+- A hook granted `manifest = true` (such as `aw-tools-manifest`) changes the manifest through aw, which writes the file and reloads it before the next message with the same line. When the edit widens what the agent can do, the same prompt opens with `? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:` and declining answers `manifest edit declined; nothing changed`; the file is written only after `y`, and the reload that follows does not ask again. Without a chat the edit is refused with AW0230 and the file is not touched. An edit of the hook's own entry or of an entry holding `manifest` (AW0234), over a file changed on disk (AW0235), or naming a hook the file lacks (AW0142) is shown as an error and nothing changes. `/manifest` shows the file and the default hooks below it; `/manifest undo` restores the file as it was before the last edit a hook made, asking first when that widens (`? Undoing the last manifest edit widens what the agent can do:`), and answers `undid the last manifest edit (narrowing change)` with the diff, or AW0236 when there is nothing to undo.
 
 ### Status lines
 - Hooks granted `status = N` keep up to N lines each on screen, for example usage, cost and context fill updated after each turn. Each hook has its own slot; slots are drawn in manifest order.
@@ -165,9 +170,11 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   ```
   ● read_file  src/main.rs                 ✓ 0.1s
   ● write_file src/lib.rs (+12 −3)         ✓ 0.2s
+  ● manifest_add_hook retry                ✓ neutral · 0.1s
   ● shell      cargo test                  ✗ exit 101 · 4.2s
   ```
   The first lines of a failing result are shown dim beneath it; successful results stay collapsed.
+  A result's status, when the tool gives one, sits after the mark: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`).
 - Errors inside the session (provider error, component trap, timeout) are shown inline in the standard error shape, and the prompt returns.
 
 ### Approvals

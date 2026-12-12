@@ -53,11 +53,16 @@ impl Reply {
     /// An Anthropic stream calling `write_file` to write `content` to
     /// `path`, as the default tools hook takes it.
     pub fn write_file(path: &str, content: &str) -> Self {
-        let input = serde_json::json!({"path": path, "content": content}).to_string();
+        Self::tool_use("write_file", serde_json::json!({"path": path, "content": content}))
+    }
+
+    /// An Anthropic stream calling tool `name` with `input`.
+    pub fn tool_use(name: &str, input: serde_json::Value) -> Self {
+        let input = input.to_string();
         let event = |data: serde_json::Value| format!("event: {}\ndata: {data}\n\n", data["type"].as_str().unwrap());
         let events = [
             serde_json::json!({"type": "message_start", "message": {"id": "msg_01", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [], "stop_reason": null, "usage": {"input_tokens": 120, "output_tokens": 1}}}),
-            serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_09", "name": "write_file", "input": {}}}),
+            serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_09", "name": name, "input": {}}}),
             serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": input}}),
             serde_json::json!({"type": "content_block_stop", "index": 0}),
             serde_json::json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 42}}),

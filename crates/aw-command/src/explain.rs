@@ -234,6 +234,11 @@ An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook se
         explanation: r#"The setting is fixed for the session: its component does not let it change while the session runs, the manifest locks it with `runtime = false`, or it belongs to the driver, which keeps running through the whole session. Set it before the session starts, in the hook's `config` or with its flag."#,
     },
     ErrorDoc {
+        code: "AW0142",
+        summary: "a manifest edit names a hook the manifest file does not have",
+        explanation: r#"A hook granted `manifest = true` edits the running agent's manifest through `aw:host/manifest`, one structured edit at a time. Edits that change an entry (its config, permissions, limits, place or binding) need the entry to be in the manifest file. A hook from aw's defaults is not: replace it with an entry of the same name and `replace = true`, which the edit can then change, or remove it, which adds it to `[aw] remove`."#,
+    },
+    ErrorDoc {
         code: "AW0143",
         summary: "a granted directory cannot be seen at its host path",
         explanation: r#"An fs grant without `guest` lets the hook see the directory at its host path, symbolic links resolved, so a file the hook names has the same path as in the shell and the programs it starts. A WASI path is UTF-8 and starts with `/`, and this directory's path is not one: it is not UTF-8, or not in that form (as on Windows). Give the grant the absolute path the hook should see it at instead:
@@ -413,6 +418,31 @@ The hook then reports paths under `/work`, which programs it starts do not see."
         code: "AW0232",
         summary: "the manifest could not be watched",
         explanation: r#"aw watches the manifest it runs, and its lock file, so changes apply at the next turn. It could not read the file to watch it. This is a warning: the session goes on, and `/reload` reloads the manifest when you ask."#,
+    },
+    ErrorDoc {
+        code: "AW0233",
+        summary: "a hook was denied the manifest",
+        explanation: r#"Hooks read and change the running agent's manifest through `aw:host/manifest`, and only with `permissions = { manifest = true }`, which `aw add` offers when the component asks for it (`aw-tools-manifest` does). Without it, the call fails inside the hook and the session continues. Even with the grant, every change goes through the same classification as a reload: anything that widens what the agent can do asks you first."#,
+    },
+    ErrorDoc {
+        code: "AW0234",
+        summary: "a hook may not edit that manifest entry",
+        explanation: r#"A hook granted `manifest = true` changes the manifest, but never its own entry nor any entry that holds the `manifest` grant, whatever the change and even when you would approve it: otherwise a hook could raise its own grants or limits, or those of another hook that edits the manifest. Nothing was changed. Edit that entry in the manifest file yourself; aw reloads it at the next turn and asks before anything widens."#,
+    },
+    ErrorDoc {
+        code: "AW0235",
+        summary: "the manifest changed on disk since the session loaded it",
+        explanation: r#"A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Once you send your next message, the changed file reloads (asking you first if it widens what the agent can do); then the edit can be made again."#,
+    },
+    ErrorDoc {
+        code: "AW0236",
+        summary: "there is no manifest edit to undo",
+        explanation: r#"`/manifest undo` restores the manifest file as it was before the last edit a hook made through `aw:host/manifest`. aw keeps a backup of each edit under the state directory, in `manifest-history/`. There is none for this manifest, or the last was already undone. A backup is restored only over the file its edit wrote; edit the file yourself to change it back."#,
+    },
+    ErrorDoc {
+        code: "AW0237",
+        summary: "a hook was denied suggesting the next message",
+        explanation: r#"A hook suggests what you might send next through `aw:host/terminal.suggest`: aw shows it dim in the input line, and it becomes your message only if you press Tab and then Enter. Even so, a suggestion can steer you, so a hook makes one only with `permissions = { suggest = true }`, which `aw add` offers when the component asks for it. Without it, the call fails inside the hook and the session continues."#,
     },
     ErrorDoc {
         code: "AW0301",

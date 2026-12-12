@@ -9,10 +9,13 @@
 //! that state outlives a re-created instance.
 //!
 //! A `bool` setting, `whisper`, adds `whisper` to the system prompt when on;
-//! `/whisper` alone toggles it.
+//! `/whisper` alone toggles it. With `suggest` in its config it suggests
+//! that text as the user's next message whenever it prepares a request,
+//! which needs the `suggest` grant.
 //!
 //! - `/dream <topic>` sends `Dream about <topic>.` to the agent;
 //! - `/mood` asks which mood, then runs `/mood <answer>`, which says it;
+//! - `/hint <text>` suggests `<text>` as the user's next message;
 //! - `/broken` fails.
 
 use aw::commands::Outcome;
@@ -33,13 +36,16 @@ struct Tone {
     #[setting(runtime, command, default = false)]
     #[serde(default)]
     whisper: bool,
+    /// What to suggest as the next message after each request.
+    #[serde(default)]
+    suggest: Option<String>,
 }
 
 fn plain() -> String {
     "plain".to_string()
 }
 
-#[aw::hook]
+#[aw::hook(permissions(suggest))]
 impl Context for Tone {
     async fn prepare(&self, mut req: Request, next: &Next<Self>) -> aw::Result<Request> {
         let turn = TURNS.get()?.unwrap_or_default() + 1;
@@ -49,6 +55,10 @@ impl Context for Tone {
             req.system.push("whisper".to_string());
         }
         req.system.push(format!("turn: {turn}"));
+        if let Some(text) = &self.suggest {
+            // Refused without the grant; the host reports that once.
+            let _ = aw::terminal::suggest(text);
+        }
         next.prepare(req).await
     }
 }
@@ -78,6 +88,13 @@ impl Tone {
             return Ok(Outcome::choose(question, "mood"));
         }
         Ok(Outcome::done(format!("the mood is {args}")))
+    }
+
+    /// Suggests the user's next message.
+    #[command(args = "<text>")]
+    fn hint(&self, args: &str) -> aw::Result<Outcome> {
+        aw::terminal::suggest(args)?;
+        Ok(Outcome::quiet())
     }
 
     /// Always fails.
