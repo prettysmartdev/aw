@@ -101,6 +101,42 @@ impl aw::Model for Example {
 - Setup runs `models()` sandboxed with exactly the preset's grants, only when the key variable is set, and falls back to the preset's models if it fails.
 - Preset `config` holds literal values only, never secrets: the key always comes from `key(env, …)` as `{ env = "NAME" }`.
 
+## Settings: `--model` and `/model`
+
+Derive `aw::Settings` and mark the model field so users can pick the model with `--model`, `/model <id>` or the `/model` picker, and any other knob the same way. `values = models` makes the picker list what your `models()` returns, else your presets' `models`. A change applies at the next turn, in a new instance with the new config; the conversation carries over.
+
+```rust
+use aw::prelude::*;
+use aw_provider_anthropic::{self as anthropic, Options};
+
+#[derive(serde::Deserialize, aw::Settings)]
+#[serde(deny_unknown_fields)]
+struct Claude {
+    /// The model to use.
+    #[setting(flag, runtime, command, values = models)]
+    model: String,
+    /// How much effort the model spends
+    #[setting(flag, runtime, command, one_of = ["low", "medium", "high"])]
+    effort: Option<String>,
+    api_key: aw::Secret<String>,
+}
+
+#[aw::hook]
+impl aw::Model for Claude {
+    async fn complete(&self, req: Request) -> aw::Result<Events> {
+        let options = Options {
+            model: self.model.clone(),
+            max_tokens: 64000,
+            effort: self.effort.clone(),
+        };
+        anthropic::complete(anthropic::BASE_URL, self.api_key.expose(), &req, &options).await
+    }
+}
+```
+
+- Never mark a `Secret` field: the derive refuses it, and aw never lets a flag or `/set` read the environment.
+- Name a provider-specific key after what users know: `#[setting(flag = "effort", runtime, command = "effort", …)] reasoning_effort` keeps the config key but offers `--effort`.
+
 ## Build, test and add
 
 ```sh

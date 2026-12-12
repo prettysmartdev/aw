@@ -8,11 +8,13 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use super::{
-    ConversationAccess, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides, LogSettings,
-    MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions, Removal, SourceRef,
-    StackName, validate_env_name, validate_name, validate_namespaced_name, validate_program,
+    Alias, AliasTarget, ConversationAccess, Exposure, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides,
+    LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions, Removal,
+    SettingOverride, SourceRef, StackName, validate_env_name, validate_name, validate_namespaced_name,
+    validate_program,
 };
 use crate::oci::InvalidReference;
+use crate::settings::{validate_command_name, validate_flag_name};
 use crate::source::SourceFile;
 use crate::version::{RequiresError, check_requires};
 
@@ -53,6 +55,8 @@ struct RawAw {
     remove: Vec<Spanned<String>>,
     log: Option<RawLog>,
     paths: Option<RawPaths>,
+    #[serde(default)]
+    aliases: BTreeMap<String, Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +89,24 @@ struct RawHook {
     config: Option<Spanned<toml::Table>>,
     permissions: Option<RawPermissions>,
     limits: Option<RawLimits>,
+    #[serde(default)]
+    settings: BTreeMap<String, Spanned<RawSettingOverride>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSettingOverride {
+    flag: Option<RawExposure>,
+    runtime: Option<bool>,
+    command: Option<RawExposure>,
+}
+
+/// `flag = false`, `flag = true` or `flag = "name"`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawExposure {
+    On(bool),
+    Name(String),
 }
 
 /// `kind = "output"` or `kind = ["output", "prompt"]`.
@@ -153,6 +175,12 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         .into_iter()
         .map(|name| parser.removal(name))
         .collect::<Result<_, _>>()?;
+    let aliases = raw
+        .aw
+        .aliases
+        .into_iter()
+        .map(|(name, target)| parser.alias(name, target))
+        .collect::<Result<_, _>>()?;
     let mut names = BTreeSet::new();
     let mut hooks = Vec::with_capacity(raw.hook.len());
     for raw_hook in raw.hook {
@@ -172,6 +200,7 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         log,
         paths,
         hooks,
+        aliases,
         file,
     })
 }
@@ -334,6 +363,11 @@ impl Parser<'_> {
             .map(|limits| self.limits(&name, limits))
             .transpose()?
             .unwrap_or_default();
+        let settings = raw
+            .settings
+            .into_iter()
+            .map(|(key, change)| self.setting_override(key, change))
+            .collect::<Result<_, _>>()?;
         Ok(HookEntry {
             name,
             replace,
@@ -347,8 +381,83 @@ impl Parser<'_> {
             config,
             permissions,
             limits,
+            settings,
             location,
         })
+    }
+
+    /// One `settings.<key>` entry of a hook.
+    fn setting_override(
+        &self,
+        key: String,
+        raw: Spanned<RawSettingOverride>,
+    ) -> Result<(String, SettingOverride), ManifestError> {
+        let span = raw.span();
+        let raw = raw.into_inner();
+        if validate_name(&key).is_err() {
+            return Err(self.invalid(format!("`{key}` is not a setting key"), span));
+        }
+        let exposure = |raw: Option<RawExposure>, check: fn(&str) -> Result<(), String>| match raw {
+            None => Ok(None),
+            Some(RawExposure::On(false)) => Ok(Some(Exposure::Hidden)),
+            Some(RawExposure::On(true)) => Ok(Some(Exposure::Shown)),
+            Some(RawExposure::Name(name)) => check(&name)
+                .map(|()| Some(Exposure::Named(name)))
+                .map_err(|message| self.invalid(message, span.clone())),
+        };
+        let flag = exposure(raw.flag, validate_flag_name)?;
+        let command = exposure(raw.command, validate_command_name)?;
+        Ok((
+            key,
+            SettingOverride {
+                flag,
+                runtime: raw.runtime,
+                command,
+                location: self.file.location(span),
+            },
+        ))
+    }
+
+    /// One `[aw.aliases]` entry: `name = "hook.key"` for a setting, or
+    /// `name = "hook:command"` for a hook's command.
+    fn alias(&self, name: String, target: Spanned<String>) -> Result<Alias, ManifestError> {
+        let span = target.span();
+        let location = self.file.location(span.clone());
+        let written = target.into_inner();
+        let invalid = |reason: String| ManifestError::InvalidAlias {
+            name: name.clone(),
+            reason,
+            location: location.clone(),
+        };
+        if validate_flag_name(&name).is_err() && validate_command_name(&name).is_err() {
+            return Err(invalid(
+                "its name must be a flag or command name: lowercase letters, digits and `-`, starting with a letter"
+                    .to_string(),
+            ));
+        }
+        let hook_name = |hook: &str| validate_name(hook).is_ok() || validate_namespaced_name(hook).is_ok();
+        let target = if let Some((hook, key)) = written.rsplit_once('.')
+            && hook_name(hook)
+            && validate_name(key).is_ok()
+        {
+            AliasTarget::Setting {
+                hook: hook.to_string(),
+                key: key.to_string(),
+            }
+        } else if let Some((hook, command)) = written.rsplit_once(NAMESPACE_SEPARATOR)
+            && hook_name(hook)
+            && validate_command_name(command).is_ok()
+        {
+            AliasTarget::Command {
+                hook: hook.to_string(),
+                command: command.to_string(),
+            }
+        } else {
+            return Err(invalid(format!(
+                "`{written}` must name a setting as `hook.key` or a command as `hook:command`"
+            )));
+        };
+        Ok(Alias { name, target, location })
     }
 
     /// Checks a hook's name. `:` is reserved for hooks from plugins,

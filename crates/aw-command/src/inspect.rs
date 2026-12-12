@@ -81,6 +81,49 @@ pub struct Inspection {
     /// The tools it offers, when it is a tools hook that lists them without
     /// config.
     pub tools: Vec<InspectedTool>,
+    /// The settings it declares.
+    pub settings: Vec<InspectedSetting>,
+    /// Whether it exports slash commands, `aw:hooks/commands`.
+    pub commands: bool,
+}
+
+/// One setting a component declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InspectedSetting {
+    /// Its key in the hook's config.
+    pub key: String,
+    /// What it takes, as `a string` or `one of low, high`.
+    pub takes: String,
+    /// Its default, as config holds it.
+    pub default: Option<String>,
+    /// The flag that sets it, without `--`.
+    pub flag: Option<String>,
+    /// The command that changes it while the session runs, without `/`.
+    pub command: Option<String>,
+    /// Whether it may change while the session runs.
+    pub runtime: bool,
+    /// What it is.
+    pub doc: String,
+}
+
+impl InspectedSetting {
+    /// One line: `key  takes  [default]  --flag  /command  doc`.
+    pub fn line(&self) -> String {
+        let mut parts = vec![self.key.clone(), self.takes.clone()];
+        if let Some(default) = &self.default {
+            parts.push(format!("[default: {default}]"));
+        }
+        if let Some(flag) = &self.flag {
+            parts.push(format!("--{flag}"));
+        }
+        match &self.command {
+            Some(command) => parts.push(format!("/{command}")),
+            None if self.runtime => parts.push("/set".to_string()),
+            None => {}
+        }
+        parts.push(self.doc.clone());
+        parts.join("  ")
+    }
 }
 
 /// One hook a component exports.
@@ -106,6 +149,8 @@ impl Inspection {
     pub const TOOLS: &'static str = "tools";
     /// The label of the list of imports.
     pub const IMPORTS: &'static str = "imports";
+    /// The label of the list of settings.
+    pub const SETTINGS: &'static str = "settings";
 
     /// The one-line fields a report shows, each with its label.
     pub fn fields(&self) -> Vec<(&'static str, String)> {
@@ -119,6 +164,7 @@ impl Inspection {
                     hook.kind.clone()
                 }
             })
+            .chain(self.commands.then(|| "commands".to_string()))
             .collect();
         let requested = if self.requested.is_empty() {
             "nothing".to_string()
@@ -176,6 +222,21 @@ impl InspectCommand {
             imports: info.imports.clone(),
             requested: info.metadata.permissions.iter().map(ToString::to_string).collect(),
             tools,
+            settings: info
+                .metadata
+                .settings
+                .iter()
+                .map(|decl| InspectedSetting {
+                    key: decl.key.clone(),
+                    takes: decl.ty.expected(),
+                    default: decl.default.as_ref().map(aw_data::settings::encode),
+                    flag: decl.flag.clone(),
+                    command: decl.command.clone().filter(|_| decl.runtime),
+                    runtime: decl.runtime,
+                    doc: decl.doc.clone(),
+                })
+                .collect(),
+            commands: info.commands,
         };
         if self.json {
             frontend.print(&crate::json(&report));

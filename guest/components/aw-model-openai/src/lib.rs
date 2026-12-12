@@ -24,10 +24,11 @@ use aw_provider_openai::{self as openai, Options};
 use serde::Deserialize;
 
 /// The hook's config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Settings)]
 #[serde(deny_unknown_fields)]
 struct OpenAi {
     /// The model to use.
+    #[setting(flag, runtime, command, values = models)]
     model: String,
     /// The API key, from a secret; local servers need none.
     api_key: Option<Secret<String>>,
@@ -39,6 +40,13 @@ struct OpenAi {
     max_tokens: Option<u32>,
     /// How much the model reasons: `minimal`, `low`, `medium` or `high`; by
     /// default the model's own.
+    #[setting(
+        doc = "How much the model reasons",
+        flag = "effort",
+        runtime,
+        command = "effort",
+        one_of = ["minimal", "low", "medium", "high"]
+    )]
     reasoning_effort: Option<String>,
 }
 

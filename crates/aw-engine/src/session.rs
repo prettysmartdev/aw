@@ -1,16 +1,18 @@
 //! A session: the linked hooks of one manifest, run by its driver.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aw_data::{ProcessEnv, ResolvedManifest, session};
+use aw_data::{HookKind, ProcessEnv, ResolvedManifest, SettingError, Settings, StackName, session};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::bindings::types::{HookError, Message};
+use crate::commands::{Builtin, Registry, TurnBoundary};
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
-use crate::error::{Denial, EngineError, HookFailure, HookRef};
+use crate::error::{Denial, EngineError, FailureReason, HookFailure, HookRef};
 use crate::graph::Graph;
 use crate::host::{ConversationStore, LogRecord, LogSink, NoTerminal, StateStore, StatusBoard, Terminal};
 use crate::live::{LiveHook, LiveHooks};
@@ -28,6 +30,66 @@ pub enum SessionEvent {
     /// A hook other than the driver trapped or broke a limit. The call failed
     /// and the session went on with a fresh instance of the hook.
     HookFailed(HookFailure),
+    /// A slash command, or a change it asked for, did not happen. The
+    /// session went on as it was.
+    Rejected(Rejection),
+}
+
+/// Why a slash command, or the change it asked for, did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Rejection {
+    /// A setting's name or value was refused; nothing changed.
+    Setting(SettingError),
+    /// A hook could not be re-created with its changed settings at the
+    /// turn boundary. It runs on with its old instance and settings.
+    Recreate {
+        /// The hook.
+        hook: HookRef,
+        /// Why its new instance could not be made.
+        reason: FailureReason,
+    },
+    /// A hook's command failed.
+    Command {
+        /// The hook whose command it is.
+        hook: String,
+        /// The command, without `/`.
+        command: String,
+        /// What the hook said, or how it failed.
+        message: String,
+    },
+    /// Several hooks have a command of this name, and `[aw.aliases]`
+    /// picks none.
+    Ambiguous {
+        /// The command, without `/`.
+        command: String,
+        /// The hooks that have it.
+        hooks: Vec<String>,
+    },
+}
+
+impl std::error::Error for Rejection {}
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Rejection::Setting(error) => error.fmt(f),
+            Rejection::Recreate { hook, reason } => write!(
+                f,
+                "hook {hook} could not start with its new settings: it {reason}, so it keeps its old ones"
+            ),
+            Rejection::Command { hook, command, message } => write!(f, "/{command} of hook `{hook}` failed: {message}"),
+            Rejection::Ambiguous { command, hooks } => {
+                let qualified: Vec<String> = hooks.iter().map(|hook| format!("/{hook}:{command}")).collect();
+                write!(
+                    f,
+                    "/{command} is a command of {}; type {}",
+                    hooks.join(" and "),
+                    qualified.join(" or ")
+                )
+            }
+        }
+    }
 }
 
 /// Shows what happens in a session.
@@ -73,6 +135,7 @@ pub struct SessionBuilder<'a> {
     terminal: Arc<dyn Terminal>,
     ends: Arc<dyn StackEnds>,
     conversation: Vec<Message>,
+    settings: Option<Settings>,
 }
 
 impl Session {
@@ -92,7 +155,19 @@ impl Session {
             terminal: Arc::new(NoTerminal),
             ends: Arc::new(TerminalDefaults),
             conversation: Vec::new(),
+            settings: None,
         }
+    }
+
+    /// Where changed settings wait for the next turn boundary. Re-creating
+    /// a hook there with new config keeps its state and the conversation.
+    pub fn boundary(&self) -> Arc<TurnBoundary> {
+        Arc::clone(&self.services.registry.boundary)
+    }
+
+    /// The session's settings, with every value set so far.
+    pub fn settings(&self) -> Settings {
+        self.services.registry.settings()
     }
 
     /// The session's id, a UUIDv7.
@@ -198,11 +273,59 @@ impl SessionBuilder<'_> {
         self
     }
 
+    /// Runs with `settings`, whose flag values are set, instead of the
+    /// settings the hooks' metadata declares with none set.
+    pub fn settings(mut self, settings: Settings) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
     /// Creates the session's state and log, and links its hooks.
     pub fn build(self) -> Result<Session, EngineError> {
+        let settings = match self.settings {
+            Some(settings) => settings,
+            None => Settings::build(
+                self.manifest,
+                |hook| self.prepared.metadata(hook),
+                &aw_data::Reserved {
+                    flags: Vec::new(),
+                    commands: Builtin::ALL.iter().map(|builtin| builtin.name().to_string()).collect(),
+                },
+            )
+            .map_err(|error| EngineError::Settings(Box::new(error)))?,
+        };
+        let mut manifest = self.manifest.clone();
+        manifest.apply_settings(&settings);
+        let manifest = &manifest;
+        let registry = Registry::new(
+            settings,
+            manifest
+                .hooks()
+                .iter()
+                .filter(|hook| self.prepared.exports_commands(&hook.name))
+                .map(|hook| hook.name.clone())
+                .collect(),
+            manifest
+                .hooks()
+                .iter()
+                .filter(|hook| hook.joins(HookKind::Model))
+                .map(|hook| hook.name.clone())
+                .collect(),
+            manifest
+                .stack(HookKind::Input, &StackName::main())
+                .flat_map(|hook| {
+                    self.prepared
+                        .metadata(&hook.name)
+                        .map(|metadata| metadata.commands.clone())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|decl| (hook.name.clone(), decl))
+                })
+                .collect(),
+        );
         let id = uuid::Uuid::now_v7().to_string();
-        let paths = self.manifest.paths();
-        let log = self.manifest.log();
+        let paths = manifest.paths();
+        let log = manifest.log();
         let session_dir = paths.session_dir(&id);
         let (sender, events) = mpsc::unbounded_channel();
         let (abort_sender, aborts) = mpsc::unbounded_channel();
@@ -211,9 +334,9 @@ impl SessionBuilder<'_> {
             _lock: lock,
             state: StateStore::new(session_dir.clone()),
             conversation: ConversationStore::new(&session_dir, self.conversation)?,
-            status: StatusBoard::new(self.manifest),
+            status: StatusBoard::new(manifest),
             log: LogSink::new(
-                paths.log_file(self.manifest.label(), &id),
+                paths.log_file(manifest.label(), &id),
                 id.clone(),
                 log.level,
                 log.stderr,
@@ -222,18 +345,20 @@ impl SessionBuilder<'_> {
             terminal: self.terminal,
             events: sender,
             aborts: abort_sender,
+            registry,
         });
         let graph = Graph::link(
             self.runtime.engine(),
-            self.manifest,
+            manifest,
             self.prepared,
             self.env,
             &services,
             &self.ends,
         )?;
+        services.registry.attach(graph.handles().clone());
         Ok(Session {
             id,
-            driver: self.manifest.driver().map(HookRef::of),
+            driver: manifest.driver().map(HookRef::of),
             graph,
             services,
             events,
@@ -243,8 +368,8 @@ impl SessionBuilder<'_> {
     }
 }
 
-/// The driver's error as a sentence fragment.
-fn describe(error: &HookError) -> String {
+/// A hook's error as a sentence fragment.
+pub(crate) fn describe(error: &HookError) -> String {
     match error {
         HookError::Unsupported => "it does not support this call".to_string(),
         HookError::InvalidInput(message) => format!("invalid input: {message}"),

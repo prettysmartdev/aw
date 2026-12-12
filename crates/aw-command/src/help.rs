@@ -68,6 +68,33 @@ impl CommandCatalogue {
     }
 }
 
+/// The "From your manifest" section: the flags the selected manifest's
+/// hooks add, each with the hook that declares it.
+pub(crate) fn component_flag_table(flags: &[crate::ComponentFlag]) -> String {
+    let rows: Vec<(String, String)> = flags
+        .iter()
+        .map(|flag| {
+            let value = flag
+                .value_name
+                .as_ref()
+                .map(|name| format!(" <{name}>"))
+                .unwrap_or_default();
+            let mut help = flag.help.clone();
+            if !flag.choices.is_empty() {
+                help.push_str(&format!(": {}", flag.choices.join(", ")));
+            }
+            help.push_str(&format!(" [hook: {}]", flag.hook));
+            (format!("    --{}{value}", flag.long), help)
+        })
+        .collect();
+    let width = rows.iter().map(|(flag, _)| flag.len()).max().unwrap_or(0);
+    let mut text = "\nFrom your manifest:\n".to_string();
+    for (flag, help) in rows {
+        text.push_str(&format!("  {flag:width$}  {help}\n"));
+    }
+    text
+}
+
 /// A positional argument as usage shows it: `<NAME>` when required, else
 /// `[NAME]`.
 fn usage(arg: &ArgSpec) -> String {

@@ -203,6 +203,11 @@ pub enum EngineError {
     /// but its manifest has no driver.
     #[error("the session has no driver hook to run")]
     NoDriver,
+    /// The hooks' settings, as the manifest exposes them, do not fit
+    /// together: two claim one flag or command, or the manifest names a
+    /// setting no hook declares.
+    #[error(transparent)]
+    Settings(Box<aw_data::ManifestError>),
     /// The driver returned an error.
     #[error("driver {hook} failed: {message}")]
     DriverFailed {

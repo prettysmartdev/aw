@@ -10,6 +10,11 @@ pub(crate) fn interface(kind: HookKind) -> String {
     format!("aw:hooks/{kind}@{HOOKS_VERSION}")
 }
 
+/// The interface a hook exports to offer slash commands.
+pub(crate) fn commands_interface() -> String {
+    format!("aw:hooks/commands@{HOOKS_VERSION}")
+}
+
 /// Whether an import is one the host provides to every hook.
 pub(crate) fn is_provided_import(name: &str) -> bool {
     const WASI_03: &[&str] = &["cli", "clocks", "filesystem", "http", "random", "sockets"];
@@ -24,6 +29,7 @@ pub(crate) fn is_provided_import(name: &str) -> bool {
             "terminal@0.1.",
             "process@0.1.",
             "status@0.1.",
+            "commands@0.1.",
         ]
         .iter()
         .any(|prefix| rest.starts_with(prefix));
@@ -76,6 +82,7 @@ mod tests {
             "aw:host/terminal@0.1.0",
             "aw:host/process@0.1.0",
             "aw:host/status@0.1.0",
+            "aw:host/commands@0.1.0",
             "aw:hooks/types@0.1.0",
             "aw:hooks/model@0.1.0",
         ] {
@@ -87,6 +94,7 @@ mod tests {
             "wasi:keyvalue/store@0.2.0",
             "aw:host/process@1.0.0",
             "aw:hooks/driver@0.1.0",
+            "aw:hooks/commands@0.1.0",
             "aw:hooks/model@1.0.0",
             "example:thing/api",
         ] {

@@ -240,6 +240,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-settings"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
 name = "fixture-tools"
 version = "0.1.0"
 dependencies = [

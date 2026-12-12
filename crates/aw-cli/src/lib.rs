@@ -50,7 +50,7 @@ fn fail(env: &ProcessEnv, error: AwError) -> u8 {
 /// with exit code 130 when `interrupts` says so. Returns the exit code.
 pub async fn run(args: Vec<OsString>, env: ProcessEnv, interrupts: Interrupts) -> u8 {
     let (out_terminal, err_terminal) = (std::io::stdout().is_terminal(), std::io::stderr().is_terminal());
-    let parsed = parse(args).map_err(AwError::from);
+    let parsed = parse(args, &env);
     let options = parsed
         .as_ref()
         .map_or_else(|_| GlobalOptions::default(), GlobalOptions::lenient);

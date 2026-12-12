@@ -9,9 +9,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::bindings::types::{
-    CheckRequest, Decision, Event, HookError, Message, ModelEvent, ModelInfo, Question, Request, ToolCall, ToolResult,
-    ToolSpec,
+    CheckRequest, CommandSpec, Decision, Event, HookError, Message, ModelEvent, ModelInfo, Outcome, Question, Request,
+    ToolCall, ToolResult, ToolSpec,
 };
+use crate::commands::{CommandError, CommandInfo};
 use crate::error::{EngineError, HookFailure};
 use crate::graph::{self, Bridged, HookHandle};
 use crate::sandbox::Services;
@@ -89,6 +90,28 @@ impl LiveHooks {
         &self.session_dir
     }
 
+    /// Runs `line` as if the user typed it: `Ok(None)` when it is no
+    /// command. What it changes applies at the next [`end_turn`](Self::end_turn).
+    pub async fn command(&self, line: &str) -> Result<Option<Outcome>, CommandError> {
+        self.services.registry.run(line, "", &self.services.events).await
+    }
+
+    /// Every command the user can run now.
+    pub async fn commands(&self) -> Vec<CommandInfo> {
+        self.services.registry.list("").await
+    }
+
+    /// Ends a turn, as the driver's call to the input stack returning
+    /// does: hooks whose settings changed are re-created.
+    pub async fn end_turn(&self) {
+        crate::commands::end_turn(&self.services).await;
+    }
+
+    /// The session's settings, with every value set so far.
+    pub fn settings(&self) -> aw_data::Settings {
+        self.services.registry.settings()
+    }
+
     /// Stops every hook.
     pub async fn stop(mut self) {
         self.tasks.shutdown().await;
@@ -107,6 +130,26 @@ impl LiveHook {
     {
         self.handle
             .call::<P, (Result<T, HookError>,)>(&wit::interface(kind), function, params)
+            .await
+            .map(|(result,)| result)
+    }
+
+    /// `commands.list`.
+    pub async fn command_specs(&self) -> HookCall<Vec<CommandSpec>> {
+        self.handle
+            .call::<(), (Result<Vec<CommandSpec>, HookError>,)>(&wit::commands_interface(), "list", ())
+            .await
+            .map(|(result,)| result)
+    }
+
+    /// `commands.invoke`.
+    pub async fn invoke(&self, name: &str, args: &str) -> HookCall<Outcome> {
+        self.handle
+            .call::<(String, String), (Result<Outcome, HookError>,)>(
+                &wit::commands_interface(),
+                "invoke",
+                (name.to_string(), args.to_string()),
+            )
             .await
             .map(|(result,)| result)
     }

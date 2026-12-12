@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use aw_data::{HookKind, ProcessEnv, ResolvedHook, ResolvedManifest, StackName};
 use futures::future::BoxFuture;
-use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use wasmtime::Engine;
 use wasmtime::component::{
@@ -25,7 +24,7 @@ use wasmtime::component::{
 };
 
 use crate::bindings::types::{HookError, ModelEvent, Request};
-use crate::bindings::{conversation, log, process, state, status, terminal};
+use crate::bindings::{commands, conversation, log, process, state, status, terminal};
 use crate::component_store::Prepared;
 use crate::ends::StackEnds;
 use crate::error::{EngineError, HookFailure, HookRef};
@@ -33,7 +32,7 @@ use crate::sandbox::{HookCtx, Sandbox, Services};
 use crate::wit;
 
 pub(crate) use actor::HookHandle;
-use actor::{Actor, Job, export};
+use actor::{Actor, Inbox, export};
 pub(crate) use bridge::Bridged;
 use bridge::{bridge, into_stream};
 
@@ -56,7 +55,7 @@ impl Graph {
     ) -> Result<Self, EngineError> {
         let base = base_linker(engine).map_err(EngineError::Runtime)?;
         let mut handles = BTreeMap::new();
-        let mut inboxes: Vec<mpsc::UnboundedReceiver<Job>> = Vec::new();
+        let mut inboxes: Vec<Inbox> = Vec::new();
         for hook in manifest.hooks() {
             let (handle, inbox) = HookHandle::new(HookRef::of(hook));
             handles.insert(hook.name.clone(), handle);
@@ -78,7 +77,10 @@ impl Graph {
                     Some(handle) => Target::Hook(handle.clone()),
                     None => Target::End(Arc::clone(ends)),
                 };
-                link_kind(&mut linker, kind, target).map_err(link_error)?;
+                // The driver's call to the head of `input` ends a turn: what
+                // waits for the turn boundary applies when it returns.
+                let turn = (kind == HookKind::Input && hook.joins(HookKind::Driver)).then(|| Arc::clone(services));
+                link_kind(&mut linker, kind, target, turn).map_err(link_error)?;
             }
             let pre = linker.instantiate_pre(component).map_err(link_error)?;
             actors.push(Actor {
@@ -90,6 +92,11 @@ impl Graph {
             });
         }
         Ok(Self { actors, handles })
+    }
+
+    /// Every hook's handle, by hook name.
+    pub(crate) fn handles(&self) -> &BTreeMap<String, HookHandle> {
+        &self.handles
     }
 
     /// Starts every hook's task and returns their handles, by hook name.
@@ -126,17 +133,24 @@ fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
     terminal::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     process::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     status::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
+    commands::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     linker.instance(&format!("aw:hooks/types@{}", wit::HOOKS_VERSION))?;
     Ok(linker)
 }
 
 /// Defines the interface of `kind`, forwarding to `target`.
-fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, target: Target) -> wasmtime::Result<()> {
+fn link_kind(
+    linker: &mut Linker<HookCtx>,
+    kind: HookKind,
+    target: Target,
+    turn: Option<Arc<Services>>,
+) -> wasmtime::Result<()> {
     let name = wit::interface(kind);
     let mut instance = linker.instance(&name)?;
     let route = Route {
         interface: name,
         target,
+        turn,
     };
     match kind {
         HookKind::Driver => Ok(()),
@@ -164,6 +178,9 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, target: Target) -> wa
 struct Route {
     interface: String,
     target: Target,
+    /// Set on the driver's `input` route: after each call, the changes
+    /// that wait for the turn boundary apply.
+    turn: Option<Arc<Services>>,
 }
 
 /// The hook that answers a route, or the stack ends when there is none.
@@ -205,6 +222,9 @@ impl Route {
                         .await
                         .map_or_else(|failure| Err(failed(&failure)), |(result,)| result),
                 };
+                if let Some(services) = &route.turn {
+                    crate::commands::end_turn(services).await;
+                }
                 Ok((result,))
             })
         })

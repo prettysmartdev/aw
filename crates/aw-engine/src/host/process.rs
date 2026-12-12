@@ -620,6 +620,7 @@ mod tests {
             limits: Default::default(),
             origin: aw_data::HookOrigin::Default,
             written: Default::default(),
+            settings: Default::default(),
         };
         hook.grants.fs = vec![
             Preopen {

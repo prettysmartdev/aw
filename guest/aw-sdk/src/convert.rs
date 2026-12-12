@@ -416,6 +416,44 @@ impl From<Event> for wit::Event {
     }
 }
 
+impl From<crate::commands::CommandSpec> for wit::CommandSpec {
+    fn from(value: crate::commands::CommandSpec) -> Self {
+        Self {
+            name: value.name,
+            summary: value.summary,
+            args_hint: value.args_hint,
+            ext: value.ext,
+        }
+    }
+}
+
+impl From<crate::commands::Outcome> for wit::Outcome {
+    fn from(value: crate::commands::Outcome) -> Self {
+        use crate::commands::Outcome;
+        match value {
+            Outcome::Done(text) => wit::Outcome::Done(text),
+            Outcome::Submit(message) => wit::Outcome::Submit(message.into()),
+            Outcome::Choose(choice) => wit::Outcome::Choose(wit::CommandChoice {
+                question: choice.question.into(),
+                command: choice.command,
+            }),
+            Outcome::Exit => wit::Outcome::Exit,
+        }
+    }
+}
+
+impl From<wit::Outcome> for crate::commands::Outcome {
+    fn from(value: wit::Outcome) -> Self {
+        use crate::commands::{CommandChoice, Outcome};
+        match value {
+            wit::Outcome::Done(text) => Outcome::Done(text),
+            wit::Outcome::Submit(message) => Outcome::Submit(message.into()),
+            wit::Outcome::Choose(choice) => Outcome::Choose(CommandChoice::new(choice.question.into(), choice.command)),
+            wit::Outcome::Exit => Outcome::Exit,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

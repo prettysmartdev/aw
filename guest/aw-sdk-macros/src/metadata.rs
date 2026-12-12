@@ -389,27 +389,7 @@ impl Args {
     /// emitted for WebAssembly, where custom sections are what the host
     /// reads.
     pub(crate) fn metadata(&self) -> TokenStream2 {
-        let Some(json) = self.json() else {
-            return TokenStream2::new();
-        };
-        let bytes = syn::LitByteStr::new(json.as_bytes(), Span::call_site());
-        let len = json.len();
-        quote! {
-            #[cfg(target_family = "wasm")]
-            const _: () = {
-                // SAFETY: the section holds plain bytes that nothing reads at
-                // run time; the host reads them from the file. Placing data in
-                // a named section is `unsafe` only because a section name
-                // could collide with one the linker gives meaning to, and
-                // `aw:metadata` is not such a name. Rejected alternative: a
-                // file beside the component, which `aw add` and registries
-                // would have to carry along with it.
-                #[allow(unsafe_code)]
-                #[unsafe(link_section = "aw:metadata")]
-                #[used]
-                static METADATA: [u8; #len] = *#bytes;
-            };
-        }
+        self.json().map(section).unwrap_or_default()
     }
 
     /// Every model the setup presets name, first seen first.
@@ -421,6 +401,30 @@ impl Args {
             }
         }
         models
+    }
+}
+
+/// The `aw:metadata` custom section holding `json`. It is only emitted for
+/// WebAssembly, where custom sections are what the host reads; the host
+/// reads every chunk the linker puts in the section, one JSON object each.
+pub(crate) fn section(json: String) -> TokenStream2 {
+    let bytes = syn::LitByteStr::new(json.as_bytes(), Span::call_site());
+    let len = json.len();
+    quote! {
+        #[cfg(target_family = "wasm")]
+        const _: () = {
+            // SAFETY: the section holds plain bytes that nothing reads at
+            // run time; the host reads them from the file. Placing data in
+            // a named section is `unsafe` only because a section name
+            // could collide with one the linker gives meaning to, and
+            // `aw:metadata` is not such a name. Rejected alternative: a
+            // file beside the component, which `aw add` and registries
+            // would have to carry along with it.
+            #[allow(unsafe_code)]
+            #[unsafe(link_section = "aw:metadata")]
+            #[used]
+            static METADATA: [u8; #len] = *#bytes;
+        };
     }
 }
 

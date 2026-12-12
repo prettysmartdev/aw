@@ -12,6 +12,7 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 | `aw:host/conversation` | reading the conversation; the driver also writes it |
 | `aw:host/log` | records in the session log, tagged with the hook's name |
 | `aw:host/terminal` | the terminal's size and colour capability, whether the user chats, and Ctrl-C; reading lines or keys and writing need the `terminal` grant |
+| `aw:host/commands` | the list of the session's slash commands; running one needs the `terminal` grant |
 | `wasi:config/store` | the hook's own `config` values, with secrets resolved |
 | `wasi:clocks`, `wasi:random` | time and randomness |
 | `wasi:cli` | only the variables its `env` grant names; no standard input or output |
@@ -29,7 +30,7 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 | `http` | `["host:port"]` | outgoing HTTP requests to exactly that host and port. Each request, including a redirect, is checked. |
 | `env` | `["NAME"]` | the named environment variables, also for the programs the hook starts. |
 | `conversation` | `"write"` | appending to and replacing the conversation, as compaction does. The driver writes it without the grant. |
-| `terminal` | `true` | reading the user's lines and keys and writing to the terminal. The default `input` and `ui` hooks have it; a hook that replaces one needs it in its own entry. Written text keeps colours and styling, carriage returns and erase-line; every other control character and escape sequence is removed. |
+| `terminal` | `true` | reading the user's lines and keys, writing to the terminal, and running slash commands for the user. The default `input` and `ui` hooks have it; a hook that replaces one needs it in its own entry. Written text keeps colours and styling, carriage returns and erase-line; every other control character and escape sequence is removed. |
 | `status` | `1` to `8` | up to that many status lines kept on screen under the input and the spinner, in a slot of the hook's own, drawn in manifest order. Control characters are removed and lines are cut to the terminal width. |
 | `process` | `["git", "/usr/bin/env"]` | starting exactly these programs: a name found on aw's `PATH`, or an absolute path. Arguments are passed as they are, with no shell. A program sees only the `env` grant's variables and those the hook sets, which may not be ones that make it load or run other code, such as `PATH`, `LD_*`, `BASH_ENV`, `NODE_OPTIONS`, `PYTHONPATH` or `GIT_SSH_COMMAND`; runs in a granted directory (the first one the hook is granted unless it names another; a hook with no `fs` grant cannot start one without naming a directory), and is killed when waiting for it takes longer than `call_timeout_ms` or the hook ends. |
 

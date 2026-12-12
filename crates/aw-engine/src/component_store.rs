@@ -98,6 +98,7 @@ pub struct Prepared {
     components: BTreeMap<String, Component>,
     metadata: BTreeMap<String, ComponentMetadata>,
     digests: BTreeMap<String, Digest>,
+    commands: std::collections::BTreeSet<String>,
     lock_changed: bool,
     fetched: usize,
     compiled: usize,
@@ -117,6 +118,11 @@ impl Prepared {
     /// The digest of hook `name`'s component.
     pub fn digest(&self, name: &str) -> Option<&Digest> {
         self.digests.get(name)
+    }
+
+    /// Whether hook `name`'s component exports `aw:hooks/commands`.
+    pub fn exports_commands(&self, name: &str) -> bool {
+        self.commands.contains(name)
     }
 
     /// Whether the lock file gained, lost or changed a pin.
@@ -223,6 +229,7 @@ impl ComponentStore {
             components: BTreeMap::new(),
             metadata: BTreeMap::new(),
             digests: BTreeMap::new(),
+            commands: std::collections::BTreeSet::new(),
             lock_changed: false,
             fetched: downloads,
             compiled: 0,
@@ -260,7 +267,11 @@ impl ComponentStore {
                     component
                 }
             };
-            kinds.insert(hook.name.clone(), self.check_contract(hook, &component)?);
+            let (hook_kinds, commands) = self.check_contract(hook, &component)?;
+            kinds.insert(hook.name.clone(), hook_kinds);
+            if commands {
+                prepared.commands.insert(hook.name.clone());
+            }
             let metadata = ComponentInfo::metadata_of(&bytes).map_err(|source| EngineError::InvalidMetadata {
                 hook: HookRef::of(hook),
                 source,
@@ -441,9 +452,10 @@ impl ComponentStore {
     }
 
     /// Checks that the component targets WASI 0.3, imports only what aw
-    /// provides and exports a hook interface, every one `kind` names among
-    /// them. Returns the kinds the hook joins.
-    fn check_contract(&self, hook: &ResolvedHook, component: &Component) -> Result<Vec<HookKind>, EngineError> {
+    /// provides and exports a hook interface or `aw:hooks/commands`, every
+    /// kind `kind` names among them. Returns the kinds the hook joins and
+    /// whether it offers commands.
+    fn check_contract(&self, hook: &ResolvedHook, component: &Component) -> Result<(Vec<HookKind>, bool), EngineError> {
         let engine = self.runtime.engine();
         let ty = component.component_type();
         for (name, _) in ty.imports(engine) {
@@ -477,16 +489,21 @@ impl ComponentStore {
                 interface: wit::interface(*kind),
             });
         }
-        if exported.is_empty() {
+        let commands_interface = wit::commands_interface();
+        let commands = ty
+            .exports(engine)
+            .any(|(name, item)| name == commands_interface && matches!(item.ty, ComponentItem::ComponentInstance(_)));
+        if exported.is_empty() && !commands {
             return Err(EngineError::NoHookExport {
                 hook: HookRef::of(hook),
                 version: wit::HOOKS_VERSION,
             });
         }
-        Ok(match hook.declared_kinds.as_slice() {
+        let kinds = match hook.declared_kinds.as_slice() {
             [] => exported,
             declared => declared.to_vec(),
-        })
+        };
+        Ok((kinds, commands))
     }
 }
 
@@ -502,6 +519,32 @@ fn read(hook: &ResolvedHook, path: &Path) -> Result<Vec<u8>, EngineError> {
             source,
         },
     })
+}
+
+/// The `aw:metadata` of each hook of `manifest` that can be read without
+/// fetching or compiling anything: local component files, registry
+/// components already in the cache under their pin, and aw's published
+/// components, whose settings and setup the release lists. A hook whose
+/// metadata cannot be read so has none here; loading it reports why.
+pub fn cached_metadata(manifest: &ResolvedManifest, lock: &Lockfile) -> BTreeMap<String, ComponentMetadata> {
+    let blobs = BlobCache::new(manifest.paths().blobs_dir());
+    let mut found = BTreeMap::new();
+    for hook in manifest.hooks() {
+        let bytes = match &hook.source {
+            SourceRef::Path { resolved, .. } => std::fs::read(resolved).ok(),
+            SourceRef::Oci { .. } => pinned(hook, lock, LockPolicy::Verify)
+                .ok()
+                .flatten()
+                .and_then(|digest| blobs.get(&digest)),
+        };
+        let metadata = bytes
+            .and_then(|bytes| ComponentInfo::metadata_of(&bytes).ok())
+            .or_else(|| aw_data::Components::Published.published_metadata(&hook.source));
+        if let Some(metadata) = metadata {
+            found.insert(hook.name.clone(), metadata);
+        }
+    }
+    found
 }
 
 /// The digest a registry component must have before it is fetched: the

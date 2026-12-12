@@ -19,3 +19,4 @@ Tests are fast, deterministic and offline. They cover user journeys and failure 
 - Tests never touch the developer's home, network or clock without going through the harness.
 - Setup lists models through the model hook, so end-to-end tests point every provider's endpoint variable (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OLLAMA_HOST`) at a fake server or an address nothing listens on.
 - A flaky test is fixed or deleted the same week; it is never retried into green.
+- No test waits without a bound. End-to-end runs of `aw` are killed after a timeout; a pseudo-terminal test reads aw's output until aw exits, because a process whose terminal output nobody reads may never exit (on macOS the last close of a terminal waits for its output to be read). cargo-nextest kills a test still running after five minutes (`.config/nextest.toml`), so a hang fails with its output instead of running into CI's job timeout.

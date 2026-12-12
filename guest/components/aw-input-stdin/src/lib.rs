@@ -2,10 +2,15 @@
 //! editor reads, or the prompt of a one-shot run.
 //!
 //! The host returns lines as the user typed them, so this hook dispatches
-//! the chat's slash commands: `/help` lists them and `/quit` ends the
-//! input. A line that starts with `/` and a word it does not know gets a
-//! hint; any other line, such as `/etc/hosts: what is it?`, is a message.
+//! the chat's slash commands. `/help` and `/quit` are its own: `/help`
+//! lists every command the session has and `/quit` ends the input. Any
+//! other `/word` goes to the session's commands, such as `/model` or
+//! `/compact`; the hook shows what a command says, sends a message it
+//! submits, asks a question it needs answered and runs it again with the
+//! answer. A line that names no command, such as `/etc/hosts: what is
+//! it?`, is a message.
 
+use aw::commands::{CommandError, CommandInfo, Outcome};
 use aw::prelude::*;
 use aw::terminal::{self, Style, TerminalError};
 use serde::Deserialize;
@@ -14,9 +19,13 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 struct Stdin;
 
-/// The slash commands this hook dispatches, with what each does; the
-/// hook's `commands(…)` declares the same to aw, for completion.
-const COMMANDS: &[(&str, &str)] = &[("/help", "list these commands"), ("/quit", "end the chat")];
+/// The slash commands this hook answers itself, with what each does; the
+/// hook's `commands(…)` declares the same to aw, for help and completion.
+const COMMANDS: &[(&str, &str)] = &[("help", "list these commands"), ("quit", "end the chat")];
+
+/// How many questions one command may ask before it gives up: a command
+/// that keeps asking is broken.
+const MAX_QUESTIONS: usize = 4;
 
 /// What a line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -29,8 +38,8 @@ enum Line {
     Help,
     /// `/quit`.
     Quit,
-    /// A slash command this hook does not know.
-    Unknown(String),
+    /// Another slash command, as typed and trimmed.
+    Command(String),
 }
 
 impl Line {
@@ -39,16 +48,32 @@ impl Line {
         if trimmed.is_empty() {
             return Line::Blank;
         }
-        let command = trimmed
+        let word = trimmed
             .strip_prefix('/')
-            .filter(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphabetic()));
-        match command {
-            Some("help") => Line::Help,
-            Some("quit") => Line::Quit,
-            Some(_) => Line::Unknown(trimmed.to_string()),
+            .map(|rest| rest.split_whitespace().next().unwrap_or_default())
+            .filter(|word| {
+                word.starts_with(|c: char| c.is_ascii_lowercase())
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | ':' | '.'))
+            });
+        match word {
+            Some("help") if trimmed == "/help" => Line::Help,
+            Some("quit") if trimmed == "/quit" => Line::Quit,
+            Some(_) => Line::Command(trimmed.to_string()),
             None => Line::Message(text),
         }
     }
+}
+
+/// What to do after a command.
+enum Next {
+    /// Read the next line.
+    Read,
+    /// Send this message.
+    Send(Message),
+    /// End the input.
+    End,
 }
 
 #[aw::hook(permissions(terminal), commands(help = "list these commands", quit = "end the chat"))]
@@ -69,20 +94,78 @@ impl Input for Stdin {
                 Line::Blank => {}
                 Line::Message(text) => return Ok(Some(Message::user(text))),
                 Line::Quit => return Ok(None),
-                Line::Help => terminal::write_status(&help(color)).await?,
-                Line::Unknown(command) => {
-                    terminal::write_status(&format!("unknown command {command}; /help lists the commands\n")).await?;
-                }
+                Line::Help => terminal::write_status(&help(color, &aw::commands::list().await)).await?,
+                Line::Command(line) => match command(&line).await? {
+                    Next::Read => {}
+                    Next::Send(message) => return Ok(Some(message)),
+                    Next::End => return Ok(None),
+                },
             }
         }
     }
 }
 
-/// The list `/help` shows, the commands in cyan when colour is on.
-fn help(color: bool) -> String {
-    COMMANDS
+/// Runs `line` through the session's commands and acts on the outcome,
+/// asking the user and running the command again when it needs an answer.
+async fn command(line: &str) -> aw::Result<Next> {
+    let mut line = line.to_string();
+    for _ in 0..MAX_QUESTIONS {
+        let outcome = match aw::commands::run(&line).await {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => return Ok(Next::Send(Message::user(line))),
+            Err(CommandError::Unknown(name)) => {
+                terminal::write_status(&format!("unknown command /{name}; /help lists the commands\n")).await?;
+                return Ok(Next::Read);
+            }
+            // aw has shown the user why.
+            Err(CommandError::Failed(_)) => return Ok(Next::Read),
+            Err(error) => {
+                terminal::write_status(&format!("{error}\n")).await?;
+                return Ok(Next::Read);
+            }
+        };
+        match outcome {
+            Outcome::Done(Some(text)) => {
+                terminal::write_status(&format!("{}\n", text.trim_end())).await?;
+                return Ok(Next::Read);
+            }
+            Outcome::Submit(message) => return Ok(Next::Send(message)),
+            Outcome::Exit => return Ok(Next::End),
+            Outcome::Choose(choice) => match aw::prompt::ask(choice.question).await {
+                Ok(answer) => line = format!("/{} {answer}", choice.command),
+                // Escape or Ctrl-C: nothing was chosen.
+                Err(_) => return Ok(Next::Read),
+            },
+            _ => return Ok(Next::Read),
+        }
+    }
+    terminal::write_status(&format!("{line} kept asking; nothing changed\n")).await?;
+    Ok(Next::Read)
+}
+
+/// The list `/help` shows: this hook's commands, then every command the
+/// session has, the names in cyan when colour is on.
+fn help(color: bool, listed: &[CommandInfo]) -> String {
+    let own = COMMANDS
         .iter()
-        .map(|(command, summary)| format!("{}  {summary}\n", Style::new(color).cyan(command)))
+        .map(|(name, summary)| (format!("/{name}"), summary.to_string()));
+    let others = listed
+        .iter()
+        .filter(|command| !COMMANDS.iter().any(|(name, _)| *name == command.name))
+        .map(|command| {
+            let name = match &command.args_hint {
+                Some(hint) => format!("/{} {hint}", command.name),
+                None => format!("/{}", command.name),
+            };
+            (name, command.summary.clone())
+        });
+    let rows: Vec<(String, String)> = own.chain(others).collect();
+    let width = rows.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0);
+    rows.iter()
+        .map(|(name, summary)| {
+            let padding = " ".repeat(width - name.chars().count());
+            format!("{}{padding}  {summary}\n", Style::new(color).cyan(name))
+        })
         .collect()
 }
 
@@ -91,10 +174,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slash_commands_are_dispatched_here() {
+    fn slash_commands_are_dispatched() {
         assert_eq!(Line::parse("/help".into()), Line::Help);
         assert_eq!(Line::parse("  /quit \n".into()), Line::Quit);
-        assert_eq!(Line::parse("/nope".into()), Line::Unknown("/nope".into()));
+        assert_eq!(Line::parse("/nope".into()), Line::Command("/nope".into()));
+        assert_eq!(
+            Line::parse("/model claude-sonnet-5-5\n".into()),
+            Line::Command("/model claude-sonnet-5-5".into())
+        );
+        assert_eq!(
+            Line::parse("/router:route".into()),
+            Line::Command("/router:route".into())
+        );
         assert_eq!(Line::parse(" \n".into()), Line::Blank);
         assert_eq!(Line::parse("hello".into()), Line::Message("hello".into()));
     }
@@ -106,11 +197,12 @@ mod tests {
             Line::Message("/etc/hosts: what is it?".into())
         );
         assert_eq!(Line::parse("/".into()), Line::Message("/".into()));
+        assert_eq!(Line::parse("/Users/me".into()), Line::Message("/Users/me".into()));
     }
 
     #[test]
     fn help_lists_every_command() {
-        assert_eq!(help(false), "/help  list these commands\n/quit  end the chat\n");
-        assert!(help(true).starts_with("\x1b[36m/help\x1b[0m  "));
+        assert_eq!(help(false, &[]), "/help  list these commands\n/quit  end the chat\n");
+        assert!(help(true, &[]).starts_with("\x1b[36m/help\x1b[0m  "));
     }
 }

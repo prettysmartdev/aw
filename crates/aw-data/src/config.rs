@@ -50,6 +50,17 @@ impl ResolvedConfig {
         self.entries.get(key).map(|entry| entry.value.as_str())
     }
 
+    /// Whether `key`'s value holds a secret.
+    pub fn is_secret(&self, key: &str) -> bool {
+        self.entries.get(key).is_some_and(|entry| entry.secret)
+    }
+
+    /// Sets `key` to a literal `value`, as a setting does; a literal is
+    /// never a secret.
+    pub fn set(&mut self, key: &str, value: String) {
+        self.entries.insert(key.to_string(), Entry { value, secret: false });
+    }
+
     /// Every key and value, in key order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.entries
