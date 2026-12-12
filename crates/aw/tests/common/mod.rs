@@ -3,15 +3,22 @@
 #![allow(dead_code, unused_macros, clippy::unwrap_used)]
 
 use std::path::Path;
+use std::time::Duration;
 
 use assert_cmd::Command;
 use aw_test::TestHome;
 
+/// How long one run of `aw` may take before it is killed and its test fails.
+/// The first run compiles every component; `aw test` builds a crate.
+const RUN_TIMEOUT: Duration = Duration::from_secs(240);
+
 /// The `aw` binary with an empty environment: `AW_HOME` and `HOME` in the
-/// temporary directory, run from its working directory.
+/// temporary directory, run from its working directory, killed after
+/// [`RUN_TIMEOUT`].
 pub fn aw(home: &TestHome) -> Command {
     let mut command = Command::cargo_bin("aw").unwrap();
     command
+        .timeout(RUN_TIMEOUT)
         .env_clear()
         .env("AW_HOME", home.aw_home())
         .env("HOME", home.user_home())

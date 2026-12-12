@@ -942,12 +942,6 @@ fn manifest_help(error: &ManifestError) -> String {
                 .to_string()
         }
         ManifestError::GrantPathMissing { .. } => "create the directory, or fix `host` in the grant".to_string(),
-        ManifestError::GrantGuestPath { .. } => {
-            "give the grant the absolute path the hook should see the directory at:\nfs = [{ host = \"{cwd}\", guest = \"/work\" }]".to_string()
-        }
-        ManifestError::DuplicateGuestPath { .. } => {
-            "remove one of the grants, or give one a different `guest` path".to_string()
-        }
         ManifestError::UnknownPlaceholder { .. } => {
             "use `{cwd}` for the directory aw runs in or `{home}` for your home directory, or write the path out:\nfs = [{ host = \"{home}/.agents/skills\", mode = \"ro\" }]".to_string()
         }
@@ -1003,6 +997,12 @@ fn manifest_help(error: &ManifestError) -> String {
         ),
         ManifestError::InvalidAlias { .. } => {
             "alias a setting as `<hook>.<key>` or a command as `<hook>:<command>`:\n[aw.aliases]\nmodel = \"router.model\"".to_string()
+        }
+        ManifestError::GrantGuestPath { .. } => {
+            "give the grant the absolute path the hook should see the directory at:\nfs = [{ host = \"{cwd}\", guest = \"/work\" }]".to_string()
+        }
+        ManifestError::DuplicateGuestPath { .. } => {
+            "remove one of the grants, or give one a different `guest` path".to_string()
         }
     }
 }
