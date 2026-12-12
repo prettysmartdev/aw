@@ -134,7 +134,7 @@ The test case's `kind` names a kind the hook crate's component does not export. 
 ## AW0132
 `aw init --model <source>` and `aw add` set a model hook up from the setup presets its component declares in its `aw:metadata`: the model to use, where its API key comes from and the hosts it talks to. This component declares none. Build it with a preset, `#[aw::hook(setup(id = "...", label = "...", model = "..."))]` in aw-sdk, or add it with `aw add` and write its `config` by hand.
 
-## AW0133
+## AW0143
 An fs grant without `guest` lets the hook see the directory at its host path, symbolic links resolved, so a file the hook names has the same path as in the shell and the programs it starts. A WASI path is UTF-8 and starts with `/`, and this directory's path is not one: it is not UTF-8, or not in that form (as on Windows). Give the grant the absolute path the hook should see it at instead:
 
 ```toml
@@ -143,7 +143,7 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work" }] }
 
 The hook then reports paths under `/work`, which programs it starts do not see.
 
-## AW0134
+## AW0144
 Two fs grants of one hook would show their directories at the same path inside the sandbox, so one would hide the other. A grant without `guest` is seen at its host path, symbolic links resolved, so two grants of the same directory clash too. Remove one of the grants, or give one a different `guest` path.
 
 ## Runtime

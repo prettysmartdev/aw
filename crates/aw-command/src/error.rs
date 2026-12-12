@@ -552,8 +552,8 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::InvalidDigest { .. } => ("AW0115", Usage),
         ManifestError::DriverStack { .. } => ("AW0116", Usage),
         ManifestError::GrantPathMissing { .. } => ("AW0404", NotFound),
-        ManifestError::GrantGuestPath { .. } => ("AW0133", Usage),
-        ManifestError::DuplicateGuestPath { .. } => ("AW0134", Usage),
+        ManifestError::GrantGuestPath { .. } => ("AW0143", Usage),
+        ManifestError::DuplicateGuestPath { .. } => ("AW0144", Usage),
     }
 }
 
@@ -1198,7 +1198,7 @@ mod tests {
                     hook: "a".into(),
                     location: location(),
                 }),
-                "AW0133",
+                "AW0143",
                 Usage,
                 "guest = \"/work\"",
             ),
@@ -1208,7 +1208,7 @@ mod tests {
                     guest: "/work".into(),
                     location: location(),
                 }),
-                "AW0134",
+                "AW0144",
                 Usage,
                 "different `guest` path",
             ),

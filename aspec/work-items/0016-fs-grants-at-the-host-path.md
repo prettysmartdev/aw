@@ -35,8 +35,8 @@ work in whatever directory the user grants, at the path its programs see.
 - No WIT change.
 
 ## UX
-- AW0133 (usage): a granted directory cannot be seen at its host path; fix: give the grant an explicit `guest`.
-- AW0134 (usage): two grants of one hook at one guest path; fix: remove one, or give one a different `guest`.
+- AW0143 (usage): a granted directory cannot be seen at its host path; fix: give the grant an explicit `guest`.
+- AW0144 (usage): two grants of one hook at one guest path; fix: remove one, or give one a different `guest`.
 - Help texts that suggested `guest = "/work"` (AW0110, AW0224) show the form without it and mention `guest` as optional.
 - A request without a guest path reads `fs a directory (read-write)` in `aw inspect`, `aw add` and `aw check`.
 
@@ -46,12 +46,12 @@ work in whatever directory the user grants, at the path its programs see.
 
 ## Edge cases
 - `{cwd}` that is itself a symbolic link: the hook sees the resolved path, as `pwd -P` and the shell see it.
-- Two grants that name the same directory differently (`{cwd}` and `.`) resolve to one guest path: AW0134.
-- Windows paths and non-UTF-8 paths need an explicit `guest` (AW0133).
+- Two grants that name the same directory differently (`{cwd}` and `.`) resolve to one guest path: AW0144.
+- Windows paths and non-UTF-8 paths need an explicit `guest` (AW0143).
 - A component built with this SDK that requests a directory without a guest path is refused by older aw (its metadata lacks a field they require), as invalid metadata rather than read wrongly.
 
 ## Tests
-- Unit (`aw-data`): parsing with and without `guest`; the writer with and without it, and merging; resolution to the canonical host path, through a symbolic link, with `..`; AW0134 for explicit and implicit clashes; AW0133 for non-UTF-8 and non-`/` paths; metadata parsing, display and `is_granted` for requests without a guest path. SDK macro: requests without `guest`.
+- Unit (`aw-data`): parsing with and without `guest`; the writer with and without it, and merging; resolution to the canonical host path, through a symbolic link, with `..`; AW0144 for explicit and implicit clashes; AW0143 for non-UTF-8 and non-`/` paths; metadata parsing, display and `is_granted` for requests without a guest path. SDK macro: requests without `guest`.
 - Unit (`aw-command`): error codes, fixes and their docs; `aw init`'s manifest.
 - Component (`aw-engine` sandbox): a grant without `guest` is read at its host path, and a program's `pwd` and `ls` print the same path; symbolic links inside a grant work only while they stay inside, and links out are refused.
 - End to end (`aw-test`): the real `aw-tools-fs` and `aw-tools-shell` report the same absolute path for a file. Snapshots of `aw add`, `aw check` and `aw inspect` updated.

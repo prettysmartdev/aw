@@ -162,7 +162,7 @@ An `fs` grant has these fields:
 | Field | Meaning |
 |---|---|
 | `host` | The directory to grant. `{cwd}` is the directory aw was started in; a relative path is relative to the manifest's directory. It must exist ([AW0404](errors.md#aw0404)). |
-| `guest` | Optional. The absolute path the hook sees the directory at. Left out, the hook sees it at its host path with symbolic links resolved, the path `pwd` prints there, so the files a tool names are the ones the shell and the programs it starts name. A directory whose path is not UTF-8 or does not start with `/` (as on Windows) needs a `guest` ([AW0133](errors.md#aw0133)). Two grants of one hook may not share a guest path ([AW0134](errors.md#aw0134)). |
+| `guest` | Optional. The absolute path the hook sees the directory at. Left out, the hook sees it at its host path with symbolic links resolved, the path `pwd` prints there, so the files a tool names are the ones the shell and the programs it starts name. A directory whose path is not UTF-8 or does not start with `/` (as on Windows) needs a `guest` ([AW0143](errors.md#aw0143)). Two grants of one hook may not share a guest path ([AW0144](errors.md#aw0144)). |
 | `mode` | `ro` (default) or `rw`. |
 
 A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself.
