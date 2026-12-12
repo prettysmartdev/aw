@@ -29,7 +29,7 @@ pub use aw_engine::harness::{
     run_case,
 };
 pub use aw_engine::{EngineError, Key, hooks};
-pub use home::{MANIFEST_HEADER, Run, TestHome, component, components_dir, fixture, hook};
+pub use home::{MANIFEST_HEADER, Run, TestHome, component, components_dir, fixture, hook, shared_cache_dir};
 pub use loopback::{Reply, Request};
 pub use mcp::FakeMcp;
 pub use models::{FakeAnthropic, FakeOpenAi};
