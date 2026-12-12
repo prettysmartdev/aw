@@ -49,7 +49,7 @@ Welcome to aw. Let's set up your first agent.
 ? Let the agent read and edit files in the current directory? › Yes
 
 ✓ Saved ~/.aw/manifests/default.toml
-✓ Ready  8 fetched, 8 compiled  3.8s
+✓ Ready  7 fetched, 7 compiled  3.8s
 
 ›
 ```
@@ -122,7 +122,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Enter sends. Alt-Enter or Ctrl-J inserts a newline; pasted multi-line text stays one message.
 - Tab completes slash commands and file paths; completing a command's arguments is planned (no issue yet). The slash commands are the session's registry (`aw:host/commands`): the main input hook's own, the built-in `/set`, each setting's command and each hook's commands, never a list in the host's frontend.
 - The line editor returns each line as typed, and the input hook dispatches slash commands. `aw-input-stdin` handles `/help`, which lists every slash command with its arguments, a one-line summary and where it comes from, and `/quit`; it sends any other `/word` line to the registry. A command's text is shown as it returns; a command that submits a message starts a turn with it; a command that asks a question shows the picker, then runs with the answer. The input hook answers a name no one offers with `unknown command /word; /help lists the commands`, and sends a line such as `/etc/hosts: what is it?` as a message.
-- A refused command (a value of the wrong type, a reference, an unknown setting, a failing hook command) is shown as an error, with its code and fix, and the chat goes on. A setting changed with `/set <hook>.<key> <value>` or its command (`/model claude-sonnet-5-5`) answers `llm.model is now claude-sonnet-5-5, from the next turn`; `/set` alone lists the settings that may change, their values and where each comes from. A setting command without a value, such as `/model`, opens a picker of its values with the current one marked and chosen by Enter; `/model` lists the models the hook's backend offers, else its preset's suggestions.
+- A refused command (a value of the wrong type, a reference, an unknown setting, a failing hook command) is shown as an error, with its code and fix, and the chat goes on. A setting changed with `/set <hook>.<key> <value>` or its command (`/model claude-sonnet-5-5`) answers `llm.model is now claude-sonnet-5-5, from the next turn`; `/set` alone lists the settings that may change, their values and where each comes from. A setting command without a value toggles a `bool` setting (it answers `<hook>.<key> is now true, from the next turn`, then `false` the next time); for any other type, such as `/model`, it opens a picker of its values with the current one marked and chosen by Enter; `/model` lists the models the hook's backend offers, else its preset's suggestions.
 - Pickers read single keys: characters, Enter, Escape, Tab, the arrows, and named keys such as `page-up` or `f1`. A question whose answers have one-character keys takes the key; a longer list is one line, `? The model to use.  ‹ Claude Opus 5.5 (current) ›  2/4  ↑↓ enter`, the setting's doc as the question, that the arrows and Tab move through, Enter picks and Escape cancels.
 
 ### Reloads
@@ -147,11 +147,12 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 
 ### Status lines
 - Hooks granted `status = N` keep up to N lines each on screen, for example usage, cost and context fill updated after each turn. Each hook has its own slot; slots are drawn in manifest order.
-- The default `usage` hook (`aw-status-usage`) keeps one line, drawn after the first completion and updated after each completion and at the end of each turn:
+- `aw-status-usage`, a published component the user adds (it is not a default; granted `status = 1`), keeps one line, drawn after the first completion and updated after each completion and at the end of each turn:
   ```
+  anthropic · claude-fable-5-2
   anthropic · claude-fable-5-2 · 41.2k in / 5.2k out · cache 2.9k · $0.06 · ctx 18%
   ```
-  The provider and model of the latest completion (muted, then accent and bold), the session's input and output tokens and tokens read from the cache (`k` and `M` suffixes), its cost and the last request's context fill (muted, yellow from 80%, red from 95%). The cost is the provider's when every completion reported one, else an estimate from the model's prices marked `~$0.06`, else left out; `ctx` is left out when the context window is unknown. Its config can print a dim `turn:` line after each turn and the totals per model when the session ends. `/usage` answers with the totals per model and the context fill (`context: 32.7k of 200k tokens (16%)`), and `/set usage.fields [...]` picks and orders the fields from the next turn.
+  The provider and model of the latest completion (muted, then accent and bold) always show. The usage after them is off by default, for a cleaner line: config `show_usage = true` turns it on, and `/show-usage` switches it for the session from the next turn. The usage is the session's input and output tokens and tokens read from the cache (`k` and `M` suffixes), its cost and the last request's context fill (muted, yellow from 80%, red from 95%). The cost is the provider's when every completion reported one, else an estimate from the model's prices marked `~$0.06`, else left out; `ctx` is left out when the context window is unknown. Its config can print a dim `turn:` line after each turn and the totals per model when the session ends. `/usage` answers with the totals per model and the context fill (`context: 32.7k of 200k tokens (16%)`), whether the line shows usage or not, and `/set usage.fields [...]` picks and orders the usage fields (`tokens`, `cache`, `cost`, `context`) from the next turn.
 - While the user types, the lines sit under the input line; during a turn, under the spinner and streamed text. They are not part of the scrollback: they are erased before anything is written and drawn again after it.
 - Lines are styled spans: `accent` cyan, `success` green, `warning` yellow, `error` red, `muted` dim, and bold. Control characters are removed and each line is cut to the terminal width with `…` (`~` without Unicode). Redraws are coalesced to at most one every 50 ms.
 - Without a terminal, nothing is drawn, and the lines are cleared when the session ends.

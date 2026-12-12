@@ -505,7 +505,6 @@ fn from_default(default: &DefaultHook) -> ResolvedHook {
         config: ResolvedConfig::default(),
         grants: Grants {
             terminal: default.terminal,
-            status: default.status,
             ..Grants::default()
         },
         limits: Limits::default(),
@@ -635,7 +634,6 @@ mod tests {
             source: SourceRef::path(format!("/defaults/{name}.wasm"), Path::new("/")),
             sha256: None,
             terminal: name == "context",
-            status: u8::from(name == "gate"),
         }
     }
 
@@ -681,12 +679,6 @@ mod tests {
         let kept = f.resolve(&hook("outer", "context"), defaults()).unwrap();
         assert!(kept.hook("context").unwrap().grants.terminal);
         assert!(!kept.hook("gate").unwrap().grants.terminal);
-        assert_eq!(
-            kept.hook("gate").unwrap().grants.status,
-            1,
-            "a default keeps its status grant"
-        );
-        assert_eq!(kept.hook("context").unwrap().grants.status, 0);
         let granted = format!("{replacing}permissions = {{ terminal = true }}\n");
         let resolved = f.resolve(&granted, defaults()).unwrap();
         assert!(resolved.hook("context").unwrap().grants.terminal);

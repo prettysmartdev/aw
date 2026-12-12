@@ -1,9 +1,14 @@
-//! The default status line: the provider, the model, the session's tokens,
-//! cache and cost, and how full the context is, kept under the chat input.
+//! A status line with the provider and model of the latest answer, kept
+//! under the chat input, and, when `show_usage` is on, the session's
+//! tokens, cache and cost and how full the context is.
 //!
 //! ```text
+//! anthropic · claude-fable-5-2
 //! anthropic · claude-fable-5-2 · 41.2k in / 5.2k out · cache 2.9k · $0.06 · ctx 18%
 //! ```
+//!
+//! It is not one of aw's default hooks: add it to a manifest to see it.
+//! `/show-usage` switches the usage on and off for the session.
 //!
 //! It is output middleware and only observes: it passes every completion
 //! and event on unchanged. Each completion's `usage` is added to the totals
@@ -13,14 +18,14 @@
 //! come from the hook's config, then from the model stack's `models()`,
 //! asked once a session. `/usage` shows the totals per model and the
 //! context fill, and `fields` changes at run time with
-//! `/set usage.fields ["model", "tokens"]`.
+//! `/set usage.fields ["tokens", "cost"]`.
 //!
 //! ```toml
 //! [[hook]]
 //! name = "usage"
 //! kind = "output"
-//! path = "components/aw_status_usage.wasm"
-//! config = { turn_summary = true, prices = { "claude-fable-5-2" = { input = 3, output = 15 } } }
+//! source = "aw:status-usage@0.1"
+//! config = { show_usage = true, turn_summary = true, prices = { "claude-fable-5-2" = { input = 3, output = 15 } } }
 //! permissions = { status = 1, terminal = true }
 //! ```
 
@@ -52,7 +57,12 @@ const CATALOG: State<Catalog> = State::new("models");
 #[derive(Deserialize, aw::Settings)]
 #[serde(deny_unknown_fields)]
 struct StatusUsage {
-    /// The fields of the status line, in order, as a JSON list.
+    /// Shows the session's usage after the provider and model: tokens,
+    /// cache, cost and context fill, as `fields` says.
+    #[setting(runtime, command = "show-usage", default = false)]
+    #[serde(default)]
+    show_usage: bool,
+    /// The usage fields of the status line, in order, as a JSON list.
     #[setting(runtime, json)]
     #[serde(default = "Field::defaults")]
     fields: Vec<Field>,
@@ -223,7 +233,7 @@ impl StatusUsage {
         if self.status_refused.get() {
             return;
         }
-        let Some(line) = format::status_line(&self.fields, totals, &self.lookup(catalog)) else {
+        let Some(line) = format::status_line(&self.fields, self.show_usage, totals, &self.lookup(catalog)) else {
             return;
         };
         if let Err(error) = aw::status::set(&[line]) {

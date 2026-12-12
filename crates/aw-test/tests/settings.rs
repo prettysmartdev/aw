@@ -246,6 +246,7 @@ fn the_hook_declares_its_commands_and_settings() {
                 "/reload (aw)",
                 "/set (aw)",
                 "/tone (hook)",
+                "/whisper (hook)",
             ]
         );
         let settings = hook.settings();
@@ -306,5 +307,39 @@ fn the_registry_runs_commands_and_settings_and_reports_failures() {
         let error = hook.command("/set hook.tone {env = \"HOME\"}").await.unwrap_err();
         assert!(matches!(error, CommandError::Failed(_)), "{error:?}");
         assert!(hook.record().contains("takes a literal value"), "{}", hook.record());
+    });
+}
+
+#[test]
+fn a_bool_setting_command_without_a_value_toggles_it() {
+    block(async {
+        let mut hook = start(harness()).await;
+        assert_eq!(system_of(&mut hook).await, ["tone: plain", "turn: 1"]);
+
+        let outcome = hook.command("/whisper").await.unwrap();
+        assert!(
+            matches!(&outcome, Some(Outcome::Done(Some(text))) if text == "hook.whisper is now true, from the next turn"),
+            "{outcome:?}"
+        );
+        assert_eq!(system_of(&mut hook).await, ["tone: plain", "whisper", "turn: 2"]);
+
+        let outcome = hook.command("/whisper").await.unwrap();
+        assert!(
+            matches!(&outcome, Some(Outcome::Done(Some(text))) if text == "hook.whisper is now false, from the next turn"),
+            "{outcome:?}"
+        );
+        assert_eq!(system_of(&mut hook).await, ["tone: plain", "turn: 3"]);
+
+        // A value still sets it, and `/set` without one still asks.
+        hook.command("/whisper true").await.unwrap();
+        assert_eq!(system_of(&mut hook).await, ["tone: plain", "whisper", "turn: 4"]);
+        assert!(matches!(
+            hook.command("/set hook.whisper").await.unwrap(),
+            Some(Outcome::Choose(_))
+        ));
+        // Other types without a value keep their picker.
+        assert!(matches!(hook.command("/tone").await.unwrap(), Some(Outcome::Choose(_))));
+        let error = hook.command("/whisper maybe").await.unwrap_err();
+        assert!(matches!(error, CommandError::Failed(message) if message.contains("takes `true` or `false`")));
     });
 }

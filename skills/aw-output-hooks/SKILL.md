@@ -64,7 +64,7 @@ impl aw::Output for Turns {
 
 ## A status line
 
-A middleware that watches completions and keeps a line under the input, as aw's default `usage` hook (`aw-status-usage`) does: it passes every event on through a channel while it reads them, then draws the line. Keep totals in `aw::State` so they survive the instance being re-created.
+A middleware that watches completions and keeps a line under the input, as aw's `aw-status-usage` component does: it passes every event on through a channel while it reads them, then draws the line. Keep totals in `aw::State` so they survive the instance being re-created.
 
 ```rust
 use aw::prelude::*;
@@ -107,7 +107,7 @@ impl aw::Output for Tokens {
 
 `Usage::provider()` names the provider (`aw.provider`); `aw::model::models()` lists the model stack's models, whose `context_window()` and `pricing()` give the context fill and an estimated cost. Ask it once and keep the answer in state.
 
-An output hook can offer commands and settings like any hook (the `aw-commands` skill): `aw-status-usage` answers `/usage` from an `#[aw::commands]` method that reads its state and returns `Outcome::done(text)`, and marks its line's fields `#[setting(runtime, json)]`, so `/set usage.fields ["model", "tokens"]` re-creates it at the turn boundary with the new fields and the totals it kept in state.
+An output hook can offer commands and settings like any hook (the `aw-commands` skill): `aw-status-usage` answers `/usage` from an `#[aw::commands]` method that reads its state and returns `Outcome::done(text)`, marks `show_usage: bool` `#[setting(runtime, command = "show-usage")]`, so `/show-usage` alone switches it, and marks its line's fields `#[setting(runtime, json)]`, so `/set usage.fields ["tokens", "cost"]` re-creates it at the turn boundary with the new fields and the totals it kept in state.
 
 ## Kind-specific guidance
 
