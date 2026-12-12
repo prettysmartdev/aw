@@ -27,7 +27,7 @@ use crate::statusline::StatusBlock;
 
 /// The process's terminal.
 pub(crate) struct ChatConsole {
-    settings: Arc<ConsoleSettings>,
+    settings: Arc<std::sync::Mutex<ConsoleSettings>>,
     out_style: OutputStyle,
     err_style: OutputStyle,
     painter: Painter,
@@ -44,7 +44,7 @@ impl ChatConsole {
         block: Arc<StatusBlock>,
     ) -> Self {
         Self {
-            settings: Arc::new(settings),
+            settings: Arc::new(std::sync::Mutex::new(settings)),
             out_style,
             err_style,
             painter: Painter::new(err_style),
@@ -195,7 +195,11 @@ impl Console for ChatConsole {
     }
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
-        let settings = Arc::clone(&self.settings);
+        let settings = self
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let block = Arc::clone(&self.block);
         Box::pin(async move {
             block.begin_read();
@@ -240,6 +244,13 @@ impl Console for ChatConsole {
 
     fn status_lines(&self, lines: Vec<StatusLine>) {
         self.block.set(lines);
+    }
+
+    fn commands(&self, commands: SlashCommands) {
+        self.settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .commands = commands;
     }
 }
 

@@ -298,7 +298,7 @@ fn joined_kinds(info: &ComponentInfo, kind: Option<HookKind>) -> Result<Vec<Hook
             path: info.path.clone(),
             kind,
         }),
-        None if exported.is_empty() => Err(AwError::NoHookExport {
+        None if exported.is_empty() && !info.commands => Err(AwError::NoHookExport {
             path: info.path.clone(),
         }),
         None => Ok(exported),

@@ -1,5 +1,6 @@
 //! `aw run`: run an agent.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
@@ -9,6 +10,7 @@ use crate::chat::{ChatTerminal, Console, ConsoleSettings, HISTORY_SIZE, Interrup
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
+use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 use crate::usage::UsageError;
 
@@ -24,6 +26,7 @@ pub struct RunCommand {
     env: ProcessEnv,
     manifest: ResolvedManifest,
     prompt: Option<String>,
+    flags: BTreeMap<String, String>,
     interrupts: Interrupts,
 }
 
@@ -34,6 +37,7 @@ pub struct RunCommandBuilder {
     target: ManifestTarget,
     defaults: Defaults,
     prompt: Option<String>,
+    flags: BTreeMap<String, String>,
     interrupts: Interrupts,
 }
 
@@ -52,6 +56,7 @@ impl RunCommand {
             env,
             target: ManifestTarget::default(),
             prompt: None,
+            flags: BTreeMap::new(),
             interrupts: Interrupts::default(),
         }
     }
@@ -102,8 +107,10 @@ impl RunCommand {
             history_size: HISTORY_SIZE,
             commands: SlashCommands::of(&self.manifest, &prepared),
         });
+        let settings = settings_of(&self.manifest, &prepared, &self.flags)?;
         let terminal = ChatTerminal::new(console, self.interrupts, self.prompt);
         let session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
+            .settings(settings)
             .terminal(Arc::new(terminal))
             .build()?;
         let outcome = session.run_with_frontend(&mut Events(frontend)).await?;
@@ -130,6 +137,14 @@ impl RunCommandBuilder {
         self
     }
 
+    /// Sets the hooks' settings with `flags`: values by flag name, as
+    /// typed. Each is checked against its setting once the components are
+    /// loaded.
+    pub fn flags(mut self, flags: BTreeMap<String, String>) -> Self {
+        self.flags = flags;
+        self
+    }
+
     /// Takes Ctrl-C presses from `interrupts`.
     pub fn interrupts(mut self, interrupts: Interrupts) -> Self {
         self.interrupts = interrupts;
@@ -152,6 +167,7 @@ impl RunCommandBuilder {
             env: self.env,
             manifest,
             prompt: self.prompt,
+            flags: self.flags,
             interrupts: self.interrupts,
         })
     }
@@ -170,6 +186,7 @@ impl SessionFrontend for Events<'_> {
             },
             SessionEvent::Denied(denial) => Notice::Error(AwError::Denied(denial)),
             SessionEvent::HookFailed(failure) => Notice::Error(AwError::Engine(EngineError::HookFailed(failure))),
+            SessionEvent::Rejected(rejection) => Notice::Error(AwError::Rejected(rejection)),
         };
         self.0.notice(notice);
     }

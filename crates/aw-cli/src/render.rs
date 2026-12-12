@@ -247,6 +247,9 @@ impl Painter {
             for line in hook.ungranted_lines() {
                 let _ = writeln!(out, "{:indent$}  {}", "", self.paint(&line, Paint::Warning));
             }
+            for setting in &hook.settings {
+                let _ = writeln!(out, "{:indent$}  {}", "", self.paint(setting, Paint::Dim));
+            }
         }
         out
     }
@@ -351,6 +354,12 @@ impl Painter {
                     self.paint(&format!("{:width$}", tool.name), Paint::Name),
                     tool.description
                 );
+            }
+        }
+        if !report.settings.is_empty() {
+            let _ = writeln!(out, "  {}", self.paint(Inspection::SETTINGS, Paint::Dim));
+            for setting in &report.settings {
+                let _ = writeln!(out, "    {}", setting.line());
             }
         }
         let _ = writeln!(out, "  {}", self.paint(Inspection::IMPORTS, Paint::Dim));

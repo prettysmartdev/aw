@@ -1,21 +1,119 @@
 //! The command line, parsed with a clap definition projected from the
 //! catalogue. clap only splits the line: what is wrong with it is a
 //! [`UsageError`] layer 2 words, and choices are checked there too.
+//!
+//! The hooks of the selected manifest add flags to `aw` and `aw run`, so a
+//! line with flags the catalogue lacks is parsed twice: once without them,
+//! to know the command and manifest, and once with the flags layer 2 says
+//! that manifest adds.
 
 use std::ffi::OsString;
 
-use aw_command::{CommandCatalogue, CommandId, FlagKind, FlagSpec, FlagValue, Invocation, UsageError};
+use aw_command::{
+    AwError, CommandCatalogue, CommandId, ComponentFlag, FlagKind, FlagSpec, FlagValue, Invocation, ProcessEnv,
+    UsageError, component_flags,
+};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgMatches};
 
-/// Parses `args`, including the program name.
-pub(crate) fn parse(args: Vec<OsString>) -> Result<Invocation, UsageError> {
+/// Parses `args`, including the program name, in `env`.
+pub(crate) fn parse(args: Vec<OsString>, env: &ProcessEnv) -> Result<Invocation, AwError> {
     let catalogue = CommandCatalogue::get();
+    let (known, dropped) = without_unknown_flags(catalogue, &args);
+    if !dropped {
+        return Ok(parse_with(catalogue, args, &[])?);
+    }
+    let first = match parse_with(catalogue, known, &[]) {
+        Ok(first) if first.command == CommandId::Run => first,
+        _ => return Ok(parse_with(catalogue, args, &[])?),
+    };
+    match component_flags(&first, env) {
+        Ok(flags) => Ok(parse_with(catalogue, args, &flags)?),
+        // The manifest's flags could not be read: when the line needs
+        // them, why is the error to show.
+        Err(error) => parse_with(catalogue, args, &[]).map_err(|usage| match usage {
+            UsageError::UnknownFlag { .. } => error,
+            usage => usage.into(),
+        }),
+    }
+}
+
+/// Parses `args` with `flags`, the flags the manifest's hooks add.
+fn parse_with(
+    catalogue: &CommandCatalogue,
+    args: Vec<OsString>,
+    flags: &[ComponentFlag],
+) -> Result<Invocation, UsageError> {
     let named = command_named(catalogue, &args);
-    let matches = command(catalogue)
+    let matches = command(catalogue, flags)
         .try_get_matches_from(args)
         .map_err(|error| usage_error(&error, named))?;
-    invocation(catalogue, &matches)
+    invocation(catalogue, &matches, flags)
+}
+
+/// `args` without the long flags the command they name lacks, and whether there were
+/// any. An unknown flag written without `=` takes the next word as its
+/// value unless that word is a flag, so `--model sonnet` is dropped whole.
+fn without_unknown_flags(catalogue: &CommandCatalogue, args: &[OsString]) -> (Vec<OsString>, bool) {
+    let command = command_named(catalogue, args).unwrap_or(catalogue.default_command);
+    let flags: Vec<&FlagSpec> = catalogue
+        .global_flags
+        .iter()
+        .chain(catalogue.command(command).map_or(&[][..], |spec| spec.flags))
+        .collect();
+    let takes_value = |flag: &FlagSpec| matches!(flag.kind, FlagKind::Value { .. });
+    let mut kept = Vec::with_capacity(args.len());
+    let mut dropped = false;
+    let mut words = args.iter().peekable();
+    if let Some(program) = words.next() {
+        kept.push(program.clone());
+    }
+    while let Some(arg) = words.next() {
+        let Some(word) = arg.to_str() else {
+            kept.push(arg.clone());
+            continue;
+        };
+        if word == "--" {
+            kept.push(arg.clone());
+            kept.extend(words.cloned());
+            break;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, has_value) = long.split_once('=').map_or((long, false), |(name, _)| (name, true));
+            match flags.iter().find(|flag| flag.long == name) {
+                Some(flag) => {
+                    kept.push(arg.clone());
+                    if takes_value(flag)
+                        && !has_value
+                        && let Some(value) = words.next()
+                    {
+                        kept.push(value.clone());
+                    }
+                }
+                None => {
+                    dropped = true;
+                    if !has_value
+                        && words
+                            .peek()
+                            .and_then(|next| next.to_str())
+                            .is_some_and(|next| !next.starts_with('-'))
+                    {
+                        words.next();
+                    }
+                }
+            }
+            continue;
+        }
+        kept.push(arg.clone());
+        let short = word.strip_prefix('-').filter(|short| short.chars().count() == 1);
+        if let Some(short) = short.and_then(|short| short.chars().next())
+            && flags.iter().any(|flag| flag.short == Some(short) && takes_value(flag))
+            && let Some(value) = words.next()
+        {
+            kept.push(value.clone());
+        }
+    }
+    (kept, dropped)
 }
 
 /// The command the arguments name: the first word that is not a flag or a
@@ -79,7 +177,7 @@ fn usage_error(error: &clap::Error, command: Option<CommandId>) -> UsageError {
     }
 }
 
-fn command(catalogue: &CommandCatalogue) -> clap::Command {
+fn command(catalogue: &CommandCatalogue, flags: &[ComponentFlag]) -> clap::Command {
     let mut root = clap::Command::new(catalogue.name)
         .disable_version_flag(true)
         .disable_colored_help(true)
@@ -93,6 +191,9 @@ fn command(catalogue: &CommandCatalogue) -> clap::Command {
         for flag in default.flags {
             root = root.arg(arg(flag));
         }
+        for flag in flags {
+            root = root.arg(component_arg(flag));
+        }
     }
     for spec in catalogue.commands {
         let mut command = clap::Command::new(spec.name).disable_help_flag(true);
@@ -101,6 +202,11 @@ fn command(catalogue: &CommandCatalogue) -> clap::Command {
         }
         for flag in spec.flags {
             command = command.arg(arg(flag));
+        }
+        if spec.id == catalogue.default_command {
+            for flag in flags {
+                command = command.arg(component_arg(flag));
+            }
         }
         root = root.subcommand(command);
     }
@@ -119,7 +225,23 @@ fn arg(flag: &FlagSpec) -> Arg {
     }
 }
 
-fn invocation(catalogue: &CommandCatalogue, matches: &ArgMatches) -> Result<Invocation, UsageError> {
+/// A hook's flag. A switch may be given a value only with `=`, as
+/// `--fast=false`, so the word after it is never taken as its value.
+fn component_arg(flag: &ComponentFlag) -> Arg {
+    let arg = Arg::new(flag.long.clone())
+        .long(flag.long.clone())
+        .action(ArgAction::Set);
+    match &flag.value_name {
+        Some(name) => arg.value_name(name.clone()),
+        None => arg.num_args(0..=1).require_equals(true).default_missing_value("true"),
+    }
+}
+
+fn invocation(
+    catalogue: &CommandCatalogue,
+    matches: &ArgMatches,
+    flags: &[ComponentFlag],
+) -> Result<Invocation, UsageError> {
     let (id, sub) = match matches.subcommand() {
         Some((name, sub)) => {
             let spec = catalogue
@@ -154,12 +276,19 @@ fn invocation(catalogue: &CommandCatalogue, matches: &ArgMatches) -> Result<Invo
             invocation = invocation.with_flag(flag.id, value);
         }
     }
+    if id == catalogue.default_command {
+        for flag in flags {
+            if let Some(value) = matched.get_one::<String>(&flag.long) {
+                invocation = invocation.with_setting(flag.long.clone(), value.clone());
+            }
+        }
+    }
     Ok(invocation)
 }
 
 #[cfg(test)]
 fn parse_ok(args: &[&str]) -> Invocation {
-    match parse(args.iter().map(OsString::from).collect()) {
+    match parse_with(CommandCatalogue::get(), args.iter().map(OsString::from).collect(), &[]) {
         Ok(invocation) => invocation,
         Err(error) => panic!("{error}"),
     }
@@ -167,7 +296,7 @@ fn parse_ok(args: &[&str]) -> Invocation {
 
 #[cfg(test)]
 fn parse_err(args: &[&str]) -> UsageError {
-    match parse(args.iter().map(OsString::from).collect()) {
+    match parse_with(CommandCatalogue::get(), args.iter().map(OsString::from).collect(), &[]) {
         Ok(invocation) => panic!("parsed: {invocation:?}"),
         Err(error) => error,
     }
@@ -246,6 +375,78 @@ mod tests {
             UsageError::UnexpectedArgument {
                 value: "AW0101".into(),
                 command: Some(CommandId::Explain)
+            }
+        );
+    }
+
+    fn words(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    fn flag(long: &str, value: Option<&str>) -> ComponentFlag {
+        ComponentFlag {
+            long: long.into(),
+            value_name: value.map(str::to_string),
+            choices: Vec::new(),
+            help: String::new(),
+            hook: "llm".into(),
+        }
+    }
+
+    #[test]
+    fn unknown_flags_are_set_aside_to_find_the_manifest() {
+        let catalogue = CommandCatalogue::get();
+        let (kept, dropped) = without_unknown_flags(
+            catalogue,
+            &words(&[
+                "aw",
+                "run",
+                "work",
+                "--model",
+                "sonnet",
+                "-m",
+                "a.toml",
+                "--fast",
+                "--effort=high",
+            ]),
+        );
+        assert!(dropped);
+        assert_eq!(kept, words(&["aw", "run", "work", "-m", "a.toml"]));
+        let (kept, dropped) = without_unknown_flags(catalogue, &words(&["aw", "--color", "never", "-p", "hi"]));
+        assert!(!dropped);
+        assert_eq!(kept, words(&["aw", "--color", "never", "-p", "hi"]));
+    }
+
+    #[test]
+    fn the_manifests_flags_parse_on_aw_and_aw_run_only() {
+        let catalogue = CommandCatalogue::get();
+        let flags = [flag("model", Some("MODEL")), flag("fast", None)];
+        let parsed = parse_with(catalogue, words(&["aw", "--model", "sonnet", "--fast"]), &flags).unwrap();
+        assert_eq!(
+            parsed,
+            Invocation::bare()
+                .with_setting("model", "sonnet")
+                .with_setting("fast", "true")
+        );
+        let parsed = parse_with(catalogue, words(&["aw", "run", "work", "--fast=false"]), &flags).unwrap();
+        assert_eq!(
+            parsed,
+            Invocation::new(CommandId::Run)
+                .with_arg(ArgId::ManifestName, "work")
+                .with_setting("fast", "false")
+        );
+        assert_eq!(
+            parse_with(catalogue, words(&["aw", "check", "--model", "x"]), &flags).unwrap_err(),
+            UsageError::UnknownFlag {
+                flag: "--model".into(),
+                command: Some(CommandId::Check)
+            }
+        );
+        assert_eq!(
+            parse_with(catalogue, words(&["aw", "--nope"]), &flags).unwrap_err(),
+            UsageError::UnknownFlag {
+                flag: "--nope".into(),
+                command: None
             }
         );
     }
