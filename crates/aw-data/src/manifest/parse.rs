@@ -462,6 +462,7 @@ impl Parser<'_> {
                 only(permissions.status.is_some(), "status")?;
                 only(permissions.terminal, "terminal")?;
                 only(permissions.manifest, "manifest")?;
+                only(permissions.suggest, "suggest")?;
                 // `./bin/x` names a program in the plugin; resolving it
                 // needs the plugin, so it is checked when the plugin is read.
                 let process = std::mem::take(&mut permissions.process)
@@ -1212,6 +1213,30 @@ permissions.terminal = true
             "{error:?}"
         );
         assert_eq!(line, 2);
+    }
+
+    #[test]
+    fn plugin_permissions_grant_only_what_mcp_servers_use() {
+        for grant in [
+            "fs = [{ host = \"docs\", mode = \"ro\" }]",
+            "status = 1",
+            "terminal = true",
+            "manifest = true",
+            "suggest = true",
+        ] {
+            let field = grant.split(' ').next().unwrap_or_default();
+            let parsed = parse_text(&format!(
+                "[aw]\nmanifest = 1\n[[plugin]]\npath = \"plugins/p\"\npermissions = {{ {grant} }}\n"
+            ));
+            assert!(
+                matches!(&parsed, Err(ManifestError::InvalidGrant { message, .. }) if message.contains(&format!("`{field}` is for a hook"))),
+                "{grant}: {parsed:?}"
+            );
+        }
+        let allowed = parse_text(
+            "[aw]\nmanifest = 1\n[[plugin]]\npath = \"plugins/p\"\npermissions = { http = [\"api.example.com:443\"], env = [\"LANG\"] }\n",
+        );
+        assert!(allowed.is_ok(), "{allowed:?}");
     }
 
     #[test]
