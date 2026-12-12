@@ -32,7 +32,7 @@ Every change upholds these.
 
 1. **Minimal core.** If something can be a component, it is one. The host contains no model-provider code, no MCP, no tool implementations, no gate policy, no chat rendering and no agent loop. It provides only what a guest cannot: loading, linking, capability enforcement, limits, the `aw:host` interfaces, configuration, fetching, and the CLI around them.
 2. **WIT is the only contract.** Host crates never depend on guest crates and guest crates never depend on host crates. The host knows components only as bytes identified by digest.
-3. **Layers depend downward.** A layer exposes its API only to the layers above it. When a lower layer needs something from a higher one (progress output, an answer from the user, a confirmation), it takes a trait object the higher layer implements. Each layer is its own crate and lists only lower layers as dependencies, so Cargo enforces the rule.
+3. **Layers depend downward.** A layer exposes its API only to the layers above it. When a lower layer needs something from a higher one (progress output, an answer from the user, a confirmation), it takes a trait object the higher layer implements. Each layer is its own crate and lists only lower layers as dependencies, so Cargo enforces the rule. Layers 0 to 2 may use any layer below them; the frontend uses only Layer 2 and the binary only the frontend, so presentation never reaches past the commands to the engine or the data model. `cargo xtask layers` enforces exactly this table (see Guest side).
 4. **Frontends present; they never decide.** The frontend turns input into command options and renders outputs, progress and errors. Validation, defaults, precedence, error text and fixes live in Layer 2 and below.
 5. **Typed objects over loose functions.** Build a value with everything it needs (`Thing::builder()…build()?`), then run it with the frontend it talks to (`thing.run_with_frontend(&mut impl ThingFrontend)`). Configure-time checks happen in `build()`; side effects happen in `run…`.
 6. **Deny by default.** A component gets exactly the capabilities its manifest entry grants. Nothing (settings, commands, plugins, packaging, reloads) widens a grant. See `security.md`.
@@ -46,41 +46,41 @@ Every change upholds these.
 - **Entries and instances.** A manifest entry is one component instance. Its kinds come from the component's exports: it joins the stack of every kind it exports, and its optional `kind` narrows that set. The default `ui` entry is `aw-output-cli` serving both `output` and `prompt` from one instance, so the two never write over each other on the terminal.
 - **Stacks.** Hooks of one kind stack in manifest order. A middleware imports and exports the same interface; the host links import N to export N+1. A kind can have several named stacks, and a hook binds its imports to a named stack with `uses`.
 - **State.** The conversation lives in `aw:host/conversation` and each hook's own values in `aw:host/state`, never in component memory, so any hook can be swapped without losing the session. State is scoped per hook; the conversation is shared, read by every hook and written by the driver and hooks granted `conversation = "write"`.
-- **Names and layers.** A hook's name is unique in its manifest and scopes its state. `:` is reserved: a plugin's hooks are named `<plugin>:<hook>`, so a plugin hook never takes the place of a default or a manifest hook by accident. Hooks come from one ordered stack of layers, resolved in `aw-data` (`aw_data::layers`): the release's defaults, `extends` bases, plugins, the manifest, agent overrides and run-time settings, lowest first. Each layer adds hooks above those below; it replaces one below only with `replace = true` on an entry of the same name, which keeps the replaced hook's place, and it drops hooks below with `[aw] remove = ["name", …]`. A name already used below without `replace` is an error (AW0118), as is replacing or removing a name nothing below has (AW0119). Plugins only add; a user's layer replaces or removes a plugin hook by its full name. Every layer above the manifest uses the same two syntaxes.
-- **Slash commands.** The host's line editor returns lines as typed, and the input hook dispatches slash commands: the default `aw-input-stdin` handles `/help` and `/quit`. The input hook declares the commands it dispatches in its metadata (`commands`); Layer 2 reads them from the main input stack into a registry the line editor completes from, so the host names no command of its own. Settings (typed config keys declared in component metadata, changed by run-time commands such as `/model`) and code-backed commands such as `/compact` are not designed yet; a changed setting will re-create the hook's instance at the next turn boundary (`wit.md` rule 10) and never touch grants.
+- **Names and layers.** A hook's name is unique in its manifest and scopes its state. `:` is reserved: a plugin's hooks are named `<plugin>:<hook>`, so a plugin hook never takes the place of a default or a manifest hook by accident. Hooks come from one ordered stack of layers, resolved in `aw-data` (`aw_data::layers`): the release's defaults, `extends` bases, plugins, the manifest, agent overrides and run-time settings, lowest first. Each layer adds hooks above those below; it replaces one below only with `replace = true` on an entry of the same name, which keeps the replaced hook's place, and it drops hooks below with `[aw] remove = ["name", …]`. A name already used below without `replace` is an error (AW0118), as is replacing or removing a name nothing below has (AW0119). Plugins only add; a user's layer replaces or removes a plugin hook by its full name. Every layer above the manifest uses the same two syntaxes. Today the stack holds the defaults and the manifest; `extends` bases (planned, #10), plugins (planned, #19), agent overrides (planned, #20) and run-time settings (planned, #17) join it at the places above when they are built, through the same merge.
+- **Slash commands.** The host's line editor returns lines as typed, and the input hook dispatches slash commands: the default `aw-input-stdin` handles `/help` and `/quit`. The input hook declares the commands it dispatches in its metadata (`commands`); Layer 2 reads them from the main input stack into a registry the line editor completes from, so the host names no command of its own. Settings (typed config keys declared in component metadata, changed by run-time commands such as `/model`) and code-backed commands such as `/compact` are planned (#17); a changed setting will re-create the hook's instance at the next turn boundary (`wit.md` rule 10) and never touch grants.
 - **Status lines.** A hook granted `status = N` keeps up to N lines on screen through `aw:host/status`, in a slot of its own, slots ordered as in the manifest. The engine checks the grant, counts the lines and strips control characters; the frontend draws them under the input while the user types and under the spinner during a turn, cuts them to the width and coalesces redraws, and draws nothing without a terminal.
-- **Skills and plugins.** Agent Skills are served by a component (`aw-skills`). Agent Plugins are manifest entries that the host expands into skills and MCP configuration; plugins can carry aw hooks under the `dev.prettysmart.aw` namespace.
+- **Skills and plugins** (planned: #18, #19). Agent Skills are served by a component (`aw-skills`, #18). Agent Plugins are manifest entries that the host expands into skills and MCP configuration; plugins can carry aw hooks under the `dev.prettysmart.aw` namespace (#19).
 - **Model setup.** A model component declares how to set it up in its metadata (`setup` presets: provider, model config key, suggested models, key variable, endpoint, grants) and can list its backend's models through `model.models()`. `aw init` and `aw add` read the presets and ask the component for its models through Layer 1's `ModelCatalog`, which runs it sandboxed with exactly the preset's grants; the host has no table of providers and probes nothing. The release copies the presets of its default model components into the published-components table, pinned with their digests, so first-run setup reads them without fetching.
 - **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>`. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
-- **Packaging.** `awpkg` turns a manifest and its components into a single branded binary with frozen grants, and forks packaged agents through `extends`.
+- **Packaging** (planned: #9, #10). `awpkg` turns a manifest and its components into a single branded binary with frozen grants, and forks packaged agents through `extends`.
 
 ## Host layers
 
 ### Layer 0: data (`crates/aw-data`)
 Values, file formats and resolution rules. No Wasmtime, no network, no terminal.
 
-- `Manifest` and its parser, keeping TOML spans for errors; `[[hook]]`, `[[plugin]]`, `[[agent]]`, stacks, `uses`, permissions, limits, settings overrides, `extends`, `[aw.paths]`, `[aw.aliases]`, logging.
+- `Manifest` and its parser, keeping TOML spans for errors; `[[hook]]`, stacks, `uses`, permissions, limits, `[aw] remove`, `[aw.paths]` and logging. Planned: `[[plugin]]` (#19), `[[agent]]` (#20), settings overrides and `[aw.aliases]` (#17), and `extends` (#10); until then the parser refuses them as unknown fields.
 - `Lockfile` (`aw.lock`).
 - `AwHome`: the aw home (`$AW_HOME`, else `~/.aw` if present, else the XDG base directories) and each role's override (flag, then `AW_*` variable, then manifest `[aw.paths]`, then default).
 - `ManifestLocator`: `-m` → name → `$AW_MANIFEST` → `./aw.toml` → `manifests/default.toml`.
-- `SourceRef` (`path`, `oci://`, `aw:<name>@<version>`, plugin references), `OciReference`, registry credentials (`AW_REGISTRY_AUTH`) and digests.
+- `SourceRef` (`path`, `oci://`, `aw:<name>@<version>`; plugin references are planned, #19), `OciReference`, registry credentials (`AW_REGISTRY_AUTH`) and digests.
 - `ComponentMetadata`: the metadata format version, aw version requirements, requested permissions, model `setup` presets (`ModelSetup`, which works out a preset's config, grants and endpoint) and declared slash `commands`, read from a component's custom sections.
 - `vars`: the name of every environment variable aw reads, defined once.
 - `Defaults` and `Components`: the release's default components and their digests from the published-components table, or a local build named by `AW_DEV_COMPONENTS`.
-- On-disk formats: the session store (`session`: per-hook state files; the conversation as an append-only `conversation.jsonl` with a version header, its blobs in `blobs/<sha256>`, and the session's exclusive `lock`), JSONL log records, cache layout, plugin data directories, package bundles.
+- On-disk formats: the session store (`session`: per-hook state files; the conversation as an append-only `conversation.jsonl` with a version header, its blobs in `blobs/<sha256>`, and the session's exclusive `lock`), JSONL log records and the cache layout; plugin data directories (planned, #19) and package bundles (planned, #9).
 - `layers`: the ordered layer stack and its one merge (add, `replace = true`, `remove`), used by every source of hooks.
-- `ResolvedManifest`: defaults, `extends` bases, plugins and overrides merged through `layers` and validated, ready for the engine.
+- `ResolvedManifest`: the defaults and the manifest merged through `layers` and validated, ready for the engine; `extends` bases, plugins and overrides (planned: #10, #19, #20, #17) will merge through the same function.
 - The manifest's `[aw] requires` and the metadata's `requires`, checked against aw's own version before anything else in the file.
 
 ### Layer 1: engine (`crates/aw-engine`)
 Mechanics, with no knowledge of how anything is presented. It reports progress and asks questions only through traits passed in from above.
 
-- `Runtime`: the shared Wasmtime engine (WASI 0.3, epoch interruption, pooling where useful), with or without the Cranelift compiler.
+- `Runtime`: the shared Wasmtime engine (WASI 0.3, epoch interruption) with the Cranelift compiler. Planned: the pooling allocator where it helps (no issue yet), and a build without Cranelift that loads only precompiled components (#8).
 - `ComponentStore`: fetch, verify against the lock, compile, and cache by digest and engine hash; reports through `FetchObserver`. It also prunes and cleans its own cache.
 - `ModelCatalog` (`EngineCatalog`): lists a model component's models by running one entry, sandboxed with exactly that entry's grants, and calling `model.models()`.
 - `OciClient`: registry pulls, anonymous or with a token, with retries and resumable downloads into the content-addressed cache (`cache/blobs/sha256/`), every byte verified against its digest.
-- `Graph`: stacks, named stacks, `uses`, host-linked trampolines, terminal defaults, and atomic replacement at turn boundaries for reloads.
-- `Sandbox`: per-component preopens, HTTP allowlist, process allowlist, host-resolved secrets, memory caps and per-call deadlines.
+- `Graph`: stacks, named stacks, `uses`, host-linked trampolines and terminal defaults. Planned: atomic replacement at turn boundaries for reloads (#7).
+- `Sandbox`: per-component preopens, HTTP allowlist, process allowlist, host-resolved secrets, memory caps (linear memories and tables) and per-call compute deadlines (`security.md` rule 7).
 - Host interfaces: `aw:host/state`, `aw:host/conversation`, `aw:host/log`, `wasi:config`, `aw:host/process`, `aw:host/terminal`, `aw:host/status`.
 - `Session`: one running agent (graph, state store, conversation, log, status board), run with `session.run_with_frontend(&mut impl SessionFrontend)`. The frontend supplies terminal I/O and interrupts; the engine never touches the terminal.
 - `harness`: the hook test harness (`Harness`, `run_case`, `Transcript`, `LiveModel`, a scripted terminal and the scripted ends that answer a hook's stacks). Runs one hook in-process against scripted neighbours; `aw test` and `aw inspect` are built on it.
@@ -88,7 +88,7 @@ Mechanics, with no knowledge of how anything is presented. It reports progress a
 ### Layer 2: command (`crates/aw-command`)
 What aw does, independent of how it is shown.
 
-- `CommandCatalogue`: the single source of commands, subcommands, flags, environment variables and defaults, merged with the flags components declare. Frontends project from it: clap definitions, help, completions.
+- `CommandCatalogue`: the single source of commands, subcommands, flags, environment variables and defaults. Frontends project from it: clap definitions and help. Planned: merging in the flags components declare (#17) and shell completions (no issue yet).
 - One type per command (`RunCommand`, `InitCommand`, `AddCommand`, `CheckCommand`, `InspectCommand`, `LsCommand`, `UpdateCommand`, `CacheCommand`, `NewCommand`, `TestCommand`), built with everything it needs and run with its own frontend trait.
 - `AwError`: the error taxonomy. Each variant carries a stable code, an exit-code class, a message, an optional manifest span and a fix. Exit-code mapping is an exhaustive `match`.
 - First run: detecting that no manifest exists and driving setup through `InitFrontend`.
@@ -108,16 +108,16 @@ Presentation and input only.
 
 ### Other host crates
 - `crates/aw-test`: offline test support for `cargo test`. It re-exports `aw_engine::harness` and adds fakes and fixtures (a fake Anthropic API, temporary aw homes, the fixture components). It is only ever a dev-dependency: no shipped crate links it, and `xtask` rejects any other dependency on it.
-- `crates/awpkg`: the packaging binary, a consumer of Layers 0–2 with its own frontend.
+- `crates/awpkg` (planned, #9): the packaging binary, a consumer of Layers 0–2 with its own frontend.
 - `crates/xtask`: WIT, layer and skill checks, the published-components table and release tagging (`cargo xtask`).
 
 ## Guest side
-- `guest/aw-sdk` and `guest/aw-sdk-macros` are the only way components touch WIT: one trait per kind, `Next<…>` for middleware, `#[aw::hook]` and `#[aw::tools]` (with `permissions(…)` for the metadata), typed config with `Secret<T>`, `aw::log!`, `State<T>`, `aw::terminal`, `aw::status`, `aw::driver::render` to assemble a completion, and the HTTP and server-sent-event helpers providers build on (`aw::http`, `aw::sse`, `aw::provider`). The SDK owns its types (`#[non_exhaustive]`, with builders) and converts them to the generated bindings at the boundary; it re-exports no generated type.
+- `guest/aw-sdk` and `guest/aw-sdk-macros` are the only way components touch WIT: one trait per kind, `Next<…>` for middleware, `#[aw::hook]` (with `permissions(…)`, `setup(…)` and `commands(…)` for the metadata) and `#[aw::tools]` (with `permissions(…)`), typed config with `Secret<T>`, `aw::log!`, `State<T>`, `aw::terminal` (with `aw::terminal::Style`, which writes only the styling and line redraws the host keeps), `aw::status`, `aw::driver::render` to assemble a completion, and the HTTP and server-sent-event helpers providers build on (`aw::http`, `aw::sse`, `aw::provider`). The SDK owns its types (`#[non_exhaustive]`, with builders) and converts them to the generated bindings at the boundary; it re-exports no generated type.
 - `guest/aw-provider-anthropic` and `guest/aw-provider-openai` are the provider clients, outside the SDK so a hook that calls no provider does not carry them and a provider can change without an SDK release. They depend only on `aw-sdk` and ordinary crates.
 - `guest/components/<name>` holds one crate per default component, depending only on `aw-sdk`, the provider clients and ordinary crates. Their unit tests run natively in the crate; their golden transcript tests run the built components through `aw-test`, in `crates/aw-test/tests/`, because a guest crate cannot depend on a host crate.
 - `guest/fixtures/<name>` holds test components that use `wit-bindgen` directly and no workspace crate, to test the contract without the SDK.
 - `guest/` is its own Cargo workspace with its own toolchain file and the `wasm32-wasip3` target.
-- `cargo xtask layers` checks both workspaces against this document: host crates by the layer table, guest crates by place (`aw-sdk-macros` uses no workspace crate, `aw-sdk` only the macros, providers only `aw-sdk`, components `aw-sdk` and providers; only `aw-sdk` and fixtures use `wit-bindgen`), and neither side on the other, by name or by path. Dev-dependencies follow the same rules; the one exception is `aw-test`, which host crates may use from their tests.
+- `cargo xtask layers` checks both workspaces against this document: host crates by the layer table (`aw-data` uses no workspace crate, `aw-engine` only `aw-data`, `aw-command` `aw-data` and `aw-engine`, `aw-cli` only `aw-command`, `aw` only `aw-cli`, `aw-test` `aw-data` and `aw-engine`, `xtask` none), guest crates by place (`aw-sdk-macros` uses no workspace crate, `aw-sdk` only the macros, providers only `aw-sdk`, components `aw-sdk` and providers; only `aw-sdk` and fixtures use `wit-bindgen`), and neither side on the other, by name or by path. Dev-dependencies follow the same rules; the one exception is `aw-test`, which host crates may use from their tests.
 
 ## Where things go
 
@@ -134,24 +134,29 @@ Presentation and input only.
 
 ```
 aw/
-├── AGENTS.md, CLAUDE.md
+├── AGENTS.md, CLAUDE.md, README.md, LICENSE
 ├── aspec/
-├── Cargo.toml              # host workspace
+├── Cargo.toml, Cargo.lock  # host workspace
 ├── rust-toolchain.toml     # host toolchain
+├── clippy.toml, rustfmt.toml
+├── .cargo/config.toml      # AW_DEV_COMPONENTS for cargo run and cargo test
 ├── crates/
 │   ├── aw-data/  aw-engine/  aw-command/  aw-cli/  aw/
-│   └── aw-test/  awpkg/  xtask/
+│   └── aw-test/  xtask/    # awpkg/ is planned (#9)
 ├── guest/
-│   ├── Cargo.toml  rust-toolchain.toml
+│   ├── Cargo.toml  Cargo.lock  rust-toolchain.toml
 │   ├── aw-sdk/  aw-sdk-macros/  aw-provider-anthropic/  aw-provider-openai/
 │   ├── components/aw-*/
 │   └── fixtures/           # test-only components for host tests
 ├── wit/
 │   ├── aw-hooks/  aw-host/  aw-worlds/
 │   └── deps/
+├── examples/               # example manifests, run by the end-to-end tests
 ├── skills/                 # authoring skills, published as an Agent Plugin
+├── plugin.json             # the Agent Plugin manifest of skills/
 ├── docs/                   # user documentation
 ├── packaging/              # Homebrew formula template
 ├── .github/workflows/      # ci, nightly, release
+├── .gitignore
 └── Makefile
 ```

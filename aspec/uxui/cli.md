@@ -54,7 +54,7 @@ Welcome to aw. Let's set up your first agent.
 ›
 ```
 
-- At most three questions, each with a sensible preselected default. The providers are the setup presets of the default model components (or of the component given with `aw init --model <source>`), read from their metadata: the host keeps no list of providers. Presets whose API key variable is set come first, marked; then hosted ones whose key is missing; then local servers, marked with the address they would use, which aw does not probe. A question with only one possible answer is not asked.
+- At most three questions, each with a sensible preselected default. An OpenRouter preset of `aw-model-openai` is planned (#13); until it lands OpenRouter is not offered. The providers are the setup presets of the default model components (or of the component given with `aw init --model <source>`), read from their metadata: the host keeps no list of providers. Presets whose API key variable is set come first, marked; then hosted ones whose key is missing; then local servers, marked with the address they would use, which aw does not probe. A question with only one possible answer is not asked.
 - Once a provider is picked, its model hook lists the models its backend offers (`model.models()`), sandboxed with only the preset's grants, while a status line shows `listing`. The preset's recommended model comes first, then the listed ones, at most 20. Listing is skipped when the key is missing; when it fails or the hook cannot list, a warning says why and setup offers the models the preset suggests.
 - If the chosen provider's key is missing, setup saves the manifest, says which variable to set and how, and exits with code 2 instead of asking for the secret.
 - A variable that moves a provider's endpoint, such as `OLLAMA_HOST`, `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`, is followed, and the hook is granted the moved host; an address aw cannot read is AW0130.
@@ -120,7 +120,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Input
 - Prompt marker `› ` in bold. Line editing, history (persisted per manifest in the aw home), and bracketed paste come from the host line editor.
 - Enter sends. Alt-Enter or Ctrl-J inserts a newline; pasted multi-line text stays one message.
-- Tab completes slash commands, their arguments and file paths. The slash commands are the ones the main input hook declares in its metadata, never a list in the host.
+- Tab completes slash commands and file paths; completing a command's arguments is planned (#17). The slash commands are the ones the main input hook declares in its metadata, never a list in the host.
 - The line editor returns each line as typed, and the input hook dispatches slash commands. `aw-input-stdin` handles `/help`, which lists every slash command with a one-line summary, and `/quit`; it answers any other `/word` with `unknown command /word; /help lists the commands`, and sends a line such as `/etc/hosts: what is it?` as a message.
 - Pickers read single keys: characters, Enter, Escape, Tab, the arrows, and named keys such as `page-up` or `f1`.
 
@@ -133,7 +133,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Output
 - While waiting for the first token: a dim spinner with elapsed time, `⠼ thinking 3s`. It disappears when text arrives.
 - Assistant text streams as it arrives, wrapped to the terminal. Light, streaming-safe Markdown: headings and **bold** emphasised, inline code highlighted, fenced code blocks set off with a dim rule and language label. No full-screen redraws.
-- Thinking text is hidden by default and summarised as `thought for 6s`; a setting shows it dim.
+- Thinking text is hidden by default and summarised as `thought for 6s`; the `ui` hook's `show_thinking` config shows it dim, and a run-time setting for it is planned (#17).
 - Tool calls are one line each with a live spinner, then a result mark and duration:
   ```
   ● read_file  src/main.rs                 ✓ 0.1s
@@ -165,7 +165,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - The aw home is `$AW_HOME`, else `~/.aw` if it exists, else the XDG base directories (`config`, `cache`, `data`, `state`).
 - Named manifests live in `manifests/<name>.toml` with `<name>.lock` beside them. A project's `aw.toml` keeps its `aw.lock` beside it.
 - Manifest selection, first match wins: `-m, --manifest <path>` → `aw run <name>` → `$AW_MANIFEST` (path or name) → `./aw.toml` → `manifests/default.toml`.
-- Session state, logs, plugin data and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest.
+- Session state, logs, plugin data (planned, #19) and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest.
 - Nothing is written next to a manifest except its lock file.
 - A manifest may say which aw it needs with `[aw] requires = ">=0.2"`. An aw that does not meet it, or that does not know the file's `manifest` version, stops with one error saying to update aw (AW0117, AW0103) before it reports any field it does not know.
 
