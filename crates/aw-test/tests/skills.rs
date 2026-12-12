@@ -104,7 +104,15 @@ permissions = {{ fs = [{{ host = "{{cwd}}", mode = "rw" }}] }}
     let last = submitted.as_array().unwrap().last().unwrap();
     assert_eq!(last["content"][0]["text"], "extract b.pdf", "/pdf submits its request");
     assert_eq!(summariser.requests().len(), 1, "{screen}");
-    assert!(systems[3].contains("Run the extractor."), "after /compact: {}", systems[3]);
-    assert!(systems[4].contains("Run the new extractor, twice."), "edited: {}", systems[4]);
+    assert!(
+        systems[3].contains("Run the extractor."),
+        "after /compact: {}",
+        systems[3]
+    );
+    assert!(
+        systems[4].contains("Run the new extractor, twice."),
+        "edited: {}",
+        systems[4]
+    );
     assert!(!systems[4].contains("Run the extractor."), "{}", systems[4]);
 }
