@@ -104,7 +104,8 @@ fn invalid_and_ungranted_servers_are_skipped() {
                 fake.url(),
                 fake.url()
             ),
-            &format!(r#"http = ["{}", "127.0.0.1:9"], schemes = ["http"]"#, fake.address()),
+            &format!(r#"http = ["{}", "127.0.0.1:9"]
+schemes = ["http"]"#, fake.address()),
         )
         .await;
         let tools = hook.list().await.unwrap().unwrap();

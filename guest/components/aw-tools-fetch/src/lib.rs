@@ -597,7 +597,8 @@ fn denied(url: &Url, error: &HttpError) -> String {
     match error {
         HttpError::Denied { authority } => format!(
             "aw refused the request to {authority}: the host is not granted to this hook, or its name resolves to \
-             a private address. Ask the user to grant it, as in `http = [\"{authority}\"]`"
+             a private address. Ask the user to grant it, as in `http = [\"{}\"]`",
+            url.authority()
         ),
         other => format!("{url}: {other}"),
     }

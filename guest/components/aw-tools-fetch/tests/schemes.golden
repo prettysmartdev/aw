@@ -1,0 +1,6 @@
+call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"file:///etc/passwd\"}"}
+ok {"call_id":"call-1","content":[{"Text":"the file: scheme is not granted to this hook; ask the user to grant it in the hook's permissions, as in `schemes = [\"file\"]`"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"http://example.com/\"}"}
+ok {"call_id":"call-1","content":[{"Text":"the http: scheme is not granted to this hook; ask the user to grant it in the hook's permissions, as in `schemes = [\"http\"], http = [\"example.com:80\"]`"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"ftp://example.com/a.txt\"}"}
+ok {"call_id":"call-1","content":[{"Text":"ftp: is not supported: it needs raw network sockets, which no hook is granted"}],"is_error":true,"status":null,"ext":[]}

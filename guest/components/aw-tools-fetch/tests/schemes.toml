@@ -1,0 +1,12 @@
+# Schemes other than `https` need a grant: `file:` and `http:` are refused
+# without theirs, and `ftp:` always.
+permissions = { schemes = ["data"] }
+
+[[call]]
+call = { name = "fetch", arguments = '{"url":"file:///etc/passwd"}' }
+
+[[call]]
+call = { name = "fetch", arguments = '{"url":"http://example.com/"}' }
+
+[[call]]
+call = { name = "fetch", arguments = '{"url":"ftp://example.com/a.txt"}' }

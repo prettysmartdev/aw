@@ -77,7 +77,10 @@ pub fn example(home: &TestHome, fake: &aw_test::FakeAnthropic, extra: &str) {
         home,
         "aw.toml",
         &[
-            ("api.anthropic.com:443", fake.address().to_string()),
+            (
+                "\"api.anthropic.com:443\"]",
+                format!("\"{}\"], schemes = [\"http\"]", fake.address()),
+            ),
             (
                 "api_key = { env = \"ANTHROPIC_API_KEY\" } }",
                 format!(

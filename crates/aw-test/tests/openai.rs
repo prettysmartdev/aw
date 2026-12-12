@@ -100,7 +100,14 @@ base_url = "{base_url}""#
         .unwrap()
         .cache_dir(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
         .with_config(config.parse().unwrap())
-        .with_permissions(format!(r#"http = ["{grant}"], schemes = ["http"]"#).parse().unwrap())
+        .with_permissions(
+            format!(
+                r#"http = ["{grant}"]
+schemes = ["http"]"#
+            )
+            .parse()
+            .unwrap(),
+        )
         .with_var("OPENAI_API_KEY", "sk-test")
         .start()
         .await

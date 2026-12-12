@@ -546,7 +546,11 @@ api_key = {{ env = "ANTHROPIC_API_KEY" }}
 base_url = "{}""#,
             fake.url()
         );
-        let grant = format!(r#"http = ["{}"], schemes = ["http"]"#, fake.address());
+        let grant = format!(
+            r#"http = ["{}"]
+schemes = ["http"]"#,
+            fake.address()
+        );
         let mut hook = start(
             harness("aw-model-anthropic")
                 .with_config(table(&config))
