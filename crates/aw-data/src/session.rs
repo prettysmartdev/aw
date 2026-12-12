@@ -175,7 +175,7 @@ pub enum ConversationError {
 /// The conversation as an append-only log, `conversation.jsonl`: a
 /// `{"version":1}` header line, then one [`Message`] per line, oldest
 /// first. Blob bytes live in `blobs/<sha256>` and a blob part carries their
-/// hash. `docs/wit.md` documents the format for readers in other languages.
+/// hash. `docs/06-wit-interfaces.md` documents the format for readers in other languages.
 ///
 /// An append writes its lines in one write and syncs them; a replace writes
 /// the whole log to `conversation.jsonl.tmp`, syncs it and renames it over

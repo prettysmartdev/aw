@@ -1,5 +1,5 @@
 //! What every error code means, at length: the source of `aw explain` and
-//! `docs/errors.md`.
+//! `docs/08-error-reference.md`.
 
 use crate::error::AwError;
 use crate::frontend::Frontend;
@@ -30,7 +30,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: "AW0102",
         summary: "a manifest field is unknown, missing or of the wrong type",
-        explanation: r#"A field is unknown, missing or has the wrong type, for example `nmae = "x"` or `limits = 5`. See [manifest.md](manifest.md) for every field."#,
+        explanation: r#"A field is unknown, missing or has the wrong type, for example `nmae = "x"` or `limits = 5`. See [03-manifests.md](03-manifests.md) for every field."#,
     },
     ErrorDoc {
         code: "AW0103",
@@ -116,7 +116,7 @@ An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook se
     ErrorDoc {
         code: "AW0118",
         summary: "a hook is named like a hook of a layer below",
-        explanation: r#"Hooks come together in layers: the release's defaults, then the manifest (and, later, bases, plugins and agent overrides). A hook named like a hook of a layer below would replace it, so aw asks you to say so: add `replace = true` to the entry to replace that hook in its place. To keep both, give the new hook another name. To drop the hook below, list it in `[aw] remove`. See the layers in [manifest.md](manifest.md#layers)."#,
+        explanation: r#"Hooks come together in layers: the release's defaults, then the manifest (and, later, bases, plugins and agent overrides). A hook named like a hook of a layer below would replace it, so aw asks you to say so: add `replace = true` to the entry to replace that hook in its place. To keep both, give the new hook another name. To drop the hook below, list it in `[aw] remove`. See the layers in [03-manifests.md](03-manifests.md#layers)."#,
     },
     ErrorDoc {
         code: "AW0119",
@@ -151,7 +151,7 @@ An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook se
     ErrorDoc {
         code: "AW0125",
         summary: "a hook test case is invalid",
-        explanation: r#"A test case file in a hook crate's `tests/` directory is not valid TOML or has a field `aw test` does not know. The pointer marks the field. See [writing-hooks.md](writing-hooks.md#testing) for the format."#,
+        explanation: r#"A test case file in a hook crate's `tests/` directory is not valid TOML or has a field `aw test` does not know. The pointer marks the field. See [05-writing-hooks.md](05-writing-hooks.md#testing) for the format."#,
     },
     ErrorDoc {
         code: "AW0126",
@@ -517,7 +517,7 @@ The hook then reports paths under `/work`, which programs it starts do not see."
     ErrorDoc {
         code: "AW0314",
         summary: "a session's conversation log is corrupt",
-        explanation: r#"The session's `conversation.jsonl` is not what aw writes: its first line is not the `{"version":1}` header, a newer aw wrote it, or a complete line in it is not a message. aw only appends whole lines and replaces the file by renaming, so this means the file was changed outside aw. (A last line that a crash cut short is not an error: aw ignores it.) The message names the line; restore it, or start a new session. See the session files in docs/wit.md."#,
+        explanation: r#"The session's `conversation.jsonl` is not what aw writes: its first line is not the `{"version":1}` header, a newer aw wrote it, or a complete line in it is not a message. aw only appends whole lines and replaces the file by renaming, so this means the file was changed outside aw. (A last line that a crash cut short is not an error: aw ignores it.) The message names the line; restore it, or start a new session. See the session files in docs/06-wit-interfaces.md."#,
     },
     ErrorDoc {
         code: "AW0315",
