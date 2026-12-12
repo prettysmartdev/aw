@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aw_data::manifest::ManifestHistory;
 use aw_data::manifest::{Class, Classification, classify};
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{LockPolicy, Reconfigured, Reload, ReloadTrigger, Runtime, TurnBoundary};
@@ -92,12 +93,88 @@ pub(crate) struct Reloader<'r> {
     /// The manifest the session runs, as resolved from the file, lock pins
     /// read: what the next reload is classified against.
     pub(crate) running: ResolvedManifest,
+    /// Where reloads wait for the turn boundary.
+    pub(crate) boundary: Arc<TurnBoundary>,
+    /// What aw itself last wrote to the manifest and its lock, which the
+    /// watcher does not take for a change.
+    pub(crate) writes: Arc<HostWrites>,
+    /// Edits made through `aw:host/manifest` since the running manifest
+    /// was loaded, written and approved, waiting for the turn boundary.
+    pub(crate) staged: Option<Staged>,
+    /// The staged edits the reload [`reload`](Self::reload) returned
+    /// carries, undone if it does not apply.
+    applying: Option<Staged>,
     /// The manifest a reload handed to the session, and what to say once
     /// it applies.
     pending: Option<(ResolvedManifest, String)>,
 }
 
+/// Edits written through `aw:host/manifest`, not yet running.
+#[derive(Debug, Clone)]
+pub(crate) struct Staged {
+    /// The file as the last edit wrote it.
+    pub(crate) text: String,
+    /// The widening changes, relative to the running manifest, the user
+    /// approved for these edits.
+    pub(crate) approved: BTreeSet<String>,
+    /// The manifest file and its lock before the first of these edits.
+    pub(crate) before: (String, Option<Vec<u8>>),
+    /// The history backups these edits saved.
+    pub(crate) backups: Vec<u64>,
+    /// The manifest these edits make, with each hook's kinds known.
+    pub(crate) manifest: ResolvedManifest,
+}
+
+/// The contents of the manifest and its lock as aw itself last wrote them.
+#[derive(Debug, Default)]
+pub(crate) struct HostWrites(std::sync::Mutex<Option<Vec<Option<Vec<u8>>>>>);
+
+impl HostWrites {
+    /// Records `files` as they are now: aw just wrote them.
+    pub(crate) fn record(&self, files: &[PathBuf]) {
+        let contents = files.iter().map(|file| std::fs::read(file).ok()).collect();
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(contents);
+    }
+
+    /// Whether `contents` are what aw last wrote.
+    fn wrote(&self, contents: &[Option<Vec<u8>>]) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .is_some_and(|written| written == contents)
+    }
+}
+
+/// How the user is asked about a widening change, and told of a no.
+pub(crate) struct Ask {
+    /// The prompt's first line.
+    pub(crate) title: String,
+    /// What is shown when the user declines.
+    pub(crate) declined: &'static str,
+}
+
+impl Ask {
+    fn reload() -> Self {
+        Self {
+            title: "The manifest changed. These changes widen what the agent can do:".to_string(),
+            declined: "manifest reload declined; the agent runs as before",
+        }
+    }
+}
+
+/// What came of getting a manifest ready to run.
+pub(crate) enum Staging {
+    /// It runs as the running manifest does: nothing to reload.
+    Unchanged(Box<ResolvedManifest>),
+    /// The user declined it.
+    Declined,
+    /// Ready to swap in, with what it changes.
+    Ready(Box<Reload>, Classification),
+}
+
 impl<'r> Reloader<'r> {
+    #[allow(clippy::too_many_arguments, reason = "the parts of a run a reload needs")]
     pub(crate) fn new(
         runtime: &'r Runtime,
         env: ProcessEnv,
@@ -106,6 +183,8 @@ impl<'r> Reloader<'r> {
         flags: BTreeMap<String, String>,
         chat: bool,
         running: ResolvedManifest,
+        boundary: Arc<TurnBoundary>,
+        writes: Arc<HostWrites>,
     ) -> Self {
         Self {
             runtime,
@@ -115,6 +194,10 @@ impl<'r> Reloader<'r> {
             flags,
             chat,
             running,
+            boundary,
+            writes,
+            staged: None,
+            applying: None,
             pending: None,
         }
     }
@@ -123,87 +206,140 @@ impl<'r> Reloader<'r> {
     /// when nothing changed or the reload did not go ahead, which
     /// `frontend` has been told.
     pub(crate) async fn reload(&mut self, frontend: &mut dyn RunFrontend) -> Option<Reload> {
-        match self.prepare(frontend).await {
+        let reload = match self.prepare(frontend).await {
             Ok(reload) => reload,
             Err(error) => {
                 frontend.notice(Notice::Error(error));
                 None
             }
+        };
+        if reload.is_none() {
+            self.roll_back(frontend);
         }
+        reload
     }
 
     async fn prepare(&mut self, frontend: &mut dyn RunFrontend) -> Result<Option<Reload>, AwError> {
         let failed = |cause: AwError| AwError::ReloadFailed { cause: Box::new(cause) };
-        let mut manifest = self
+        let manifest = self
             .target
             .resolve_with(&self.env, self.defaults.clone())
             .map_err(failed)?;
+        // Edits aw wrote itself were approved when they were made: the
+        // same file is the same change, not a second one.
+        let staged = self.staged.take();
+        let mut approved = match &staged {
+            Some(staged) if staged.text == manifest.text() => {
+                self.applying = Some(staged.clone());
+                staged.approved.clone()
+            }
+            _ => BTreeSet::new(),
+        };
         let lock_path = manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path).map_err(|error| failed(error.into()))?;
-        manifest.pin(&lock);
+        match self
+            .stage(manifest, &mut lock, &mut approved, Ask::reload(), frontend)
+            .await
+        {
+            Ok(Staging::Unchanged(manifest)) => {
+                self.running = *manifest;
+                self.applying = None;
+                Ok(None)
+            }
+            Ok(Staging::Declined) => Ok(None),
+            Ok(Staging::Ready(reload, late)) => {
+                if reload.prepared.lock_changed() {
+                    lock.save(&lock_path).map_err(|error| failed(error.into()))?;
+                }
+                self.pending = Some((reload.manifest.clone(), summary(&late)));
+                Ok(Some(*reload))
+            }
+            Err(error @ AwError::ReloadRefused { .. }) => Err(error),
+            Err(error) => Err(failed(error)),
+        }
+    }
 
+    /// Gets `manifest` ready to run in place of the running one: classifies
+    /// it, asks the user about widening changes not in `approved` (or
+    /// refuses them without a chat) before anything is fetched, fetches
+    /// and compiles its components, pinning them in `lock`, and classifies
+    /// again now each hook's kinds are known. Adds what the user approves
+    /// to `approved`.
+    pub(crate) async fn stage(
+        &mut self,
+        mut manifest: ResolvedManifest,
+        lock: &mut Lockfile,
+        approved: &mut BTreeSet<String>,
+        ask: Ask,
+        frontend: &mut dyn RunFrontend,
+    ) -> Result<Staging, AwError> {
+        manifest.pin(lock);
         // Before anything is fetched: a widening change, such as a new
         // registry, is approved first.
         let early = classify(&self.running, &manifest);
         if early.is_empty() {
-            return Ok(None);
+            return Ok(Staging::Unchanged(Box::new(manifest)));
         }
-        restart(&early).map_err(failed)?;
-        let mut approved: BTreeSet<String> = BTreeSet::new();
-        if early.is_widening() && !self.approve(&early, &mut approved, frontend).await? {
-            return Ok(None);
+        restart(&early)?;
+        if !self.approve(&early, approved, &ask, frontend).await? {
+            return Ok(Staging::Declined);
         }
 
         let prepared = prepare(
             self.runtime,
             &mut manifest,
             &self.env,
-            &mut lock,
+            lock,
             LockPolicy::Verify,
             frontend,
         )
-        .await
-        .map_err(failed)?;
-        if prepared.lock_changed() {
-            lock.save(&lock_path).map_err(|error| failed(error.into()))?;
-        }
-        manifest.pin(&lock);
-        let settings = settings_of(&manifest, &prepared, &self.flags).map_err(failed)?;
+        .await?;
+        manifest.pin(lock);
+        let settings = settings_of(&manifest, &prepared, &self.flags)?;
 
         // The hooks' kinds are known now: what each new hook is decides
         // its class.
         let late = classify(&self.running, &manifest);
         if late.is_empty() {
-            self.running = manifest;
-            return Ok(None);
+            return Ok(Staging::Unchanged(Box::new(manifest)));
         }
-        restart(&late).map_err(failed)?;
-        let unapproved = late.widening().any(|change| !approved.contains(&change.to_string()));
-        if unapproved && !self.approve(&late, &mut approved, frontend).await? {
-            return Ok(None);
+        restart(&late)?;
+        if !self.approve(&late, approved, &ask, frontend).await? {
+            return Ok(Staging::Declined);
         }
-        self.pending = Some((manifest.clone(), summary(&late)));
-        Ok(Some(Reload {
-            manifest,
-            prepared,
-            settings,
-        }))
+        Ok(Staging::Ready(
+            Box::new(Reload {
+                manifest,
+                prepared,
+                settings,
+            }),
+            late,
+        ))
     }
 
-    /// Asks the user to approve `classification`'s widening changes, or
-    /// refuses them without a chat. Records the changes approved.
+    /// Asks the user to approve `classification`'s widening changes that
+    /// are not in `approved`, or refuses them without a chat. Records the
+    /// changes approved. True when nothing is left to approve.
     async fn approve(
         &mut self,
         classification: &Classification,
         approved: &mut BTreeSet<String>,
+        ask: &Ask,
         frontend: &mut dyn RunFrontend,
     ) -> Result<bool, AwError> {
+        if !classification
+            .widening()
+            .any(|change| !approved.contains(&change.to_string()))
+        {
+            return Ok(true);
+        }
         if !self.chat {
             return Err(AwError::ReloadRefused {
                 changes: classification.widening().map(ToString::to_string).collect(),
             });
         }
-        let request = ApprovalRequest::of(classification);
+        let mut request = ApprovalRequest::of(classification);
+        request.title.clone_from(&ask.title);
         if frontend.approve(&request).await {
             approved.extend(classification.widening().map(ToString::to_string));
             Ok(true)
@@ -211,7 +347,7 @@ impl<'r> Reloader<'r> {
             frontend.status(Status {
                 kind: StatusKind::Info,
                 subject: None,
-                text: "manifest reload declined; the agent runs as before".to_string(),
+                text: ask.declined.to_string(),
                 detail: None,
             });
             Ok(false)
@@ -227,6 +363,7 @@ impl<'r> Reloader<'r> {
         let pending = self.pending.take();
         match result {
             Ok(_) => {
+                self.applying = None;
                 if let Some((manifest, summary)) = pending {
                     self.running = manifest;
                     frontend.status(Status {
@@ -237,9 +374,49 @@ impl<'r> Reloader<'r> {
                     });
                 }
             }
-            Err(error) => frontend.notice(Notice::Error(AwError::ReloadFailed {
-                cause: Box::new(error.into()),
-            })),
+            Err(error) => {
+                frontend.notice(Notice::Error(AwError::ReloadFailed {
+                    cause: Box::new(error.into()),
+                }));
+                self.roll_back(frontend);
+            }
+        }
+    }
+
+    /// Puts the manifest file and its lock back as they were before edits
+    /// made through `aw:host/manifest` that could not apply, so nothing
+    /// changed, and drops their backups.
+    fn roll_back(&mut self, frontend: &mut dyn RunFrontend) {
+        let Some(staged) = self.applying.take() else {
+            return;
+        };
+        let path = self.running.manifest_path().to_path_buf();
+        let lock_path = self.running.lock_path();
+        let (text, lock) = &staged.before;
+        let restored = aw_data::write_atomic(&path, text.as_bytes())
+            .map_err(AwError::io("write", &path))
+            .and_then(|()| match lock {
+                Some(bytes) => aw_data::write_atomic(&lock_path, bytes).map_err(AwError::io("write", &lock_path)),
+                None => match std::fs::remove_file(&lock_path) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        Err(AwError::io("remove", &lock_path)(error))
+                    }
+                    _ => Ok(()),
+                },
+            });
+        self.writes.record(&[path.clone(), lock_path]);
+        let history = ManifestHistory::new(self.running.paths().state_dir(), &path);
+        for backup in &staged.backups {
+            let _ = history.remove(*backup);
+        }
+        match restored {
+            Ok(()) => frontend.status(Status {
+                kind: StatusKind::Info,
+                subject: None,
+                text: "the manifest edits were undone; the agent runs as before".to_string(),
+                detail: None,
+            }),
+            Err(error) => frontend.notice(Notice::Error(error)),
         }
     }
 }
@@ -274,7 +451,11 @@ const POLL: Duration = Duration::from_millis(200);
 /// Watches `files` and queues a reload on `boundary` each time one changes
 /// and then stays the same for one poll, so a save in several writes makes
 /// one reload. Never returns.
-pub(crate) async fn watch(files: Vec<PathBuf>, boundary: Arc<TurnBoundary>) {
+///
+/// Files as aw itself last wrote them (`writes`), through
+/// `aw:host/manifest`, are not a change: that edit has queued its own
+/// reload, approved when it was made.
+pub(crate) async fn watch(files: Vec<PathBuf>, boundary: Arc<TurnBoundary>, writes: Arc<HostWrites>) {
     let read = || files.iter().map(|file| std::fs::read(file).ok()).collect::<Vec<_>>();
     let mut seen = read();
     let mut changed: Option<Vec<Option<Vec<u8>>>> = None;
@@ -283,8 +464,10 @@ pub(crate) async fn watch(files: Vec<PathBuf>, boundary: Arc<TurnBoundary>) {
         let now = read();
         match changed.take() {
             Some(last) if last == now => {
+                if !writes.wrote(&now) {
+                    boundary.reload(ReloadTrigger::Watcher);
+                }
                 seen = now;
-                boundary.reload(ReloadTrigger::Watcher);
             }
             _ if now != seen => changed = Some(now),
             _ => {}

@@ -1,0 +1,132 @@
+/// The running agent's manifest, for a hook to read and change it.
+///
+/// A component cannot just be granted the manifest file: its edits would
+/// not be atomic, could overwrite the user's own, and nothing would explain
+/// them to the user. The host makes each edit with the comments and order
+/// of the file kept, under a lock, checks that the file is the one the
+/// session runs, and hands the result to the same reload any other change
+/// takes: classified, approved by the user at the terminal when it widens
+/// what the agent can do, and applied at the next turn boundary. This
+/// interface adds no way around that classification.
+///
+/// Every function needs the hook's `manifest = true` grant. No hook can
+/// edit its own entry, or any entry that holds `manifest`.
+interface manifest {
+    /// Where a hook goes among the manifest file's hooks.
+    variant position {
+        first,
+        last,
+        /// Just before the named hook.
+        before(string),
+        /// Just after the named hook.
+        after(string),
+    }
+
+    /// The hook and its table, as TOML: inline (`{ http = ["a:443"] }`)
+    /// or as its keys (`http = ["a:443"]`).
+    record hook-toml {
+        hook: string,
+        toml: string,
+    }
+
+    record add {
+        /// The whole `[[hook]]` table, with or without its header.
+        toml: string,
+        /// Where it goes; last when none.
+        position: option<position>,
+    }
+
+    record config-key {
+        hook: string,
+        key: string,
+    }
+
+    record set-config {
+        hook: string,
+        key: string,
+        /// A TOML value; text that is not one is taken as a string.
+        value: string,
+    }
+
+    record move {
+        hook: string,
+        position: position,
+    }
+
+    /// One change to the manifest file. TOML fragments are read by the
+    /// manifest parser, so the host checks exactly what it would load.
+    variant edit {
+        /// A whole `[[hook]]` table.
+        add-hook(add),
+        /// Removes the entry with this name. A hook from a layer below
+        /// (the defaults) is removed through `[aw] remove`.
+        remove-hook(string),
+        /// Sets one key of a hook's `config`.
+        set-config(set-config),
+        /// Removes one key of a hook's `config`.
+        unset-config(config-key),
+        /// Replaces a hook's `permissions` table.
+        set-permissions(hook-toml),
+        /// Replaces a hook's `limits` table.
+        set-limits(hook-toml),
+        /// Moves a hook among the file's hooks.
+        move-hook(move),
+        /// Sets `stack` or `uses` on a hook.
+        set-binding(hook-toml),
+    }
+
+    /// How a change affects what the agent can do.
+    enum class {
+        /// It can do less.
+        narrowing,
+        /// It can do the same.
+        neutral,
+        /// It can do more, or its gates, driver or terminal hooks change.
+        widening,
+    }
+
+    /// What a batch of edits changes.
+    record summary {
+        class: class,
+        /// The manifest file's unified diff, without colour.
+        diff: string,
+        /// One line per capability gained or lost, and per other change.
+        changes: list<string>,
+    }
+
+    /// Why a call failed. Nothing was changed.
+    variant error {
+        /// The hook lacks the `manifest` grant, or an edit targets its own
+        /// entry or an entry that holds `manifest`.
+        denied(string),
+        /// An edit does not apply, or the result does not load.
+        invalid(string),
+        /// The manifest file changed on disk since the session loaded it.
+        conflict(string),
+        /// The batch widens what the agent can do and nobody is at the
+        /// terminal to approve it.
+        needs-approval(string),
+        /// The user declined the batch.
+        declined,
+        /// Writing failed, or the new hooks could not be fetched or start.
+        failed(string),
+    }
+
+    /// The manifest file as written, secrets as `{ env = "NAME" }`
+    /// references, followed by the hooks of the layers below it (the
+    /// defaults), as comments.
+    current: async func() -> result<string, error>;
+
+    /// Classifies a batch of edits without changing anything.
+    preview: async func(edits: list<edit>) -> result<summary, error>;
+
+    /// Applies a batch, all or nothing. A batch that widens asks the user
+    /// first. Then the file and its lock are written, and the reload waits
+    /// for the next turn boundary: it takes effect next turn.
+    apply: async func(edits: list<edit>) -> result<summary, error>;
+
+    /// Restores the manifest file as it was before the last batch applied,
+    /// through the same classification: undoing a narrowing edit widens,
+    /// and asks the user.
+    undo: async func() -> result<summary, error>;
+}

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{
-    EngineError, LockPolicy, Reconfigured, Reload, ReloadTrigger, Runtime, Session, SessionEvent, SessionFrontend,
-    TurnBoundary,
+    EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest, Reconfigured, Reload, ReloadTrigger,
+    Runtime, Session, SessionEvent, SessionFrontend, TurnBoundary,
 };
 use futures::future::{Either, LocalBoxFuture};
 
@@ -14,7 +14,7 @@ use crate::chat::{ChatTerminal, Console, ConsoleSettings, HISTORY_SIZE, HangUps,
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
-use crate::reload::{ReloadApproval, Reloader, check_watchable, watch};
+use crate::reload::{HostWrites, ReloadApproval, Reloader, check_watchable, watch};
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 use crate::usage::UsageError;
@@ -134,6 +134,7 @@ impl RunCommand {
             )));
         }
         let files = vec![manifest_path, self.manifest.lock_path()];
+        let writes = Arc::new(HostWrites::default());
         let mut events = Events {
             frontend,
             reloader: Reloader::new(
@@ -144,9 +145,11 @@ impl RunCommand {
                 self.flags,
                 chat,
                 self.manifest.clone(),
+                Arc::clone(&boundary),
+                Arc::clone(&writes),
             ),
         };
-        let triggers = futures::future::join(watch(files, Arc::clone(&boundary)), signals(hang_ups, boundary));
+        let triggers = futures::future::join(watch(files, Arc::clone(&boundary), writes), signals(hang_ups, boundary));
         let run = session.run_with_frontend(&mut events);
         let outcome = match futures::future::select(std::pin::pin!(run), std::pin::pin!(triggers)).await {
             Either::Left((outcome, _)) => outcome?,
@@ -235,6 +238,11 @@ impl SessionFrontend for Events<'_, '_> {
 
     fn reloaded(&mut self, result: Result<Reconfigured, EngineError>) {
         self.reloader.reloaded(result, &mut *self.frontend);
+    }
+
+    fn manifest(&mut self, request: ManifestRequest) -> LocalBoxFuture<'_, Result<ManifestAnswer, ManifestRefusal>> {
+        let Events { frontend, reloader } = self;
+        Box::pin(reloader.manifest(request, &mut **frontend))
     }
 
     fn event(&mut self, event: SessionEvent) {

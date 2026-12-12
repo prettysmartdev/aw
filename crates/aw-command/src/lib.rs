@@ -28,6 +28,7 @@ mod chat;
 mod check;
 mod component;
 mod docs;
+mod edits;
 mod error;
 mod explain;
 mod frontend;

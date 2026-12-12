@@ -436,6 +436,8 @@ pub enum DeniedCapability {
         /// The program, as the hook named it.
         program: String,
     },
+    /// Reading or editing the manifest without a `manifest = true` grant.
+    Manifest,
 }
 
 impl fmt::Display for Denial {
@@ -460,6 +462,9 @@ impl fmt::Display for Denial {
             ),
             DeniedCapability::Terminal => {
                 write!(f, "hook {} was denied the terminal", self.hook)
+            }
+            DeniedCapability::Manifest => {
+                write!(f, "hook {} was denied the manifest", self.hook)
             }
             DeniedCapability::ProcessDirectory { program } => write!(
                 f,

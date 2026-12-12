@@ -24,6 +24,7 @@ pub(crate) const COMPONENTS: &[Published] = &[
     ("output-cli", None, None, None),
     ("status-usage", None, None, Some(r#"[{"doc":"The fields of the status line, in order, as a JSON list.","key":"fields","runtime":true,"type":"json"}]"#)),
     ("tools-fs", None, None, None),
+    ("tools-manifest", None, None, None),
     ("tools-shell", None, None, None),
 ];
 

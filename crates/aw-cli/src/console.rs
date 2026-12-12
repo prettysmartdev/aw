@@ -152,7 +152,9 @@ fn key_of(code: KeyCode, control: bool) -> Option<Key> {
     let named = |key: NamedKey| Some(Key::Named(key));
     match code {
         KeyCode::Char(c) if !control => Some(Key::Char(c)),
-        KeyCode::Enter => Some(Key::Enter),
+        // Raw mode is off between reads, so an Enter typed then reaches
+        // the terminal as a line feed, which reads as Ctrl-J.
+        KeyCode::Enter | KeyCode::Char('j') => Some(Key::Enter),
         KeyCode::Esc => Some(Key::Escape),
         KeyCode::Tab => Some(Key::Tab),
         KeyCode::Up => Some(Key::Up),
@@ -233,6 +235,11 @@ impl Console for ChatConsole {
     }
 
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+        // A spinner's frames, while aw asks the user something, are
+        // dropped: the next frame redraws the line.
+        if stream == TerminalStream::Status && self.block.held() {
+            return Ok(());
+        }
         self.block
             .write(stream, text)
             .map_err(|error| TerminalError::Io(error.to_string()))
@@ -345,6 +352,7 @@ mod tests {
     fn keys_for_pickers() {
         assert_eq!(key_of(KeyCode::Char('y'), false), Some(Key::Char('y')));
         assert_eq!(key_of(KeyCode::Char('y'), true), None);
+        assert_eq!(key_of(KeyCode::Char('j'), true), Some(Key::Enter));
         assert_eq!(key_of(KeyCode::Tab, false), Some(Key::Tab));
         assert_eq!(key_of(KeyCode::Down, false), Some(Key::Down));
         assert_eq!(key_of(KeyCode::Backspace, false), Some(Key::Named(NamedKey::Backspace)));
