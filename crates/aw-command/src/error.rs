@@ -682,6 +682,8 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::NotInFile { .. } => ("AW0142", Usage),
         ManifestError::GrantGuestPath { .. } => ("AW0143", Usage),
         ManifestError::DuplicateGuestPath { .. } => ("AW0144", Usage),
+        ManifestError::UnknownPlaceholder { .. } => ("AW0160", Usage),
+        ManifestError::NoHomeForGrant { .. } => ("AW0161", Usage),
     }
 }
 
@@ -914,6 +916,12 @@ fn manifest_help(error: &ManifestError) -> String {
         }
         ManifestError::DuplicateGuestPath { .. } => {
             "remove one of the grants, or give one a different `guest` path".to_string()
+        }
+        ManifestError::UnknownPlaceholder { .. } => {
+            "use `{cwd}` for the directory aw runs in or `{home}` for your home directory, or write the path out:\nfs = [{ host = \"{home}/.agents/skills\", mode = \"ro\" }]".to_string()
+        }
+        ManifestError::NoHomeForGrant { .. } => {
+            "write the directory out in full instead of `{home}`, or set HOME".to_string()
         }
         ManifestError::UnknownSetting { declared, .. } if declared.is_empty() => {
             "its component declares no settings: remove the `settings` entry".to_string()
@@ -1439,6 +1447,25 @@ mod tests {
                 "AW0144",
                 Usage,
                 "different `guest` path",
+            ),
+            (
+                m(ManifestError::UnknownPlaceholder {
+                    hook: "a".into(),
+                    placeholder: "{config}".into(),
+                    location: location(),
+                }),
+                "AW0160",
+                Usage,
+                "{home}/.agents/skills",
+            ),
+            (
+                m(ManifestError::NoHomeForGrant {
+                    hook: "a".into(),
+                    location: location(),
+                }),
+                "AW0161",
+                Usage,
+                "set HOME",
             ),
             (
                 AwError::Locate(LocateError::NoManifest { searched: vec![] }),

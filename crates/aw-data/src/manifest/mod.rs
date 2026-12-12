@@ -267,6 +267,10 @@ impl FromStr for StackName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidName;
 
+/// The placeholders an fs grant's host path may hold: the directory aw was
+/// started in, and the user's home directory.
+pub const PLACEHOLDERS: [&str; 2] = ["{cwd}", "{home}"];
+
 /// The separator of a namespaced hook name, `<plugin>:<hook>`. Only hooks
 /// from plugins are named with it, and an entry that replaces one.
 pub const NAMESPACE_SEPARATOR: char = ':';
@@ -391,7 +395,8 @@ pub fn validate_program(program: &str) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FsGrant {
     /// The host directory as written; `{cwd}` stands for the directory aw was
-    /// started in, and relative paths resolve against the manifest.
+    /// started in and `{home}` for the user's home directory, and relative
+    /// paths resolve against the manifest.
     pub host: String,
     /// The absolute path the hook sees, as written; when left out, the hook
     /// sees the directory at its own host path, so the paths it reports are

@@ -466,7 +466,15 @@ impl ResolvedManifestBuilder<'_> {
         let cwd = self.env.cwd().to_string_lossy();
         let mut fs: Vec<Preopen> = Vec::new();
         for grant in &entry.permissions.fs {
-            let host = self.manifest.dir().join(grant.host.replace("{cwd}", &cwd));
+            let mut host = grant.host.replace("{cwd}", &cwd);
+            if host.contains("{home}") {
+                let home = self.env.home_dir().ok_or_else(|| ManifestError::NoHomeForGrant {
+                    hook: entry.name.clone(),
+                    location: grant.location.clone(),
+                })?;
+                host = host.replace("{home}", &home.to_string_lossy());
+            }
+            let host = self.manifest.dir().join(host);
             let missing = |path: PathBuf| ManifestError::GrantPathMissing {
                 hook: entry.name.clone(),
                 path,
@@ -920,6 +928,26 @@ mod tests {
             f.resolve(&format!("{}{missing}", hook("driver", "driver")), Defaults::default()),
             Err(ManifestError::GrantPathMissing { .. })
         ));
+    }
+
+    #[test]
+    fn home_in_a_grant_is_the_users_home_directory() {
+        let mut f = Fixture::new();
+        let user = f.dir.path().join("user");
+        std::fs::create_dir_all(user.join(".agents/skills")).unwrap();
+        let tools = format!(
+            "{}permissions.fs = [{{ host = \"{{home}}/.agents/skills\" }}]\n",
+            hook("skills", "tools")
+        );
+        let manifest = format!("{}{tools}", hook("driver", "driver"));
+        assert!(matches!(
+            f.resolve(&manifest, Defaults::default()),
+            Err(ManifestError::NoHomeForGrant { .. })
+        ));
+        f.env = f.env.clone().with_home_dir(&user);
+        let resolved = f.resolve(&manifest, Defaults::default()).unwrap();
+        let fs = &resolved.hook("skills").unwrap().grants.fs;
+        assert_eq!(fs[0].host, user.join(".agents/skills").canonicalize().unwrap());
     }
 
     #[test]
