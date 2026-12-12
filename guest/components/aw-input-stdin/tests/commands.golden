@@ -4,8 +4,9 @@ call next
 ok null
 --- screen
 ⎋[1m›⎋[0m /help
-⎋[36m/help⎋[0m  list these commands
-⎋[36m/quit⎋[0m  end the chat
+⎋[36m/help⎋[0m                          list these commands
+⎋[36m/quit⎋[0m                          end the chat
+⎋[36m/set [<hook>.<key> [<value>]]⎋[0m  list the settings, or change one for the rest of the session
 ⎋[1m›⎋[0m /nope
 unknown command /nope; /help lists the commands
 ⎋[1m›⎋[0m /etc/hosts: what is it?

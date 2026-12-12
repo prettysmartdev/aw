@@ -15,11 +15,14 @@ use aw::prelude::*;
 use aw_provider_anthropic::{self as anthropic, Options};
 use serde::Deserialize;
 
-/// The hook's config.
-#[derive(Deserialize)]
+/// The hook's config. `model` and `effort` are settings: `--model` and
+/// `--effort` set them for a session, `/model` and `/effort` change them
+/// from the next turn.
+#[derive(Deserialize, aw::Settings)]
 #[serde(deny_unknown_fields)]
 struct Anthropic {
     /// The model to use.
+    #[setting(flag, runtime, command, values = models)]
     model: String,
     /// The API key, from a secret.
     api_key: Secret<String>,
@@ -31,6 +34,13 @@ struct Anthropic {
     base_url: String,
     /// How much effort the model spends: `low`, `medium`, `high`, `xhigh` or
     /// `max`; by default the model's own.
+    #[setting(
+        doc = "How much effort the model spends",
+        flag,
+        runtime,
+        command,
+        one_of = ["low", "medium", "high", "xhigh", "max"]
+    )]
     effort: Option<String>,
 }
 
