@@ -292,10 +292,14 @@ fn help_lists_the_flags_of_the_manifest() {
 }
 
 #[test]
-fn the_default_usage_line_appears_after_the_first_turn_and_updates_after_the_next() {
+fn the_usage_line_appears_after_the_first_turn_and_updates_after_the_next() {
     let home = TestHome::new();
     let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done")]);
-    example(&home, &fake, "");
+    let usage = format!(
+        "\n[[hook]]\nname = \"usage\"\nkind = \"output\"\npath = '{}'\nconfig = {{ show_usage = true }}\npermissions = {{ status = 1 }}\n",
+        aw_test::components_dir().join("aw_status_usage.wasm").display()
+    );
+    example(&home, &fake, &usage);
     let mut aw = chat(&home);
 
     expect(&mut aw, "› ");

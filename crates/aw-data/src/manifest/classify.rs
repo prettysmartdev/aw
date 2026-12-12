@@ -909,7 +909,6 @@ mod tests {
                     source: SourceRef::oci(format!("oci://ghcr.io/prettysmartdev/aw-{name}:0.1")).unwrap(),
                     sha256: None,
                     terminal: matches!(name, "input" | "ui"),
-                    status: 0,
                 })
                 .collect(),
         )

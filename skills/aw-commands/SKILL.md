@@ -7,7 +7,7 @@ description: "Adds flags, settings and slash commands to aw hooks in Rust with a
 
 Any hook can add flags and slash commands to `aw` without host code. There are two ways:
 
-- A **setting** is a config field the user may change: with a flag (`aw --tone pirate`), and, if it may change at run time, with a command (`/tone pirate`) or `/set <hook>.tone pirate`. Declare it with `#[derive(aw::Settings)]`; aw does the rest, including a picker when the command has no value.
+- A **setting** is a config field the user may change: with a flag (`aw --tone pirate`), and, if it may change at run time, with a command (`/tone pirate`) or `/set <hook>.tone pirate`. Declare it with `#[derive(aw::Settings)]`; aw does the rest, including a picker when the command has no value, or, for a `bool` setting, switching it on or off.
 - A **command** runs code in the hook: methods of an `#[aw::commands]` impl.
 
 ## Settings
