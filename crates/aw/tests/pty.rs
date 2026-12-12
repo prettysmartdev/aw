@@ -2,7 +2,7 @@
 //! approving and refusing tool calls, and Ctrl-C.
 
 #![cfg(unix)]
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
@@ -70,12 +70,14 @@ const TAIL: usize = 4000;
 /// mode, where Ctrl-D is an end of file that no one reads.
 const READING: &str = "\x1b[?2004h";
 
+#[track_caller]
 fn expect(session: &mut Session, text: &str) {
     if let Err(error) = session.expect(text) {
         fail(session, &format!("waiting for {text:?}: {error}"));
     }
 }
 
+#[track_caller]
 fn expect_re(session: &mut Session, pattern: &str) {
     if let Err(error) = session.expect(expectrl::Regex(pattern)) {
         fail(session, &format!("waiting for /{pattern}/: {error}"));
@@ -989,4 +991,151 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
+}
+
+/// Waits for every one of `texts`, in any order: aw draws the prompt and
+/// tells the terminal its state from different tasks, so their order is
+/// not fixed.
+#[track_caller]
+fn expect_all(session: &mut Session, texts: &[&str]) {
+    let escape = |text: &str| {
+        text.chars()
+            .map(|c| {
+                if "\\.+*?()|[]{}^$".contains(c) {
+                    format!("\\{c}")
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect::<String>()
+    };
+    let mut left: Vec<&str> = texts.to_vec();
+    while !left.is_empty() {
+        let pattern = left.iter().map(|text| escape(text)).collect::<Vec<_>>().join("|");
+        match session.expect(expectrl::Regex(pattern.as_str())) {
+            // A regex consumes every match in what was read, not only the
+            // first, so each one counts.
+            Ok(found) => {
+                for matched in found.matches() {
+                    left.retain(|text| text.as_bytes() != matched);
+                }
+            }
+            Err(error) => panic!("waiting for {left:?}: {error}"),
+        }
+    }
+}
+
+/// OSC 9;4 progress in `state`.
+fn progress(state: u8) -> String {
+    format!("\x1b]9;4;{state};0\x1b\\")
+}
+
+/// The window title set to `title`.
+fn title(title: &str) -> String {
+    format!("\x1b]2;{title}\x1b\\")
+}
+
+/// Waits for `text`, adding everything read on the way to `seen`.
+#[track_caller]
+fn expect_seen(session: &mut Session, text: &str, seen: &mut Vec<u8>) {
+    match session.expect(text) {
+        Ok(found) => {
+            seen.extend_from_slice(found.before());
+            seen.extend_from_slice(text.as_bytes());
+        }
+        Err(error) => panic!("waiting for {text:?}: {error}"),
+    }
+}
+
+#[test]
+fn a_terminal_that_shows_progress_is_told_when_aw_works_waits_and_is_done() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("summary")]);
+    example(&home, &fake, "");
+    home.write("notes.txt", "buy milk\n");
+    let mut aw = spawn_with(&home, &[], &[("WT_SESSION", "1")]);
+    let mut seen = Vec::new();
+
+    expect_seen(&mut aw, "› ", &mut seen);
+    aw.send("what do my notes say?\r").unwrap();
+    expect_seen(&mut aw, &title("aw · working"), &mut seen);
+    // The title aw replaces is saved before its first one, when it waits
+    // for the first message, and comes back when it exits.
+    let seen = String::from_utf8_lossy(&seen);
+    let pushed = seen.find("\x1b[22;0t").expect("the title is saved");
+    assert!(seen.find(&title("aw")).is_some_and(|at| at > pushed), "{seen:?}");
+    expect(&mut aw, &progress(3));
+    // The gate's question waits for the user.
+    expect(&mut aw, &title("aw · needs you"));
+    expect(&mut aw, &progress(4));
+    aw.send("y").unwrap();
+    expect(&mut aw, &title("aw · working"));
+    expect(&mut aw, &progress(3));
+    expect(&mut aw, "milk**.");
+    expect_all(&mut aw, &[&title("aw"), &progress(0), READING]);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "\x1b[23;0t");
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn a_failed_turn_shows_as_an_error_until_the_next_one_and_ctrl_c_clears_progress() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::error(401, "authentication_error", "invalid x-api-key"),
+        Reply::stall_after("summary", 3),
+    ]);
+    example(&home, &fake, "");
+    let mut aw = spawn_with(&home, &[], &[("WT_SESSION", "1")]);
+
+    expect(&mut aw, "› ");
+    aw.send("hello\r").unwrap();
+    expect_all(&mut aw, &[&title("aw · error"), &progress(2), "› "]);
+
+    aw.send("what do my notes say?\r").unwrap();
+    expect(&mut aw, &progress(3));
+    expect(&mut aw, "The notes say");
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "interrupted");
+    expect_all(&mut aw, &[&progress(0), "› "]);
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "› ");
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "\x1b[23;0t");
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn nothing_is_sent_to_an_unknown_terminal_or_when_the_manifest_turns_it_off() {
+    let runs: [(&[(&str, &str)], &str); 2] = [(&[], ""), (&[("WT_SESSION", "1")], "\n[aw.terminal]\nosc = \"off\"\n")];
+    for (vars, extra) in runs {
+        let home = TestHome::new();
+        let fake = FakeAnthropic::start([Reply::fixture("done")]);
+        // `[aw.terminal]` is a table of `[aw]`, which comes first.
+        example(&home, &fake, "");
+        if !extra.is_empty() {
+            let text = std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap();
+            home.write(
+                "aw.toml",
+                &text.replacen("manifest = 1\n", &format!("manifest = 1\n{extra}"), 1),
+            );
+        }
+        let mut aw = spawn_with(&home, &[], vars);
+        let mut seen = Vec::new();
+
+        expect_seen(&mut aw, "› ", &mut seen);
+        aw.send("hello\r").unwrap();
+        expect_seen(&mut aw, "Done.", &mut seen);
+        expect_seen(&mut aw, READING, &mut seen);
+        aw.send("\x04").unwrap();
+        expect_seen(&mut aw, "session ", &mut seen);
+        assert_eq!(exit_code(&mut aw), 0);
+
+        let seen = String::from_utf8_lossy(&seen);
+        assert!(!seen.contains("\x1b]9;4"), "{vars:?}: {seen:?}");
+        assert!(!seen.contains("\x1b]2;"), "{vars:?}: {seen:?}");
+        assert!(!seen.contains("\x1b[22;0t"), "{vars:?}: {seen:?}");
+    }
 }

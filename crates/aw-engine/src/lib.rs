@@ -62,4 +62,6 @@ pub use inspect::{ComponentInfo, ExportedHook, InspectError};
 pub use live::{HookCall, LiveHook, LiveHooks};
 pub use manifest::{EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest};
 pub use runtime::Runtime;
-pub use session::{Rejection, Reload, Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome};
+pub use session::{
+    Activity, Rejection, Reload, Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome,
+};

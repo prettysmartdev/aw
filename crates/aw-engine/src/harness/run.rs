@@ -437,6 +437,9 @@ impl Running {
                 SessionEvent::Denied(denial) => format!("  denied: {denial}"),
                 SessionEvent::HookFailed(failure) => format!("  failed: {failure}"),
                 SessionEvent::Rejected(rejection) => format!("  rejected: {rejection}"),
+                // What the terminal is told the session does, not what the
+                // hook does.
+                SessionEvent::Activity(_) => continue,
             });
         }
         let conversation = self.live.conversation();

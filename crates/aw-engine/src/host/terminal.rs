@@ -11,7 +11,7 @@ use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
 use crate::host::StatusLine;
 use crate::host::text::{Keep, sanitize};
 use crate::sandbox::{HookCtx, Services};
-use crate::session::SessionEvent;
+use crate::session::{Activity, SessionEvent};
 
 /// How text written to one stream may be decorated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,6 +386,7 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
     async fn read_line(accessor: &Accessor<T, Self>, prompt: String) -> Result<Option<String>, Error> {
         let (terminal, hook, services) = terminal_of(accessor)?;
         terminal.commands(services.registry.list(&hook.name).await);
+        let _ = services.events.send(SessionEvent::Activity(Activity::Reading));
         terminal
             .read_line(sanitize(&prompt, Keep::Styled))
             .await
@@ -394,7 +395,10 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
 
     async fn read_key(accessor: &Accessor<T, Self>) -> Result<WitKey, Error> {
         let (terminal, hook, services) = terminal_of(accessor)?;
-        match terminal.read_key().await {
+        let _ = services.events.send(SessionEvent::Activity(Activity::Asking));
+        let key = terminal.read_key().await;
+        let _ = services.events.send(SessionEvent::Activity(Activity::Answered));
+        match key {
             Ok(key) => Ok(wit_key(key)),
             Err(TerminalError::Unavailable) => {
                 services.abort(EngineError::NeedsTerminal { hook });
