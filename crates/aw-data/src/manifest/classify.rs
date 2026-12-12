@@ -1,0 +1,1486 @@
+//! What a reload changes: [`classify`] compares the running manifest with
+//! the one on disk, after both are merged through [`crate::layers`], and
+//! says whether the change narrows, keeps or widens what the agent can do.
+//!
+//! The rule it serves (`security.md` rule 22): a running agent's
+//! capabilities never widen without a direct decision by the user at the
+//! terminal, whatever wrote the manifest. So the class depends only on the
+//! merged result, hook by hook, never on how the file was written: removing
+//! a hook and adding one of the same name, `replace = true` and editing an
+//! entry in place all classify alike.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+
+use super::{ConversationAccess, FsMode, HookKind, SourceRef, StackName};
+use crate::resolve::{Preopen, ResolvedHook, ResolvedManifest};
+
+/// How a reload changes what the agent can do. Ordered: a classification
+/// is the highest class of its changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Class {
+    /// It can do less: a hook, grant or limit is removed or lowered.
+    Narrowing,
+    /// It can do the same: config, order or new hooks with no power.
+    Neutral,
+    /// It can do more, or its gates, driver or terminal hooks change: the
+    /// user must approve it at the terminal.
+    Widening,
+}
+
+impl Class {
+    /// The class as a word: `narrowing`, `neutral` or `widening`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Class::Narrowing => "narrowing",
+            Class::Neutral => "neutral",
+            Class::Widening => "widening",
+        }
+    }
+}
+
+impl fmt::Display for Class {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One capability gained or lost, or another change a reload makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// The hook it concerns; none for the manifest's `[aw]` settings and
+    /// sources.
+    pub hook: Option<String>,
+    /// Its class.
+    pub class: Class,
+    /// What changes: `http api.github.com:443 (new)`.
+    pub text: String,
+}
+
+impl fmt::Display for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.hook {
+            Some(hook) => write!(f, "{hook}: {}", self.text),
+            None => f.write_str(&self.text),
+        }
+    }
+}
+
+/// What a reload does to one hook, for the line that says it was applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookDelta {
+    /// A hook is added to the stacks of these kinds.
+    Added {
+        /// The hook.
+        hook: String,
+        /// The kinds it joins; empty while they are not known.
+        kinds: Vec<HookKind>,
+    },
+    /// A hook is removed.
+    Removed {
+        /// The hook.
+        hook: String,
+    },
+    /// A hook gets a new instance: its source, config, grants, limits or
+    /// kinds change.
+    Changed {
+        /// The hook.
+        hook: String,
+    },
+    /// A hook keeps its instance and moves: its stack, `uses` or place.
+    Moved {
+        /// The hook.
+        hook: String,
+    },
+}
+
+impl fmt::Display for HookDelta {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HookDelta::Added { hook, kinds } if kinds.is_empty() => write!(f, "{hook} added"),
+            HookDelta::Added { hook, kinds } => write!(f, "{hook} added to {}", kinds_text(kinds)),
+            HookDelta::Removed { hook } => write!(f, "{hook} removed"),
+            HookDelta::Changed { hook } => write!(f, "{hook} changed"),
+            HookDelta::Moved { hook } => write!(f, "{hook} moved"),
+        }
+    }
+}
+
+/// What a reload from one manifest to another changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Classification {
+    /// The highest class of [`changes`](Self::changes); neutral when there
+    /// are none.
+    pub class: Class,
+    /// One line per capability gained or lost and per other change, hooks
+    /// in the new manifest's order, then removed hooks, then the manifest's
+    /// own settings and sources.
+    pub changes: Vec<Change>,
+    /// What happens to each hook.
+    pub hooks: Vec<HookDelta>,
+    /// Why the change cannot apply while a session runs, if it cannot: the
+    /// driver runs the whole session, and the session's files and log stay
+    /// where they started.
+    pub restart: Vec<String>,
+    /// The unified diff of the manifest file, empty when its text is the
+    /// same.
+    pub diff: String,
+}
+
+impl Classification {
+    /// Whether the reload changes nothing: the merged manifests are the
+    /// same, whatever happened to the file's text.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.restart.is_empty()
+    }
+
+    /// Whether the user must approve the reload.
+    pub fn is_widening(&self) -> bool {
+        self.class == Class::Widening
+    }
+
+    /// The widening changes.
+    pub fn widening(&self) -> impl Iterator<Item = &Change> {
+        self.changes.iter().filter(|change| change.class == Class::Widening)
+    }
+}
+
+/// The kinds whose hooks decide whether gates run, own the terminal or ask
+/// the user questions: adding, replacing, removing or moving one widens.
+const POWER: [HookKind; 4] = [HookKind::Driver, HookKind::Input, HookKind::Prompt, HookKind::Output];
+
+/// Classifies a reload from `before`, the manifest the session runs, to
+/// `after`, both resolved through [`crate::layers`]. Pure: it reads nothing
+/// but its arguments.
+///
+/// Kinds come from each manifest's bound hooks. A hook of an unbound
+/// `after` keeps the kinds it has in `before` when its source is the same,
+/// else its `kind`; with neither, its kinds are unknown and only its grants
+/// and source classify it, so classify again once the kinds are bound.
+pub fn classify(before: &ResolvedManifest, after: &ResolvedManifest) -> Classification {
+    let mut out = Changes::default();
+    let old: BTreeMap<&str, &ResolvedHook> = before.hooks().iter().map(|hook| (hook.name.as_str(), hook)).collect();
+    let kinds_before = |hook: &ResolvedHook| kinds_of(before, hook, None);
+    let kinds_after = |hook: &ResolvedHook| kinds_of(after, hook, old.get(hook.name.as_str()).copied());
+
+    for hook in after.hooks() {
+        let kinds = kinds_after(hook);
+        match old.get(hook.name.as_str()) {
+            None => added(&mut out, hook, &kinds),
+            Some(was) => changed(&mut out, before, after, was, hook, &kinds_before(was), &kinds),
+        }
+    }
+    let new: BTreeSet<&str> = after.hooks().iter().map(|hook| hook.name.as_str()).collect();
+    for hook in before.hooks().iter().filter(|hook| !new.contains(hook.name.as_str())) {
+        let kinds = kinds_before(hook);
+        let class = if kinds.iter().any(|kind| POWER.contains(kind) || *kind == HookKind::Gate) {
+            Class::Widening
+        } else {
+            Class::Narrowing
+        };
+        let text = if kinds.is_empty() {
+            "removed".to_string()
+        } else {
+            format!("removed from {}", kinds_text(&kinds))
+        };
+        out.push(Some(&hook.name), class, text);
+        out.hooks.push(HookDelta::Removed {
+            hook: hook.name.clone(),
+        });
+    }
+    order(&mut out, before, after, &kinds_before, &kinds_after);
+    sources(&mut out, before, after);
+    settings(&mut out, before, after);
+    restart(&mut out, before, after);
+
+    let class = out
+        .changes
+        .iter()
+        .map(|change| change.class)
+        .max()
+        .unwrap_or(Class::Neutral);
+    Classification {
+        class,
+        changes: out.changes,
+        hooks: out.hooks,
+        restart: out.restart,
+        diff: unified_diff(before.text(), after.text(), &file_name(after.manifest_path())),
+    }
+}
+
+#[derive(Default)]
+struct Changes {
+    changes: Vec<Change>,
+    hooks: Vec<HookDelta>,
+    restart: Vec<String>,
+}
+
+impl Changes {
+    fn push(&mut self, hook: Option<&str>, class: Class, text: impl Into<String>) {
+        let change = Change {
+            hook: hook.map(str::to_string),
+            class,
+            text: text.into(),
+        };
+        if !self.changes.contains(&change) {
+            self.changes.push(change);
+        }
+    }
+}
+
+/// The kinds `hook` of `manifest` joins: its bound kinds, else those of
+/// `was` when the source is the same, else its `kind`.
+fn kinds_of(manifest: &ResolvedManifest, hook: &ResolvedHook, was: Option<&ResolvedHook>) -> Vec<HookKind> {
+    if manifest.is_bound() {
+        return hook.kinds.clone();
+    }
+    match was {
+        Some(was) if was.source == hook.source && was.declared_kinds == hook.declared_kinds => was.kinds.clone(),
+        _ => hook.declared_kinds.clone(),
+    }
+}
+
+fn kinds_text(kinds: &[HookKind]) -> String {
+    kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+fn has_power(kinds: &[HookKind]) -> bool {
+    kinds.iter().any(|kind| POWER.contains(kind))
+}
+
+/// A hook only `after` has.
+fn added(out: &mut Changes, hook: &ResolvedHook, kinds: &[HookKind]) {
+    let name = Some(hook.name.as_str());
+    let class = if has_power(kinds) {
+        Class::Widening
+    } else {
+        Class::Neutral
+    };
+    let text = if kinds.is_empty() {
+        format!("added, from {}", hook.source)
+    } else {
+        format!("added to {}, from {}", kinds_text(kinds), hook.source)
+    };
+    out.push(name, class, text);
+    grants(out, &hook.name, &crate::Grants::default(), &hook.grants);
+    for (key, var) in hook.config.references() {
+        out.push(name, Class::Widening, format!("config {key} reads ${var} (new)"));
+    }
+    limits(out, &hook.name, &crate::Limits::default(), &hook.limits, true);
+    out.hooks.push(HookDelta::Added {
+        hook: hook.name.clone(),
+        kinds: kinds.to_vec(),
+    });
+}
+
+/// A hook both manifests have.
+fn changed(
+    out: &mut Changes,
+    before: &ResolvedManifest,
+    after: &ResolvedManifest,
+    was: &ResolvedHook,
+    hook: &ResolvedHook,
+    kinds_was: &[HookKind],
+    kinds: &[HookKind],
+) {
+    let name = Some(hook.name.as_str());
+    let gate = kinds.contains(&HookKind::Gate) || kinds_was.contains(&HookKind::Gate);
+    let power = has_power(kinds) || has_power(kinds_was);
+    let holds_grants = hook.grants != crate::Grants::default() || was.grants != crate::Grants::default();
+    let mut instance = false;
+    let mut moved = false;
+
+    let digest_was = before.digest_of(was);
+    let digest = after.digest_of(hook);
+    if was.source != hook.source || digest_was != digest {
+        instance = true;
+        let class = if gate || power || holds_grants {
+            Class::Widening
+        } else {
+            Class::Neutral
+        };
+        let text = if was.source == hook.source {
+            format!("{} has new bytes (new code)", hook.source)
+        } else {
+            format!("source {} → {} (new code)", was.source, hook.source)
+        };
+        out.push(name, class, text);
+    }
+
+    if kinds_was != kinds {
+        instance = true;
+        for kind in kinds.iter().filter(|kind| !kinds_was.contains(kind)) {
+            let class = if POWER.contains(kind) {
+                Class::Widening
+            } else {
+                Class::Neutral
+            };
+            out.push(name, class, format!("joins {kind} (new)"));
+        }
+        for kind in kinds_was.iter().filter(|kind| !kinds.contains(kind)) {
+            let class = if POWER.contains(kind) || *kind == HookKind::Gate {
+                Class::Widening
+            } else {
+                Class::Narrowing
+            };
+            out.push(name, class, format!("leaves {kind}"));
+        }
+    }
+
+    if was.stack != hook.stack {
+        moved = true;
+        let class = if gate || power { Class::Widening } else { Class::Neutral };
+        out.push(name, class, format!("stack {} → {}", was.stack, hook.stack));
+    }
+
+    if was.uses != hook.uses {
+        moved = true;
+        let all: BTreeSet<&HookKind> = was.uses.keys().chain(hook.uses.keys()).collect();
+        for kind in all {
+            let from = was.uses.get(kind).cloned().unwrap_or_else(StackName::main);
+            let to = hook.uses.get(kind).cloned().unwrap_or_else(StackName::main);
+            if from == to {
+                continue;
+            }
+            let class = if *kind == HookKind::Gate || POWER.contains(kind) {
+                Class::Widening
+            } else {
+                Class::Neutral
+            };
+            out.push(name, class, format!("uses {kind} stack {from} → {to}"));
+        }
+    }
+
+    let refs_was: BTreeSet<(&str, &str)> = was.config.references().collect();
+    let refs: BTreeSet<(&str, &str)> = hook.config.references().collect();
+    for (key, var) in refs.difference(&refs_was) {
+        instance = true;
+        out.push(name, Class::Widening, format!("config {key} reads ${var} (new)"));
+    }
+    let keys: BTreeSet<&str> = was
+        .config
+        .iter()
+        .chain(hook.config.iter())
+        .map(|(key, _)| key)
+        .collect();
+    for key in keys {
+        let (from, to) = (was.config.get(key), hook.config.get(key));
+        let secret_moved =
+            refs.iter().any(|(owner, _)| *owner == key) != refs_was.iter().any(|(owner, _)| *owner == key);
+        if from == to && !secret_moved {
+            continue;
+        }
+        instance = true;
+        // A gate's config is its policy, so changing it is replacing the
+        // gate.
+        let class = if gate { Class::Widening } else { Class::Neutral };
+        let text = match (from, to) {
+            (None, Some(_)) => format!("config {key} set"),
+            (Some(_), None) => format!("config {key} removed"),
+            _ => format!("config {key} changed"),
+        };
+        out.push(name, class, text);
+    }
+
+    if was.grants != hook.grants {
+        instance = true;
+        grants(out, &hook.name, &was.grants, &hook.grants);
+    }
+    if was.limits != hook.limits {
+        instance = true;
+        limits(out, &hook.name, &was.limits, &hook.limits, false);
+    }
+    if was.settings != hook.settings {
+        out.push(name, Class::Neutral, "settings changed");
+    }
+
+    if instance {
+        out.hooks.push(HookDelta::Changed {
+            hook: hook.name.clone(),
+        });
+    } else if moved {
+        out.hooks.push(HookDelta::Moved {
+            hook: hook.name.clone(),
+        });
+    }
+}
+
+/// Grants gained (widening) and lost (narrowing) from `was` to `now`.
+fn grants(out: &mut Changes, hook: &str, was: &crate::Grants, now: &crate::Grants) {
+    let name = Some(hook);
+    for preopen in &now.fs {
+        if !was.fs.iter().any(|old| covers(old, preopen)) {
+            let wider = was.fs.iter().any(|old| covers(preopen, old));
+            let text = if wider {
+                format!("fs {} {} (wider)", preopen.host.display(), mode(preopen.mode))
+            } else {
+                format!("fs {} {} (new)", preopen.host.display(), mode(preopen.mode))
+            };
+            out.push(name, Class::Widening, text);
+        }
+    }
+    for preopen in &was.fs {
+        if !now.fs.iter().any(|new| covers(new, preopen)) {
+            out.push(
+                name,
+                Class::Narrowing,
+                format!("fs {} {} (removed)", preopen.host.display(), mode(preopen.mode)),
+            );
+        }
+    }
+    let http = |grants: &crate::Grants| grants.http.iter().map(ToString::to_string).collect::<BTreeSet<_>>();
+    set(out, hook, "http", &http(was), &http(now));
+    let list = |items: &[String]| items.iter().cloned().collect::<BTreeSet<_>>();
+    set(out, hook, "env", &list(&was.env), &list(&now.env));
+    set(out, hook, "process", &list(&was.process), &list(&now.process));
+    match (was.conversation, now.conversation) {
+        (ConversationAccess::Read, ConversationAccess::Write) => {
+            out.push(name, Class::Widening, "conversation write (new)");
+        }
+        (ConversationAccess::Write, ConversationAccess::Read) => {
+            out.push(name, Class::Narrowing, "conversation write (removed)");
+        }
+        _ => {}
+    }
+    if now.status > was.status {
+        out.push(
+            name,
+            Class::Widening,
+            format!("status {} lines (was {})", now.status, was.status),
+        );
+    } else if now.status < was.status {
+        out.push(
+            name,
+            Class::Narrowing,
+            format!("status {} lines (was {})", now.status, was.status),
+        );
+    }
+    match (was.terminal, now.terminal) {
+        (false, true) => out.push(name, Class::Widening, "terminal (new)"),
+        (true, false) => out.push(name, Class::Narrowing, "terminal (removed)"),
+        _ => {}
+    }
+}
+
+fn set(out: &mut Changes, hook: &str, what: &str, was: &BTreeSet<String>, now: &BTreeSet<String>) {
+    for item in now.difference(was) {
+        out.push(Some(hook), Class::Widening, format!("{what} {item} (new)"));
+    }
+    for item in was.difference(now) {
+        out.push(Some(hook), Class::Narrowing, format!("{what} {item} (removed)"));
+    }
+}
+
+/// Whether `wide` gives at least what `narrow` gives: the same directory or
+/// one above it, with at least its access.
+fn covers(wide: &Preopen, narrow: &Preopen) -> bool {
+    narrow.host.starts_with(&wide.host) && (wide.mode == FsMode::ReadWrite || narrow.mode == FsMode::ReadOnly)
+}
+
+fn mode(mode: FsMode) -> &'static str {
+    match mode {
+        FsMode::ReadOnly => "read-only",
+        FsMode::ReadWrite => "read-write",
+    }
+}
+
+/// Limits raised (widening) and lowered (narrowing). For a new hook, only
+/// limits above the defaults are listed.
+fn limits(out: &mut Changes, hook: &str, was: &crate::Limits, now: &crate::Limits, new: bool) {
+    let mut compare = |what: &str, from: u64, to: u64, unit: &str| {
+        if to > from {
+            out.push(
+                Some(hook),
+                Class::Widening,
+                format!("limit {what} {to}{unit} (was {from}{unit})"),
+            );
+        } else if to < from && !new {
+            out.push(
+                Some(hook),
+                Class::Narrowing,
+                format!("limit {what} {to}{unit} (was {from}{unit})"),
+            );
+        }
+    };
+    compare("memory", u64::from(was.memory_mb), u64::from(now.memory_mb), " MiB");
+    compare("call time", was.call_timeout_ms, now.call_timeout_ms, " ms");
+}
+
+/// The order of hooks both manifests have, in every stack where order
+/// decides: gates and the driver's, input, prompt and output stacks widen
+/// when reordered, other stacks are neutral.
+fn order(
+    out: &mut Changes,
+    before: &ResolvedManifest,
+    after: &ResolvedManifest,
+    kinds_before: &dyn Fn(&ResolvedHook) -> Vec<HookKind>,
+    kinds_after: &dyn Fn(&ResolvedHook) -> Vec<HookKind>,
+) {
+    let common: BTreeSet<&str> = before
+        .hooks()
+        .iter()
+        .map(|hook| hook.name.as_str())
+        .filter(|name| after.hook(name).is_some())
+        .collect();
+    for kind in HookKind::ALL {
+        let stacks = |manifest: &ResolvedManifest, kinds: &dyn Fn(&ResolvedHook) -> Vec<HookKind>| {
+            let mut stacks: BTreeMap<StackName, Vec<String>> = BTreeMap::new();
+            for hook in manifest.hooks() {
+                if common.contains(hook.name.as_str()) && kinds(hook).contains(&kind) {
+                    stacks.entry(hook.stack.clone()).or_default().push(hook.name.clone());
+                }
+            }
+            stacks
+        };
+        let (was, now) = (stacks(before, kinds_before), stacks(after, kinds_after));
+        for (stack, names) in &now {
+            let Some(old) = was.get(stack) else { continue };
+            let old: Vec<&String> = old.iter().filter(|name| names.contains(name)).collect();
+            let new: Vec<&String> = names.iter().filter(|name| old.contains(name)).collect();
+            if old != new {
+                let class = if kind == HookKind::Gate || POWER.contains(&kind) {
+                    Class::Widening
+                } else {
+                    Class::Neutral
+                };
+                let order: Vec<&str> = new.iter().map(|name| name.as_str()).collect();
+                out.push(
+                    None,
+                    class,
+                    format!("{kind} stack {stack} reordered: {}", order.join(", ")),
+                );
+                for name in new {
+                    if !out.hooks.iter().any(|delta| delta_hook(delta) == name) {
+                        out.hooks.push(HookDelta::Moved { hook: name.clone() });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn delta_hook(delta: &HookDelta) -> &str {
+    match delta {
+        HookDelta::Added { hook, .. }
+        | HookDelta::Removed { hook }
+        | HookDelta::Changed { hook }
+        | HookDelta::Moved { hook } => hook,
+    }
+}
+
+/// Registries and paths outside the manifest's directory that `after`
+/// reads and `before` did not: the host would fetch or read a location the
+/// manifest's writer chose, and a reference can carry data out.
+fn sources(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifest) {
+    let registries = |manifest: &ResolvedManifest| {
+        manifest
+            .hooks()
+            .iter()
+            .filter_map(|hook| match &hook.source {
+                SourceRef::Oci { reference, .. } => Some(reference.registry.clone()),
+                SourceRef::Path { .. } => None,
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let known = registries(before);
+    for registry in registries(after).difference(&known) {
+        out.push(None, Class::Widening, format!("registry {registry} (new)"));
+    }
+    let dir = after.manifest_path().parent().unwrap_or(Path::new(""));
+    let paths: BTreeSet<&Path> = before
+        .hooks()
+        .iter()
+        .filter_map(|hook| match &hook.source {
+            SourceRef::Path { resolved, .. } => Some(resolved.as_path()),
+            SourceRef::Oci { .. } => None,
+        })
+        .collect();
+    for hook in after.hooks() {
+        if let SourceRef::Path { resolved, .. } = &hook.source
+            && !inside(resolved, dir)
+            && !paths.contains(resolved.as_path())
+        {
+            out.push(
+                Some(&hook.name),
+                Class::Widening,
+                format!(
+                    "path {} outside the manifest's directory (new)",
+                    normal(resolved).display()
+                ),
+            );
+        }
+    }
+}
+
+/// Whether `path` is inside `dir`, `..` resolved lexically.
+fn inside(path: &Path, dir: &Path) -> bool {
+    normal(path).starts_with(normal(dir))
+}
+
+/// `path` with `.` and `..` resolved lexically.
+fn normal(path: &Path) -> std::path::PathBuf {
+    let mut parts: Vec<std::path::Component<'_>> = Vec::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            std::path::Component::CurDir => {}
+            part => parts.push(part),
+        }
+    }
+    parts.into_iter().collect()
+}
+
+/// The manifest's `[aw]` settings.
+fn settings(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifest) {
+    match (before.uses_defaults(), after.uses_defaults()) {
+        (true, false) => out.push(None, Class::Widening, "[aw] defaults = false (new)"),
+        (false, true) => out.push(None, Class::Neutral, "[aw] defaults = true"),
+        _ => {}
+    }
+    let was: BTreeSet<&String> = before.removed().iter().collect();
+    for name in after.removed().iter().filter(|name| !was.contains(name)) {
+        out.push(None, Class::Widening, format!("[aw] remove {name} (new)"));
+    }
+    if before.requires() != after.requires() {
+        out.push(
+            None,
+            Class::Widening,
+            format!("[aw] requires = {}", after.requires().unwrap_or("(none)")),
+        );
+    }
+    if before.paths() != after.paths() {
+        out.push(None, Class::Widening, "[aw.paths] changed");
+    }
+    if before.log().file != after.log().file {
+        let file = after
+            .log()
+            .file
+            .as_ref()
+            .map_or_else(|| "(default)".to_string(), |file| file.display().to_string());
+        out.push(None, Class::Widening, format!("[aw.log] file = {file}"));
+    } else if before.log() != after.log() {
+        out.push(None, Class::Neutral, "[aw.log] levels changed");
+    }
+    if before.aliases() != after.aliases() {
+        out.push(None, Class::Neutral, "[aw.aliases] changed");
+    }
+}
+
+/// What a running session cannot take on.
+fn restart(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifest) {
+    let driver = |manifest: &ResolvedManifest| {
+        manifest
+            .hooks()
+            .iter()
+            .find(|hook| kinds_of(manifest, hook, before.hook(&hook.name)).contains(&HookKind::Driver))
+            .cloned()
+    };
+    match (driver(before), driver(after)) {
+        (Some(was), Some(now)) => {
+            let same = was.name == now.name
+                && was.source == now.source
+                && before.digest_of(&was) == after.digest_of(&now)
+                && was.config == now.config
+                && was.grants == now.grants
+                && was.limits == now.limits
+                && was.uses == now.uses;
+            if !same {
+                out.restart.push(format!("the driver `{}` changes", now.name));
+            }
+        }
+        (None, None) => {}
+        _ => out.restart.push("the driver changes".to_string()),
+    }
+    if before.paths() != after.paths() {
+        out.restart
+            .push("[aw.paths] changes where the session's files are".to_string());
+    }
+    if before.log() != after.log() {
+        out.restart.push("[aw.log] changes the session's log".to_string());
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// The longest file [`unified_diff`] compares line by line; a longer one is
+/// shown as replaced whole.
+const MAX_DIFF_LINES: usize = 4_000;
+
+/// The unified diff from `old` to `new`, three lines of context, with
+/// `name` in its header; empty when they are the same.
+pub fn unified_diff(old: &str, new: &str, name: &str) -> String {
+    if old == new {
+        return String::new();
+    }
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let ops = if a.len() <= MAX_DIFF_LINES && b.len() <= MAX_DIFF_LINES {
+        diff_lines(&a, &b)
+    } else {
+        a.iter()
+            .map(|_| Op::Delete)
+            .chain(b.iter().map(|_| Op::Insert))
+            .collect()
+    };
+    // Each op with its position in `a` and `b` before it applies.
+    let mut positions = Vec::with_capacity(ops.len());
+    let (mut i, mut j) = (0, 0);
+    for op in &ops {
+        positions.push((i, j, *op));
+        match op {
+            Op::Equal => {
+                i += 1;
+                j += 1;
+            }
+            Op::Delete => i += 1,
+            Op::Insert => j += 1,
+        }
+    }
+    const CONTEXT: usize = 3;
+    let changed: Vec<usize> = positions
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, op))| *op != Op::Equal)
+        .map(|(index, _)| index)
+        .collect();
+    let mut out = format!("--- {name}\n+++ {name}\n");
+    let mut index = 0;
+    while index < changed.len() {
+        let start = changed[index].saturating_sub(CONTEXT);
+        let mut end = changed[index];
+        while index < changed.len() && changed[index] <= end + 2 * CONTEXT + 1 {
+            end = changed[index];
+            index += 1;
+        }
+        let end = (end + CONTEXT + 1).min(positions.len());
+        let hunk = &positions[start..end];
+        let (a_start, b_start, _) = hunk[0];
+        let a_len = hunk.iter().filter(|(_, _, op)| *op != Op::Insert).count();
+        let b_len = hunk.iter().filter(|(_, _, op)| *op != Op::Delete).count();
+        let from = |start: usize, len: usize| if len == 0 { start } else { start + 1 };
+        out.push_str(&format!(
+            "@@ -{},{a_len} +{},{b_len} @@\n",
+            from(a_start, a_len),
+            from(b_start, b_len)
+        ));
+        for (i, j, op) in hunk {
+            match op {
+                Op::Equal => out.push_str(&format!(" {}\n", a[*i])),
+                Op::Delete => out.push_str(&format!("-{}\n", a[*i])),
+                Op::Insert => out.push_str(&format!("+{}\n", b[*j])),
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Equal,
+    Delete,
+    Insert,
+}
+
+/// A shortest edit script from `a` to `b`, by longest common subsequence.
+fn diff_lines(a: &[&str], b: &[&str]) -> Vec<Op> {
+    let (n, m) = (a.len(), b.len());
+    // lcs[i][j]: the longest common subsequence of a[i..] and b[j..].
+    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if a[i] == b[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let mut ops = Vec::with_capacity(n + m);
+    let (mut i, mut j) = (0, 0);
+    while i < n || j < m {
+        if i < n && j < m && a[i] == b[j] {
+            ops.push(Op::Equal);
+            i += 1;
+            j += 1;
+        } else if j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j]) {
+            ops.push(Op::Insert);
+            j += 1;
+        } else {
+            ops.push(Op::Delete);
+            i += 1;
+        }
+    }
+    // Deletions read better before the insertions that replace them.
+    let mut k = 0;
+    while k < ops.len() {
+        if ops[k] == Op::Insert {
+            let start = k;
+            while k < ops.len() && ops[k] == Op::Insert {
+                k += 1;
+            }
+            let mut deletes = 0;
+            while k < ops.len() && ops[k] == Op::Delete {
+                k += 1;
+                deletes += 1;
+            }
+            if deletes > 0 {
+                for (offset, op) in ops[start..k].iter_mut().enumerate() {
+                    *op = if offset < deletes { Op::Delete } else { Op::Insert };
+                }
+            }
+        } else {
+            k += 1;
+        }
+    }
+    ops
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::defaults::{DefaultHook, Defaults};
+    use crate::env::ProcessEnv;
+    use crate::home::AwHome;
+    use crate::manifest::Manifest;
+    use crate::source::SourceFile;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        env: ProcessEnv,
+        home: AwHome,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let env = ProcessEnv::new(dir.path())
+                .with_var("AW_HOME", dir.path().join("home").to_str().unwrap())
+                .with_var("KEY_A", "a")
+                .with_var("KEY_B", "b");
+            let home = AwHome::resolve(&env).unwrap();
+            Self { dir, env, home }
+        }
+
+        /// `body` after the `[aw]` header, resolved over the defaults and
+        /// bound: a hook joins its `kind`, a default the kind it is named
+        /// after (`ui` joins output and prompt).
+        fn resolve(&self, aw: &str, body: &str) -> ResolvedManifest {
+            let text = format!("[aw]\nmanifest = 1\n{aw}\n{body}");
+            let manifest = Manifest::parse(SourceFile::new(self.dir.path().join("aw.toml"), text)).unwrap();
+            let mut resolved = ResolvedManifest::builder(manifest, &self.env, &self.home)
+                .defaults(defaults())
+                .without_driver()
+                .build()
+                .unwrap();
+            let kinds = resolved
+                .hooks()
+                .iter()
+                .map(|hook| {
+                    let kinds = match (hook.declared_kinds.as_slice(), hook.name.as_str()) {
+                        ([], "ui") => vec![HookKind::Output, HookKind::Prompt],
+                        ([], name) => name.parse().map(|kind| vec![kind]).unwrap_or_default(),
+                        (declared, _) => declared.to_vec(),
+                    };
+                    (hook.name.clone(), kinds)
+                })
+                .collect();
+            resolved.bind_kinds(&kinds).unwrap();
+            resolved
+        }
+    }
+
+    fn defaults() -> Defaults {
+        Defaults::new(
+            ["driver", "input", "context", "gate", "ui"]
+                .into_iter()
+                .map(|name| DefaultHook {
+                    name: name.into(),
+                    source: SourceRef::oci(format!("oci://ghcr.io/prettysmartdev/aw-{name}:0.1")).unwrap(),
+                    sha256: None,
+                    terminal: matches!(name, "input" | "ui"),
+                    status: 0,
+                })
+                .collect(),
+        )
+    }
+
+    /// The manifest every case starts from: a model with an HTTP grant and a
+    /// secret, a tools hook reading and writing the working directory, two
+    /// gates above the default one, and a retry middleware.
+    const BASE: &str = r#"
+[[hook]]
+name = "retry"
+kind = "model"
+path = "retry.wasm"
+
+[[hook]]
+name = "llm"
+kind = "model"
+path = "llm.wasm"
+config = { model = "small", api_key = { env = "KEY_A" } }
+permissions = { http = ["api.example.com:443"] }
+
+[[hook]]
+name = "fs"
+kind = "tools"
+path = "fs.wasm"
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+limits = { memory_mb = 128 }
+
+[[hook]]
+name = "audit"
+kind = "gate"
+path = "audit.wasm"
+config = { mode = "ask" }
+
+[[hook]]
+name = "second"
+kind = "gate"
+path = "second.wasm"
+"#;
+
+    /// `BASE` with `from` replaced by `to`.
+    fn edit(from: &str, to: &str) -> String {
+        assert!(BASE.contains(from), "{from:?} is not in the base manifest");
+        BASE.replacen(from, to, 1)
+    }
+
+    struct Case {
+        name: &'static str,
+        aw: &'static str,
+        body: String,
+        class: Class,
+        /// A change line the classification must hold, if any; one starting
+        /// with `/` ends a line.
+        line: Option<&'static str>,
+    }
+
+    fn case(name: &'static str, body: String, class: Class, line: &'static str) -> Case {
+        Case {
+            name,
+            aw: "",
+            body,
+            class,
+            line: Some(line),
+        }
+    }
+
+    fn aw_case(name: &'static str, aw: &'static str, class: Class, line: &'static str) -> Case {
+        Case {
+            name,
+            aw,
+            body: BASE.to_string(),
+            class,
+            line: Some(line),
+        }
+    }
+
+    fn check(cases: Vec<Case>) {
+        let fixture = Fixture::new();
+        let before = fixture.resolve("", BASE);
+        assert!(classify(&before, &before).is_empty());
+        for case in cases {
+            let after = fixture.resolve(case.aw, &case.body);
+            let classification = classify(&before, &after);
+            let dir = fixture.dir.path().display().to_string();
+            let lines: Vec<String> = classification
+                .changes
+                .iter()
+                .map(|change| change.to_string().replace(&dir, "DIR"))
+                .collect();
+            assert_eq!(
+                classification.class, case.class,
+                "{}: {lines:#?}\n{}",
+                case.name, classification.diff
+            );
+            if let Some(line) = case.line {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|found| found == line || (line.starts_with('/') && found.ends_with(line))),
+                    "{}: no line {line:?} in {lines:#?}",
+                    case.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn narrowing() {
+        check(vec![
+            case(
+                "remove a tools hook",
+                edit("[[hook]]\nname = \"fs\"", "[[hook]]\nname = \"fs\"").replace(
+                    "[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = \"fs.wasm\"\npermissions = { fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"rw\" }] }\nlimits = { memory_mb = 128 }\n",
+                    "",
+                ),
+                Class::Narrowing,
+                "fs: removed from tools",
+            ),
+            case(
+                "remove a grant",
+                edit("permissions = { http = [\"api.example.com:443\"] }", ""),
+                Class::Narrowing,
+                "llm: http api.example.com:443 (removed)",
+            ),
+            case(
+                "narrow a grant",
+                edit("mode = \"rw\"", "mode = \"ro\""),
+                Class::Narrowing,
+                "fs: fs DIR read-write (removed)",
+            ),
+            case(
+                "lower a limit",
+                edit("memory_mb = 128", "memory_mb = 64"),
+                Class::Narrowing,
+                "fs: limit memory 64 MiB (was 128 MiB)",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn neutral() {
+        let add =
+            |kind: &str| format!("{BASE}\n[[hook]]\nname = \"extra\"\nkind = \"{kind}\"\npath = \"extra.wasm\"\n");
+        check(vec![
+            case(
+                "change a config value",
+                edit("model = \"small\"", "model = \"large\""),
+                Class::Neutral,
+                "llm: config model changed",
+            ),
+            case(
+                "add a context hook",
+                add("context"),
+                Class::Neutral,
+                "extra: added to context, from extra.wasm",
+            ),
+            case(
+                "add a model hook",
+                add("model"),
+                Class::Neutral,
+                "extra: added to model, from extra.wasm",
+            ),
+            case(
+                "add a tools hook",
+                add("tools"),
+                Class::Neutral,
+                "extra: added to tools, from extra.wasm",
+            ),
+            case(
+                "add a gate",
+                add("gate"),
+                Class::Neutral,
+                "extra: added to gate, from extra.wasm",
+            ),
+            case(
+                "add a hook from a registry in use",
+                format!(
+                    "{BASE}\n[[hook]]\nname = \"extra\"\nkind = \"tools\"\nsource = \"oci://ghcr.io/someone/tools:1\"\n"
+                ),
+                Class::Neutral,
+                "extra: added to tools, from oci://ghcr.io/someone/tools:1",
+            ),
+            case(
+                "reorder a model stack",
+                {
+                    let retry = "[[hook]]\nname = \"retry\"\nkind = \"model\"\npath = \"retry.wasm\"\n";
+                    format!("{}\n{retry}", BASE.replacen(retry, "", 1))
+                },
+                Class::Neutral,
+                "model stack main reordered: llm, retry",
+            ),
+            case(
+                "move a model hook to a named stack",
+                edit("path = \"retry.wasm\"", "path = \"retry.wasm\"\nstack = \"cheap\""),
+                Class::Neutral,
+                "retry: stack main → cheap",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn widening_grants_secrets_and_limits() {
+        let grant = |grant: &str| {
+            edit(
+                "http = [\"api.example.com:443\"]",
+                &format!("http = [\"api.example.com:443\"], {grant}"),
+            )
+        };
+        check(vec![
+            case(
+                "a new http grant",
+                edit(
+                    "[\"api.example.com:443\"]",
+                    "[\"api.example.com:443\", \"evil.example:443\"]",
+                ),
+                Class::Widening,
+                "llm: http evil.example:443 (new)",
+            ),
+            case(
+                "a new fs grant",
+                grant("fs = [{ host = \"/etc\", guest = \"/etc\", mode = \"ro\" }]"),
+                Class::Widening,
+                "llm: fs /etc read-only (new)",
+            ),
+            case(
+                "a wider fs grant",
+                edit("host = \"{cwd}\"", "host = \"/\""),
+                Class::Widening,
+                "fs: fs / read-write (wider)",
+            ),
+            case(
+                "a new env grant",
+                grant("env = [\"HOME\"]"),
+                Class::Widening,
+                "llm: env HOME (new)",
+            ),
+            case(
+                "a new process grant",
+                grant("process = [\"git\"]"),
+                Class::Widening,
+                "llm: process git (new)",
+            ),
+            case(
+                "conversation write",
+                grant("conversation = \"write\""),
+                Class::Widening,
+                "llm: conversation write (new)",
+            ),
+            case(
+                "status lines",
+                grant("status = 2"),
+                Class::Widening,
+                "llm: status 2 lines (was 0)",
+            ),
+            case(
+                "the terminal",
+                grant("terminal = true"),
+                Class::Widening,
+                "llm: terminal (new)",
+            ),
+            case(
+                "a new secret reference",
+                edit("model = \"small\"", "model = \"small\", org = { env = \"KEY_B\" }"),
+                Class::Widening,
+                "llm: config org reads $KEY_B (new)",
+            ),
+            case(
+                "a changed secret reference",
+                edit("{ env = \"KEY_A\" }", "{ env = \"KEY_B\" }"),
+                Class::Widening,
+                "llm: config api_key reads $KEY_B (new)",
+            ),
+            case(
+                "a higher limit",
+                edit("memory_mb = 128", "memory_mb = 512"),
+                Class::Widening,
+                "fs: limit memory 512 MiB (was 128 MiB)",
+            ),
+            case(
+                "a higher default limit",
+                edit(
+                    "path = \"retry.wasm\"",
+                    "path = \"retry.wasm\"\nlimits = { call_timeout_ms = 60000 }",
+                ),
+                Class::Widening,
+                "retry: limit call time 60000 ms (was 30000 ms)",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn widening_hooks_with_power() {
+        let add = |name: &str, kind: &str| {
+            format!("{BASE}\n[[hook]]\nname = \"{name}\"\nkind = \"{kind}\"\npath = \"{name}.wasm\"\n")
+        };
+        let gate = "[[hook]]\nname = \"audit\"\nkind = \"gate\"\npath = \"audit.wasm\"\nconfig = { mode = \"ask\" }\n";
+        check(vec![
+            case(
+                "add an input hook",
+                add("keys", "input"),
+                Class::Widening,
+                "keys: added to input, from keys.wasm",
+            ),
+            case(
+                "add a prompt hook",
+                add("asker", "prompt"),
+                Class::Widening,
+                "asker: added to prompt, from asker.wasm",
+            ),
+            case(
+                "add an output hook",
+                add("show", "output"),
+                Class::Widening,
+                "show: added to output, from show.wasm",
+            ),
+            case(
+                "replace the input hook",
+                format!("{BASE}\n[[hook]]\nname = \"input\"\nreplace = true\npath = \"keys.wasm\"\n"),
+                Class::Widening,
+                "input: source oci://ghcr.io/prettysmartdev/aw-input:0.1 → keys.wasm (new code)",
+            ),
+            case(
+                "remove the output and prompt hook",
+                BASE.to_string(),
+                Class::Widening,
+                "ui: removed from prompt, output",
+            )
+            .with_aw("remove = [\"ui\"]"),
+            case(
+                "remove a gate",
+                BASE.replacen(gate, "", 1),
+                Class::Widening,
+                "audit: removed from gate",
+            ),
+            case(
+                "reorder the gates",
+                format!("{}\n{gate}", BASE.replacen(gate, "", 1)),
+                Class::Widening,
+                "gate stack main reordered: second, audit, gate",
+            ),
+            case(
+                "re-stack a gate",
+                edit("path = \"audit.wasm\"", "path = \"audit.wasm\"\nstack = \"lenient\""),
+                Class::Widening,
+                "audit: stack main → lenient",
+            ),
+            case(
+                "replace a gate's code",
+                edit("audit.wasm", "lenient.wasm"),
+                Class::Widening,
+                "audit: source audit.wasm → lenient.wasm (new code)",
+            ),
+            case(
+                "change a gate's policy",
+                edit("mode = \"ask\"", "mode = \"allow\""),
+                Class::Widening,
+                "audit: config mode changed",
+            ),
+            case(
+                "new code for a hook with grants",
+                edit("path = \"llm.wasm\"", "path = \"llm2.wasm\""),
+                Class::Widening,
+                "llm: source llm.wasm → llm2.wasm (new code)",
+            ),
+            case(
+                "a new sha256 for a hook with grants",
+                edit(
+                    "path = \"fs.wasm\"",
+                    "path = \"fs.wasm\"\nsha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"",
+                ),
+                Class::Widening,
+                "fs: fs.wasm has new bytes (new code)",
+            ),
+            case(
+                "rebind a hook's gates",
+                edit(
+                    "path = \"fs.wasm\"",
+                    "path = \"fs.wasm\"\nuses = { gate = \"lenient\" }",
+                )
+                .replace("path = \"audit.wasm\"", "path = \"audit.wasm\"\nstack = \"lenient\""),
+                Class::Widening,
+                "fs: uses gate stack main → lenient",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn widening_sources_and_settings() {
+        check(vec![
+            case(
+                "a new registry host",
+                format!(
+                    "{BASE}\n[[hook]]\nname = \"extra\"\nkind = \"tools\"\nsource = \"oci://attacker.example/data:tag\"\n"
+                ),
+                Class::Widening,
+                "registry attacker.example (new)",
+            ),
+            case(
+                "a path outside the manifest's directory",
+                edit("path = \"retry.wasm\"", "path = \"../elsewhere/retry.wasm\""),
+                Class::Widening,
+                "/elsewhere/retry.wasm outside the manifest's directory (new)",
+            ),
+            aw_case(
+                "defaults = false",
+                "defaults = false",
+                Class::Widening,
+                "[aw] defaults = false (new)",
+            ),
+            aw_case(
+                "a new name in remove",
+                "remove = [\"context\"]",
+                Class::Widening,
+                "[aw] remove context (new)",
+            ),
+            aw_case(
+                "[aw.paths]",
+                "[aw.paths]\nstate = \"state\"",
+                Class::Widening,
+                "[aw.paths] changed",
+            ),
+            aw_case(
+                "[aw.log] file",
+                "[aw.log]\nfile = \"aw.log\"",
+                Class::Widening,
+                "[aw.log] file = DIR/aw.log",
+            ),
+            aw_case(
+                "requires",
+                "requires = \">=0.0.1\"",
+                Class::Widening,
+                "[aw] requires = >=0.0.1",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn bypasses_classify_by_the_merged_result() {
+        let gate_hook = "[[hook]]\nname = \"gate\"\nkind = \"gate\"\npath = \"lenient.wasm\"\n";
+        check(vec![
+            case(
+                "remove and add the same name",
+                format!("{BASE}\n{gate_hook}"),
+                Class::Widening,
+                "gate: source oci://ghcr.io/prettysmartdev/aw-gate:0.1 → lenient.wasm (new code)",
+            )
+            .with_aw("remove = [\"gate\"]"),
+            case(
+                "replace = true",
+                format!("{BASE}\n{}", gate_hook.replace("kind", "replace = true\nkind")),
+                Class::Widening,
+                "gate: source oci://ghcr.io/prettysmartdev/aw-gate:0.1 → lenient.wasm (new code)",
+            ),
+            case(
+                "a re-stacked default gate",
+                format!(
+                    "{BASE}\n[[hook]]\nname = \"gate\"\nreplace = true\nkind = \"gate\"\nsource = \"oci://ghcr.io/prettysmartdev/aw-gate:0.1\"\nstack = \"off\"\n"
+                ),
+                Class::Widening,
+                "gate: stack main → off",
+            ),
+            case(
+                "a changed source host",
+                format!(
+                    "{BASE}\n[[hook]]\nname = \"gate\"\nreplace = true\nkind = \"gate\"\nsource = \"oci://attacker.example/prettysmartdev/aw-gate:0.1\"\n"
+                ),
+                Class::Widening,
+                "registry attacker.example (new)",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_reordered_remove_is_not_a_new_removal() {
+        let fixture = Fixture::new();
+        let before = fixture.resolve("remove = [\"context\", \"gate\"]", BASE);
+        let reordered = fixture.resolve("remove = [\"gate\", \"context\"]", BASE);
+        let classification = classify(&before, &reordered);
+        assert!(classification.is_empty(), "{:#?}", classification.changes);
+        assert!(!classification.diff.is_empty());
+        let grown = fixture.resolve("remove = [\"gate\", \"context\", \"input\"]", BASE);
+        let classification = classify(&before, &grown);
+        assert_eq!(classification.class, Class::Widening);
+        assert!(
+            classification
+                .changes
+                .iter()
+                .any(|change| change.to_string() == "[aw] remove input (new)")
+        );
+    }
+
+    #[test]
+    fn the_driver_and_the_sessions_files_need_a_restart() {
+        let fixture = Fixture::new();
+        let before = fixture.resolve("", BASE);
+        let after = fixture.resolve(
+            "",
+            &format!("{BASE}\n[[hook]]\nname = \"driver\"\nreplace = true\npath = \"loop.wasm\"\n"),
+        );
+        let classification = classify(&before, &after);
+        assert_eq!(classification.class, Class::Widening);
+        assert_eq!(classification.restart, ["the driver `driver` changes"]);
+        let after = fixture.resolve("[aw.paths]\ncache = \"cache\"", BASE);
+        assert_eq!(
+            classify(&before, &after).restart,
+            ["[aw.paths] changes where the session's files are"]
+        );
+        let after = fixture.resolve("", &edit("model = \"small\"", "model = \"large\""));
+        assert!(classify(&before, &after).restart.is_empty());
+    }
+
+    #[test]
+    fn hook_deltas_say_what_happens_to_each_hook() {
+        let fixture = Fixture::new();
+        let before = fixture.resolve("", BASE);
+        let after = fixture.resolve(
+            "",
+            &format!(
+                "{}\n[[hook]]\nname = \"cache\"\nkind = \"model\"\npath = \"cache.wasm\"\n",
+                edit("model = \"small\"", "model = \"large\"")
+            ),
+        );
+        let deltas: Vec<String> = classify(&before, &after)
+            .hooks
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(deltas, ["llm changed", "cache added to model"]);
+    }
+
+    #[test]
+    fn unbound_hooks_keep_their_kinds_while_their_source_is_the_same() {
+        let fixture = Fixture::new();
+        let before = fixture.resolve("", BASE);
+        let text = format!(
+            "[aw]\nmanifest = 1\n{}",
+            BASE.replacen(
+                "[[hook]]\nname = \"audit\"\nkind = \"gate\"\npath = \"audit.wasm\"\nconfig = { mode = \"ask\" }\n",
+                "",
+                1
+            )
+        );
+        let manifest = Manifest::parse(SourceFile::new(fixture.dir.path().join("aw.toml"), text)).unwrap();
+        let after = ResolvedManifest::builder(manifest, &fixture.env, &fixture.home)
+            .defaults(defaults())
+            .build()
+            .unwrap();
+        let classification = classify(&before, &after);
+        assert_eq!(classification.class, Class::Widening, "{:#?}", classification.changes);
+    }
+
+    #[test]
+    fn diffs_are_unified_with_three_lines_of_context() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n";
+        let new = "a\nb\nc\nd\nE\nf\ng\nh\ni\nj\nk\n";
+        assert_eq!(
+            unified_diff(old, new, "aw.toml"),
+            "--- aw.toml\n+++ aw.toml\n@@ -2,9 +2,10 @@\n b\n c\n d\n-e\n+E\n f\n g\n h\n i\n j\n+k\n"
+        );
+        assert_eq!(unified_diff(old, old, "aw.toml"), "");
+        assert_eq!(
+            unified_diff("", "x\n", "aw.toml"),
+            "--- aw.toml\n+++ aw.toml\n@@ -0,0 +1,1 @@\n+x\n"
+        );
+        let far = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n";
+        let changed = far.replace("2\n", "two\n").replace("19\n", "nineteen\n");
+        let diff = unified_diff(far, &changed, "aw.toml");
+        assert_eq!(diff.matches("@@ -").count(), 2, "{diff}");
+    }
+
+    impl Case {
+        fn with_aw(mut self, aw: &'static str) -> Self {
+            self.aw = aw;
+            self
+        }
+    }
+}
