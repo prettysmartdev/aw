@@ -42,7 +42,17 @@ fn default_base_url() -> String {
     anthropic::BASE_URL.to_string()
 }
 
-#[aw::hook(permissions(http = ["api.anthropic.com:443"]))]
+#[aw::hook(
+    permissions(http = ["api.anthropic.com:443"]),
+    setup(
+        id = "anthropic",
+        label = "Anthropic",
+        model = "model",
+        models = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+        key(env = "ANTHROPIC_API_KEY", config = "api_key"),
+        endpoint(config = "base_url", default = "https://api.anthropic.com", env = "ANTHROPIC_BASE_URL"),
+    ),
+)]
 impl Model for Anthropic {
     async fn complete(&self, req: Request) -> aw::Result<Events> {
         let options = Options {
@@ -51,5 +61,9 @@ impl Model for Anthropic {
             effort: self.effort.clone(),
         };
         anthropic::complete(&self.base_url, self.api_key.expose(), &req, &options).await
+    }
+
+    async fn models(&self) -> aw::Result<Vec<ModelInfo>> {
+        anthropic::list_models(&self.base_url, self.api_key.expose()).await
     }
 }

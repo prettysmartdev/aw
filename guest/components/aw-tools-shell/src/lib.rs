@@ -111,10 +111,8 @@ impl Shell {
             ExitStatus::Exited(code) => {
                 ToolResult::error(call_id, format!("{output}\n[exit code {code}]")).with_status(status.to_string())
             }
-            ExitStatus::Killed | ExitStatus::TimedOut(_) => {
-                ToolResult::error(call_id, format!("{output}\n[{status}: the command was killed]"))
-                    .with_status(status.to_string())
-            }
+            _ => ToolResult::error(call_id, format!("{output}\n[{status}: the command was killed]"))
+                .with_status(status.to_string()),
         }
     }
 }

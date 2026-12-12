@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::manifest::{ConversationAccess, FsMode, HttpGrant, MAX_STATUS_LINES};
 use crate::resolve::Grants;
+use crate::setup::{CommandDecl, ModelSetup, RawCommand, RawSetup};
 use crate::version::{RequiresError, check_requires};
 
 /// The custom section components carry their metadata in.
@@ -17,7 +18,7 @@ pub const METADATA_SECTION: &str = "aw:metadata";
 pub const METADATA_VERSION: u64 = 1;
 
 /// A component's metadata, merged from all of its `aw:metadata` sections.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ComponentMetadata {
     /// The aw versions the component needs (`"requires"`), every one
     /// already checked against this aw.
@@ -25,6 +26,12 @@ pub struct ComponentMetadata {
     /// The permissions the component asks for, without duplicates. A request
     /// grants nothing; only the manifest does.
     pub permissions: Vec<PermissionRequest>,
+    /// How `aw init` and `aw add` set up a model hook of this component, one
+    /// preset per provider, each id once.
+    pub setup: Vec<ModelSetup>,
+    /// The slash commands an input hook of this component dispatches, each
+    /// name once.
+    pub commands: Vec<CommandDecl>,
 }
 
 /// One capability a component asks for.
@@ -67,6 +74,22 @@ pub enum MetadataError {
     /// The component needs aw versions this aw is not.
     #[error("{0}")]
     Requires(RequiresError),
+    /// A model setup preset is invalid.
+    #[error("its `aw:metadata` setup preset `{preset}` is invalid: {reason}")]
+    InvalidSetup {
+        /// The preset's id, as written.
+        preset: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// A declared slash command is invalid.
+    #[error("its `aw:metadata` command `{name}` is invalid: {reason}")]
+    InvalidCommand {
+        /// The command's name, as written.
+        name: String,
+        /// What is wrong with it.
+        reason: String,
+    },
 }
 
 impl MetadataError {
@@ -87,6 +110,10 @@ struct RawMetadata {
     requires: Option<RawRequires>,
     #[serde(default)]
     permissions: RawPermissions,
+    #[serde(default)]
+    setup: Vec<serde_json::Value>,
+    #[serde(default)]
+    commands: Vec<serde_json::Value>,
 }
 
 /// `"requires": [">=0.2"]`, as `wit.md` defines it, or one requirement as a
@@ -154,9 +181,49 @@ impl ComponentMetadata {
                     }
                 }
                 metadata.merge(raw.permissions)?;
+                for setup in raw.setup {
+                    let setup = setup_preset(setup)?;
+                    if metadata.setup.iter().any(|known| known.id == setup.id) {
+                        return Err(MetadataError::InvalidSetup {
+                            reason: "it is declared twice".to_string(),
+                            preset: setup.id,
+                        });
+                    }
+                    metadata.setup.push(setup);
+                }
+                for command in raw.commands {
+                    let command = command_decl(command)?;
+                    if metadata.commands.iter().any(|known| known.name == command.name) {
+                        return Err(MetadataError::InvalidCommand {
+                            reason: "it is declared twice".to_string(),
+                            name: command.name,
+                        });
+                    }
+                    metadata.commands.push(command);
+                }
             }
         }
         Ok(metadata)
+    }
+
+    /// Parses a list of setup presets as the `setup` key holds them, such as
+    /// the copy the published-components table keeps of a default model
+    /// component's.
+    pub fn parse_setup(json: &str) -> Result<Vec<ModelSetup>, MetadataError> {
+        let values: Vec<serde_json::Value> =
+            serde_json::from_str(json).map_err(|error| MetadataError::Invalid(error.to_string()))?;
+        let mut presets: Vec<ModelSetup> = Vec::new();
+        for value in values {
+            let setup = setup_preset(value)?;
+            if presets.iter().any(|known| known.id == setup.id) {
+                return Err(MetadataError::InvalidSetup {
+                    reason: "it is declared twice".to_string(),
+                    preset: setup.id,
+                });
+            }
+            presets.push(setup);
+        }
+        Ok(presets)
     }
 
     fn merge(&mut self, raw: RawPermissions) -> Result<(), MetadataError> {
@@ -166,7 +233,11 @@ impl ComponentMetadata {
                 .map(PermissionRequest::Http)
                 .map_err(MetadataError::Invalid)
         });
-        let env = raw.env.into_iter().map(|name| Ok(PermissionRequest::Env(name)));
+        let env = raw.env.into_iter().map(|name| {
+            crate::manifest::validate_env_name(&name)
+                .map(|()| PermissionRequest::Env(name))
+                .map_err(MetadataError::Invalid)
+        });
         let fs = raw.fs.into_iter().map(|fs| {
             if !fs.guest.starts_with('/') {
                 return Err(MetadataError::Invalid(format!(
@@ -215,6 +286,35 @@ impl ComponentMetadata {
         }
         Ok(())
     }
+}
+
+/// One preset of `setup`, checked. A preset that is not even an object
+/// with an `id` is named by its position's text.
+fn setup_preset(value: serde_json::Value) -> Result<ModelSetup, MetadataError> {
+    let preset = value
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("?")
+        .to_string();
+    let raw: RawSetup = serde_json::from_value(value).map_err(|error| MetadataError::InvalidSetup {
+        preset,
+        reason: error.to_string(),
+    })?;
+    raw.validate()
+}
+
+/// One command of `commands`, checked.
+fn command_decl(value: serde_json::Value) -> Result<CommandDecl, MetadataError> {
+    let name = value
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("?")
+        .to_string();
+    let raw: RawCommand = serde_json::from_value(value).map_err(|error| MetadataError::InvalidCommand {
+        name,
+        reason: error.to_string(),
+    })?;
+    raw.validate()
 }
 
 impl PermissionRequest {
@@ -311,6 +411,10 @@ mod tests {
         assert!(error(r#"{"permissions":{"conversation":"own"}}"#).contains("conversation access"));
         assert!(error(r#"{"permissions":{"status":0}}"#).contains("1 to 8"));
         assert!(error(r#"{"permissions":{"status":9}}"#).contains("1 to 8"));
+        assert!(
+            error(r#"{"permissions":{"env":["NOT A NAME"]}}"#).contains("not an environment variable name"),
+            "named like the manifest's env grants"
+        );
         assert_eq!(ComponentMetadata::parse([]), Ok(ComponentMetadata::default()));
     }
 

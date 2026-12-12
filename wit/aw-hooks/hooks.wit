@@ -23,11 +23,17 @@ interface context {
 
 /// A model backend.
 interface model {
-    use types.{request, model-event, hook-error};
+    use types.{request, model-event, model-info, hook-error};
 
     /// Starts a completion and streams its events. A failure, also one
     /// before the completion starts, is the stream's `error` event.
     complete: async func(req: request) -> stream<model-event>;
+
+    /// Lists the models the backend serves, as it would be asked for them
+    /// now: a provider's live list, or what its setup offers. Middleware
+    /// passes the call on, or narrows or relabels the list; the end of the
+    /// stack answers `unsupported`.
+    models: async func() -> result<list<model-info>, hook-error>;
 }
 
 /// Lists and runs tools. Middleware merges its own tools with the next

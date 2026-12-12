@@ -36,7 +36,7 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::model;
-use aw::hooks::types::{Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, Usage};
+use aw::hooks::types::{HookError, Message, ModelEvent, ModelInfo, Part, Request, Role, StopReason, ToolCall, Usage};
 use wit_bindgen::StreamReader;
 
 struct Model;
@@ -63,6 +63,27 @@ impl exports::aw::hooks::model::Guest for Model {
             writer.write_all(events).await;
         });
         reader
+    }
+
+    async fn models() -> Result<Vec<ModelInfo>, HookError> {
+        if config("prefix").is_some() {
+            return model::models().await;
+        }
+        if config("models").as_deref() == Some("none") {
+            return Err(HookError::Unsupported);
+        }
+        Ok(vec![
+            ModelInfo {
+                id: "fixture-large".to_string(),
+                label: Some("Fixture large".to_string()),
+                ext: vec![("aw.context-window".to_string(), "200000".to_string())],
+            },
+            ModelInfo {
+                id: "fixture-small".to_string(),
+                label: None,
+                ext: Vec::new(),
+            },
+        ])
     }
 }
 

@@ -46,7 +46,23 @@ fn default_base_url() -> String {
     openai::BASE_URL.to_string()
 }
 
-#[aw::hook(permissions(http = ["api.openai.com:443"]))]
+#[aw::hook(
+    setup(
+        id = "openai",
+        label = "OpenAI",
+        model = "model",
+        models = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
+        key(env = "OPENAI_API_KEY", config = "api_key"),
+        endpoint(config = "base_url", default = "https://api.openai.com/v1", env = "OPENAI_BASE_URL"),
+    ),
+    setup(
+        id = "ollama",
+        label = "Ollama",
+        model = "model",
+        models = ["qwen3:8b", "llama3.1:8b"],
+        endpoint(config = "base_url", default = "http://localhost:11434/v1", env = "OLLAMA_HOST"),
+    ),
+)]
 impl Model for OpenAi {
     async fn complete(&self, req: Request) -> aw::Result<Events> {
         let options = Options {
@@ -56,5 +72,10 @@ impl Model for OpenAi {
         };
         let api_key = self.api_key.as_ref().map(|key| key.expose().as_str());
         openai::complete(&self.base_url, api_key, &req, &options).await
+    }
+
+    async fn models(&self) -> aw::Result<Vec<ModelInfo>> {
+        let api_key = self.api_key.as_ref().map(|key| key.expose().as_str());
+        openai::list_models(&self.base_url, api_key).await
     }
 }

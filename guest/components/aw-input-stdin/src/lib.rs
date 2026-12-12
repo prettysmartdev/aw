@@ -14,7 +14,8 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 struct Stdin;
 
-/// The slash commands this hook dispatches, with what each does.
+/// The slash commands this hook dispatches, with what each does; the
+/// hook's `commands(…)` declares the same to aw, for completion.
 const COMMANDS: &[(&str, &str)] = &[("/help", "list these commands"), ("/quit", "end the chat")];
 
 /// What a line asks for.
@@ -50,7 +51,7 @@ impl Line {
     }
 }
 
-#[aw::hook(permissions(terminal))]
+#[aw::hook(permissions(terminal), commands(help = "list these commands", quit = "end the chat"))]
 impl Input for Stdin {
     async fn next(&self) -> aw::Result<Option<Message>> {
         let info = terminal::info();

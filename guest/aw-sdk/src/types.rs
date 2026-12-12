@@ -1,9 +1,9 @@
 //! The values hooks exchange, as `aw:hooks/types` defines them.
 //!
-//! These are the SDK's own types, not the generated bindings: each record is
-//! `#[non_exhaustive]` and built with a constructor and `with_*` methods,
-//! and each variant is `#[non_exhaustive]`, so hook code keeps compiling when
-//! a later contract adds a field or a case. They convert to and from the
+//! These are the SDK's own types, not the generated bindings: each record
+//! and each enum is `#[non_exhaustive]`, records are built with constructors
+//! and `with_*` methods, so hook code keeps compiling when a later contract
+//! adds a field or a case. They convert to and from the
 //! bindings at the boundary (see `convert`).
 //!
 //! ```
@@ -77,6 +77,19 @@ pub struct ToolSpec {
     /// JSON Schema of the tool's arguments.
     pub input_schema: String,
     /// Extensions, such as `mcp.annotations`.
+    pub ext: Ext,
+}
+
+/// A model a model hook offers, as `models` lists it.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// The id the hook's model config takes.
+    pub id: String,
+    /// A name for people, when the provider gives one.
+    pub label: Option<String>,
+    /// Extensions. `aw.context-window` (tokens) and `aw.pricing` are
+    /// reserved for aw.
     pub ext: Ext,
 }
 
@@ -686,6 +699,34 @@ impl ToolResult {
     }
 
     /// The result with extension `key` set to the JSON `value`.
+    pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.ext.push((key.into(), value.into()));
+        self
+    }
+}
+
+impl ModelInfo {
+    /// The model `id`.
+    ///
+    /// ```
+    /// let model = aw::ModelInfo::new("small-1").with_label("Small");
+    /// assert_eq!(model.label.as_deref(), Some("Small"));
+    /// ```
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: None,
+            ext: Ext::new(),
+        }
+    }
+
+    /// Names it for people.
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Adds extension `key` with the JSON `value`.
     pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.ext.push((key.into(), value.into()));
         self

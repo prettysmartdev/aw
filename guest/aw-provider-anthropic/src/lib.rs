@@ -34,7 +34,9 @@ use serde_json::{Map, Value, json};
 use aw::http;
 use aw::provider::{self, Mapper, base64};
 use aw::sse::Event;
-use aw::{Blob, Error, Events, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, Usage};
+use aw::{
+    Blob, Error, Events, Message, ModelEvent, ModelInfo, Part, Request, ResultPart, Role, StopReason, ToolCall, Usage,
+};
 
 /// The API version this module speaks, sent as `anthropic-version`.
 pub const API_VERSION: &str = "2023-06-01";
@@ -63,6 +65,53 @@ pub async fn complete(base_url: &str, api_key: &str, req: &Request, options: &Op
         return Err(error_for_status(status, &text));
     }
     Ok(provider::stream(response.into_body().events(), StreamMapper::default()))
+}
+
+/// The models the API at `base_url` offers this key, newest first, from
+/// `GET /v1/models`.
+pub async fn list_models(base_url: &str, api_key: &str) -> aw::Result<Vec<ModelInfo>> {
+    let response = http::Request::get(format!("{}/v1/models?limit=1000", base_url.trim_end_matches('/')))
+        .header("x-api-key", api_key)
+        .header("anthropic-version", API_VERSION)
+        .send()
+        .await?;
+    let status = response.status();
+    let text = response.into_body().text().await.unwrap_or_default();
+    if status != 200 {
+        return Err(error_for_status(status, &text));
+    }
+    parse_models(&text)
+}
+
+/// The models of a `GET /v1/models` response: each `id`, its
+/// `display_name` as the label and its `max_input_tokens`, when given, as
+/// `aw.context-window`.
+///
+/// ```
+/// let body = r#"{"data":[{"type":"model","id":"claude-x-1","display_name":"Claude X 1"}],"has_more":false}"#;
+/// let models = aw_provider_anthropic::parse_models(body).unwrap();
+/// assert_eq!(models[0].id, "claude-x-1");
+/// assert_eq!(models[0].label.as_deref(), Some("Claude X 1"));
+/// ```
+pub fn parse_models(body: &str) -> aw::Result<Vec<ModelInfo>> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|error| Error::Backend(format!("Anthropic answered the model list with invalid JSON: {error}")))?;
+    let data = value["data"]
+        .as_array()
+        .ok_or_else(|| Error::Backend("Anthropic answered the model list without `data`".to_string()))?;
+    Ok(data
+        .iter()
+        .filter_map(|model| {
+            let mut info = ModelInfo::new(model["id"].as_str()?);
+            if let Some(label) = model["display_name"].as_str() {
+                info = info.with_label(label);
+            }
+            if let Some(tokens) = model["max_input_tokens"].as_u64() {
+                info = info.with_ext("aw.context-window", tokens.to_string());
+            }
+            Some(info)
+        })
+        .collect())
 }
 
 /// What a request needs beyond the [`Request`] itself.
@@ -252,10 +301,10 @@ fn api_error(body: &str) -> Option<(String, String)> {
 /// use aw::sse::Event;
 ///
 /// let mut mapper = StreamMapper::default();
-/// let delta = Event {
-///     event: "content_block_delta".into(),
-///     data: r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#.into(),
-/// };
+/// let delta = Event::new(
+///     "content_block_delta",
+///     r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#,
+/// );
 /// assert_eq!(mapper.map(&delta), vec![aw::ModelEvent::TextDelta("Hi".into())]);
 /// ```
 #[derive(Debug, Default)]
@@ -517,10 +566,7 @@ mod tests {
     }
 
     fn event(event: &str, data: &str) -> Event {
-        Event {
-            event: event.into(),
-            data: data.into(),
-        }
+        Event::new(event, data)
     }
 
     #[test]
@@ -665,5 +711,18 @@ mod tests {
             StreamMapper::default().map(&event("x", "nope")).as_slice(),
             [ModelEvent::Error(Error::Backend(_))]
         ));
+    }
+
+    #[test]
+    fn model_lists_carry_labels_and_context_windows() {
+        let body =
+            r#"{"data":[{"id":"claude-a","display_name":"Claude A","max_input_tokens":200000},{"id":"claude-b"}]}"#;
+        let models = parse_models(body).unwrap();
+        assert_eq!(
+            models[0].ext,
+            vec![("aw.context-window".to_string(), "200000".to_string())]
+        );
+        assert_eq!(models[1].label, None);
+        assert!(parse_models("nope").unwrap_err().to_string().contains("invalid JSON"));
     }
 }

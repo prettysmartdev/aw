@@ -75,6 +75,7 @@ pub struct Pipe {
 }
 
 /// Everything a finished program wrote, and how it ended.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
     /// How the program ended.
@@ -85,7 +86,19 @@ pub struct Output {
     pub stderr: Vec<u8>,
 }
 
+impl Output {
+    /// What a program that ended with `status` wrote, as a test builds it.
+    pub fn new(status: ExitStatus, stdout: impl Into<Vec<u8>>, stderr: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+    }
+}
+
 /// How a program ended.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitStatus {
     /// It exited with this code.
@@ -97,6 +110,7 @@ pub enum ExitStatus {
 }
 
 /// Why a program could not be started or talked to.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessError {
     /// The hook's grants do not allow it: the program, the working directory

@@ -123,6 +123,19 @@ interface types {
         ext: ext,
     }
 
+    /// A model a model backend serves, as `model.models` lists it.
+    record model-info {
+        /// The id a request names it by, as the backend spells it.
+        id: string,
+        /// A name to show the user, when the backend has one.
+        label: option<string>,
+        /// Extensions. `aw.context-window` (the most tokens a request may
+        /// hold, a number) and `aw.pricing` (US dollars per million tokens:
+        /// `{"input": …, "output": …, "cache-read": …, "cache-write": …}`)
+        /// are reserved for what the backend knows of them.
+        ext: ext,
+    }
+
     /// Why the model stopped.
     variant stop-reason {
         end-turn,

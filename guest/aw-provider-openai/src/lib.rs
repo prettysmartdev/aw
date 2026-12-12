@@ -36,7 +36,7 @@ use serde_json::{Map, Value, json};
 use aw::http::{self, HttpError};
 use aw::provider::{self, Mapper, base64};
 use aw::sse::Event;
-use aw::{Error, Events, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, Usage};
+use aw::{Error, Events, Message, ModelEvent, ModelInfo, Part, Request, ResultPart, Role, StopReason, ToolCall, Usage};
 
 /// Where the OpenAI API is.
 pub const BASE_URL: &str = "https://api.openai.com/v1";
@@ -98,6 +98,67 @@ pub async fn complete(base_url: &str, api_key: Option<&str>, req: &Request, opti
         StreamMapper::new(server),
     ))
 }
+
+/// The models the server at `base_url` offers, from `GET /models`, which
+/// OpenAI, Ollama and most compatible servers answer. A server that does not
+/// list its models answers [`Error::Unsupported`].
+pub async fn list_models(base_url: &str, api_key: Option<&str>) -> aw::Result<Vec<ModelInfo>> {
+    let server = Server::of(base_url);
+    let mut request = http::Request::get(format!("{}/models", base_url.trim_end_matches('/')));
+    if let Some(key) = api_key {
+        request = request.header("authorization", format!("Bearer {key}"));
+    }
+    let response = request.send().await.map_err(|error| server.unreachable(error))?;
+    let status = response.status();
+    let text = response.into_body().text().await.unwrap_or_default();
+    match status {
+        200 => parse_models(base_url, &text),
+        404 | 405 | 501 => Err(Error::Unsupported),
+        _ => Err(error_for_status(base_url, "", status, &text)),
+    }
+}
+
+/// The models of a `GET /models` response, newest first when the server
+/// says when each was made. From OpenAI itself, only chat models: those
+/// for embeddings, images, audio and moderation are left out.
+///
+/// ```
+/// let body = r#"{"object":"list","data":[{"id":"qwen3:8b","object":"model","created":1}]}"#;
+/// let models = aw_provider_openai::parse_models(aw_provider_openai::OLLAMA_URL, body).unwrap();
+/// assert_eq!(models[0].id, "qwen3:8b");
+/// ```
+pub fn parse_models(base_url: &str, body: &str) -> aw::Result<Vec<ModelInfo>> {
+    let server = Server::of(base_url);
+    let name = server.name();
+    let value: Value = serde_json::from_str(body)
+        .map_err(|error| Error::Backend(format!("{name} answered the model list with invalid JSON: {error}")))?;
+    let data = value["data"]
+        .as_array()
+        .ok_or_else(|| Error::Backend(format!("{name} answered the model list without `data`")))?;
+    let mut models: Vec<(i64, ModelInfo)> = data
+        .iter()
+        .filter_map(|model| {
+            let id = model["id"].as_str()?;
+            let chat = server != Server::OpenAi || !NOT_CHAT.iter().any(|part| id.contains(part));
+            chat.then(|| (model["created"].as_i64().unwrap_or(0), ModelInfo::new(id)))
+        })
+        .collect();
+    models.sort_by_key(|model| std::cmp::Reverse(model.0));
+    Ok(models.into_iter().map(|(_, model)| model).collect())
+}
+
+/// Parts of the ids of OpenAI's models that do not chat.
+const NOT_CHAT: [&str; 9] = [
+    "embedding",
+    "tts",
+    "whisper",
+    "dall-e",
+    "moderation",
+    "image",
+    "transcribe",
+    "audio",
+    "realtime",
+];
 
 /// The JSON body of a streaming Chat Completions request for `req`.
 ///
@@ -368,7 +429,7 @@ fn api_error(body: &str) -> Option<(String, String)> {
 /// use aw::sse::Event;
 ///
 /// let mut mapper = StreamMapper::default();
-/// let chunk = Event { event: String::new(), data: r#"{"choices":[{"index":0,"delta":{"content":"Hi"}}]}"#.into() };
+/// let chunk = Event::new("", r#"{"choices":[{"index":0,"delta":{"content":"Hi"}}]}"#);
 /// assert_eq!(mapper.map(&chunk), vec![aw::ModelEvent::TextDelta("Hi".into())]);
 /// ```
 #[derive(Debug)]
@@ -572,10 +633,7 @@ mod tests {
     }
 
     fn chunk(data: &str) -> Event {
-        Event {
-            event: String::new(),
-            data: data.into(),
-        }
+        Event::new("", data)
     }
 
     #[test]
@@ -737,5 +795,28 @@ mod tests {
         assert_eq!(Server::of(OLLAMA_URL), Server::Ollama);
         assert_eq!(Server::of("http://127.0.0.1:11434/v1"), Server::Ollama);
         assert_eq!(Server::of("http://gpu:8000/v1"), Server::Other("gpu:8000".into()));
+    }
+
+    #[test]
+    fn model_lists_keep_chat_models_newest_first() {
+        let body = r#"{"object":"list","data":[
+            {"id":"gpt-old","created":1},
+            {"id":"text-embedding-9","created":5},
+            {"id":"gpt-new","created":3}
+        ]}"#;
+        let ids: Vec<String> = parse_models(BASE_URL, body)
+            .unwrap()
+            .into_iter()
+            .map(|model| model.id)
+            .collect();
+        assert_eq!(ids, ["gpt-new", "gpt-old"]);
+        let local: Vec<String> = parse_models(OLLAMA_URL, r#"{"data":[{"id":"nomic-embedding"}]}"#)
+            .unwrap()
+            .into_iter()
+            .map(|model| model.id)
+            .collect();
+        assert_eq!(local, ["nomic-embedding"], "only OpenAI's own list is filtered");
+        let error = parse_models(OLLAMA_URL, "{}").unwrap_err();
+        assert_eq!(error.to_string(), "Ollama answered the model list without `data`");
     }
 }

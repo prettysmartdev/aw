@@ -189,8 +189,9 @@ pub use state::State;
 pub use time::sleep;
 pub use tools::Tools;
 pub use types::{
-    Blob, CheckRequest, Choice, Custom, Decision, Event, Ext, Message, ModelEvent, Part, Question, Request, ResultPart,
-    Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun, ToolSpec, Usage, ext_get,
+    Blob, CheckRequest, Choice, Custom, Decision, Event, Ext, Message, ModelEvent, ModelInfo, Part, Question, Request,
+    ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun, ToolSpec, Usage,
+    ext_get,
 };
 
 /// Runs `future` as a separate task of the component, for work that outlives
@@ -204,7 +205,7 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
 pub mod prelude {
     pub use crate::{
         CheckRequest, Completion, Context, Decision, Driver, Event, Events, Gate, Input, Message, Model, ModelEvent,
-        Next, Output, Part, Prompt, Question, Request, ResultPart, Role, StopReason, ToolActivity, ToolCall,
+        ModelInfo, Next, Output, Part, Prompt, Question, Request, ResultPart, Role, StopReason, ToolActivity, ToolCall,
         ToolResult, ToolSpec, Tools,
     };
 }
@@ -270,6 +271,9 @@ macro_rules! __export {
                     req: $crate::__private::wit::Request,
                 ) -> $crate::__private::StreamReader<$crate::__private::wit::ModelEvent> {
                     $crate::model::export::complete::<$hook>(req).await
+                }
+                async fn models() -> $crate::Result<::std::vec::Vec<$crate::__private::wit::ModelInfo>> {
+                    $crate::model::export::models::<$hook>().await
                 }
             }
             $crate::__private::exports::model::export_model!(Export with_types_in $crate::__private::exports::model);
