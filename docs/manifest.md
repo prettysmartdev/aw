@@ -10,7 +10,7 @@ manifest = 1
 name = "fs"
 kind = "tools"
 source = "aw:tools-fs@0.1"
-permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
 
 [[hook]]
 name = "anthropic"
@@ -123,7 +123,7 @@ A hook with the same name and `replace = true` replaces a default in place, with
 | `aw-output-cli` | `show_thinking`: stream the model's thinking dim instead of `thought for 6s` | `false` |
 | `aw-model-anthropic` | `model`, `api_key` (required); `max_tokens`; `effort` (`low` … `max`); `base_url` | `64000`; the model's default; `https://api.anthropic.com` |
 | `aw-model-retry` | `attempts`; `delay_ms`, doubled after each retry. Stack it above a model. | `3`; `1000` |
-| `aw-tools-fs` | `root`: the guest directory paths are relative to. Tools: `read_file`, `write_file`, `list_dir`, `edit_file`. | the first directory granted |
+| `aw-tools-fs` | `root`: the directory relative paths are in, as the hook sees it. Tools: `read_file`, `write_file`, `list_dir`, `edit_file`; their results name files by absolute path, which for a directory granted without `guest` is the path the shell uses. | the first directory granted |
 
 aw also ships components that are not defaults; add them as hooks. [`examples/`](../examples) has a manifest for each.
 
@@ -189,9 +189,17 @@ The other hook keeps its setting as `/set <hook>.<key>` and its command as `/<ho
 What a hook may touch and how much it may use. Nothing is granted by default. [capabilities.md](capabilities.md) has every grant, limit and what a component gets without any.
 
 ```toml
-permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true }
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
 ```
+
+An `fs` grant has these fields:
+
+| Field | Meaning |
+|---|---|
+| `host` | The directory to grant. `{cwd}` is the directory aw was started in; a relative path is relative to the manifest's directory. It must exist ([AW0404](errors.md#aw0404)). |
+| `guest` | Optional. The absolute path the hook sees the directory at. Left out, the hook sees it at its host path with symbolic links resolved, the path `pwd` prints there, so the files a tool names are the ones the shell and the programs it starts name. A directory whose path is not UTF-8 or does not start with `/` (as on Windows) needs a `guest` ([AW0143](errors.md#aw0143)). Two grants of one hook may not share a guest path ([AW0144](errors.md#aw0144)). |
+| `mode` | `ro` (default) or `rw`. |
 
 A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself.
 

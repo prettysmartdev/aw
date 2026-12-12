@@ -63,7 +63,7 @@ fn add_pins_the_component_and_grants_only_what_is_accepted() {
     // Without `--kind` the entry joins every kind the component exports.
     assert!(manifest.contains("name = \"aw-tools-fs\"\npath = "), "{manifest}");
     assert!(
-        manifest.contains(r#"permissions = { fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }] }"#),
+        manifest.contains(r#"permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }"#),
         "{manifest}"
     );
     let lock = std::fs::read_to_string(home.work_dir().join("aw.lock")).unwrap();

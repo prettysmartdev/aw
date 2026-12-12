@@ -38,11 +38,11 @@ A hook declares the permissions it needs in its attribute. They are embedded in 
 #[aw::hook(permissions(http = ["api.example.com:443"], env = ["TZ"]))]
 impl Model for Example { /* … */ }
 
-#[aw::tools(permissions(fs = [{ guest = "/work", mode = "rw" }], process = ["git"]))]
+#[aw::tools(permissions(fs = [{ mode = "rw" }], process = ["git"]))]
 impl Files { /* … */ }
 ```
 
-An `fs` request names the guest path and mode; `aw add` maps it to the directory aw runs in (`{cwd}`). A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it; a program started without a working directory runs in the hook's first granted directory, so a hook that starts programs usually asks for an `fs` grant too. `terminal` asks to read and write the terminal. `requires = [">=0.2"]` names the aw versions the component needs; an older aw refuses it (AW0316) instead of ignoring a permission it does not know.
+An `fs` request names the mode, and optionally a `guest` path the hook expects to see the directory at; `aw add` grants the directory aw runs in (`{cwd}`), with the request's `guest` if it has one. Leave `guest` out unless the hook needs a fixed path: without one, the hook sees the directory at its host path, so the paths it reports are the ones the user and the programs it starts use. Find the directories with `aw::fs::granted_dirs()`. A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it; a program started without a working directory runs in the hook's first granted directory, so a hook that starts programs usually asks for an `fs` grant too. `terminal` asks to read and write the terminal. `requires = [">=0.2"]` names the aw versions the component needs; an older aw refuses it (AW0316) instead of ignoring a permission it does not know.
 
 ## The hook's value and its config
 
@@ -159,13 +159,15 @@ use aw::process::Command;
 
 /// The changes in the working tree, as `git status` lists them.
 async fn changes() -> aw::Result<String> {
-    let output = Command::new("git").args(["status", "--short"]).cwd("/work").output().await?;
+    let output = Command::new("git").args(["status", "--short"]).output().await?;
     if !output.status.success() {
         return Err(aw::Error::Backend(String::from_utf8_lossy(&output.stderr).into_owned()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 ```
+
+Without `cwd(dir)` the program runs in the hook's first granted directory; a `cwd` must be inside a granted directory, as the hook sees it. A directory granted without `guest` has the same path for the hook and the program.
 
 `spawn()` returns a `Child` whose `stdin`, `stdout` and `stderr` are written and read as the program runs (`stdout.line().await` reads a line), for programs the hook talks to, like an MCP server. The program sees only the variables of the hook's `env` grant and those set with `env(name, value)`. `wait()` waits at most the hook's `call_timeout_ms`, then kills the program and returns `ExitStatus::TimedOut`; a `Child` that is dropped kills its program. Read the output while waiting, as `output()` does, or a program that fills its output pipe never ends.
 

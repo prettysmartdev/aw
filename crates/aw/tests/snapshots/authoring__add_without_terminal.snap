@@ -5,5 +5,5 @@ expression: "transcript(&home, aw(&home).args([\"add\", fs]))"
 exit: 0
 --- stdout
 --- stderr
-warning: `aw-tools-fs` asks for fs /work (read-write), which was not granted; grant it with `aw add --yes` or in its permissions
+warning: `aw-tools-fs` asks for fs a directory (read-write), which was not granted; grant it with `aw add --yes` or in its permissions
 aw-tools-fs  added as a tools hook to aw.toml  sha256:[DIGEST], granted no permissions
