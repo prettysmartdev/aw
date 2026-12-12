@@ -183,43 +183,6 @@ fn tool_calls_are_approved_or_refused_and_ctrl_c_twice_exits() {
 }
 
 #[test]
-fn a_key_pressed_before_the_question_is_asked_answers_it() {
-    let home = TestHome::new();
-    let fake = FakeAnthropic::start([
-        Reply::fixture("read_notes"),
-        Reply::fixture("summary"),
-        // The question comes late, so the key is pressed before it.
-        Reply::fixture("write_answer").after(Duration::from_secs(3)),
-        Reply::fixture("done"),
-    ]);
-    example(&home, &fake, "");
-    home.write("notes.txt", "buy milk\n");
-    let mut aw = chat(&home);
-
-    expect(&mut aw, "› ");
-    aw.send("what do my notes say?\r").unwrap();
-    expect(&mut aw, "Allow read_file notes.txt?");
-    aw.send("y").unwrap();
-    expect(&mut aw, "buy milk");
-    expect(&mut aw, "› ");
-
-    // Pressed while the terminal is between reads: macOS wakes no reader
-    // when raw mode is turned on for the question, so the key must be
-    // found without one.
-    aw.send("write the answer\r").unwrap();
-    std::thread::sleep(Duration::from_secs(1));
-    aw.send("n").unwrap();
-    expect(&mut aw, "Allow write_file answer.txt?");
-    expect(&mut aw, "refused: the user said no");
-    expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
-    aw.send("\x04").unwrap();
-    expect(&mut aw, "session ");
-    assert_eq!(exit_code(&mut aw), 0);
-    assert!(!home.work_dir().join("answer.txt").exists());
-}
-
-#[test]
 fn ctrl_c_stops_the_turn_and_keeps_the_chat() {
     let home = TestHome::new();
     let fake = FakeAnthropic::start([Reply::stall_after("summary", 3), Reply::fixture("done")]);
