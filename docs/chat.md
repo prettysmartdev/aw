@@ -30,6 +30,7 @@ Slash commands are never sent to the model. The input hook answers its own and s
 | `/set [<hook>.<key> [<value>]]` | aw | Alone, lists the settings that may change now, their values and where each comes from. With a setting, changes it from the next turn; without a value, offers its values. |
 | `/model [<id>]` | the model hook | Changes the model from the next turn. Alone, lists the models the provider offers, the current one marked, to pick with the arrow keys and Enter. |
 | `/effort [<level>]` | the model hook | Changes how much the model thinks, from the next turn. |
+| `/usage` | `aw-status-usage` | Shows what the session used and cost per model, and how full the context is. |
 | `/compact` | `aw-context-compact`, when you add it | Summarises older turns now. |
 
 Other hooks add their own: a setting a component lets change during a session gets a command, and a component can offer commands of its own (see [Writing a hook](writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](errors.md#aw0227)).
@@ -62,6 +63,43 @@ The notes say **buy milk**.
 - Each tool call is one line with a spinner while it runs, then `✓` and its duration, `✗` with the first lines of the failure, or `✗ refused` with the reason. A tool that says how it ended shows it before the duration, as the shell does: `● shell cargo test  ✗ exit 101 · 4.2s`. MCP tools show their server: `● github/search_issues is:open  ✓ 0.8s`.
 - An error during a turn, such as the provider rejecting the key, is shown in place and the prompt returns.
 - Hooks granted `status` lines keep them under the input while you type and under the spinner and the answer during a turn, such as usage and cost after each turn. They are not part of the scrollback and go away when the chat ends.
+
+## The status line
+
+The default `usage` hook keeps one line under the input from the first answer on:
+
+```
+anthropic · claude-fable-5-2 · 41.2k in / 5.2k out · cache 2.9k · $0.06 · ctx 18%
+```
+
+| Field | Shows |
+|---|---|
+| `provider`, `model` | who served the latest answer |
+| `tokens` | the session's input and output tokens; input does not count tokens read from or written to the provider's cache, output counts reasoning |
+| `cache` | the session's input tokens read from the cache |
+| `cost` | the session's cost as the provider reported it; `~$0.06` when estimated, at least in part, from the model's prices; left out when neither is known |
+| `context` | how full the latest request left the model's context window: dim, yellow from 80%, red from 95%; left out when the window is unknown |
+
+The line is updated after each answer and at the end of each turn. Totals are kept per provider and model, so a session whose model changes (a router, a fallback) still adds up; the line names the latest model and shows the session's totals. The context window and prices come from the hook's config, else from what the model hook lists (`aw.context-window`, `aw.pricing`), asked once a session. Anthropic and OpenAI list context windows where their API gives them but no prices, so set `prices` to see an estimated cost:
+
+```toml
+[[hook]]
+name = "usage"
+replace = true
+source = "aw:status-usage@0.1"
+config = { turn_summary = true, session_summary = true, prices = { "claude-fable-5-2" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } } }
+permissions = { status = 1, terminal = true }
+```
+
+`turn_summary` prints `turn: 3.2k in / 410 out · cache 2.9k · $0.004 · 2 tools · 6.1s · ctx 18%` after each turn, and `session_summary` the totals per model when the session ends; both need `terminal = true`. `fields` picks and orders the fields; it can change during a session too, from the next turn, with `/set usage.fields ["model", "tokens", "context"]`. `/usage` shows the totals at any time:
+
+```
+› /usage
+usage: anthropic · claude-fable-5-2 · 2 requests · 6.4k in / 820 out · cache 56k read / 3k written
+context: 32.7k of 200k tokens (16%)
+```
+
+`jsonl = "/data/usage.jsonl"` appends a JSON record per answer to a file in an `fs` grant. `[aw] remove = ["usage"]` drops the line. See [manifest.md](manifest.md#settings-of-aws-components) for every setting.
 
 ## Approving tool calls
 

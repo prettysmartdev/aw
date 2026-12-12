@@ -1,0 +1,7 @@
+---
+source: crates/aw-test/tests/usage.rs
+expression: terminal.screen()
+---
+› think
+Thought it through.
+usage: openai · gpt-6.2-astra · 1 request · 3k in / 900 out (600 reasoning) · cache 9k read

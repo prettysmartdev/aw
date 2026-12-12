@@ -1,0 +1,15 @@
+# Each completion's usage updates the line, and everything passes on
+# unchanged; with no model hook, models() is unsupported and the context
+# window comes from the config.
+permissions = { status = 1 }
+kind = "output"
+config = { context_windows = { "claude-x" = 200000 } }
+
+[[call]]
+notify = "turn-start"
+
+[[call]]
+render = { text = "Hi!", usage = { input = 3200, output = 410, cache-read = 28000, cache-write = 1500, model = "claude-x", provider = "anthropic" } }
+
+[[call]]
+notify = "turn-end"

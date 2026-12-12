@@ -66,7 +66,9 @@ fn describe(block: &serde_json::Value) -> String {
 }
 
 /// A loopback Anthropic API answering each request with the next
-/// [`Reply`]. Once the replies run out it answers `500`.
+/// [`Reply`]. Once the replies run out it answers `500`. It answers the
+/// model list apart, with `404` until [`FakeAnthropic::with_models`] says
+/// otherwise.
 pub struct FakeAnthropic(Loopback);
 
 impl FakeAnthropic {
@@ -75,7 +77,19 @@ impl FakeAnthropic {
         Self(Loopback::start(
             replies,
             Reply::error(500, "api_error", "the fake has no more replies"),
+            Reply::error(404, "not_found_error", "the fake lists no models"),
         ))
+    }
+
+    /// Answers `GET /v1/models` with `reply`.
+    pub fn with_models(self, reply: Reply) -> Self {
+        self.0.set_models(reply);
+        self
+    }
+
+    /// The requests for the model list received so far.
+    pub fn model_requests(&self) -> Vec<Request> {
+        self.0.model_requests()
     }
 
     /// `127.0.0.1:<port>`, for the hook's `http` permission.
@@ -95,7 +109,9 @@ impl FakeAnthropic {
 }
 
 /// A loopback OpenAI Chat Completions API answering each request with the
-/// next [`Reply`]. Once the replies run out it answers `500`.
+/// next [`Reply`]. Once the replies run out it answers `500`. It answers the
+/// model list apart, with `404` until [`FakeOpenAi::with_models`] says
+/// otherwise.
 pub struct FakeOpenAi(Loopback);
 
 impl FakeOpenAi {
@@ -104,7 +120,19 @@ impl FakeOpenAi {
         Self(Loopback::start(
             replies,
             Reply::openai_error(500, "server_error", "the fake has no more replies"),
+            Reply::openai_error(404, "not_found", "the fake lists no models"),
         ))
+    }
+
+    /// Answers `GET /v1/models` with `reply`.
+    pub fn with_models(self, reply: Reply) -> Self {
+        self.0.set_models(reply);
+        self
+    }
+
+    /// The requests for the model list received so far.
+    pub fn model_requests(&self) -> Vec<Request> {
+        self.0.model_requests()
     }
 
     /// `127.0.0.1:<port>`, for the hook's `http` permission.

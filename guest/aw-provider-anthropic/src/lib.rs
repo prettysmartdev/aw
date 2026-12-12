@@ -44,6 +44,9 @@ pub const API_VERSION: &str = "2023-06-01";
 /// Where the Anthropic API is.
 pub const BASE_URL: &str = "https://api.anthropic.com";
 
+/// The provider's name, as usage reports it in `aw.provider`.
+pub const PROVIDER: &str = "anthropic";
+
 /// Starts a streaming completion of `req` at `base_url` and returns its
 /// events as they arrive.
 ///
@@ -107,7 +110,7 @@ pub fn parse_models(body: &str) -> aw::Result<Vec<ModelInfo>> {
                 info = info.with_label(label);
             }
             if let Some(tokens) = model["max_input_tokens"].as_u64() {
-                info = info.with_ext("aw.context-window", tokens.to_string());
+                info = info.with_context_window(tokens);
             }
             Some(info)
         })
@@ -412,7 +415,7 @@ impl StreamMapper {
             "message_stop" => {
                 self.finished = true;
                 vec![
-                    ModelEvent::Usage(self.usage.clone()),
+                    ModelEvent::Usage(self.usage.clone().with_provider(PROVIDER)),
                     ModelEvent::Stop(self.stop.take().unwrap_or(StopReason::EndTurn)),
                 ]
             }
@@ -631,6 +634,7 @@ mod tests {
                     Usage::new(12, 40)
                         .with_cache(Some(3), Some(4))
                         .with_model("claude-test-1")
+                        .with_provider("anthropic")
                 ),
                 ModelEvent::Stop(StopReason::ToolUse),
             ]

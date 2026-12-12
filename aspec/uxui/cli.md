@@ -49,7 +49,7 @@ Welcome to aw. Let's set up your first agent.
 ? Let the agent read and edit files in the current directory? › Yes
 
 ✓ Saved ~/.aw/manifests/default.toml
-✓ Ready  7 fetched, 7 compiled  3.8s
+✓ Ready  8 fetched, 8 compiled  3.8s
 
 ›
 ```
@@ -127,6 +127,11 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 
 ### Status lines
 - Hooks granted `status = N` keep up to N lines each on screen, for example usage, cost and context fill updated after each turn. Each hook has its own slot; slots are drawn in manifest order.
+- The default `usage` hook (`aw-status-usage`) keeps one line, drawn after the first completion and updated after each completion and at the end of each turn:
+  ```
+  anthropic · claude-fable-5-2 · 41.2k in / 5.2k out · cache 2.9k · $0.06 · ctx 18%
+  ```
+  The provider and model of the latest completion (muted, then accent and bold), the session's input and output tokens and tokens read from the cache (`k` and `M` suffixes), its cost and the last request's context fill (muted, yellow from 80%, red from 95%). The cost is the provider's when every completion reported one, else an estimate from the model's prices marked `~$0.06`, else left out; `ctx` is left out when the context window is unknown. Its config can print a dim `turn:` line after each turn and the totals per model when the session ends. `/usage` answers with the totals per model and the context fill (`context: 32.7k of 200k tokens (16%)`), and `/set usage.fields [...]` picks and orders the fields from the next turn.
 - While the user types, the lines sit under the input line; during a turn, under the spinner and streamed text. They are not part of the scrollback: they are erased before anything is written and drawn again after it.
 - Lines are styled spans: `accent` cyan, `success` green, `warning` yellow, `error` red, `muted` dim, and bold. Control characters are removed and each line is cut to the terminal width with `…` (`~` without Unicode). Redraws are coalesced to at most one every 50 ms.
 - Without a terminal, nothing is drawn, and the lines are cleared when the session ends.

@@ -1,0 +1,15 @@
+---
+source: crates/aw-test/tests/usage.rs
+expression: terminal.screen()
+---
+› hi
+thought for 1s
+Read from the cache.
+› route me
+A smaller model answered.
+› back
+thought for 1s
+Read from the cache.
+usage: anthropic · claude-fable-5-2 · 2 requests · 6.4k in / 820 out · cache 56k read / 3k written
+usage: anthropic · claude-haiku-5-5 · 1 request · 800 in / 60 out
+usage: total · 3 requests · 7.2k in / 880 out · cache 56k read / 3k written

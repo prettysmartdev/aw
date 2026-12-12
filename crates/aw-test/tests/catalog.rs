@@ -76,10 +76,10 @@ fn a_hook_that_does_not_list_says_so() {
 fn anthropic_lists_the_models_its_key_may_use() {
     block(async {
         let home = TestHome::new();
-        let fake = FakeAnthropic::start([Reply::Status(
+        let fake = FakeAnthropic::start([]).with_models(Reply::Status(
             200,
-            r#"{"data":[{"type":"model","id":"claude-x","display_name":"Claude X"}],"has_more":false}"#.into(),
-        )]);
+            r#"{"data":[{"type":"model","id":"claude-x","display_name":"Claude X","max_input_tokens":200000}],"has_more":false}"#.into(),
+        ));
         let config = format!(
             "model = \"claude-x\"\napi_key = {{ env = \"ANTHROPIC_API_KEY\" }}\nbase_url = \"{}\"",
             fake.url()
@@ -94,7 +94,7 @@ fn anthropic_lists_the_models_its_key_may_use() {
         .unwrap();
         assert_eq!(models[0].id, "claude-x");
         assert_eq!(models[0].label.as_deref(), Some("Claude X"));
-        let requests = fake.requests();
+        let requests = fake.model_requests();
         assert!(requests[0].path.starts_with("/v1/models"), "{}", requests[0].path);
         assert_eq!(requests[0].header("x-api-key"), Some("sk-test"));
     })
@@ -110,7 +110,10 @@ fn the_hook_gets_only_the_grants_it_would_be_written_with() {
             .await
             .unwrap_err();
         assert!(matches!(error, CatalogError::Answered(_)), "{error}");
-        assert!(fake.requests().is_empty(), "the request never left the sandbox");
+        assert!(
+            fake.requests().is_empty() && fake.model_requests().is_empty(),
+            "the request never left the sandbox"
+        );
     })
 }
 
@@ -118,10 +121,10 @@ fn the_hook_gets_only_the_grants_it_would_be_written_with() {
 fn an_openai_compatible_server_lists_its_models() {
     block(async {
         let home = TestHome::new();
-        let fake = FakeOpenAi::start([Reply::Status(
+        let fake = FakeOpenAi::start([]).with_models(Reply::Status(
             200,
             r#"{"object":"list","data":[{"id":"qwen3:8b","object":"model","created":2},{"id":"llama3.1:8b","object":"model","created":1}]}"#.into(),
-        )]);
+        ));
         let config = format!("model = \"qwen3:8b\"\nbase_url = \"{}\"", fake.url());
         let models = list(
             &home,
@@ -132,7 +135,7 @@ fn an_openai_compatible_server_lists_its_models() {
         .unwrap();
         let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(ids, ["qwen3:8b", "llama3.1:8b"]);
-        assert_eq!(fake.requests()[0].path, "/v1/models");
+        assert_eq!(fake.model_requests()[0].path, "/v1/models");
     })
 }
 

@@ -136,6 +136,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aw-status-usage"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "futures",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aw-tools-fs"
 version = "0.1.0"
 dependencies = [

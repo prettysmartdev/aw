@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::Key;
 use crate::hooks::{
     CheckRequest, Event, Message, ModelEvent, Part, Question, Request, ResultPart, Role, StopReason, ToolActivity,
-    ToolCall, ToolResult, ToolRun, ToolSpec,
+    ToolCall, ToolResult, ToolRun, ToolSpec, Usage,
 };
 use aw_data::{HookKind, SourceFile};
 use serde::Deserialize;
@@ -386,6 +386,49 @@ struct RawQuestion {
 #[serde(deny_unknown_fields)]
 struct RawRender {
     text: String,
+    /// The completion's usage, sent before it stops.
+    usage: Option<RawUsage>,
+}
+
+/// A completion's usage in a case: token counts, the model and provider,
+/// and the cost the provider reported.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawUsage {
+    #[serde(default)]
+    input: u64,
+    #[serde(default)]
+    output: u64,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+    reasoning: Option<u64>,
+    model: Option<String>,
+    provider: Option<String>,
+    cost: Option<f64>,
+}
+
+impl From<&RawUsage> for Usage {
+    fn from(raw: &RawUsage) -> Self {
+        Usage {
+            input_tokens: raw.input,
+            output_tokens: raw.output,
+            cache_read_tokens: raw.cache_read,
+            cache_write_tokens: raw.cache_write,
+            model: raw.model.clone(),
+            cost_usd: raw.cost,
+            reasoning_tokens: raw.reasoning,
+            ext: raw
+                .provider
+                .iter()
+                .map(|provider| {
+                    (
+                        "aw.provider".to_string(),
+                        serde_json::Value::from(provider.as_str()).to_string(),
+                    )
+                })
+                .collect(),
+        }
+    }
 }
 
 impl RawCall {
@@ -440,6 +483,7 @@ impl RawCall {
             HookKind::Output => Self {
                 render: Some(RawRender {
                     text: "Hello".to_string(),
+                    usage: None,
                 }),
                 ..Self::default()
             },
@@ -530,12 +574,10 @@ impl RawCall {
             };
             let _ = hook.ask(question).await;
         } else if let Some(raw) = &self.render {
-            let _ = hook
-                .render(vec![
-                    ModelEvent::TextDelta(raw.text.clone()),
-                    ModelEvent::Stop(StopReason::EndTurn),
-                ])
-                .await;
+            let mut events = vec![ModelEvent::TextDelta(raw.text.clone())];
+            events.extend(raw.usage.as_ref().map(|usage| ModelEvent::Usage(usage.into())));
+            events.push(ModelEvent::Stop(StopReason::EndTurn));
+            let _ = hook.render(events).await;
         } else if let Some(raw) = &self.notify_tool {
             let call = ToolCall {
                 id: "call-1".to_string(),

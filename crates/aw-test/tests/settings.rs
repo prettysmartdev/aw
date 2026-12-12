@@ -126,14 +126,14 @@ fn slash_model_without_a_value_picks_from_the_models_the_hook_lists() {
         ],
         "has_more": false,
     });
-    let fake = FakeAnthropic::start([Reply::Status(200, models.to_string()), Reply::fixture("hello")]);
+    let fake = FakeAnthropic::start([Reply::fixture("hello")]).with_models(Reply::Status(200, models.to_string()));
     let terminal = ScriptedTerminal::chat(["/model", "hi"]).keys([Key::Down, Key::Enter]);
     let run = agent(&home, &fake, &terminal);
     run.outcome();
     assert_eq!(rejections(&run), Vec::<String>::new());
-    let requests = fake.requests();
-    assert!(requests[0].path.starts_with("/v1/models"), "{}", requests[0].path);
-    assert_eq!(requests[1].body["model"], "claude-sonnet-5-5");
+    let listed = fake.model_requests();
+    assert!(listed[0].path.starts_with("/v1/models"), "{}", listed[0].path);
+    assert_eq!(fake.requests()[0].body["model"], "claude-sonnet-5-5");
     let screen = terminal.screen();
     assert!(screen.contains("llm.model is now claude-sonnet-5-5"), "{screen}");
 }

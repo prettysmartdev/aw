@@ -29,7 +29,7 @@ A case is a TOML file in the hook crate's `tests/` directory. Unknown fields are
 | `call` | `{ name, arguments }` | `tools.call`; `arguments` is JSON text |
 | `check` | `{ name, arguments }` | `gate.check` |
 | `ask` | `{ text, choices, default }` | `prompt.ask`; `choices = [["y", "yes"], ["n", "no"]]` |
-| `render` | `{ text }` | `output.render` of a text reply |
+| `render` | `{ text, usage }` | `output.render` of a text reply; `usage = { input, output, cache-read, cache-write, reasoning, model, provider, cost }`, every key optional, adds its usage before it stops |
 | `notify` | `"session-start"`, `"session-end"`, `"turn-start"` or `"turn-end"` | `output.notify` |
 | `notify-tool` | `{ name, arguments, result, error, status }` | `output.notify` of the call starting, then finishing |
 

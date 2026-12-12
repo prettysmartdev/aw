@@ -237,9 +237,9 @@ pub use state::State;
 pub use time::sleep;
 pub use tools::Tools;
 pub use types::{
-    Blob, CheckRequest, Choice, Custom, Decision, Event, Ext, Message, ModelEvent, ModelInfo, Part, Question, Request,
-    ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun, ToolSpec, Usage,
-    ext_get,
+    Blob, CheckRequest, Choice, Custom, Decision, Event, Ext, Message, ModelEvent, ModelInfo, Part, Pricing, Question,
+    Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun,
+    ToolSpec, Usage, ext_get,
 };
 
 /// Runs `future` as a separate task of the component, for work that outlives
