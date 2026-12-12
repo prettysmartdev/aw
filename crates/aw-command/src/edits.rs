@@ -111,6 +111,9 @@ impl Reloader<'_> {
                 .apply(&hook, Change::Undo, frontend)
                 .await
                 .map(ManifestAnswer::Summary),
+            ManifestCall::Available => Ok(ManifestAnswer::Available(
+                aw_data::Components::from_env(&self.env).available(),
+            )),
         };
         result.map_err(|refused| {
             let refusal = refused.refusal(&self.env);

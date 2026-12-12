@@ -112,6 +112,27 @@ interface manifest {
         failed(string),
     }
 
+    /// One of aw's published components, as `available` lists it.
+    record component-info {
+        /// How a `[[hook]]` names it: `aw:<name>@<version>`, or a file in a
+        /// development build.
+        source: string,
+        /// The `[[hook]]` line that names it: `source = "aw:<name>@<version>"`,
+        /// or `path = "…"` for a file.
+        entry: string,
+        /// The hook kinds it exports, and `commands` when it offers slash
+        /// commands.
+        kinds: list<string>,
+        /// What it does, in one line.
+        description: string,
+        /// The grants it asks for, as `aw check` lists them, such as
+        /// `status 1 line`; each is approved by the user when added.
+        grants: list<string>,
+    }
+
+    /// aw's published components, which a hook may add with `add-hook`.
+    available: async func() -> result<list<component-info>, error>;
+
     /// The manifest file as written, secrets as `{ env = "NAME" }`
     /// references, followed by the hooks of the layers below it (the
     /// defaults), as comments.

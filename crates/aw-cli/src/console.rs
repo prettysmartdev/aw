@@ -4,10 +4,11 @@
 use std::borrow::Cow;
 use std::io::{self, IsTerminal, Read};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aw_command::{
     Console, ConsoleInfo, ConsoleSettings, Key, NamedKey, OutputStyle, SlashCommands, Status, StatusLine, StreamInfo,
-    TerminalError, TerminalStream,
+    Suggestion, TerminalError, TerminalStream,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use futures::future::BoxFuture;
@@ -59,6 +60,7 @@ impl ChatConsole {
 fn editor(
     settings: &ConsoleSettings,
     block: Arc<StatusBlock>,
+    pending: Option<Arc<Pending>>,
 ) -> Result<Editor<ChatHelper, FileHistory>, ReadlineError> {
     let config = Config::builder()
         .auto_add_history(true)
@@ -69,8 +71,17 @@ fn editor(
     editor.set_helper(Some(ChatHelper {
         block: Some(block),
         commands: settings.commands.clone(),
+        pending: pending.clone(),
         ..ChatHelper::default()
     }));
+    if let Some(pending) = pending {
+        // Tab in the empty line takes the suggestion as typed text; with
+        // anything typed, it completes as usual.
+        editor.bind_sequence(
+            KeyEvent(rustyline::KeyCode::Tab, Modifiers::NONE),
+            EventHandler::Conditional(Box::new(TakeSuggestion(pending))),
+        );
+    }
     editor.bind_sequence(KeyEvent(rustyline::KeyCode::Enter, Modifiers::ALT), Cmd::Newline);
     editor.bind_sequence(KeyEvent::ctrl('J'), Cmd::Newline);
     editor.bind_sequence(
@@ -103,8 +114,10 @@ fn readline(
     settings: &ConsoleSettings,
     prompt: &str,
     block: &Arc<StatusBlock>,
+    pending: Option<Arc<Pending>>,
 ) -> Result<Option<String>, TerminalError> {
-    let mut editor = editor(settings, Arc::clone(block)).map_err(|error| TerminalError::Io(error.to_string()))?;
+    let mut editor =
+        editor(settings, Arc::clone(block), pending).map_err(|error| TerminalError::Io(error.to_string()))?;
     if let Some(helper) = editor.helper_mut() {
         helper.prompt = prompt.to_string();
     }
@@ -196,18 +209,30 @@ impl Console for ChatConsole {
         }
     }
 
-    fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+    fn read_line(
+        &self,
+        prompt: String,
+        suggestion: Option<Suggestion>,
+    ) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
         let settings = self
             .settings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let block = Arc::clone(&self.block);
+        // A suggestion is drawn only where the line editor draws hints.
+        let pending = suggestion.filter(|_| self.err_style.terminal).map(|suggestion| {
+            Arc::new(Pending {
+                shown: self.painter.suggestion(&suggestion.text, suggestion.key),
+                text: suggestion.text,
+                dismissed: AtomicBool::new(false),
+            })
+        });
         Box::pin(async move {
             block.begin_read();
             let line = {
                 let block = Arc::clone(&block);
-                tokio::task::spawn_blocking(move || readline(&settings, &prompt, &block)).await
+                tokio::task::spawn_blocking(move || readline(&settings, &prompt, &block, pending)).await
             };
             block.end_read();
             line.map_err(|error| TerminalError::Io(error.to_string()))?
@@ -270,14 +295,51 @@ impl ConditionalEventHandler for ClearOrInterrupt {
     }
 }
 
-/// Completion of slash commands and file paths, the styled prompt, and the
-/// status lines under the input.
+/// A suggested message, shown in the empty line until the user types.
+struct Pending {
+    /// The message.
+    text: String,
+    /// How it is drawn: dim, with the key that takes it.
+    shown: String,
+    /// Whether the user typed, so it is gone for this line.
+    dismissed: AtomicBool,
+}
+
+impl Pending {
+    /// What to draw after the cursor in `line`: the suggestion while the
+    /// line is empty and nothing was typed, else nothing from now on.
+    fn placeholder(&self, line: &str) -> Option<&str> {
+        if !line.is_empty() {
+            self.dismissed.store(true, Ordering::Relaxed);
+        }
+        (!self.dismissed.load(Ordering::Relaxed)).then_some(self.shown.as_str())
+    }
+}
+
+/// Tab in the empty line, while the suggestion shows, puts its text in the
+/// line. Otherwise Tab does what it always does.
+struct TakeSuggestion(Arc<Pending>);
+
+impl ConditionalEventHandler for TakeSuggestion {
+    fn handle(&self, _event: &rustyline::Event, _n: RepeatCount, _positive: bool, ctx: &EventContext) -> Option<Cmd> {
+        let pending = &self.0;
+        if !ctx.line().is_empty() || pending.dismissed.load(Ordering::Relaxed) {
+            return None;
+        }
+        pending.dismissed.store(true, Ordering::Relaxed);
+        Some(Cmd::Insert(1, pending.text.clone()))
+    }
+}
+
+/// Completion of slash commands and file paths, the styled prompt, a
+/// suggested message and the status lines under the input.
 #[derive(Default)]
 struct ChatHelper {
     files: FilenameCompleter,
     commands: SlashCommands,
     prompt: String,
     block: Option<Arc<StatusBlock>>,
+    pending: Option<Arc<Pending>>,
 }
 
 /// The status lines, shown as the editor's hint so it redraws them with the
@@ -317,8 +379,17 @@ impl Completer for ChatHelper {
 impl Hinter for ChatHelper {
     type Hint = StatusHint;
 
-    fn hint(&self, _line: &str, _pos: usize, _ctx: &rustyline::Context<'_>) -> Option<StatusHint> {
-        self.block.as_ref()?.hint().map(StatusHint)
+    fn hint(&self, line: &str, _pos: usize, _ctx: &rustyline::Context<'_>) -> Option<StatusHint> {
+        let placeholder = self.pending.as_ref().and_then(|pending| pending.placeholder(line));
+        let status = self.block.as_ref().and_then(|block| block.hint());
+        match (placeholder, status) {
+            (None, None) => None,
+            (placeholder, status) => Some(StatusHint(format!(
+                "{}{}",
+                placeholder.unwrap_or_default(),
+                status.unwrap_or_default()
+            ))),
+        }
     }
 }
 
@@ -346,6 +417,29 @@ mod tests {
     fn prompts_lose_their_escapes_for_width() {
         assert_eq!(visible("\x1b[1m›\x1b[0m "), "› ");
         assert_eq!(visible("> "), "> ");
+    }
+
+    #[test]
+    fn a_suggestion_shows_until_the_user_types() {
+        let painter = Painter::new(OutputStyle {
+            color: false,
+            terminal: true,
+            unicode: true,
+        });
+        let pending = Pending {
+            shown: painter.suggestion("add a retry hook", "tab"),
+            text: "add a retry hook".into(),
+            dismissed: AtomicBool::new(false),
+        };
+        assert_eq!(pending.placeholder(""), Some("add a retry hook  ⇥ tab"));
+        assert_eq!(pending.placeholder("w"), None, "typing replaces it");
+        assert_eq!(pending.placeholder(""), None, "and it does not come back");
+        let ascii = Painter::new(OutputStyle {
+            color: true,
+            terminal: true,
+            unicode: false,
+        });
+        assert_eq!(ascii.suggestion("hi", "tab"), "\x1b[2mhi\x1b[0m  \x1b[2mtab\x1b[0m");
     }
 
     #[test]

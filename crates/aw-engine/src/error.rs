@@ -438,6 +438,9 @@ pub enum DeniedCapability {
     },
     /// Reading or editing the manifest without a `manifest = true` grant.
     Manifest,
+    /// Suggesting the user's next message without a `suggest = true`
+    /// grant.
+    Suggest,
 }
 
 impl fmt::Display for Denial {
@@ -465,6 +468,9 @@ impl fmt::Display for Denial {
             }
             DeniedCapability::Manifest => {
                 write!(f, "hook {} was denied the manifest", self.hook)
+            }
+            DeniedCapability::Suggest => {
+                write!(f, "hook {} was denied suggesting the next message", self.hook)
             }
             DeniedCapability::ProcessDirectory { program } => write!(
                 f,

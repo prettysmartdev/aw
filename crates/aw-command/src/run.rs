@@ -6,7 +6,7 @@ use std::sync::Arc;
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{
     EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest, Reconfigured, Reload, ReloadTrigger,
-    Runtime, Session, SessionEvent, SessionFrontend, TurnBoundary,
+    Runtime, Session, SessionEvent, SessionFrontend, Terminal, TurnBoundary,
 };
 use futures::future::{Either, LocalBoxFuture};
 
@@ -36,6 +36,7 @@ pub struct RunCommand {
     prompt: Option<String>,
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
+    suggestion: Option<String>,
 }
 
 /// Builds a [`RunCommand`].
@@ -47,6 +48,7 @@ pub struct RunCommandBuilder {
     prompt: Option<String>,
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
+    suggestion: Option<String>,
 }
 
 /// How a run that completed ended.
@@ -66,6 +68,7 @@ impl RunCommand {
             prompt: None,
             flags: BTreeMap::new(),
             interrupts: Interrupts::default(),
+            suggestion: None,
         }
     }
 
@@ -123,6 +126,10 @@ impl RunCommand {
         let chat = self.prompt.is_none() && console.info().input_terminal;
         let hang_ups = self.interrupts.hang_ups();
         let terminal = ChatTerminal::new(console, self.interrupts, self.prompt);
+        if let Some(text) = self.suggestion {
+            // Shown only in a chat; the terminal drops it otherwise.
+            terminal.suggest(text);
+        }
         let session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
             .settings(settings)
             .terminal(Arc::new(terminal))
@@ -197,6 +204,18 @@ impl RunCommandBuilder {
         self
     }
 
+    /// Suggests `suggestion` as the chat's first message, as a hook granted
+    /// `suggest` can; nothing without a chat.
+    pub fn suggestion(mut self, suggestion: Option<String>) -> Self {
+        self.suggestion = suggestion;
+        self
+    }
+
+    /// The first message it suggests, if any.
+    pub fn suggested(&self) -> Option<&str> {
+        self.suggestion.as_deref()
+    }
+
     /// Uses `defaults` instead of the release's default hooks.
     pub fn defaults(mut self, defaults: Defaults) -> Self {
         self.defaults = defaults;
@@ -217,6 +236,7 @@ impl RunCommandBuilder {
             prompt: self.prompt,
             flags: self.flags,
             interrupts: self.interrupts,
+            suggestion: self.suggestion,
         })
     }
 }

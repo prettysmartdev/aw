@@ -60,6 +60,7 @@ impl NewHook {
         let mut status = None;
         let mut terminal = false;
         let mut manifest = false;
+        let mut suggest = false;
         for grant in &self.grants {
             match grant {
                 PermissionRequest::Http(grant) => http.push(toml::Value::from(grant.to_string())),
@@ -76,6 +77,7 @@ impl NewHook {
                 PermissionRequest::Status(lines) => status = status.max(Some(*lines)),
                 PermissionRequest::Terminal => terminal = true,
                 PermissionRequest::Manifest => manifest = true,
+                PermissionRequest::Suggest => suggest = true,
             }
         }
         let fs = fs
@@ -106,6 +108,9 @@ impl NewHook {
         }
         if manifest {
             table.insert("manifest".into(), true.into());
+        }
+        if suggest {
+            table.insert("suggest".into(), true.into());
         }
         table
     }

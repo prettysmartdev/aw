@@ -214,6 +214,24 @@ pub struct Preview {
     pub changes: Vec<String>,
 }
 
+/// One of aw's published components, as [`available`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Component {
+    /// How a `[[hook]]` names it: `aw:<name>@<version>`, or a file in a
+    /// development build.
+    pub source: String,
+    /// The `[[hook]]` line that names it, `source = "…"` or `path = "…"`.
+    pub entry: String,
+    /// The hook kinds it exports, and `commands` when it offers slash
+    /// commands.
+    pub kinds: Vec<String>,
+    /// What it does, in one line.
+    pub description: String,
+    /// The grants it asks for, as `aw check` lists them.
+    pub grants: Vec<String>,
+}
+
 /// Why a manifest call changed nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -318,6 +336,21 @@ fn preview_of(summary: host::Summary) -> Preview {
         diff: summary.diff,
         changes: summary.changes,
     }
+}
+
+/// aw's published components, which [`Edit::add_hook`] can add.
+pub async fn available() -> Result<Vec<Component>, ManifestError> {
+    let components = host::available().await.map_err(error)?;
+    Ok(components
+        .into_iter()
+        .map(|info| Component {
+            source: info.source,
+            entry: info.entry,
+            kinds: info.kinds,
+            description: info.description,
+            grants: info.grants,
+        })
+        .collect())
 }
 
 /// The manifest file as written, secrets as `{ env = "NAME" }`

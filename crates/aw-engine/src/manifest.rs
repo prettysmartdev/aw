@@ -20,6 +20,8 @@ pub enum ManifestCall {
     Apply(Vec<Edit>),
     /// Restore the file as it was before the last batch applied.
     Undo,
+    /// aw's published components, which an edit may add.
+    Available,
 }
 
 impl ManifestCall {
@@ -30,6 +32,7 @@ impl ManifestCall {
             ManifestCall::Preview(_) => "preview",
             ManifestCall::Apply(_) => "apply",
             ManifestCall::Undo => "undo",
+            ManifestCall::Available => "available",
         }
     }
 }
@@ -59,6 +62,8 @@ pub struct EditSummary {
 pub enum ManifestAnswer {
     /// For [`ManifestCall::Current`].
     Current(String),
+    /// For [`ManifestCall::Available`].
+    Available(Vec<aw_data::AvailableComponent>),
     /// For the other calls.
     Summary(EditSummary),
 }

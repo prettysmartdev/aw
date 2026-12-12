@@ -8,14 +8,11 @@ use serde::Deserialize;
 use crate::catalog::Lookup;
 use crate::totals::{Cost, ModelTotals, Tokens, Totals, fill};
 
-/// A field of the status line.
+/// A usage field of the status line, shown after the provider and model
+/// when `show_usage` is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Field {
-    /// The provider of the most recent completion.
-    Provider,
-    /// Its model.
-    Model,
     /// Input and output tokens of the session.
     Tokens,
     /// Input tokens of the session read from the cache.
@@ -29,14 +26,7 @@ pub enum Field {
 impl Field {
     /// Every field, in the default order.
     pub fn defaults() -> Vec<Field> {
-        vec![
-            Field::Provider,
-            Field::Model,
-            Field::Tokens,
-            Field::Cache,
-            Field::Cost,
-            Field::Context,
-        ]
+        vec![Field::Tokens, Field::Cache, Field::Cost, Field::Context]
     }
 }
 
@@ -111,39 +101,39 @@ pub fn context_summary(totals: &Totals, lookup: &Lookup<'_>) -> Option<String> {
     })
 }
 
-/// The status line of `fields`, or none before anything was used.
-pub fn status_line(fields: &[Field], totals: &Totals, lookup: &Lookup<'_>) -> Option<Line> {
+/// The status line: the provider and model of the latest completion, then,
+/// when `show_usage` is on, the usage `fields`. None before anything was
+/// used, or when nothing is known to show.
+pub fn status_line(fields: &[Field], show_usage: bool, totals: &Totals, lookup: &Lookup<'_>) -> Option<Line> {
     let last = totals.last.as_ref()?;
     let all = totals.tokens();
     let mut spans: Vec<Span> = Vec::new();
-    for field in fields {
-        let span = match field {
-            Field::Provider => last
-                .provider
-                .as_ref()
-                .map(|provider| Span::new(provider.clone()).color(Color::Muted)),
-            Field::Model => last
-                .model
-                .as_ref()
-                .map(|model| Span::new(model.clone()).color(Color::Accent).bold()),
-            Field::Tokens => Some(Span::new(tokens(&all))),
-            Field::Cache => (all.cache_read > 0).then(|| Span::new(format!("cache {}", count(all.cache_read)))),
-            Field::Cost => cost(totals.cost(|model| lookup.pricing(model))).map(Span::new),
-            Field::Context => context(totals, lookup).map(|percent| {
-                let color = match percent {
-                    95.. => Color::Error,
-                    80.. => Color::Warning,
-                    _ => Color::Muted,
-                };
-                Span::new(format!("ctx {percent}%")).color(color)
-            }),
-        };
-        if let Some(span) = span {
-            if !spans.is_empty() {
-                spans.push(Span::new(" · ").color(Color::Muted));
-            }
-            spans.push(span);
+    let named = [
+        last.provider
+            .as_ref()
+            .map(|provider| Span::new(provider.clone()).color(Color::Muted)),
+        last.model
+            .as_ref()
+            .map(|model| Span::new(model.clone()).color(Color::Accent).bold()),
+    ];
+    let usage = fields.iter().filter(|_| show_usage).map(|field| match field {
+        Field::Tokens => Some(Span::new(tokens(&all))),
+        Field::Cache => (all.cache_read > 0).then(|| Span::new(format!("cache {}", count(all.cache_read)))),
+        Field::Cost => cost(totals.cost(|model| lookup.pricing(model))).map(Span::new),
+        Field::Context => context(totals, lookup).map(|percent| {
+            let color = match percent {
+                95.. => Color::Error,
+                80.. => Color::Warning,
+                _ => Color::Muted,
+            };
+            Span::new(format!("ctx {percent}%")).color(color)
+        }),
+    });
+    for span in named.into_iter().chain(usage).flatten() {
+        if !spans.is_empty() {
+            spans.push(Span::new(" · ").color(Color::Muted));
         }
+        spans.push(span);
     }
     (!spans.is_empty()).then(|| spans.into_iter().fold(Line::new(), Line::with))
 }
@@ -316,7 +306,7 @@ mod tests {
             Usage::new(41_200, 5_200).with_cache(Some(2_900), Some(0)),
         ));
         totals.last.as_mut().unwrap().context = 36_000;
-        let line = status_line(&Field::defaults(), &totals, &fixture.lookup()).unwrap();
+        let line = status_line(&Field::defaults(), true, &totals, &fixture.lookup()).unwrap();
         assert_eq!(
             text(&line),
             "anthropic · fable-5-2 · 41.2k in / 5.2k out · cache 2.9k · ~$0.07 · ctx 18%"
@@ -331,21 +321,40 @@ mod tests {
     fn each_field_is_left_out_when_unknown() {
         let fixture = Fixture::new();
         let mut totals = Totals::default();
-        assert_eq!(status_line(&Field::defaults(), &totals, &fixture.lookup()), None);
+        assert_eq!(status_line(&Field::defaults(), true, &totals, &fixture.lookup()), None);
         totals.add(&Completion::from(&Usage::new(12, 40)));
-        let line = status_line(&Field::defaults(), &totals, &fixture.lookup()).unwrap();
+        let line = status_line(&Field::defaults(), true, &totals, &fixture.lookup()).unwrap();
         assert_eq!(text(&line), "12 in / 40 out");
 
         totals.add(&completion("openai", "gpt-x", Usage::new(12, 40).with_cost_usd(0.02)));
-        let line = status_line(&Field::defaults(), &totals, &fixture.lookup()).unwrap();
+        let line = status_line(&Field::defaults(), true, &totals, &fixture.lookup()).unwrap();
         assert_eq!(
             text(&line),
             "openai · gpt-x · 24 in / 80 out",
             "the first completion's cost is unknown, so the session's is"
         );
-        assert_eq!(status_line(&[], &totals, &fixture.lookup()), None);
-        let reordered = status_line(&[Field::Tokens, Field::Model], &totals, &fixture.lookup()).unwrap();
-        assert_eq!(text(&reordered), "24 in / 80 out · gpt-x");
+        let named = status_line(&[], true, &totals, &fixture.lookup()).unwrap();
+        assert_eq!(text(&named), "openai · gpt-x", "the provider and model always show");
+        let reordered = status_line(&[Field::Cache, Field::Tokens], true, &totals, &fixture.lookup()).unwrap();
+        assert_eq!(text(&reordered), "openai · gpt-x · 24 in / 80 out");
+    }
+
+    #[test]
+    fn usage_shows_only_when_switched_on() {
+        let fixture = Fixture::new();
+        let mut totals = Totals::default();
+        totals.add(&completion("anthropic", "fable-5-2", Usage::new(12, 40)));
+        let line = status_line(&Field::defaults(), false, &totals, &fixture.lookup()).unwrap();
+        assert_eq!(text(&line), "anthropic · fable-5-2");
+        let line = status_line(&Field::defaults(), true, &totals, &fixture.lookup()).unwrap();
+        assert_eq!(text(&line), "anthropic · fable-5-2 · 12 in / 40 out");
+        let mut unnamed = Totals::default();
+        unnamed.add(&Completion::from(&Usage::new(12, 40)));
+        assert_eq!(
+            status_line(&Field::defaults(), false, &unnamed, &fixture.lookup()),
+            None,
+            "nothing known to show"
+        );
     }
 
     #[test]
@@ -355,8 +364,9 @@ mod tests {
         let color = |context: u64| {
             let mut totals = Totals::default();
             totals.add(&completion("p", "m", Usage::new(context, 1)));
-            let line = status_line(&[Field::Context], &totals, &fixture.lookup()).unwrap();
-            (text(&line), line.spans[0].color)
+            let line = status_line(&[Field::Context], true, &totals, &fixture.lookup()).unwrap();
+            let fill = line.spans.last().unwrap();
+            (fill.text.clone(), fill.color)
         };
         assert_eq!(color(79), ("ctx 79%".to_string(), Color::Muted));
         assert_eq!(color(80), ("ctx 80%".to_string(), Color::Warning));
