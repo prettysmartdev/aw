@@ -88,9 +88,37 @@ pub struct ModelInfo {
     pub id: String,
     /// A name for people, when the provider gives one.
     pub label: Option<String>,
-    /// Extensions. `aw.context-window` (tokens) and `aw.pricing` are
-    /// reserved for aw.
+    /// Extensions. `aw.context-window` (tokens; see
+    /// [`ModelInfo::context_window`]) and `aw.pricing` (see
+    /// [`ModelInfo::pricing`]) hold what the backend knows of the model.
     pub ext: Ext,
+}
+
+/// What a model costs, in US dollars per million tokens: the value of
+/// `aw.pricing` in [`ModelInfo::ext`], as
+/// `{"input": …, "output": …, "cache-read": …, "cache-write": …}`.
+///
+/// ```
+/// let pricing = aw::Pricing::new(3.0, 15.0).with_cache(Some(0.3), Some(3.75));
+/// let model = aw::ModelInfo::new("m").with_pricing(&pricing);
+/// assert_eq!(model.pricing(), Some(pricing));
+/// ```
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Pricing {
+    /// Input tokens that were neither read from nor written to the cache.
+    pub input: f64,
+    /// Output tokens, reasoning included.
+    pub output: f64,
+    /// Input tokens read from the cache, when the price differs from
+    /// `input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<f64>,
+    /// Input tokens written to the cache, when the price differs from
+    /// `input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<f64>,
 }
 
 /// A tool call requested by the model.
@@ -207,7 +235,9 @@ pub struct Request {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
-    /// Tokens read.
+    /// Tokens read, not counting those read from or written to the
+    /// provider's cache, which `cache_read_tokens` and `cache_write_tokens`
+    /// count.
     pub input_tokens: u64,
     /// Tokens written, reasoning included.
     pub output_tokens: u64,
@@ -221,7 +251,8 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
     /// Output tokens spent reasoning, when the provider reports them apart.
     pub reasoning_tokens: Option<u64>,
-    /// Extensions.
+    /// Extensions. `aw.provider` names the provider that served the
+    /// request; see [`Usage::provider`].
     pub ext: Ext,
 }
 
@@ -533,6 +564,48 @@ impl Usage {
         self.ext.push((key.into(), value.into()));
         self
     }
+
+    /// With the provider that served the request, such as `anthropic`,
+    /// `openai` or `ollama`, as extension `aw.provider`.
+    ///
+    /// ```
+    /// let usage = aw::Usage::new(12, 40).with_provider("anthropic");
+    /// assert_eq!(usage.provider().as_deref(), Some("anthropic"));
+    /// assert_eq!(aw::ext_get(&usage.ext, "aw.provider"), Some("\"anthropic\""));
+    /// ```
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        set_ext(&mut self.ext, PROVIDER, json_string(&provider.into()));
+        self
+    }
+
+    /// The provider that served the request, from extension `aw.provider`,
+    /// when the model hook says.
+    pub fn provider(&self) -> Option<String> {
+        ext_json(&self.ext, PROVIDER)
+    }
+}
+
+/// The extension of [`Usage`] naming the provider.
+const PROVIDER: &str = "aw.provider";
+/// The extension of [`ModelInfo`] holding its context window.
+const CONTEXT_WINDOW: &str = "aw.context-window";
+/// The extension of [`ModelInfo`] holding its prices.
+const PRICING: &str = "aw.pricing";
+
+/// Sets extension `key` to `value`, replacing what it held.
+fn set_ext(ext: &mut Ext, key: &str, value: String) {
+    ext.retain(|(name, _)| name != key);
+    ext.push((key.to_string(), value));
+}
+
+/// The value of extension `key`, decoded from JSON; `None` when it is
+/// missing or does not decode.
+fn ext_json<T: DeserializeOwned>(ext: &Ext, key: &str) -> Option<T> {
+    ext_get(ext, key).and_then(|value| serde_json::from_str(value).ok())
+}
+
+fn json_string(text: &str) -> String {
+    serde_json::Value::String(text.to_string()).to_string()
 }
 
 impl CheckRequest {
@@ -731,6 +804,58 @@ impl ModelInfo {
         self.ext.push((key.into(), value.into()));
         self
     }
+
+    /// With the most tokens a request to the model may hold, as extension
+    /// `aw.context-window`.
+    ///
+    /// ```
+    /// let model = aw::ModelInfo::new("m").with_context_window(200_000);
+    /// assert_eq!(model.context_window(), Some(200_000));
+    /// ```
+    pub fn with_context_window(mut self, tokens: u64) -> Self {
+        set_ext(&mut self.ext, CONTEXT_WINDOW, tokens.to_string());
+        self
+    }
+
+    /// The most tokens a request to the model may hold, from extension
+    /// `aw.context-window`, when the backend knows it.
+    pub fn context_window(&self) -> Option<u64> {
+        ext_json(&self.ext, CONTEXT_WINDOW)
+    }
+
+    /// With what the model costs, as extension `aw.pricing`.
+    pub fn with_pricing(mut self, pricing: &Pricing) -> Self {
+        if let Ok(value) = serde_json::to_string(pricing) {
+            set_ext(&mut self.ext, PRICING, value);
+        }
+        self
+    }
+
+    /// What the model costs, from extension `aw.pricing`, when the backend
+    /// knows it.
+    pub fn pricing(&self) -> Option<Pricing> {
+        ext_json(&self.ext, PRICING)
+    }
+}
+
+impl Pricing {
+    /// `input` and `output` US dollars per million tokens, with cached
+    /// input priced as `input`.
+    pub fn new(input: f64, output: f64) -> Self {
+        Self {
+            input,
+            output,
+            cache_read: None,
+            cache_write: None,
+        }
+    }
+
+    /// With the prices of input read from and written to the cache.
+    pub fn with_cache(mut self, read: Option<f64>, write: Option<f64>) -> Self {
+        self.cache_read = read;
+        self.cache_write = write;
+        self
+    }
 }
 
 impl ToolSpec {
@@ -902,6 +1027,35 @@ mod tests {
     fn empty_messages() {
         assert!(Message::new(Role::Assistant, vec![Part::Text(String::new())]).is_empty());
         assert!(!Message::user("x").is_empty());
+    }
+
+    #[test]
+    fn usage_names_its_provider_once() {
+        let usage = Usage::new(1, 2).with_provider("openai").with_provider("ollama");
+        assert_eq!(usage.provider().as_deref(), Some("ollama"));
+        assert_eq!(usage.ext.len(), 1);
+        assert_eq!(Usage::new(1, 2).provider(), None);
+        assert_eq!(Usage::new(1, 2).with_ext("aw.provider", "7").provider(), None);
+    }
+
+    #[test]
+    fn model_info_reads_its_window_and_prices() {
+        let model = ModelInfo::new("m")
+            .with_ext("aw.context-window", "128000")
+            .with_ext("aw.pricing", r#"{"input":1.25,"output":10,"cache-read":0.125}"#);
+        assert_eq!(model.context_window(), Some(128_000));
+        let pricing = model.pricing().unwrap();
+        assert_eq!((pricing.input, pricing.output), (1.25, 10.0));
+        assert_eq!((pricing.cache_read, pricing.cache_write), (Some(0.125), None));
+        let bad = ModelInfo::new("m")
+            .with_ext("aw.context-window", "\"lots\"")
+            .with_ext("aw.pricing", "{}");
+        assert_eq!((bad.context_window(), bad.pricing()), (None, None));
+        let written = ModelInfo::new("m").with_pricing(&Pricing::new(1.0, 2.0));
+        assert_eq!(
+            ext_get(&written.ext, "aw.pricing"),
+            Some(r#"{"input":1.0,"output":2.0}"#)
+        );
     }
 
     #[test]

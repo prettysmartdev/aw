@@ -97,7 +97,7 @@ impl aw::Model for Example {
 }
 ```
 
-- Implement `models()` by asking the provider (`aw_provider_anthropic::list_models`, `aw_provider_openai::list_models`); put a context window in `ext` as `aw.context-window`. Without it, a hook with presets lists their models and one without returns `Unsupported`; a middleware passes it on.
+- Implement `models()` by asking the provider (`aw_provider_anthropic::list_models`, `aw_provider_openai::list_models`); give each `ModelInfo` its context window with `.with_context_window(tokens)` and its prices with `.with_pricing(&aw::Pricing::new(input, output))` (US dollars per million tokens) where the provider says, so the status line shows context fill and cost. Name the provider in usage with `Usage::with_provider("name")` (`aw.provider`); the provider crates do. Without it, a hook with presets lists their models and one without returns `Unsupported`; a middleware passes it on.
 - Setup runs `models()` sandboxed with exactly the preset's grants, only when the key variable is set, and falls back to the preset's models if it fails.
 - Preset `config` holds literal values only, never secrets: the key always comes from `key(env, …)` as `{ env = "NAME" }`.
 

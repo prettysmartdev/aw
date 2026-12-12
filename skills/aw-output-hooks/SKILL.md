@@ -62,6 +62,53 @@ impl aw::Output for Turns {
 }
 ```
 
+## A status line
+
+A middleware that watches completions and keeps a line under the input, as aw's default `usage` hook (`aw-status-usage`) does: it passes every event on through a channel while it reads them, then draws the line. Keep totals in `aw::State` so they survive the instance being re-created.
+
+```rust
+use aw::prelude::*;
+use aw::status::{self, Color, Line, Span};
+
+/// Output tokens of the session, under the input.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tokens {}
+
+const OUTPUT: aw::State<u64> = aw::State::new("output");
+
+#[aw::hook(permissions(status = 1))]
+impl aw::Output for Tokens {
+    async fn render(&self, mut events: Events, next: &Next<Self>) -> aw::Result<()> {
+        let (mut sender, shown) = Events::channel();
+        let watch = async {
+            let mut used = None;
+            while let Some(event) = events.next().await {
+                if let ModelEvent::Usage(usage) = &event {
+                    used = Some(usage.output_tokens);
+                }
+                let _ = sender.send(event).await;
+            }
+            drop(sender);
+            used
+        };
+        let (used, shown) = futures::join!(watch, next.render(shown));
+        if let Some(tokens) = used {
+            let total = OUTPUT.get()?.unwrap_or_default() + tokens;
+            OUTPUT.set(&total)?;
+            status::set(&[Line::new()
+                .with(Span::new(format!("{total} out")))
+                .with(Span::new(" · tokens").color(Color::Muted))])?;
+        }
+        shown
+    }
+}
+```
+
+`Usage::provider()` names the provider (`aw.provider`); `aw::model::models()` lists the model stack's models, whose `context_window()` and `pricing()` give the context fill and an estimated cost. Ask it once and keep the answer in state.
+
+An output hook can offer commands and settings like any hook (the `aw-commands` skill): `aw-status-usage` answers `/usage` from an `#[aw::commands]` method that reads its state and returns `Outcome::done(text)`, and marks its line's fields `#[setting(runtime, json)]`, so `/set usage.fields ["model", "tokens"]` re-creates it at the turn boundary with the new fields and the totals it kept in state.
+
 ## Kind-specific guidance
 
 - Output never decides: what you return does not change the message, and a failure you return is reported after the driver has assembled it.

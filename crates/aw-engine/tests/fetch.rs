@@ -503,6 +503,7 @@ async fn a_registry_default_must_be_pinned_by_the_release() {
             source: source.clone(),
             sha256,
             terminal: false,
+            status: 0,
         }])
     };
     let text = "[aw]\nmanifest = 1\n";

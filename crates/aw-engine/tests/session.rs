@@ -166,6 +166,7 @@ fn defaults() -> Defaults {
         source: SourceRef::path(fixture(name).display().to_string(), Path::new("/")),
         sha256: None,
         terminal: name == "output",
+        status: 0,
     };
     Defaults::new(vec![default("driver"), default("model"), default("output")])
 }

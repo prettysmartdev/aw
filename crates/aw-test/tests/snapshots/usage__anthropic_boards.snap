@@ -1,0 +1,6 @@
+---
+source: crates/aw-test/tests/usage.rs
+expression: boards(&terminal)
+---
+anthropic · claude-fable-5-2 · 3.2k in / 410 out · cache 28k · ctx 16%
+anthropic · claude-fable-5-2 · 6.4k in / 820 out · cache 56k · ctx 16%

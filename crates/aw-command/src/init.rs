@@ -579,7 +579,7 @@ mod tests {
         Manifest::parse(SourceFile::new("/m/default.toml", text.clone())).unwrap();
         assert!(text.contains(r#"source = "aw:model-openai@0.1""#), "{text}");
         assert!(
-            text.contains(r#"config = { base_url = "http://gpu:9000/v1", model = "qwen3:8b" }"#),
+            text.contains(r#"config = { base_url = "http://gpu:9000/v1", model = "qwen3:8b", provider = "ollama" }"#),
             "{text}"
         );
         assert!(text.contains(r#"permissions = { http = ["gpu:9000"] }"#), "{text}");

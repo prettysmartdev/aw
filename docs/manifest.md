@@ -109,6 +109,7 @@ Unless `[aw] defaults = false`, every manifest gets these hooks, so a manifest o
 | `input` | input | `aw-input-stdin` | Reads messages at the `›` prompt. |
 | `context` | context | `aw-context-basic` | Adds the system prompt. |
 | `gate` | gate | `aw-gate-ask` | Asks before each tool call. |
+| `usage` | output | `aw-status-usage` | Keeps the status line under the input: provider, model, tokens, cache, cost and context fill (see [The status line](chat.md#the-status-line)). Granted `status = 1` only. |
 | `ui` | output, prompt | `aw-output-cli` | Renders the chat (streamed Markdown, the thinking spinner and tool lines) and asks questions with a single keypress, as one instance. |
 
 A hook with the same name and `replace = true` replaces a default in place, with its own config; `[aw] remove = ["gate"]` drops one. Each release of aw pins its defaults by digest, so they are verified against the release, not the lock file, and change only when aw is upgraded. A development build with `AW_DEV_COMPONENTS` set loads them from that directory instead, unpinned.
@@ -121,6 +122,7 @@ A hook with the same name and `replace = true` replaces a default in place, with
 | `aw-context-basic` | `system`: the system prompt; `max_tokens`: a cap on each answer | a short assistant prompt; none |
 | `aw-gate-ask` | `allow`: tool names allowed without asking, e.g. `["read_file", "list_dir"]` | `[]` |
 | `aw-output-cli` | `show_thinking`: stream the model's thinking dim instead of `thought for 6s` | `false` |
+| `aw-status-usage` | `fields`: the line's fields, in order, from `provider`, `model`, `tokens`, `cache`, `cost`, `context` (also with `/set usage.fields [...]` during a session); `turn_summary`: print a line after each turn (needs `terminal = true`); `session_summary`: print the totals per model when the session ends (needs `terminal = true`); `prices`: `{ "<model>" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } }` in US dollars per million tokens, over the model hook's; `context_windows`: `{ "<model>" = 200000 }`, over the model hook's; `jsonl`: a guest path to append one JSON record per completion to (needs an `fs` grant that can write it) | all six; `false`; `false`; `{}`; `{}`; none |
 | `aw-model-anthropic` | `model`, `api_key` (required); `max_tokens`; `effort` (`low` … `max`); `base_url` | `64000`; the model's default; `https://api.anthropic.com` |
 | `aw-model-retry` | `attempts`; `delay_ms`, doubled after each retry. Stack it above a model. | `3`; `1000` |
 | `aw-tools-fs` | `root`: the guest directory paths are relative to. Tools: `read_file`, `write_file`, `list_dir`, `edit_file`. | the first directory granted |
@@ -129,7 +131,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 
 | Component | `config` | Default |
 |---|---|---|
-| `aw-model-openai` | `model` (required); `api_key`; `base_url`, ending in `/v1`; `max_tokens`; `reasoning_effort` (`minimal` … `high`). Speaks the Chat Completions API of OpenAI and of compatible servers such as Ollama, vLLM and LM Studio. | no key; `https://api.openai.com/v1`; the server's limit; the model's default |
+| `aw-model-openai` | `model` (required); `api_key`; `base_url`, ending in `/v1`; `max_tokens`; `reasoning_effort` (`minimal` … `high`); `provider`, the name usage reports (`ollama` from the Ollama preset). Speaks the Chat Completions API of OpenAI and of compatible servers such as Ollama, vLLM and LM Studio. | no key; `https://api.openai.com/v1`; the server's limit; the model's default; `openai` for OpenAI, `ollama` on Ollama's port, else the server's host |
 | `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
 | `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |

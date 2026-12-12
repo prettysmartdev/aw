@@ -1,0 +1,28 @@
+---
+source: crates/aw-test/tests/usage.rs
+expression: record
+---
+call notify "TurnStart"
+  > output.notify "TurnStart"
+  < {"Ok":null}
+ok null
+call render [{"TextDelta":"hi"},{"Usage":{"input_tokens":1200,"output_tokens":300,"cache_read_tokens":1000,"cache_write_tokens":null,"model":"claude-x","cost_usd":null,"reasoning_tokens":null,"ext":[["aw.provider","\"anthropic\""]]}},{"Stop":"EndTurn"}]
+  > output.render [{"TextDelta":"hi"},{"Usage":{"input_tokens":1200,"output_tokens":300,"cache_read_tokens":1000,"cache_write_tokens":null,"model":"claude-x","cost_usd":null,"reasoning_tokens":null,"ext":[["aw.provider","\"anthropic\""]]}},{"Stop":"EndTurn"}]
+  < {"Ok":null}
+  > model.models
+  < {"Err":"Unsupported"}
+  status [{"spans":[{"text":"anthropic","color":"muted","bold":false},{"text":" · ","color":"muted","bold":false},{"text":"claude-x","color":"accent","bold":true},{"text":" · ","color":"muted","bold":false},{"text":"1.2k in / 300 out","color":"default","bold":false},{"text":" · ","color":"muted","bold":false},{"text":"cache 1k","color":"default","bold":false},{"text":" · ","color":"muted","bold":false},{"text":"ctx 22%","color":"muted","bold":false}]}]
+ok null
+call notify "TurnEnd"
+  > output.notify "TurnEnd"
+  < {"Ok":null}
+ok null
+call render [{"TextDelta":"hi"},{"Usage":{"input_tokens":800,"output_tokens":100,"cache_read_tokens":1000,"cache_write_tokens":null,"model":"claude-x","cost_usd":0.5,"reasoning_tokens":null,"ext":[["aw.provider","\"anthropic\""]]}},{"Stop":"EndTurn"}]
+  > output.render [{"TextDelta":"hi"},{"Usage":{"input_tokens":800,"output_tokens":100,"cache_read_tokens":1000,"cache_write_tokens":null,"model":"claude-x","cost_usd":0.5,"reasoning_tokens":null,"ext":[["aw.provider","\"anthropic\""]]}},{"Stop":"EndTurn"}]
+  < {"Ok":null}
+  status [{"spans":[{"text":"anthropic","color":"muted","bold":false},{"text":" · ","color":"muted","bold":false},{"text":"claude-x","color":"accent","bold":true},{"text":" · ","color":"muted","bold":false},{"text":"2k in / 400 out","color":"default","bold":false},{"text":" · ","color":"muted","bold":false},{"text":"cache 2k","color":"default","bold":false},{"text":" · ","color":"muted","bold":false},{"text":"ctx 18%","color":"muted","bold":false}]}]
+ok null
+call notify "TurnEnd"
+  > output.notify "TurnEnd"
+  < {"Ok":null}
+ok null
