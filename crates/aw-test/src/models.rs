@@ -106,6 +106,12 @@ impl FakeAnthropic {
     pub fn requests(&self) -> Vec<Request> {
         self.0.requests()
     }
+
+    /// Answers with `replies` after those it has, as for a reply that
+    /// needs the fake's address.
+    pub fn push(&self, replies: impl IntoIterator<Item = Reply>) {
+        self.0.push(replies);
+    }
 }
 
 /// A loopback OpenAI Chat Completions API answering each request with the

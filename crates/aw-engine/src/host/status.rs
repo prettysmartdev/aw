@@ -85,6 +85,31 @@ impl StatusBoard {
         }
     }
 
+    /// The slots of `manifest`'s hooks, after a reload: hooks still granted
+    /// status lines keep theirs, in the new manifest's order; the others'
+    /// lines go.
+    pub(crate) fn reconfigure(&self, manifest: &ResolvedManifest) {
+        let mut slots = self.lock();
+        let old = std::mem::take(&mut *slots);
+        *slots = manifest
+            .hooks()
+            .iter()
+            .filter(|hook| hook.grants.status > 0)
+            .map(|hook| Slot {
+                hook: hook.name.clone(),
+                lines: old
+                    .iter()
+                    .find(|slot| slot.hook == hook.name)
+                    .map(|slot| {
+                        let mut lines = slot.lines.clone();
+                        lines.truncate(usize::from(hook.grants.status));
+                        lines
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect();
+    }
+
     fn lock(&self) -> MutexGuard<'_, Vec<Slot>> {
         self.slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }

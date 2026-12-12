@@ -91,7 +91,7 @@ impl Dreams {
 - `Outcome::done(text)` shows text; `Outcome::quiet()` shows nothing; `Outcome::submit(text)` sends text to the agent as the user's turn (skills, prompts, `/dream`); `Outcome::choose(question, command)` asks, then runs `/<command> <answer key>` (pickers); `Outcome::Exit` ends the session.
 - An `Err` is shown to the user as the command's failure; use the `aw::Error` variant that fits.
 - The impl can sit beside `#[aw::hook]` impls of any kind, on the same type and instance; a component may also offer only commands.
-- Commands run between turns, in the hook's own instance, with only its own grants. A name another hook also offers is typed `/<hook>:<name>` unless the manifest's `[aw.aliases]` gives it to one; aw's own `/set` and setting commands cannot be shadowed.
+- Commands run between turns, in the hook's own instance, with only its own grants. A name another hook also offers is typed `/<hook>:<name>` unless the manifest's `[aw.aliases]` gives it to one; aw's own `/set`, `/reload` and setting commands cannot be shadowed.
 
 ## Test
 

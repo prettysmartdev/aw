@@ -23,6 +23,8 @@ pub enum Reply {
     /// `200` with the start of this stream, then nothing until the fake is
     /// dropped: a model that is still thinking.
     Stall(String),
+    /// This reply, after waiting this long: a slow model.
+    Delayed(Duration, Box<Reply>),
 }
 
 impl Reply {
@@ -41,6 +43,27 @@ impl Reply {
         let text = read_fixture("anthropic", name);
         let start: Vec<&str> = text.split("\n\n").take(events).collect();
         Self::Stall(format!("{}\n\n", start.join("\n\n")))
+    }
+
+    /// This reply, sent after `delay`.
+    pub fn after(self, delay: Duration) -> Self {
+        Self::Delayed(delay, Box::new(self))
+    }
+
+    /// An Anthropic stream calling `write_file` to write `content` to
+    /// `path`, as the default tools hook takes it.
+    pub fn write_file(path: &str, content: &str) -> Self {
+        let input = serde_json::json!({"path": path, "content": content}).to_string();
+        let event = |data: serde_json::Value| format!("event: {}\ndata: {data}\n\n", data["type"].as_str().unwrap());
+        let events = [
+            serde_json::json!({"type": "message_start", "message": {"id": "msg_01", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [], "stop_reason": null, "usage": {"input_tokens": 120, "output_tokens": 1}}}),
+            serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_09", "name": "write_file", "input": {}}}),
+            serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": input}}),
+            serde_json::json!({"type": "content_block_stop", "index": 0}),
+            serde_json::json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 42}}),
+            serde_json::json!({"type": "message_stop"}),
+        ];
+        Self::Stream(events.into_iter().map(event).collect())
     }
 
     /// An API error, as Anthropic sends it.
@@ -99,6 +122,7 @@ pub(crate) struct Loopback {
     requests: Arc<Mutex<Vec<Request>>>,
     models: Arc<Mutex<Reply>>,
     model_requests: Arc<Mutex<Vec<Request>>>,
+    replies: Arc<Mutex<VecDeque<Reply>>>,
     /// Dropping it releases stalled replies.
     _release: Sender<()>,
 }
@@ -111,8 +135,9 @@ impl Loopback {
         let models = Arc::new(Mutex::new(models));
         let model_requests = Arc::new(Mutex::new(Vec::new()));
         let (release, released) = mpsc::channel();
+        let replies = Arc::new(Mutex::new(replies.into_iter().collect()));
         let server = Server {
-            replies: Mutex::new(replies.into_iter().collect()),
+            replies: Arc::clone(&replies),
             exhausted,
             requests: requests.clone(),
             models: models.clone(),
@@ -125,6 +150,7 @@ impl Loopback {
             requests,
             models,
             model_requests,
+            replies,
             _release: release,
         }
     }
@@ -135,6 +161,10 @@ impl Loopback {
 
     pub(crate) fn model_requests(&self) -> Vec<Request> {
         self.model_requests.lock().unwrap().clone()
+    }
+
+    pub(crate) fn push(&self, replies: impl IntoIterator<Item = Reply>) {
+        self.replies.lock().unwrap().extend(replies);
     }
 
     pub(crate) fn address(&self) -> &str {
@@ -158,7 +188,7 @@ pub(crate) fn serve(listener: TcpListener, handle: impl Fn(TcpStream) + Send + S
 }
 
 struct Server {
-    replies: Mutex<VecDeque<Reply>>,
+    replies: Arc<Mutex<VecDeque<Reply>>>,
     exhausted: Reply,
     requests: Arc<Mutex<Vec<Request>>>,
     models: Arc<Mutex<Reply>>,
@@ -185,6 +215,11 @@ impl Server {
                 .unwrap_or_else(|| self.exhausted.clone())
         };
         let mut stream = stream;
+        let mut reply = reply;
+        while let Reply::Delayed(delay, inner) = reply {
+            thread::sleep(delay);
+            reply = *inner;
+        }
         let _ = match reply {
             Reply::Stream(body) => respond(&mut stream, 200, "text/event-stream", &[], &body),
             Reply::Status(status, body) => respond(&mut stream, status, "application/json", &[], &body),
@@ -195,6 +230,7 @@ impl Server {
                 let _ = self.released.lock().unwrap().recv_timeout(Duration::from_secs(60));
                 Ok(())
             }
+            Reply::Delayed(..) => Ok(()),
         };
     }
 }

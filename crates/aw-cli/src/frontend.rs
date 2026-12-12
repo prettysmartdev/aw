@@ -4,10 +4,11 @@ use std::io::{IsTerminal, Write};
 use std::sync::Arc;
 
 use aw_command::{
-    AddFrontend, Ask, AwError, CheckFrontend, CheckReport, Console, ConsoleSettings, Frontend, InitFrontend,
-    InspectFrontend, Inspection, LsFrontend, ManifestList, Notice, ProcessEnv, Question, RunFrontend, Status,
-    StatusKind, UpdateFrontend,
+    AddFrontend, ApprovalRequest, Ask, AwError, CheckFrontend, CheckReport, Console, ConsoleSettings, Frontend,
+    InitFrontend, InspectFrontend, Inspection, Key, LsFrontend, ManifestList, Notice, ProcessEnv, Question,
+    ReloadApproval, RunFrontend, Status, StatusKind, UpdateFrontend,
 };
+use futures::future::LocalBoxFuture;
 
 use crate::console::ChatConsole;
 use crate::live::Live;
@@ -28,6 +29,9 @@ pub(crate) struct Terminal<O, E> {
     /// The status lines of the session that is running, which what is
     /// written to stderr must stay above.
     pub(crate) block: Option<Arc<StatusBlock>>,
+    /// The console of the session that is running, which reads the answer
+    /// to a reload's approval.
+    pub(crate) console: Option<Arc<dyn Console>>,
 }
 
 impl<O: Write, E: Write> Terminal<O, E> {
@@ -136,17 +140,35 @@ impl<O: Write, E: Write> InspectFrontend for Terminal<O, E> {
     }
 }
 
+impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
+    fn approve<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, bool> {
+        Box::pin(async move {
+            self.end_live();
+            let Some(console) = self.console.clone() else {
+                return false;
+            };
+            let text = self.err_painter.approval(request);
+            self.err(&text);
+            let yes = matches!(console.read_key().await, Ok(Key::Char('y' | 'Y')));
+            self.err(if yes { "yes\n" } else { "no\n" });
+            yes
+        })
+    }
+}
+
 impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
     fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console> {
         self.end_live();
         let block = StatusBlock::new(self.err_painter.style(), self.out_painter.style().terminal);
         self.block = Some(Arc::clone(&block));
-        Arc::new(ChatConsole::new(
+        let console: Arc<dyn Console> = Arc::new(ChatConsole::new(
             self.out_painter.style(),
             self.err_painter.style(),
             settings,
             block,
-        ))
+        ));
+        self.console = Some(Arc::clone(&console));
+        console
     }
 }
 

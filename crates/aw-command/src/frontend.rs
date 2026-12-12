@@ -43,6 +43,8 @@ pub enum StatusKind {
     Failed,
     /// Secondary information, shown dim.
     Info,
+    /// The running agent's manifest was reloaded.
+    Reloaded,
     /// A plain line, such as a greeting.
     Plain,
 }

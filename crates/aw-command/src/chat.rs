@@ -169,6 +169,8 @@ struct Presses {
     chatting: bool,
     turn: Option<Instant>,
     forced: bool,
+    /// How many times the process was told to reload (`SIGHUP`).
+    hang_ups: u64,
 }
 
 impl Default for Interrupts {
@@ -188,6 +190,18 @@ impl Interrupts {
                 _ => presses.forced = true,
             }
         });
+    }
+
+    /// The process was told to reload its manifest (`SIGHUP` on Unix).
+    pub fn hang_up(&self) {
+        self.0.send_modify(|presses| presses.hang_ups += 1);
+    }
+
+    /// The reload requests from now on.
+    pub(crate) fn hang_ups(&self) -> HangUps {
+        let presses = self.0.subscribe();
+        let seen = presses.borrow().hang_ups;
+        HangUps { presses, seen }
     }
 
     /// Completes when Ctrl-C should end aw.
@@ -211,6 +225,25 @@ impl Interrupts {
         async move {
             let _ = presses.wait_for(|presses| presses.turn.is_some()).await;
         }
+    }
+}
+
+/// Reload requests (`SIGHUP`), as [`Interrupts::hang_up`] gets them.
+pub(crate) struct HangUps {
+    presses: watch::Receiver<Presses>,
+    seen: u64,
+}
+
+impl HangUps {
+    /// Waits for the next request; false once none can come.
+    pub(crate) async fn next(&mut self) -> bool {
+        let seen = self.seen;
+        let now = match self.presses.wait_for(|presses| presses.hang_ups != seen).await {
+            Ok(presses) => presses.hang_ups,
+            Err(_) => return false,
+        };
+        self.seen = now;
+        true
     }
 }
 
