@@ -39,7 +39,7 @@ let the agent edit files without it granting itself the network, a secret or a w
 - New codes: AW0230 widening reload without a chat (runtime class; fix: restart aw), AW0231 the changed manifest could not be loaded or started, or needs a restart (runtime; the cause's fix), AW0232 the manifest cannot be watched (a warning). The issue's AW0227–AW0229 were taken by #17.
 
 ## Security
-- New `security.md` rule 22 (a running agent never widens without the user) with the classes and reasons; rule 2 points at it. The prompt is drawn by the host; gates, decision models and "always" are never consulted. Approval comes before anything is fetched from a new registry or read from a new directory outside the manifest's.
+- New `security.md` rule 23 (a running agent never widens without the user) with the classes and reasons; rule 2 points at it. The prompt is drawn by the host; gates, decision models and "always" are never consulted. Approval comes before anything is fetched from a new registry or read from a new directory outside the manifest's.
 
 ## Edge cases
 - Remove and re-add the same name, `replace = true`, a re-stacked or rebound gate, a changed registry host and a reordered `[aw] remove` classify by the merged result.

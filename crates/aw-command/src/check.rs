@@ -187,7 +187,13 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
             FsMode::ReadOnly => "read-only",
             FsMode::ReadWrite => "read-write",
         };
-        format!("fs {} = {} ({mode})", preopen.guest, display_path(&preopen.host, env))
+        let host = display_path(&preopen.host, env);
+        if preopen.host.to_str() == Some(preopen.guest.as_str()) {
+            // Seen at its host path.
+            format!("fs {host} ({mode})")
+        } else {
+            format!("fs {} = {host} ({mode})", preopen.guest)
+        }
     });
     let http = hook
         .grants

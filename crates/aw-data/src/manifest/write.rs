@@ -7,7 +7,8 @@ use crate::metadata::PermissionRequest;
 pub const NEW_MANIFEST_HEADER: &str = "[aw]\nmanifest = 1\n";
 
 /// The host directory aw grants for a requested `fs` permission: the
-/// directory aw runs in.
+/// directory aw runs in. A request without a guest path is written without
+/// one, so the hook sees the directory at its host path.
 pub const REQUESTED_FS_HOST: &str = "{cwd}";
 
 /// A `[[hook]]` entry aw writes into a manifest.
@@ -64,17 +65,13 @@ impl NewHook {
             match grant {
                 PermissionRequest::Http(grant) => http.push(toml::Value::from(grant.to_string())),
                 PermissionRequest::Env(name) => env.push(toml::Value::from(name.as_str())),
-                PermissionRequest::Fs { guest, mode } => {
-                    let mut table = toml::Table::new();
-                    table.insert("host".into(), REQUESTED_FS_HOST.into());
-                    table.insert("guest".into(), guest.as_str().into());
-                    let mode = match mode {
-                        FsMode::ReadOnly => "ro",
-                        FsMode::ReadWrite => "rw",
-                    };
-                    table.insert("mode".into(), mode.into());
-                    fs.push(toml::Value::Table(table));
-                }
+                // Each grant maps `{cwd}`, so requests for the same guest
+                // path, or for none, become one grant with the wider mode.
+                PermissionRequest::Fs { guest, mode } => match fs.iter_mut().find(|(known, _)| *known == guest) {
+                    Some((_, known)) if *mode == FsMode::ReadWrite => *known = FsMode::ReadWrite,
+                    Some(_) => {}
+                    None => fs.push((guest, *mode)),
+                },
                 PermissionRequest::Process(program) => process.push(toml::Value::from(program.as_str())),
                 PermissionRequest::ConversationWrite => conversation = Some(ConversationAccess::Write),
                 PermissionRequest::Status(lines) => status = status.max(Some(*lines)),
@@ -83,6 +80,18 @@ impl NewHook {
                 PermissionRequest::Suggest => suggest = true,
             }
         }
+        let fs = fs
+            .into_iter()
+            .map(|(guest, mode)| {
+                let mut table = toml::Table::new();
+                table.insert("host".into(), REQUESTED_FS_HOST.into());
+                if let Some(guest) = guest {
+                    table.insert("guest".into(), guest.as_str().into());
+                }
+                table.insert("mode".into(), mode.to_string().into());
+                toml::Value::Table(table)
+            })
+            .collect();
         let mut table: toml::Table = [("fs", fs), ("http", http), ("env", env), ("process", process)]
             .into_iter()
             .filter(|(_, values)| !values.is_empty())
@@ -126,8 +135,16 @@ mod tests {
             config,
             grants: vec![
                 PermissionRequest::Fs {
-                    guest: "/work".into(),
+                    guest: None,
                     mode: FsMode::ReadWrite,
+                },
+                PermissionRequest::Fs {
+                    guest: Some("/docs".into()),
+                    mode: FsMode::ReadOnly,
+                },
+                PermissionRequest::Fs {
+                    guest: None,
+                    mode: FsMode::ReadOnly,
                 },
                 PermissionRequest::Http("api.example.com:443".parse().unwrap()),
                 PermissionRequest::Env("LANG".into()),
@@ -140,7 +157,7 @@ mod tests {
         let text = format!("{NEW_MANIFEST_HEADER}{}", hook.to_toml());
         assert!(text.contains("\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\n"), "{text}");
         assert!(
-            text.contains(r#"permissions = { conversation = "write", env = ["LANG"], fs = [{ guest = "/work", host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], process = ["git"], status = 2, terminal = true }"#),
+            text.contains(r#"permissions = { conversation = "write", env = ["LANG"], fs = [{ host = "{cwd}", mode = "rw" }, { guest = "/docs", host = "{cwd}", mode = "ro" }], http = ["api.example.com:443"], process = ["git"], status = 2, terminal = true }"#),
             "{text}"
         );
         let manifest = Manifest::parse(SourceFile::new("/m/aw.toml", text)).unwrap();

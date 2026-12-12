@@ -514,3 +514,83 @@ fn only_a_granted_hook_writes_the_conversation() {
     );
     assert_eq!(run.outcome().conversation().unwrap().len(), 1);
 }
+
+#[test]
+fn a_directory_granted_without_a_guest_path_is_seen_at_its_host_path() {
+    let home = TestHome::new();
+    home.write("notes.txt", "hello from the host");
+    let env = process_env(&home);
+    let work = home.work_dir().canonicalize().unwrap();
+    let file = work.join("notes.txt");
+    let cwd = format!(r#", "cwd": "{}""#, work.display());
+    let tool_calls = format!(
+        r#"[{{"name": "read_file", "arguments": {{"path": "{}"}}}}, {}, {}, {}]"#,
+        file.display(),
+        run("sh", &["-c", "pwd"], ""),
+        run("sh", &["-c", "pwd"], &cwd),
+        run("ls", &[file.to_str().unwrap()], ""),
+    );
+    let manifest = home.resolve_with(
+        &calls(
+            &tool_calls,
+            &[sandbox(
+                "permissions = { process = ['sh', 'ls'], fs = [{ host = '{cwd}' }] }",
+            )],
+        ),
+        Default::default(),
+        &env,
+    );
+    let trace = home.run_in(&manifest, &env).trace();
+    assert_eq!(
+        trace[0], "call read_file: ok: hello from the host",
+        "the host path, inside"
+    );
+    assert_eq!(
+        trace[1],
+        format!("call run: ok: exit 0: {}", work.display()),
+        "a program starts at the path the hook sees"
+    );
+    assert_eq!(trace[2], format!("call run: ok: exit 0: {}", work.display()));
+    assert_eq!(trace[3], format!("call run: ok: exit 0: {}", file.display()));
+}
+
+#[cfg(unix)]
+#[test]
+fn symbolic_links_lead_only_within_a_granted_directory() {
+    let home = TestHome::new();
+    home.write("inside/a.txt", "inside the grant");
+    let outside = home.user_home().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside the grant").unwrap();
+    let work = home.work_dir().canonicalize().unwrap();
+    std::os::unix::fs::symlink(work.join("inside"), work.join("near")).unwrap();
+    std::os::unix::fs::symlink("inside", work.join("relative")).unwrap();
+    std::os::unix::fs::symlink(&outside, work.join("far")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.txt"), work.join("secret.txt")).unwrap();
+    let read = |path: &str| {
+        format!(
+            r#"{{"name": "read_file", "arguments": {{"path": "{}"}}}}"#,
+            work.join(path).display()
+        )
+    };
+    let manifest = home.resolve(&calls(
+        &format!(
+            "[{}]",
+            ["relative/a.txt", "near/a.txt", "far/secret.txt", "secret.txt"]
+                .map(read)
+                .join(", ")
+        ),
+        &[sandbox("permissions = { fs = [{ host = '{cwd}' }] }")],
+    ));
+    let trace = home.run(&manifest).trace();
+    assert_eq!(
+        trace[0], "call read_file: ok: inside the grant",
+        "a relative link inside"
+    );
+    // wasmtime's preopens refuse every absolute link, even one that names a
+    // place inside the grant, and every link out.
+    for line in &trace[1..] {
+        assert!(line.starts_with("call read_file: error: "), "refused: {line}");
+        assert!(!line.contains("outside the grant"), "{line}");
+    }
+}
