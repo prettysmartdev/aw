@@ -50,7 +50,7 @@ choose which hook owns the name instead of getting a silent winner.
 - New codes: AW0133 unknown setting override, AW0134 flag or command collision, AW0135 invalid alias, AW0136 a setting or alias shadows a built-in, AW0137 the manifest tries to unlock a setting, AW0138 value of the wrong type, AW0139 a reference where a literal is required, AW0140 unknown setting, AW0141 locked setting (usage class); AW0227 re-creation failed, AW0228 a hook command failed, AW0229 ambiguous command (runtime class); AW0320 invalid setting declaration (integrity class).
 
 ## Security
-- `security.md` rules 2 (settings and commands narrow or keep grants), 20 (settings are config and literal) and 21 (a command runs with its own hook's grants).
+- `security.md` rules 2 (settings and commands narrow or keep grants), 21 (settings are config and literal) and 22 (a command runs with its own hook's grants).
 - A setting never touches permissions, limits, `uses`, kinds, source or name; re-creation reuses the hook's sandbox grants. `{ env = … }` in a flag or `/set` value is refused; `secret` settings are never flags, commands or runtime (the derive refuses `Secret<T>` at compile time). `runtime = false` locks; the manifest cannot unlock. Driver settings never change at run time.
 
 ## Edge cases

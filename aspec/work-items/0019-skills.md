@@ -51,8 +51,8 @@ use skills written for other agents without approving every `git status`.
 
 ## Security
 - Rule 1: the component reads only the directories granted, `ro` suffices. `{home}` is a spelling of a path the user writes into the manifest; it grants nothing by itself.
-- `allowed-tools` is off by default; turning it on changes a gate's config, a widening reload (rule 22). Prefix rules refuse commands containing shell control characters, so `Bash(git:*)` never allows `git status; rm -rf /`. Unmapped names are ignored, never widened to "any tool".
-- `skill_read` refuses `..` escapes and symbolic links, on top of the preopen's own confinement (rule 24).
+- `allowed-tools` is off by default; turning it on changes a gate's config, a widening reload (rule 23). Prefix rules refuse commands containing shell control characters, so `Bash(git:*)` never allows `git status; rm -rf /`. Unmapped names are ignored, never widened to "any tool".
+- `skill_read` refuses `..` escapes and symbolic links, on top of the preopen's own confinement (rule 20).
 - `security.md` gains a paragraph on skills under Trust boundaries.
 
 ## Edge cases
