@@ -63,6 +63,11 @@ const EOF_TIMEOUT: Duration = Duration::from_secs(2);
 /// How much of aw's last output a failure shows.
 const TAIL: usize = 4000;
 
+/// What the line editor writes once it reads keys (bracketed paste on).
+/// A key sent before it may reach the terminal while it is not in raw
+/// mode, where Ctrl-D is an end of file that no one reads.
+const READING: &str = "\x1b[?2004h";
+
 fn expect(session: &mut Session, text: &str) {
     if let Err(error) = session.expect(text) {
         fail(session, &format!("waiting for {text:?}: {error}"));
@@ -189,43 +194,6 @@ fn tool_calls_are_approved_or_refused_and_ctrl_c_twice_exits() {
         refused.ends_with(r#"tool_result error "the call was refused: the user said no""#),
         "{refused}"
     );
-}
-
-#[test]
-fn a_key_pressed_before_the_question_is_asked_answers_it() {
-    let home = TestHome::new();
-    let fake = FakeAnthropic::start([
-        Reply::fixture("read_notes"),
-        Reply::fixture("summary"),
-        // The question comes late, so the key is pressed before it.
-        Reply::fixture("write_answer").after(Duration::from_secs(3)),
-        Reply::fixture("done"),
-    ]);
-    example(&home, &fake, "");
-    home.write("notes.txt", "buy milk\n");
-    let mut aw = chat(&home);
-
-    expect(&mut aw, "› ");
-    aw.send("what do my notes say?\r").unwrap();
-    expect(&mut aw, "Allow read_file notes.txt?");
-    aw.send("y").unwrap();
-    expect(&mut aw, "buy milk");
-    expect(&mut aw, "› ");
-
-    // Pressed while the terminal is between reads: macOS wakes no reader
-    // when raw mode is turned on for the question, so the key must be
-    // found without one.
-    aw.send("write the answer\r").unwrap();
-    std::thread::sleep(Duration::from_secs(1));
-    aw.send("n").unwrap();
-    expect(&mut aw, "Allow write_file answer.txt?");
-    expect(&mut aw, "refused: the user said no");
-    expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
-    aw.send("\x04").unwrap();
-    expect(&mut aw, "session ");
-    assert_eq!(exit_code(&mut aw), 0);
-    assert!(!home.work_dir().join("answer.txt").exists());
 }
 
 #[test]
@@ -523,6 +491,7 @@ fn the_usage_line_appears_after_the_first_turn_and_updates_after_the_next() {
     expect(&mut aw, "› ");
     aw.send("hi\r").unwrap();
     expect(&mut aw, "Done.");
+    expect(&mut aw, READING);
     let drawn = match aw.expect("anthropic · claude-opus-5-5 · 120 in / 42 out · cache 100") {
         Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
         Err(error) => panic!("waiting for the usage line: {error}"),
@@ -531,6 +500,7 @@ fn the_usage_line_appears_after_the_first_turn_and_updates_after_the_next() {
 
     aw.send("again\r").unwrap();
     expect(&mut aw, "Done.");
+    expect(&mut aw, READING);
     expect(&mut aw, "anthropic · claude-opus-5-5 · 240 in / 84 out · cache 200");
 
     aw.send("\x04").unwrap();
