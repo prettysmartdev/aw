@@ -28,6 +28,7 @@ Slash commands are never sent to the model. The input hook answers its own and s
 | `/help` | the input hook | Lists every command, with its arguments and where it comes from. |
 | `/quit` | the input hook | Ends the chat. |
 | `/set [<hook>.<key> [<value>]]` | aw | Alone, lists the settings that may change now, their values and where each comes from. With a setting, changes it from the next turn; without a value, offers its values. |
+| `/reload` | aw | Reloads the manifest before your next message; see [Reloading](manifest.md#reloading). |
 | `/model [<id>]` | the model hook | Changes the model from the next turn. Alone, lists the models the provider offers, the current one marked, to pick with the arrow keys and Enter. |
 | `/effort [<level>]` | the model hook | Changes how much the model thinks, from the next turn. |
 | `/usage` | `aw-status-usage` | Shows what the session used and cost per model, and how full the context is. |

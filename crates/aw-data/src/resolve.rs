@@ -35,6 +35,11 @@ pub struct ResolvedManifest {
     log: LogSettings,
     paths: RolePaths,
     aliases: Vec<Alias>,
+    text: String,
+    defaults: bool,
+    removed: Vec<String>,
+    requires: Option<String>,
+    pins: BTreeMap<String, Digest>,
 }
 
 /// One hook, ready to load.
@@ -299,6 +304,46 @@ impl ResolvedManifest {
         &self.aliases
     }
 
+    /// The manifest file's text, as read.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether the release's default hooks are merged in (`[aw] defaults`).
+    pub fn uses_defaults(&self) -> bool {
+        self.defaults
+    }
+
+    /// The names `[aw] remove` drops from the layers below, as written.
+    pub fn removed(&self) -> &[String] {
+        &self.removed
+    }
+
+    /// The manifest's `[aw] requires`, as written.
+    pub fn requires(&self) -> Option<&str> {
+        self.requires.as_deref()
+    }
+
+    /// Records the digests `lock` pins for the manifest's own hooks, so
+    /// [`digest_of`](Self::digest_of) knows the bytes each runs from.
+    pub fn pin(&mut self, lock: &crate::Lockfile) {
+        self.pins = self
+            .hooks
+            .iter()
+            .filter(|hook| matches!(hook.origin, HookOrigin::Manifest(_)))
+            .filter_map(|hook| {
+                lock.pin(&hook.name, hook.source.written())
+                    .map(|digest| (hook.name.clone(), *digest))
+            })
+            .collect();
+    }
+
+    /// The digest `hook`'s bytes must match: its `sha256`, else the one the
+    /// lock pins, once [`pin`](Self::pin) has read the lock.
+    pub fn digest_of(&self, hook: &ResolvedHook) -> Option<Digest> {
+        hook.sha256.or_else(|| self.pins.get(&hook.name).copied())
+    }
+
     /// Runs each hook with the config `settings` gives it: its own, with
     /// declared defaults and flags applied. Only config changes: grants,
     /// limits, kinds, stacks and sources stay as they are.
@@ -381,6 +426,11 @@ impl ResolvedManifestBuilder<'_> {
             log: manifest.log.clone(),
             paths,
             aliases: manifest.aliases.clone(),
+            text: manifest.file().text().to_string(),
+            defaults: manifest.defaults,
+            removed: manifest.remove.iter().map(|removal| removal.name.clone()).collect(),
+            requires: manifest.requires.clone(),
+            pins: BTreeMap::new(),
         })
     }
 

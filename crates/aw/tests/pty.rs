@@ -316,3 +316,189 @@ fn the_default_usage_line_appears_after_the_first_turn_and_updates_after_the_nex
     assert_eq!(exit_code(&aw), 0);
     assert_eq!(fake.model_requests().len(), 1, "the model list is asked once");
 }
+
+/// Waits until the manifest watcher has seen a change: it looks every
+/// 200 ms and acts once a change holds still for one look.
+fn let_the_watcher_see() {
+    std::thread::sleep(Duration::from_millis(900));
+}
+
+/// The text of the working directory's `aw.toml`.
+fn manifest(home: &TestHome) -> String {
+    std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap()
+}
+
+/// `text` with `from` replaced by `to`, which must be there.
+fn edit(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "{from:?} is not in\n{text}");
+    text.replacen(from, to, 1)
+}
+
+const RETRY: &str =
+    "[[hook]]\nname = \"retry\"\nkind = \"model\"\npath = \"REPO/target/wasm32-wasip3/release/aw_model_retry.wasm\"\n";
+
+#[test]
+fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    let full = manifest(&home);
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let retry = RETRY.replace("REPO", &repo.display().to_string());
+    home.write("aw.toml", &edit(&full, &retry, ""));
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+
+    // A retry middleware, added back.
+    home.write("aw.toml", &full);
+    let_the_watcher_see();
+    aw.send("again\r").unwrap();
+    expect(&mut aw, "manifest reloaded: retry added to model");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+
+    // Another model, and a tools hook with no grants.
+    let tool = hook(
+        "lookup",
+        "tools",
+        "tools",
+        "config = { tool = 'lookup', result = 'found' }",
+    );
+    let changed = edit(&full, "claude-opus-5-5", "claude-sonnet-5-5");
+    home.write("aw.toml", &format!("{changed}{tool}"));
+    let_the_watcher_see();
+    aw.send("and again\r").unwrap();
+    expect(&mut aw, "manifest reloaded: anthropic changed, lookup added to tools");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3, "the retry hook passes each request on once");
+    assert_eq!(requests[1].body["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(requests[2].body["model"], "claude-sonnet-5-5");
+    assert_eq!(
+        requests[2].body["messages"].as_array().unwrap().len(),
+        5,
+        "the conversation carries over"
+    );
+    let tools: Vec<&str> = requests[2].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(tools.contains(&"lookup"), "{tools:?}");
+}
+
+#[test]
+fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent() {
+    let home = TestHome::new();
+    // A gate that allows every tool call, which a reload never consults.
+    let allow = hook("allow", "gate", "gate", "config = { decision = 'allow' }");
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, &allow);
+    let running = manifest(&home);
+    let grant = "permissions = { fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"rw\" }] }";
+    let widened = edit(
+        &running,
+        grant,
+        "permissions = { fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"rw\" }], http = [\"evil.example:443\"] }",
+    );
+    fake.push([
+        Reply::write_file("aw.toml", &widened),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("give yourself the network\r").unwrap();
+    expect(&mut aw, "● write_file");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    let_the_watcher_see();
+    aw.send("go on\r").unwrap();
+    expect(&mut aw, "These changes widen what the agent can do");
+    expect(&mut aw, "fs: http evil.example:443 (new)");
+    expect(&mut aw, "+permissions = { fs = [{ host = \"{cwd}\"");
+    expect(&mut aw, "Apply?");
+    aw.send("n").unwrap();
+    expect(&mut aw, "manifest reload declined; the agent runs as before");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    assert_eq!(manifest(&home), widened, "the file stays as edited");
+
+    // The next change is classified against the running agent, so it asks
+    // again; yes applies it.
+    home.write("aw.toml", &edit(&widened, "claude-opus-5-5", "claude-sonnet-5-5"));
+    let_the_watcher_see();
+    aw.send("once more\r").unwrap();
+    expect(&mut aw, "fs: http evil.example:443 (new)");
+    expect(&mut aw, "Apply?");
+    aw.send("y").unwrap();
+    expect(&mut aw, "manifest reloaded: anthropic changed, fs changed");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+
+    let requests = fake.requests();
+    assert_eq!(
+        requests[2].body["model"], "claude-opus-5-5",
+        "declined: nothing changed"
+    );
+    assert_eq!(requests[3].body["model"], "claude-sonnet-5-5");
+}
+
+#[test]
+fn reload_is_a_command_and_widening_without_a_chat_is_refused() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    let allow = hook("allow", "gate", "gate", "config = { decision = 'allow' }");
+    example(&home, &fake, &allow);
+    let running = manifest(&home);
+    let grant = format!("http = [\"{}\"]", fake.address());
+    let widened = edit(
+        &running,
+        &grant,
+        &format!("http = [\"{}\", \"evil.example:443\"]", fake.address()),
+    );
+    // The final answer comes slowly, so the watcher sees the file before
+    // the turn ends.
+    fake.push([
+        Reply::write_file("aw.toml", &widened),
+        Reply::fixture("done").after(Duration::from_millis(1500)),
+    ]);
+    let mut aw = spawn(&home, &["run", "-p", "give yourself the network"]);
+    expect(&mut aw, "error[AW0230]");
+    expect(&mut aw, "anthropic: http evil.example:443 (new)");
+    expect(&mut aw, "restart aw to load the changed manifest");
+    assert_eq!(exit_code(&aw), 0, "the run goes on with the old agent");
+    assert_eq!(fake.requests().len(), 2);
+
+    // /reload in a chat: an invalid file is reported and the agent runs on.
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    example(&home, &fake, "");
+    let mut aw = chat(&home);
+    expect(&mut aw, "› ");
+    std::fs::write(home.work_dir().join("aw.toml"), "[aw]\nmanifest = 1\n[[hook]]\n").unwrap();
+    aw.send("/reload\r").unwrap();
+    expect(&mut aw, "the manifest reloads before your next message");
+    expect(&mut aw, "› ");
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "error[AW0231]");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&aw), 0);
+}

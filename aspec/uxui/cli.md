@@ -125,6 +125,26 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - A refused command (a value of the wrong type, a reference, an unknown setting, a failing hook command) is shown as an error, with its code and fix, and the chat goes on. A setting changed with `/set <hook>.<key> <value>` or its command (`/model claude-sonnet-5-5`) answers `llm.model is now claude-sonnet-5-5, from the next turn`; `/set` alone lists the settings that may change, their values and where each comes from. A setting command without a value, such as `/model`, opens a picker of its values with the current one marked and chosen by Enter; `/model` lists the models the hook's backend offers, else its preset's suggestions.
 - Pickers read single keys: characters, Enter, Escape, Tab, the arrows, and named keys such as `page-up` or `f1`. A question whose answers have one-character keys takes the key; a longer list is one line, `? The model to use.  ‹ Claude Opus 5.5 (current) ›  2/4  ↑↓ enter`, the setting's doc as the question, that the arrows and Tab move through, Enter picks and Escape cancels.
 
+### Reloads
+- aw watches the manifest it runs and its lock. A change, `/reload` or `SIGHUP` reloads it before the next message is sent; nothing changes mid-turn. `/reload` answers `the manifest reloads before your next message`.
+- A reload that narrows or keeps what the agent can do applies with one line: `↻ manifest reloaded: retry added to model` (`~` without Unicode).
+- A reload that widens it asks first, drawn by aw itself:
+  ```
+  ? The manifest changed. These changes widen what the agent can do:
+    ▲ fs: http evil.example:443 (new)
+      anthropic: config model changed
+
+  --- aw.toml
+  +++ aw.toml
+  @@ -28,1 +28,1 @@
+  -permissions = { fs = [...] }
+  +permissions = { fs = [...], http = ["evil.example:443"] }
+
+  ? Apply?  [y/N]
+  ```
+  Widening lines are marked, removals red, additions green. `y` applies; any other key, Enter included, declines with `manifest reload declined; the agent runs as before`. The file is not changed back.
+- Without a chat (`-p`, piped input) a widening reload is refused with AW0230; a manifest that cannot be read, resolved, fetched or started, or a change the session cannot take (the driver, `[aw.paths]`, `[aw.log]`), is AW0231. Both keep the agent as it was. A manifest that cannot be watched is the warning AW0232.
+
 ### Status lines
 - Hooks granted `status = N` keep up to N lines each on screen, for example usage, cost and context fill updated after each turn. Each hook has its own slot; slots are drawn in manifest order.
 - The default `usage` hook (`aw-status-usage`) keeps one line, drawn after the first completion and updated after each completion and at the end of each turn:

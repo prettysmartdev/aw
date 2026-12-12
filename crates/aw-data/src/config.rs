@@ -23,6 +23,8 @@ pub struct ResolvedConfig {
 struct Entry {
     value: String,
     secret: bool,
+    /// The variables its `{ env = "NAME" }` references read, in order.
+    refs: Vec<String>,
 }
 
 impl ResolvedConfig {
@@ -30,8 +32,8 @@ impl ResolvedConfig {
     pub fn resolve(config: &HookConfig, hook: &str, env: &ProcessEnv) -> Result<Self, ManifestError> {
         let mut entries = BTreeMap::new();
         for (key, value) in &config.table {
-            let mut secret = false;
-            let json = to_json(value, env, &mut secret).map_err(|var| ManifestError::MissingSecret {
+            let mut refs = Vec::new();
+            let json = to_json(value, env, &mut refs).map_err(|var| ManifestError::MissingSecret {
                 hook: hook.to_string(),
                 var,
                 location: config.location.clone(),
@@ -40,7 +42,14 @@ impl ResolvedConfig {
                 Json::String(text) => text,
                 other => other.to_string(),
             };
-            entries.insert(key.clone(), Entry { value, secret });
+            entries.insert(
+                key.clone(),
+                Entry {
+                    value,
+                    secret: !refs.is_empty(),
+                    refs,
+                },
+            );
         }
         Ok(Self { entries })
     }
@@ -58,7 +67,21 @@ impl ResolvedConfig {
     /// Sets `key` to a literal `value`, as a setting does; a literal is
     /// never a secret.
     pub fn set(&mut self, key: &str, value: String) {
-        self.entries.insert(key.to_string(), Entry { value, secret: false });
+        self.entries.insert(
+            key.to_string(),
+            Entry {
+                value,
+                secret: false,
+                refs: Vec::new(),
+            },
+        );
+    }
+
+    /// Every `{ env = "NAME" }` reference, as `(key, NAME)`, in key order.
+    pub fn references(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries
+            .iter()
+            .flat_map(|(key, entry)| entry.refs.iter().map(move |var| (key.as_str(), var.as_str())))
     }
 
     /// Every key and value, in key order.
@@ -81,8 +104,9 @@ impl fmt::Debug for ResolvedConfig {
 }
 
 /// Converts a TOML value to JSON, replacing secrets with their values.
-/// Returns the name of an unset variable as the error.
-fn to_json(value: &toml::Value, env: &ProcessEnv, secret: &mut bool) -> Result<Json, String> {
+/// Records each variable a reference reads in `refs`. Returns the name of
+/// an unset variable as the error.
+fn to_json(value: &toml::Value, env: &ProcessEnv, refs: &mut Vec<String>) -> Result<Json, String> {
     Ok(match value {
         toml::Value::String(text) => Json::String(text.clone()),
         toml::Value::Integer(number) => Json::from(*number),
@@ -92,19 +116,19 @@ fn to_json(value: &toml::Value, env: &ProcessEnv, secret: &mut bool) -> Result<J
         toml::Value::Array(items) => Json::Array(
             items
                 .iter()
-                .map(|item| to_json(item, env, secret))
+                .map(|item| to_json(item, env, refs))
                 .collect::<Result<_, _>>()?,
         ),
         toml::Value::Table(table) => {
             if let Some(var) = secret_var(table) {
-                *secret = true;
+                refs.push(var.to_string());
                 let value = env.var(var).ok_or_else(|| var.to_string())?;
                 return Ok(Json::String(value.to_string()));
             }
             Json::Object(
                 table
                     .iter()
-                    .map(|(key, item)| Ok((key.clone(), to_json(item, env, secret)?)))
+                    .map(|(key, item)| Ok((key.clone(), to_json(item, env, refs)?)))
                     .collect::<Result<_, String>>()?,
             )
         }

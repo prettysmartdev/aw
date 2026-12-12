@@ -2,7 +2,9 @@
 
 use std::fmt::Write as _;
 
-use aw_command::{CheckReport, Inspection, LogLevel, ManifestList, OutputStyle, Question, Report, Status, StatusKind};
+use aw_command::{
+    ApprovalRequest, CheckReport, Inspection, LogLevel, ManifestList, OutputStyle, Question, Report, Status, StatusKind,
+};
 
 /// A style from the palette in `cli.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +155,10 @@ impl Painter {
                 format!("{} {line}\n", self.paint(self.symbol("✗", "x"), Paint::Error))
             }
             StatusKind::Failed => format!("failed: {line}\n"),
+            StatusKind::Reloaded if self.style.terminal => {
+                format!("{} {line}\n", self.paint(self.symbol("↻", "~"), Paint::Name))
+            }
+            StatusKind::Reloaded => format!("{line}\n"),
             StatusKind::Plain => format!("{}\n\n", status.text),
             StatusKind::Info => {
                 let plain: Vec<_> = [Some(status.text.as_str()), status.detail.as_deref()]
@@ -259,6 +265,53 @@ impl Painter {
     /// A warning the command continued after.
     pub(crate) fn warning(&self, text: &str) -> String {
         format!("{} {}\n", self.paint("warning:", Paint::Warning), self.names(text))
+    }
+
+    /// A reload to approve: what is asked, each change (the widening ones
+    /// marked), the diff with removals in red and additions in green, then
+    /// the question with its keys, the default last.
+    pub(crate) fn approval(&self, request: &ApprovalRequest) -> String {
+        let mut out = format!(
+            "{} {}\n",
+            self.paint("?", Paint::Warning),
+            self.paint(&request.title, Paint::Bold)
+        );
+        for change in &request.changes {
+            if change.widening {
+                out.push_str(&format!(
+                    "  {} {}\n",
+                    self.paint(self.symbol("▲", "+"), Paint::Warning),
+                    change.text
+                ));
+            } else {
+                out.push_str(&format!("    {}\n", self.paint(&change.text, Paint::Dim)));
+            }
+        }
+        if !request.diff.is_empty() {
+            out.push('\n');
+            for line in request.diff.lines() {
+                let paint = if line.starts_with("+++") || line.starts_with("---") {
+                    Paint::Bold
+                } else if line.starts_with("@@") {
+                    Paint::Dim
+                } else if line.starts_with('-') {
+                    Paint::Error
+                } else if line.starts_with('+') {
+                    Paint::Success
+                } else {
+                    out.push_str(&format!("{line}\n"));
+                    continue;
+                };
+                out.push_str(&format!("{}\n", self.paint(line, paint)));
+            }
+        }
+        out.push_str(&format!(
+            "\n{} {}  {}  ",
+            self.paint("?", Paint::Warning),
+            request.question,
+            self.paint("[y/N]", Paint::Dim)
+        ));
+        out
     }
 
     /// A question being asked, one line per answer, the selected one marked.

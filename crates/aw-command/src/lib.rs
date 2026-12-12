@@ -38,6 +38,7 @@ mod ls;
 mod models;
 mod new;
 mod prepare;
+mod reload;
 mod run;
 mod settings;
 mod style;
@@ -69,6 +70,7 @@ pub use inspect::{
 };
 pub use ls::{ListedManifest, LsCommand, LsCommandBuilder, LsFrontend, ManifestList};
 pub use new::{Created, NewCommand, NewCommandBuilder, SCAFFOLD_KINDS};
+pub use reload::{ApprovalLine, ApprovalRequest, ReloadApproval};
 pub use run::{RunCommand, RunCommandBuilder, RunFrontend, RunOutcome};
 pub use settings::{ComponentFlag, component_flags};
 pub use style::{ColorChoice, OutputStyle};

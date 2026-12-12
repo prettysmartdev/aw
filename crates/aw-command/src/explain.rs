@@ -384,6 +384,21 @@ permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }], http = 
         explanation: r#"More than one hook offers a slash command of this name, so the bare name reaches none of them. Type it with the hook's name, as `/<hook>:<command>`, or pick the one the bare name reaches in the manifest: `[aw.aliases]` then `<command> = "<hook>:<command>"`."#,
     },
     ErrorDoc {
+        code: "AW0230",
+        summary: "a changed manifest needs your approval, and aw is not chatting",
+        explanation: r#"aw reloads the manifest when it changes on disk, on `/reload` and on `SIGHUP`. A change that widens what the agent can do (a new grant, secret, higher limit, registry or directory outside the manifest's, new code for a hook with grants, or any change to the driver, input, prompt, output or gate hooks) applies only after you approve it at the terminal. Without a chat, as with `aw run -p` or piped input, nobody can approve it, so the agent runs on as it was. The file stays as it is. Restart aw to load the changed manifest."#,
+    },
+    ErrorDoc {
+        code: "AW0231",
+        summary: "a changed manifest could not be loaded",
+        explanation: r#"aw reloads the manifest at the start of the next turn after it changes. The changed file could not be read or resolved, a component could not be fetched or started, or the change needs a restart because it changes the driver, `[aw.paths]` or `[aw.log]`. The agent runs on as it was, with the conversation and every hook's state. The message gives the cause and its fix; fix the manifest and save it again, or type `/reload`."#,
+    },
+    ErrorDoc {
+        code: "AW0232",
+        summary: "the manifest could not be watched",
+        explanation: r#"aw watches the manifest it runs, and its lock file, so changes apply at the next turn. It could not read the file to watch it. This is a warning: the session goes on, and `/reload` reloads the manifest when you ask."#,
+    },
+    ErrorDoc {
         code: "AW0301",
         summary: "a component does not match the lock file",
         explanation: r#"A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest."#,

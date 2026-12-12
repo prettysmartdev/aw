@@ -1,5 +1,6 @@
 //! The `aw.toml` manifest: its model, parser and validation.
 
+mod classify;
 mod error;
 mod kind;
 mod parse;
@@ -10,6 +11,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+pub use classify::{Change, Class, Classification, HookDelta, classify, unified_diff};
 pub use error::ManifestError;
 pub use kind::{HookKind, UnknownKind};
 pub use write::{NEW_MANIFEST_HEADER, NewHook, REQUESTED_FS_HOST};
