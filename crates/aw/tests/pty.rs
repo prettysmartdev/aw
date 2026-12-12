@@ -392,6 +392,6 @@ fn the_usage_line_appears_after_the_first_turn_and_updates_after_the_next() {
 
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
     assert_eq!(fake.model_requests().len(), 1, "the model list is asked once");
 }
