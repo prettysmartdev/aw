@@ -6,7 +6,8 @@
 
 mod common;
 
-use std::time::Duration;
+use std::io::ErrorKind;
+use std::time::{Duration, Instant};
 
 use aw_test::{FakeAnthropic, FakeRegistry, MANIFEST_HEADER, Reply, TestHome, fixture, hook};
 use common::example;
@@ -43,22 +44,96 @@ fn spawn(home: &TestHome, args: &[&str]) -> Session {
     session
 }
 
+/// How long a test waits for aw to exit once it is done with it.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long, after aw has exited, a test keeps reading for the end of its
+/// output.
+const EOF_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How much of aw's last output a failure shows.
+const TAIL: usize = 4000;
+
 fn expect(session: &mut Session, text: &str) {
     if let Err(error) = session.expect(text) {
-        panic!("waiting for {text:?}: {error}");
+        fail(session, &format!("waiting for {text:?}: {error}"));
     }
 }
 
 fn expect_re(session: &mut Session, pattern: &str) {
     if let Err(error) = session.expect(expectrl::Regex(pattern)) {
-        panic!("waiting for /{pattern}/: {error}");
+        fail(session, &format!("waiting for /{pattern}/: {error}"));
     }
 }
 
-fn exit_code(session: &Session) -> i32 {
-    match session.get_process().wait().unwrap() {
-        WaitStatus::Exited(_, code) => code,
-        other => panic!("aw did not exit: {other:?}"),
+/// Panics with `message` and what aw wrote that no `expect` matched.
+fn fail(session: &mut Session, message: &str) -> ! {
+    let mut output = Vec::new();
+    read_available(session, &mut output);
+    panic!("{message}\n--- aw's unmatched output:\n{}", tail(&output))
+}
+
+/// The end of `output`, with escapes made visible.
+fn tail(output: &[u8]) -> String {
+    let text = String::from_utf8_lossy(&output[output.len().saturating_sub(TAIL)..]);
+    text.chars()
+        .map(|c| match c {
+            '\x1b' => "\\e".to_string(),
+            '\r' => String::new(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// Moves everything aw has written so far into `output`, without blocking.
+/// True once the terminal is closed: an end of file, or `EIO` on Linux.
+fn read_available(session: &mut Session, output: &mut Vec<u8>) -> bool {
+    let mut buf = [0; 4096];
+    loop {
+        match session.try_read(&mut buf) {
+            Ok(0) => return true,
+            Ok(n) => output.extend_from_slice(&buf[..n]),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return false,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return true,
+        }
+    }
+}
+
+/// Waits for aw to exit and returns its exit code, reading its output all
+/// the while. A process whose terminal output nobody reads may never exit:
+/// its writes block once the terminal's small buffer is full, and on macOS
+/// the last close of a terminal, at exit, waits until its output is read.
+/// If aw has not exited within [`EXIT_TIMEOUT`] it is killed, and the test
+/// fails with the end of its output.
+fn exit_code(session: &mut Session) -> i32 {
+    let deadline = Instant::now() + EXIT_TIMEOUT;
+    let mut output = Vec::new();
+    let mut exited: Option<(WaitStatus, Instant)> = None;
+    loop {
+        let eof = read_available(session, &mut output);
+        if exited.is_none() {
+            match session.get_process().status() {
+                Ok(WaitStatus::StillAlive) => {}
+                Ok(status) => exited = Some((status, Instant::now())),
+                Err(error) => panic!("waiting for aw: {error}\n--- aw's last output:\n{}", tail(&output)),
+            }
+        }
+        if let Some((status, at)) = exited {
+            if eof || at.elapsed() > EOF_TIMEOUT {
+                return match status {
+                    WaitStatus::Exited(_, code) => code,
+                    other => panic!("aw did not exit: {other:?}\n--- aw's last output:\n{}", tail(&output)),
+                };
+            }
+        } else if Instant::now() > deadline {
+            let _ = session.get_process_mut().kill(expectrl::Signal::SIGKILL);
+            panic!(
+                "aw did not exit within {EXIT_TIMEOUT:?}; killed it\n--- aw's last output:\n{}",
+                tail(&output)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -97,7 +172,7 @@ fn tool_calls_are_approved_or_refused_and_ctrl_c_twice_exits() {
     expect(&mut aw, "› ");
     aw.send("\x03").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 
     assert!(!home.work_dir().join("answer.txt").exists());
     let refused = fake.requests()[3].transcript();
@@ -126,7 +201,7 @@ fn ctrl_c_stops_the_turn_and_keeps_the_chat() {
     expect(&mut aw, "› ");
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 
     let resumed = fake.requests()[1].transcript();
     assert!(
@@ -161,7 +236,7 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     expect(&mut aw, "› ");
     aw.send("\x03").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 }
 
 #[test]
@@ -193,7 +268,7 @@ fn fetching_draws_a_live_block_that_collapses_to_one_summary_line() {
         summary.contains("\x1b[1A\x1b[2K"),
         "rows are redrawn in place: {summary:?}"
     );
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 }
 
 #[test]
@@ -221,7 +296,7 @@ fn a_granted_hook_draws_status_lines_under_the_input() {
 
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 }
 
 #[test]
@@ -256,7 +331,7 @@ fn model_flag_overrides_config_and_the_model_picker_changes_it_with_the_arrows()
     expect(&mut aw, "› ");
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 
     let requests = fake.requests();
     assert_eq!(
@@ -288,7 +363,7 @@ fn help_lists_the_flags_of_the_manifest() {
         r"--effort <EFFORT>\s+How much effort the model spends: low, medium, high, xhigh, max \[hook: anthropic\]",
     );
     expect_re(&mut aw, r"--model <MODEL>\s+The model to use: claude-");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 }
 
 #[test]
@@ -317,7 +392,7 @@ fn the_usage_line_appears_after_the_first_turn_and_updates_after_the_next() {
 
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
     assert_eq!(fake.model_requests().len(), 1, "the model list is asked once");
 }
 
@@ -381,7 +456,7 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
     expect(&mut aw, "› ");
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 
     let requests = fake.requests();
     assert_eq!(requests.len(), 3, "the retry hook passes each request on once");
@@ -453,7 +528,7 @@ fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent()
     expect(&mut aw, "› ");
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 
     let requests = fake.requests();
     assert_eq!(
@@ -486,7 +561,7 @@ fn reload_is_a_command_and_widening_without_a_chat_is_refused() {
     expect(&mut aw, "error[AW0230]");
     expect(&mut aw, "anthropic: http evil.example:443 (new)");
     expect(&mut aw, "restart aw to load the changed manifest");
-    assert_eq!(exit_code(&aw), 0, "the run goes on with the old agent");
+    assert_eq!(exit_code(&mut aw), 0, "the run goes on with the old agent");
     assert_eq!(fake.requests().len(), 2);
 
     // /reload in a chat: an invalid file is reported and the agent runs on.
@@ -504,5 +579,5 @@ fn reload_is_a_command_and_widening_without_a_chat_is_refused() {
     expect(&mut aw, "› ");
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
-    assert_eq!(exit_code(&aw), 0);
+    assert_eq!(exit_code(&mut aw), 0);
 }

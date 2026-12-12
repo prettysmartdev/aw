@@ -26,7 +26,7 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 
 | Grant | Form | Allows |
 |---|---|---|
-| `fs` | `[{ host = "<dir>", guest = "/path", mode = "ro" }]` | the host directory, mounted at the absolute guest path; `mode` is `ro` (default) or `rw`. `{cwd}` in `host` is the directory aw was started in. |
+| `fs` | `[{ host = "<dir>", mode = "ro" }]` | the host directory, seen at its own path with symbolic links resolved, or at the absolute path in the optional `guest`; `mode` is `ro` (default) or `rw`. `{cwd}` in `host` is the directory aw was started in. Symbolic links inside it lead only to places inside it, as relative links: a link out of it, or an absolute link, is refused. |
 | `http` | `["host:port"]` | outgoing HTTP requests to exactly that host and port. Each request, including a redirect, is checked. |
 | `env` | `["NAME"]` | the named environment variables, also for the programs the hook starts. |
 | `conversation` | `"write"` | appending to and replacing the conversation, as compaction does. The driver writes it without the grant. |
@@ -39,6 +39,8 @@ Components built with `aw-sdk` can say which permissions they need. That grants 
 A request to a host that is not granted fails inside the component and aw shows [AW0213](errors.md#aw0213); the session continues. Starting a program that is not granted fails the same way with [AW0216](errors.md#aw0216): `git` grants `git` only, not `/usr/bin/git`, `./git` or `sh -c git`. Writing the conversation without the grant fails the same way with [AW0220](errors.md#aw0220), showing status lines without the grant, or more than granted, with [AW0222](errors.md#aw0222), none of those lines being shown, and reading or writing the terminal without the grant with [AW0223](errors.md#aw0223), shown once per instance. Starting a program without naming a directory, with no `fs` grant, fails with [AW0224](errors.md#aw0224). Without an `fs` grant a component sees no files, and without an `env` grant no variables.
 
 A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself, and keep a gate in front of tools that start them.
+
+An `fs` grant confines the component, not the programs it starts: a granted program follows symbolic links and reaches any file you can. No grant lets a component follow a link out of a granted directory, since following one would grant the directory it points to; to let a hook reach that directory, grant it too.
 
 ## Limits
 
