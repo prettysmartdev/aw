@@ -441,6 +441,10 @@ pub enum DeniedCapability {
     /// Suggesting the user's next message without a `suggest = true`
     /// grant.
     Suggest,
+    /// Using `aw:host/stdio` without a `stdio = true` grant.
+    Stdio,
+    /// Using `aw:host/stdio`, granted, outside stdio mode (`aw -s`).
+    StdioUnavailable,
 }
 
 impl fmt::Display for Denial {
@@ -472,6 +476,14 @@ impl fmt::Display for Denial {
             DeniedCapability::Suggest => {
                 write!(f, "hook {} was denied suggesting the next message", self.hook)
             }
+            DeniedCapability::Stdio => {
+                write!(f, "hook {} was denied stdin and stdout", self.hook)
+            }
+            DeniedCapability::StdioUnavailable => write!(
+                f,
+                "hook {} used stdin and stdout, which are only available in `aw -s`",
+                self.hook
+            ),
             DeniedCapability::ProcessDirectory { program } => write!(
                 f,
                 "hook {} started `{program}` without a working directory, and it is granted no directory to run it in",

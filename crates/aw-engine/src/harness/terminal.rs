@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::{Key, StatusLine, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+use crate::{Key, StatusLine, StdioError, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
 use futures::future::BoxFuture;
 
 /// A terminal for in-process sessions. `read_line` returns the scripted lines
@@ -18,6 +18,8 @@ pub struct ScriptedTerminal {
 #[derive(Default)]
 struct State {
     lines: VecDeque<String>,
+    /// The lines of stdin in stdio mode.
+    stdin: VecDeque<String>,
     keys: VecDeque<Key>,
     screen: Screen,
     stdout: String,
@@ -45,6 +47,8 @@ impl ScriptedTerminal {
                 unicode: true,
                 interactive: true,
                 chat: true,
+                live: true,
+                stdio: false,
             },
             state: Arc::new(Mutex::new(State {
                 lines: lines.into_iter().map(Into::into).collect(),
@@ -85,7 +89,24 @@ impl ScriptedTerminal {
     pub fn one_shot(mut self) -> Self {
         self.info.interactive = false;
         self.info.chat = false;
+        self.info.live = false;
         self
+    }
+
+    /// Stdio mode (`aw -s`): `lines` are stdin, read through
+    /// `aw:host/stdio`, whose writes go to standard output and the screen.
+    /// Nobody answers keys, and the session runs until stdin ends.
+    pub fn stdio<S: Into<String>>(self, lines: impl IntoIterator<Item = S>) -> Self {
+        let mut terminal = self.one_shot();
+        terminal.info.live = true;
+        terminal.info.stdio = true;
+        terminal
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stdin
+            .extend(lines.into_iter().map(Into::into));
+        terminal
     }
 
     /// What the screen shows: both streams, with `⎋` for escape, after
@@ -177,6 +198,31 @@ impl Terminal for ScriptedTerminal {
 
     fn interrupted(&self) -> BoxFuture<'static, ()> {
         Box::pin(std::future::pending())
+    }
+
+    fn read_data_line(&self) -> BoxFuture<'static, Result<Option<String>, StdioError>> {
+        let line = if self.info.stdio {
+            Ok(self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .stdin
+                .pop_front())
+        } else {
+            Err(StdioError::Unavailable)
+        };
+        Box::pin(async move { line })
+    }
+
+    fn write_data_line(&self, line: &str) -> Result<(), StdioError> {
+        if !self.info.stdio {
+            return Err(StdioError::Unavailable);
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.stdout.push_str(line);
+        state.stdout.push('\n');
+        state.screen.write(&format!("{line}\n"));
+        Ok(())
     }
 }
 

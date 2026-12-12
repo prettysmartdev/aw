@@ -66,6 +66,8 @@ pub enum PermissionRequest {
     Manifest,
     /// `aw:host/terminal.suggest`: suggesting the user's next message.
     Suggest,
+    /// `aw:host/stdio`: stdin and stdout as lines in stdio mode.
+    Stdio,
 }
 
 /// An `aw:metadata` section is not one this aw can use.
@@ -173,6 +175,8 @@ struct RawPermissions {
     manifest: bool,
     #[serde(default)]
     suggest: bool,
+    #[serde(default)]
+    stdio: bool,
 }
 
 #[derive(Deserialize)]
@@ -297,6 +301,7 @@ impl ComponentMetadata {
         let terminal = raw.terminal.then_some(Ok(PermissionRequest::Terminal));
         let manifest = raw.manifest.then_some(Ok(PermissionRequest::Manifest));
         let suggest = raw.suggest.then_some(Ok(PermissionRequest::Suggest));
+        let stdio = raw.stdio.then_some(Ok(PermissionRequest::Stdio));
         for request in http
             .chain(env)
             .chain(fs)
@@ -306,6 +311,7 @@ impl ComponentMetadata {
             .chain(terminal)
             .chain(manifest)
             .chain(suggest)
+            .chain(stdio)
         {
             let request = request?;
             if !self.permissions.contains(&request) {
@@ -361,6 +367,7 @@ impl PermissionRequest {
             PermissionRequest::Terminal => grants.terminal,
             PermissionRequest::Manifest => grants.manifest,
             PermissionRequest::Suggest => grants.suggest,
+            PermissionRequest::Stdio => grants.stdio,
         }
     }
 }
@@ -384,6 +391,7 @@ impl fmt::Display for PermissionRequest {
             PermissionRequest::Terminal => f.write_str("terminal"),
             PermissionRequest::Manifest => f.write_str("manifest"),
             PermissionRequest::Suggest => f.write_str("suggest"),
+            PermissionRequest::Stdio => f.write_str("stdio"),
         }
     }
 }
@@ -466,6 +474,7 @@ mod tests {
             terminal: false,
             manifest: false,
             suggest: true,
+            stdio: false,
         };
         let fs = |mode| PermissionRequest::Fs {
             guest: "/work".into(),
@@ -480,6 +489,11 @@ mod tests {
         assert!(!PermissionRequest::ConversationWrite.is_granted(&grants));
         assert!(!PermissionRequest::Manifest.is_granted(&grants));
         assert!(PermissionRequest::Suggest.is_granted(&grants));
+        assert!(!PermissionRequest::Stdio.is_granted(&grants));
+        assert!(PermissionRequest::Stdio.is_granted(&Grants {
+            stdio: true,
+            ..grants.clone()
+        }));
         let writer = Grants {
             conversation: ConversationAccess::Write,
             ..grants

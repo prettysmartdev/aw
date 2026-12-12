@@ -144,6 +144,8 @@ struct RawPermissions {
     manifest: bool,
     #[serde(default)]
     suggest: bool,
+    #[serde(default)]
+    stdio: bool,
 }
 
 #[derive(Deserialize)]
@@ -687,6 +689,7 @@ impl Parser<'_> {
             terminal: raw.terminal,
             manifest: raw.manifest,
             suggest: raw.suggest,
+            stdio: raw.stdio,
         })
     }
 

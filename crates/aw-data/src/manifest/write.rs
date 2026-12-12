@@ -60,6 +60,7 @@ impl NewHook {
         let mut terminal = false;
         let mut manifest = false;
         let mut suggest = false;
+        let mut stdio = false;
         for grant in &self.grants {
             match grant {
                 PermissionRequest::Http(grant) => http.push(toml::Value::from(grant.to_string())),
@@ -81,6 +82,7 @@ impl NewHook {
                 PermissionRequest::Terminal => terminal = true,
                 PermissionRequest::Manifest => manifest = true,
                 PermissionRequest::Suggest => suggest = true,
+                PermissionRequest::Stdio => stdio = true,
             }
         }
         let mut table: toml::Table = [("fs", fs), ("http", http), ("env", env), ("process", process)]
@@ -102,6 +104,9 @@ impl NewHook {
         }
         if suggest {
             table.insert("suggest".into(), true.into());
+        }
+        if stdio {
+            table.insert("stdio".into(), true.into());
         }
         table
     }

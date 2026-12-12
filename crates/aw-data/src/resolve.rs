@@ -152,6 +152,8 @@ pub struct Grants {
     pub manifest: bool,
     /// Whether the hook may suggest the user's next message.
     pub suggest: bool,
+    /// Whether the hook may use stdin and stdout as lines in stdio mode.
+    pub stdio: bool,
 }
 
 /// A directory preopened for a hook.
@@ -502,6 +504,7 @@ impl ResolvedManifestBuilder<'_> {
             terminal: entry.permissions.terminal,
             manifest: entry.permissions.manifest,
             suggest: entry.permissions.suggest,
+            stdio: entry.permissions.stdio,
         })
     }
 }

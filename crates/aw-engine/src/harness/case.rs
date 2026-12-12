@@ -117,7 +117,10 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let terminal = ScriptedTerminal::chat(raw.input.iter().cloned()).keys(keys);
+    let mut terminal = ScriptedTerminal::chat(raw.input.iter().cloned()).keys(keys);
+    if let Some(stdin) = &raw.stdin {
+        terminal = terminal.stdio(stdin.iter().cloned());
+    }
     let mut harness = Harness::load(component)?
         .with_config(raw.config.clone())
         .with_permissions(raw.permissions.clone())
@@ -244,6 +247,8 @@ struct RawCase {
     input: Vec<String>,
     #[serde(default)]
     keys: Vec<String>,
+    /// Stdin lines: the case runs in stdio mode (`aw -s`).
+    stdin: Option<Vec<String>>,
     #[serde(default)]
     replies: Vec<String>,
     #[serde(default)]
