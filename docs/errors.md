@@ -164,6 +164,9 @@ The setting is fixed for the session: its component does not let it change while
 ## AW0142
 A hook granted `manifest = true` edits the running agent's manifest through `aw:host/manifest`, one structured edit at a time. Edits that change an entry (its config, permissions, limits, place or binding) need the entry to be in the manifest file. A hook from aw's defaults is not: replace it with an entry of the same name and `replace = true`, which the edit can then change, or remove it, which adds it to `[aw] remove`.
 
+## AW0145
+`[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). Use one of those values and placeholders; an empty `title` leaves the title alone.
+
 ## Runtime
 
 ## AW0200
