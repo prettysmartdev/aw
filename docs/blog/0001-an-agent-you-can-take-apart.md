@@ -1,6 +1,10 @@
 # aw 0.1: An agent you can take apart
 
-Most agent harnesses are one program. To make one behave a little differently, say to call a model nobody else supports or approve tool calls by your own rules, you fork the whole thing or wait for an extension point that fits. I wanted an agent where I could replace any one piece and keep the rest, and where no piece could touch my machine unless I let it. aw is that agent, and 0.1 is its first release.
+We are now over a year into building agent harnesses, and yet agents taking "misaligned" actions and accessing data they shouldn't is still not a solved problem. I've done a lot of work attempting to mitigate this issue with [microvms and containers](https://prettysmart.dev/awman), but I think there is a lot more we can and should do. To bring even more control and security to agents, I thought I'd turn to my old friend WebAssembly.
+
+I'm releasing [aw](https://prettysmart.dev/agent-wasm) today, which is an agent harness comprised entirely of Wasm components. This brings 3 capabilities: sandboxing, hot-swapping, and what I call "stacking" (more below).
+
+For anyone who may not know, I previously ran a startup called Suborbital which built a platform to run WebAssembly modules as serverless functions to do a bunch of different untrusted code things. Wasm was pretty immature back in 2021, which made a lot of what we did difficult... but it's come a long way! WASI has matured immensely, as has the language ecosystem support around it.
 
 ---
 
@@ -12,7 +16,7 @@ Most agent harnesses are one program. To make one behave a little differently, s
 
 ## Every part is a component
 
-In aw, the agent loop, the model client, each tool, the approval gate and the terminal UI are separate WebAssembly components. A manifest lists the ones you want:
+In aw, every part including the agent loop, the model client, each tool, the approval gate, I/O, etc. are individually sandboxed WebAssembly components. A manifest describes your harness:
 
 ```toml
 [[hook]]
@@ -23,7 +27,7 @@ config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 ```
 
-Anything the manifest leaves out comes from aw's defaults. Components of the same kind stack, so a retry component can wrap the model, and a compaction component can summarise old turns before each request. To change one part of how the agent works, you edit or replace that part's entry.
+Anything the manifest leaves out comes from aw's defaults. To change one part of how the agent works, you edit or replace that part's entry.
 
 ## Nothing is granted by default
 
@@ -32,6 +36,26 @@ Each component runs in its own sandbox. The model above can reach `api.anthropic
 In aw's demo, I ask the agent to read `../.aws/credentials` and approve the tool call. The read fails anyway, because the file tool was granted the project directory and nothing above it. Saying yes to a call doesn't give a component more reach than its grants.
 
 <!-- screenshot: the approved read_file call failing on ../.aws/credentials -->
+
+## Stacking
+
+Components of the same kind stack in manifest order, like middleware. Each one sees a call before the one below it, and can change it, answer it itself or pass it down. Retrying failed model calls is one extra entry above the model:
+
+```toml
+[[hook]]
+name = "retry"
+kind = "model"
+source = "aw:model-retry@0.1"
+config = { attempts = 5 }
+
+[[hook]]
+name = "claude"
+kind = "model"
+source = "aw:model-anthropic@0.1"
+# config and permissions as above
+```
+
+Every kind works this way. A gate can allow read-only tools and leave everything else to the default gate below it, which asks you. A context hook can redact secrets from each request before it goes out. A model hook can send easy turns to a local model and pass the hard ones down. Each layer is its own small component with its own grants, so the redaction hook never needs network access.
 
 ## The agent can change its own setup
 
