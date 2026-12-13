@@ -251,9 +251,14 @@ impl Painter {
         let mut out = String::new();
         for hook in &report.hooks {
             let name = self.paint(&format!("{:name_width$}", hook.name), Paint::Name);
+            let plugin = hook
+                .plugin
+                .as_ref()
+                .map(|plugin| format!("  {}", self.paint(&format!("(plugin {plugin})"), Paint::Dim)))
+                .unwrap_or_default();
             let _ = writeln!(
                 out,
-                "{name}  {:kind_width$}  {}",
+                "{name}  {:kind_width$}  {}{plugin}",
                 hook.kind,
                 self.paint(&hook.digest_label(), Paint::Dim)
             );

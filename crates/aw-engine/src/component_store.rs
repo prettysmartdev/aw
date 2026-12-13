@@ -222,6 +222,9 @@ impl ComponentStore {
         observer: &mut dyn FetchObserver,
     ) -> Result<Prepared, EngineError> {
         let before = lock.clone();
+        manifest
+            .check_plugins(lock, policy == LockPolicy::Verify)
+            .map_err(|error| EngineError::Manifest(Box::new(error)))?;
         let mut kinds = BTreeMap::new();
         let (mut fetched, downloads) = self.fetch_all(manifest, lock, policy, observer).await?;
         let mut by_digest: BTreeMap<Digest, Component> = BTreeMap::new();
@@ -553,7 +556,7 @@ pub fn cached_metadata(manifest: &ResolvedManifest, lock: &Lockfile) -> BTreeMap
 fn pinned(hook: &ResolvedHook, lock: &Lockfile, policy: LockPolicy) -> Result<Option<Digest>, EngineError> {
     match (hook.sha256, &hook.origin) {
         (Some(digest), _) => Ok(Some(digest)),
-        (None, HookOrigin::Default) => Err(EngineError::UnpinnedDefault {
+        (None, HookOrigin::Default | HookOrigin::Plugin { .. }) => Err(EngineError::UnpinnedDefault {
             hook: HookRef::of(hook),
         }),
         (None, HookOrigin::Manifest(_)) => Ok(match policy {
@@ -605,6 +608,13 @@ fn check_pins(hook: &ResolvedHook, digest: &Digest, lock: &Lockfile, policy: Loc
         let pinned_by = match hook.origin {
             HookOrigin::Manifest(_) => PinnedBy::Manifest,
             HookOrigin::Default => PinnedBy::Release,
+            // aw's own components by the release; a plugin's own hook by
+            // the digest of its file when the plugin was read, which the
+            // lock's tree digest covers.
+            HookOrigin::Plugin { .. } => match hook.source {
+                SourceRef::Oci { .. } => PinnedBy::Release,
+                SourceRef::Path { .. } => PinnedBy::Lock,
+            },
         };
         return Err(mismatch(expected, pinned_by));
     }

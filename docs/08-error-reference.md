@@ -189,6 +189,15 @@ permissions = { fs = [{ host = "{cwd}", mode = "ro" }, { host = "{home}/.agents/
 ## AW0161
 An fs grant's `host` path uses `{home}`, and aw found no home directory for the user running it (`HOME` is unset). Write the directory out in full instead, or set `HOME`.
 
+## AW0170
+A `[[plugin]]` entry grants a program as `./path`, which names a file in the plugin's directory, and that path does not resolve to a file inside it, symbolic links resolved. Grant a program the plugin ships, a program name found on PATH, or an absolute path.
+
+## AW0171
+Each `[[plugin]]` entry names its directory with exactly one of `path`, relative to the manifest, and `name`, a directory in the `plugins` directory of your aw config.
+
+## AW0172
+A `[[plugin]]` entry gives grants or config to an aw hook the plugin does not ship under `extensions."dev.prettysmart.aw".hooks`. Use one of the names the message lists, or remove the entry.
+
 ## Runtime
 
 ## AW0200
@@ -367,6 +376,21 @@ The registry's manifest gives the component a size, and the registry sent more b
 ## AW0320
 A component's `aw:metadata` declares a setting aw cannot use: two settings share a key, flag or command, a type or default is invalid, a flag or command name is not a lowercase word, a command is given to a setting that cannot change while the session runs, or a setting that holds a secret is a flag or command. Rebuild the component; with aw-sdk, `#[derive(aw::Settings)]` checks these when it compiles.
 
+## AW0321
+A warning. A plugin's `mcp.json` is not valid JSON, targets another Agent Plugins version than 1.0.0, or has fields other than `$schema` and `mcpServers`. aw leaves its MCP servers out and loads the plugin's other parts. An invalid server entry inside a valid file is skipped by the MCP hook, with a warning in the log.
+
+## AW0322
+A warning. An entry under `extensions."dev.prettysmart.aw".hooks` in a plugin's `plugin.json` is not a valid `[[hook]]` table, names a file outside the plugin or a registry source, reads an environment variable in its config, or reuses a name. aw leaves that hook out and loads the plugin's other parts.
+
+## AW0323
+A plugin's `plugin.json` is missing, is not valid JSON, or breaks the closed Agent Plugins 1.0.0 schema: `$schema` must be `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, `name` must be 1 to 64 lowercase letters, digits, `-` and `.`, and every field must have its type. The manifest asked for the plugin, so aw does not start without it.
+
+## AW0324
+A notice. A plugin has fields `plugin.json` does not define, an `extensions` that is not an object, or a `hooks.json` (an Agent Plugins 1.1.0 draft feature aw does not run). aw ignores them and loads the rest.
+
+## AW0325
+The lock file pins a digest of every file in each plugin, and the plugin's files no longer match it. A plugin's MCP servers and hooks run its code, so a change is never taken silently. If you changed the plugin or trust the change, run `aw update` to pin it again.
+
 ## Not found
 
 ## AW0401
@@ -389,6 +413,9 @@ A directory granted with `permissions.fs` does not exist.
 
 ## AW0407
 The registry has no component with that name and tag, or no longer has the exact component the lock file pins. Check the source; if a pinned component was removed on purpose, `aw update` pins what the registry has now.
+
+## AW0408
+A `[[plugin]]` entry names a directory that does not exist: `path` relative to the manifest, or `name` in the `plugins` directory of your aw config. Create it or fix the entry.
 
 ## Usage
 

@@ -9,9 +9,9 @@ use toml::Spanned;
 
 use super::{
     Alias, AliasTarget, ConversationAccess, Exposure, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides,
-    LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions, Removal,
-    SettingOverride, SourceRef, StackName, TerminalSettings, validate_env_name, validate_name,
-    validate_namespaced_name, validate_program,
+    LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions,
+    PluginEntry, PluginHookGrants, PluginSource, Removal, SettingOverride, SourceRef, StackName, TerminalSettings,
+    validate_env_name, validate_name, validate_namespaced_name, validate_program,
 };
 use crate::oci::InvalidReference;
 use crate::settings::{validate_command_name, validate_flag_name};
@@ -27,6 +27,27 @@ struct RawManifest {
     aw: RawAw,
     #[serde(default)]
     hook: Vec<Spanned<RawHook>>,
+    #[serde(default)]
+    plugin: Vec<Spanned<RawPlugin>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPlugin {
+    path: Option<Spanned<String>>,
+    name: Option<Spanned<String>>,
+    permissions: Option<RawPermissions>,
+    #[serde(default)]
+    hooks: BTreeMap<String, Spanned<RawPluginHook>>,
+    skills: Option<bool>,
+    mcp: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPluginHook {
+    permissions: Option<RawPermissions>,
+    config: Option<Spanned<toml::Table>>,
 }
 
 /// The fields that say which aw and which format a manifest is for, read
@@ -206,7 +227,13 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         }
         hooks.push(hook);
     }
+    let plugins = raw
+        .plugin
+        .into_iter()
+        .map(|raw_plugin| parser.plugin(raw_plugin))
+        .collect::<Result<_, _>>()?;
     Ok(Manifest {
+        plugins,
         defaults: raw.aw.defaults.unwrap_or(true),
         requires,
         remove,
@@ -412,6 +439,113 @@ impl Parser<'_> {
             permissions,
             limits,
             settings,
+            location,
+        })
+    }
+
+    /// One `[[plugin]]` entry.
+    fn plugin(&self, raw: Spanned<RawPlugin>) -> Result<PluginEntry, ManifestError> {
+        let header = raw.span();
+        let raw = raw.into_inner();
+        let location = self.file.location(header.start..header.start + "[[plugin]]".len());
+        let source = match (raw.path, raw.name) {
+            (Some(path), None) => PluginSource::Path {
+                resolved: self.dir().join(path.get_ref()),
+                written: path.into_inner(),
+            },
+            (None, Some(name)) => {
+                if !crate::plugin::valid_plugin_name(name.get_ref()) {
+                    return Err(ManifestError::InvalidName {
+                        name: name.get_ref().clone(),
+                        location: self.file.location(name.span()),
+                    });
+                }
+                PluginSource::Named(name.into_inner())
+            }
+            _ => return Err(ManifestError::PluginSource { location }),
+        };
+        let label = source.written();
+        let permissions = match raw.permissions {
+            None => Permissions::default(),
+            Some(mut permissions) => {
+                let only = |set: bool, field: &str| {
+                    if set {
+                        Err(ManifestError::InvalidGrant {
+                            hook: label.clone(),
+                            message: format!(
+                                "a plugin's `permissions` grant its MCP servers only `http`, `env` and `process`; `{field}` is for a hook, under `hooks.<name>.permissions`"
+                            ),
+                            location: location.clone(),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                };
+                only(!permissions.fs.is_empty(), "fs")?;
+                only(permissions.conversation.is_some(), "conversation")?;
+                only(permissions.status.is_some(), "status")?;
+                only(permissions.terminal, "terminal")?;
+                only(permissions.manifest, "manifest")?;
+                only(permissions.suggest, "suggest")?;
+                // `./bin/x` names a program in the plugin; resolving it
+                // needs the plugin, so it is checked when the plugin is read.
+                let process = std::mem::take(&mut permissions.process)
+                    .into_iter()
+                    .map(|program| {
+                        if program.get_ref().starts_with("./") {
+                            return Ok(program.into_inner());
+                        }
+                        validate_program(program.get_ref())
+                            .map(|()| program.get_ref().clone())
+                            .map_err(|message| ManifestError::InvalidGrant {
+                                hook: label.clone(),
+                                message,
+                                location: self.file.location(program.span()),
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut parsed = self.permissions(&label, permissions)?;
+                parsed.process = process;
+                parsed
+            }
+        };
+        let hooks = raw
+            .hooks
+            .into_iter()
+            .map(|(name, hook)| {
+                let span = hook.span();
+                let hook = hook.into_inner();
+                if validate_name(&name).is_err() {
+                    return Err(ManifestError::InvalidName {
+                        name,
+                        location: self.file.location(span),
+                    });
+                }
+                let permissions = hook
+                    .permissions
+                    .map(|permissions| self.permissions(&name, permissions))
+                    .transpose()?
+                    .unwrap_or_default();
+                let config = hook.config.map(|config| HookConfig {
+                    location: self.file.location(config.span()),
+                    table: config.into_inner(),
+                });
+                Ok((
+                    name,
+                    PluginHookGrants {
+                        permissions,
+                        config,
+                        location: self.file.location(span),
+                    },
+                ))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(PluginEntry {
+            source,
+            permissions,
+            hooks,
+            skills: raw.skills.unwrap_or(true),
+            mcp: raw.mcp.unwrap_or(true),
             location,
         })
     }
@@ -1066,6 +1200,30 @@ permissions.terminal = true
             "{error:?}"
         );
         assert_eq!(line, 2);
+    }
+
+    #[test]
+    fn plugin_permissions_grant_only_what_mcp_servers_use() {
+        for grant in [
+            "fs = [{ host = \"docs\", mode = \"ro\" }]",
+            "status = 1",
+            "terminal = true",
+            "manifest = true",
+            "suggest = true",
+        ] {
+            let field = grant.split(' ').next().unwrap_or_default();
+            let parsed = parse_text(&format!(
+                "[aw]\nmanifest = 1\n[[plugin]]\npath = \"plugins/p\"\npermissions = {{ {grant} }}\n"
+            ));
+            assert!(
+                matches!(&parsed, Err(ManifestError::InvalidGrant { message, .. }) if message.contains(&format!("`{field}` is for a hook"))),
+                "{grant}: {parsed:?}"
+            );
+        }
+        let allowed = parse_text(
+            "[aw]\nmanifest = 1\n[[plugin]]\npath = \"plugins/p\"\npermissions = { http = [\"api.example.com:443\"], env = [\"LANG\"] }\n",
+        );
+        assert!(allowed.is_ok(), "{allowed:?}");
     }
 
     #[test]

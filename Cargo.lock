@@ -3306,6 +3306,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aw-data",
  "serde_json",
  "sha2",
  "wasmparser 0.264.0",

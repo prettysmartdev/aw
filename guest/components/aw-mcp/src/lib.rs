@@ -12,6 +12,11 @@
 //! permissions = { http = ["api.githubcopilot.com:443"], process = ["npx"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}" }] }
 //! ```
 //!
+//! For an Agent Plugin, aw sets `plugin = { root, data }`: `./` commands
+//! and `cwd` resolve in the plugin, `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`
+//! expand in `args`, `env` and `cwd`, both are set for each stdio server,
+//! and a remote server must use HTTPS off the loopback interface.
+//!
 //! A stdio server's `command` must be granted in `permissions.process`, and
 //! a URL's host in `permissions.http`. A stdio server runs in its `cwd`,
 //! which must be in a granted directory, or else in the hook's first
@@ -20,6 +25,7 @@
 //! runs natively with your rights for as long as the hook.
 
 mod client;
+mod plugin;
 mod servers;
 
 use std::collections::BTreeMap;
@@ -47,6 +53,9 @@ struct Mcp {
     servers: BTreeMap<String, Value>,
     /// An `mcp.json` file in a granted directory, whose servers are added.
     file: Option<String>,
+    /// The Agent Plugin the servers come from, which aw sets for a
+    /// plugin's MCP hook: its root and data directories.
+    plugin: Option<plugin::PluginDirs>,
     /// How long one request to a server may take, in milliseconds.
     #[serde(default = "default_timeout_ms")]
     timeout_ms: u64,
@@ -115,7 +124,11 @@ impl Mcp {
         let mut connected = Connected::default();
         let timeout = Duration::from_millis(self.timeout_ms);
         for (name, entry) in self.entries() {
-            let server = match Server::parse(&entry) {
+            let parsed = Server::parse(&entry).and_then(|server| match &self.plugin {
+                Some(plugin) => plugin.prepare(server),
+                None => Ok(server),
+            });
+            let server = match parsed {
                 Ok(server) => server,
                 Err(error) => {
                     aw::log!(warn, "MCP server `{name}` skipped: {error}");

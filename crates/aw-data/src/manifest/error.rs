@@ -158,6 +158,95 @@ pub enum ManifestError {
         /// The grant.
         location: Location,
     },
+    /// A plugin's `process` grant `./x` does not resolve to a program inside
+    /// the plugin.
+    #[error("plugin `{plugin}` grants `{program}`, which is not a program inside the plugin's directory")]
+    PluginProgramOutside {
+        /// The plugin.
+        plugin: String,
+        /// The grant as written.
+        program: String,
+        /// The `[[plugin]]` entry.
+        location: Location,
+    },
+    /// A `[[plugin]]` entry has both `path` and `name`, or neither.
+    #[error("a `[[plugin]]` entry needs exactly one of `path` and `name`")]
+    PluginSource {
+        /// The entry.
+        location: Location,
+    },
+    /// `hooks.<name>` of a `[[plugin]]` entry names no hook the plugin ships.
+    #[error("plugin `{plugin}` ships no aw hook `{hook}`")]
+    UnknownPluginHook {
+        /// The plugin.
+        plugin: Box<str>,
+        /// The name in `hooks.<name>`.
+        hook: Box<str>,
+        /// The hooks it ships.
+        ships: Box<[String]>,
+        /// `hooks.<name>`.
+        location: Location,
+    },
+    /// A plugin's `mcp.json` is invalid; its MCP servers are left out. A
+    /// warning.
+    #[error("plugin `{plugin}`'s mcp.json is left out: {message}")]
+    PluginMcpInvalid {
+        /// The plugin.
+        plugin: String,
+        /// What is wrong.
+        message: String,
+        /// Where in `mcp.json`.
+        location: Location,
+    },
+    /// One of a plugin's aw hook entries is invalid; the hook is left out.
+    /// A warning.
+    #[error("plugin `{plugin}`'s aw hook {hook} is left out: {message}")]
+    PluginHookInvalid {
+        /// The plugin.
+        plugin: Box<str>,
+        /// The hook's name, quoted, or its place in the list.
+        hook: Box<str>,
+        /// What is wrong.
+        message: Box<str>,
+        /// The plugin's `plugin.json`.
+        location: Location,
+    },
+    /// A plugin's `plugin.json` is invalid, so the plugin is rejected.
+    #[error("plugin `{plugin}` is invalid: {message}")]
+    InvalidPlugin {
+        /// The plugin, as the manifest names it.
+        plugin: String,
+        /// What is wrong.
+        message: String,
+        /// Where in `plugin.json`, or the `[[plugin]]` entry.
+        location: Location,
+    },
+    /// A plugin has parts aw does not read. A warning.
+    #[error("plugin `{plugin}`: {message}")]
+    PluginIgnored {
+        /// The plugin.
+        plugin: String,
+        /// What is ignored.
+        message: String,
+        /// The `[[plugin]]` entry.
+        location: Location,
+    },
+    /// A plugin's files no longer match the digest the lock pins.
+    #[error("plugin `{plugin}` changed since it was pinned in the lock file")]
+    PluginChanged {
+        /// The plugin.
+        plugin: String,
+        /// The `[[plugin]]` entry.
+        location: Location,
+    },
+    /// A `[[plugin]]` entry names a directory that does not exist.
+    #[error("plugin directory {} does not exist", path.display())]
+    PluginMissing {
+        /// The directory.
+        path: PathBuf,
+        /// The entry.
+        location: Location,
+    },
     /// A filesystem grant names a host directory that does not exist.
     #[error("hook `{hook}` is granted {}, which does not exist", path.display())]
     GrantPathMissing {
@@ -372,8 +461,17 @@ impl ManifestError {
             | ManifestError::UnknownStack { location, .. }
             | ManifestError::DriverStack { location, .. }
             | ManifestError::InvalidAlias { location, .. }
-            | ManifestError::InvalidTerminal { location, .. }
-            | ManifestError::MissingSecret { location, .. } => Some(location),
+            | ManifestError::MissingSecret { location, .. }
+            | ManifestError::PluginProgramOutside { location, .. }
+            | ManifestError::PluginSource { location }
+            | ManifestError::UnknownPluginHook { location, .. }
+            | ManifestError::PluginMcpInvalid { location, .. }
+            | ManifestError::PluginHookInvalid { location, .. }
+            | ManifestError::InvalidPlugin { location, .. }
+            | ManifestError::PluginIgnored { location, .. }
+            | ManifestError::PluginChanged { location, .. }
+            | ManifestError::PluginMissing { location, .. }
+            | ManifestError::InvalidTerminal { location, .. } => Some(location),
         }
     }
 }
