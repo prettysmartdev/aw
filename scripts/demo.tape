@@ -71,8 +71,10 @@ Wait@90s /› ?$/
 Sleep 2s
 
 # The next message reloads the manifest, and the agent uses what it added.
+# The tool is named `cargo` when the agent configures aw-tools-shell with
+# `program = ["cargo"]`, and `shell` when it uses `shell = ["cargo"]`.
 Type "Run the tests" Sleep 400ms Enter
-Wait@90s /Allow shell/
+Wait@90s /Allow (cargo|shell)/
 Sleep 1.2s
 Type "y"
 Wait@120s /› ?$/
