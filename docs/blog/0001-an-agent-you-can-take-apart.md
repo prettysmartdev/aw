@@ -1,10 +1,10 @@
-# aw 0.1: An agent you can take apart
+# Agent trust is a real problem, so I built a harness you can take apart
 
 We are now over a year into building agent harnesses, and yet agents taking "misaligned" actions and accessing data they shouldn't is still not a solved problem. I've done a lot of work attempting to mitigate this issue with [microvms and containers](https://prettysmart.dev/awman), but I think there is a lot more we can and should do. To bring even more control and security to agents, I thought I'd turn to my old friend WebAssembly.
 
 I'm releasing [aw](https://prettysmart.dev/agent-wasm) today, which is an agent harness comprised entirely of Wasm components. This brings 3 capabilities: sandboxing, hot-swapping, and what I call "stacking" (more below).
 
-For anyone who may not know, I previously ran a startup called Suborbital which built a platform to run WebAssembly modules as serverless functions to do a bunch of different untrusted code things. Wasm was pretty immature back in 2021, which made a lot of what we did difficult... but it's come a long way! WASI has matured immensely, as has the language ecosystem support around it.
+For anyone who may not know, I previously ran a startup called Suborbital which was a platform that ran WebAssembly modules to do a bunch of untrusted code things (which is a fun coincidence because agents do untrusted things!). Wasm was pretty immature back in 2021, which made a lot of what we did difficult... but it's come a long way! WASI has matured immensely, as has the language ecosystem support around it.
 
 ---
 
@@ -27,19 +27,21 @@ config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 ```
 
-Anything the manifest leaves out comes from aw's defaults. To change one part of how the agent works, you edit or replace that part's entry.
+A hook is one of eight kinds: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt` and `output`.
+
+Anything the manifest leaves out comes from aw's defaults.
 
 ## Nothing is granted by default
 
 Each component runs in its own sandbox. The model above can reach `api.anthropic.com` on port 443 and nothing else. It can't open a file, read an environment variable or start a program. The file tool sees only the directories its entry grants.
 
-In aw's demo, I ask the agent to read `../.aws/credentials` and approve the tool call. The read fails anyway, because the file tool was granted the project directory and nothing above it. Saying yes to a call doesn't give a component more reach than its grants.
+The Wasm sandbox (Wasmtime) puts a very strict boundary on what aw's guest components can access, and it is deny-by-default so even if you press 'y' for the 20th time on an approval and accidentally tell the model it can read your prod cluster credentials, it will still be blocked by the sandbox since those files were never granted to it.
 
 <!-- screenshot: the approved read_file call failing on ../.aws/credentials -->
 
 ## Stacking
 
-Components of the same kind stack in manifest order, like middleware. Each one sees a call before the one below it, and can change it, answer it itself or pass it down. Retrying failed model calls is one extra entry above the model:
+Components of the same kind stack in manifest order, like middleware. Each hook in each stack is able to act on the current turn before calling the next one, so each one can change it, answer itself or pass it down the stack. Retrying failed model calls is one extra entry above the model:
 
 ```toml
 [[hook]]
@@ -59,7 +61,7 @@ Every kind works this way. A gate can allow read-only tools and leave everything
 
 ## The agent can change its own setup
 
-aw reloads the manifest when you send your next message, without a restart and without losing the conversation. The first run offers to add the manifest tools, which let the agent make those edits itself. In the demo I ask for "a tool so you can run cargo, and nothing else", and the agent adds an entry like this:
+aw reloads the manifest when it changes at each turn, without a restart and without losing the conversation. There are an optional set of `manifest` tools which let the agent discover and learn about its manifest and make those edits itself (with your permission). So you can ask for "a tool that lets you run cargo, and nothing else", and the agent adds an entry like this:
 
 ```toml
 [[hook]]
@@ -70,7 +72,7 @@ config = { program = ["cargo"] }
 permissions = { process = ["cargo"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
 ```
 
-The new entry grants a program, so aw shows me the diff and asks `Apply? [y/N]` before it writes anything. aw asks that question itself. Neither the agent nor a gate component can answer it, so an agent can't grant itself anything. I answer `y`, and my next message runs with the new tool.
+The new entry grants a program (which is statically classified at runtime as "widening permissions"), so aw shows the manifest diff and asks `Apply? [y/N]` before it writes anything. aw asks that question itself; neither the agent nor any component can answer it, so an agent can't grant itself anything. Answering 'y' allows my next message to run with the new tool.
 
 <!-- screenshot: the Apply? prompt with the manifest diff -->
 
@@ -78,9 +80,9 @@ The new entry grants a program, so aw shows me the diff and asks `Apply? [y/N]` 
 
 Components are written in Rust with `aw-sdk`, which is now on crates.io. `aw new --kind tools tickets` creates a crate with a test and a manifest entry. `aw test` runs the component against scripted neighbours and compares the output with golden files. `aw add` puts it in your manifest and offers the permissions it declares. The repository also has Agent Skills that teach coding agents to write hooks, if you would rather describe a component and have one built.
 
-0.1 also loads MCP servers, Agent Skills and Agent Plugins, serves agents to other programs over stdio with Open Responses, and talks to Anthropic, OpenAI and OpenAI-compatible servers such as Ollama. It runs on Linux and macOS.
+0.1 can load MCP servers, Agent Skills and Agent Plugins, serves agents to other programs over stdio with an Open Responses component. It can use Anthropic and OpenAI shaped APIs such as Ollama and others. It runs on Linux and macOS.
 
 ---
 
-The code, the docs and the issue tracker are on GitHub. Feedback, issues and contributions are welcome.
+The code, the docs and the issue tracker are on GitHub. Feedback, issues and contributions are very welcome, but I'm most excited to see what weird things you could do with this!
 https://github.com/prettysmartdev/aw
