@@ -1,0 +1,9 @@
+
+# Added to the warm-up copy of the manifest only, so aw-tools-shell is
+# already fetched and compiled when the agent adds it during the recording.
+[[hook]]
+name = "cargo"
+kind = "tools"
+source = "aw:tools-shell@0.1"
+config = { shell = ["cargo"] }
+permissions = { process = ["cargo"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }

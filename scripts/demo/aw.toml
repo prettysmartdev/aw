@@ -1,0 +1,36 @@
+# The agent that scripts/demo.tape records: Claude, file tools that see
+# only the directory aw starts in, and the manifest tools, so the agent can
+# change its own setup with your approval.
+
+[aw]
+manifest = 1
+
+[[hook]]
+name = "claude"
+kind = "model"
+source = "aw:model-anthropic@0.1"
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { http = ["api.anthropic.com:443"] }
+
+[[hook]]
+name = "files"
+kind = "tools"
+source = "aw:tools-fs@0.1"
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
+
+[[hook]]
+name = "manifest"
+kind = "tools"
+source = "aw:tools-manifest@0.1"
+permissions = { manifest = true }
+
+# The default gate, told not to ask before the manifest tools, so the clip
+# shows one review of the change instead of three questions. aw itself still
+# asks before any edit that widens what the agent can do, whatever the gate
+# allows.
+[[hook]]
+name = "gate"
+replace = true
+kind = "gate"
+source = "aw:gate-ask@0.1"
+config = { allow = ["manifest_show", "manifest_available", "manifest_preview", "manifest_add_hook"] }
