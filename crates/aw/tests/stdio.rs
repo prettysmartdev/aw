@@ -24,7 +24,10 @@ fn manifest(home: &TestHome, fake: &FakeAnthropic) {
         home,
         "openresponses.toml",
         &[
-            ("api.anthropic.com:443", fake.address().to_string()),
+            (
+                "\"api.anthropic.com:443\"]",
+                format!("\"{}\"], schemes = [\"http\"]", fake.address()),
+            ),
             (
                 "api_key = { env = \"ANTHROPIC_API_KEY\" } }",
                 format!(
