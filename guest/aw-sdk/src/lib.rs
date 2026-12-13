@@ -114,6 +114,7 @@ pub mod prompt;
 pub mod provider;
 pub mod sse;
 pub mod status;
+pub mod stdio;
 pub mod terminal;
 pub mod tools;
 

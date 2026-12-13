@@ -18,6 +18,7 @@ pub(crate) struct Permissions {
     terminal: bool,
     manifest: bool,
     suggest: bool,
+    stdio: bool,
     requires: Vec<String>,
 }
 
@@ -36,9 +37,9 @@ impl Parse for Permissions {
         let mut permissions = Permissions::default();
         while !input.is_empty() {
             let key: Ident = input.parse()?;
-            if key == "terminal" || key == "manifest" || key == "suggest" {
+            if key == "terminal" || key == "manifest" || key == "suggest" || key == "stdio" {
                 // `terminal` alone, or `terminal = true` as the manifest
-                // writes it; `manifest` and `suggest` the same.
+                // writes it; `manifest`, `suggest` and `stdio` the same.
                 let value = if input.peek(Token![=]) {
                     input.parse::<Token![=]>()?;
                     input.parse::<syn::LitBool>()?.value
@@ -49,6 +50,8 @@ impl Parse for Permissions {
                     permissions.terminal = value;
                 } else if key == "manifest" {
                     permissions.manifest = value;
+                } else if key == "stdio" {
+                    permissions.stdio = value;
                 } else {
                     permissions.suggest = value;
                 }
@@ -123,7 +126,7 @@ impl Parse for Permissions {
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected `http`, `schemes`, `env`, `fs`, `process`, `conversation`, `status`, `terminal`, `manifest`, `suggest` or `requires`",
+                        "expected `http`, `schemes`, `env`, `fs`, `process`, `conversation`, `status`, `terminal`, `manifest`, `suggest`, `stdio` or `requires`",
                     ));
                 }
             }
@@ -313,8 +316,9 @@ impl Permissions {
         let terminal = if self.terminal { ",\"terminal\":true" } else { "" };
         let manifest = if self.manifest { ",\"manifest\":true" } else { "" };
         let suggest = if self.suggest { ",\"suggest\":true" } else { "" };
+        let stdio = if self.stdio { ",\"stdio\":true" } else { "" };
         format!(
-            "{{\"http\":{}{schemes},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}{terminal}{manifest}{suggest}}}",
+            "{{\"http\":{}{schemes},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}{terminal}{manifest}{suggest}{stdio}}}",
             list(&self.http),
             list(&self.env),
             fs.join(","),

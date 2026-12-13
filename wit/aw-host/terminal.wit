@@ -38,6 +38,10 @@ interface terminal {
         /// terminal. False for a one-shot run (`aw run -p`, piped stdin),
         /// where a failed turn ends the run.
         chat: bool,
+        /// Whether the session runs until its input ends, a failed turn
+        /// shown and the next one read: true in a chat and in stdio mode
+        /// (`aw -s`), false for a one-shot run.
+        live: bool,
     }
 
     /// A key the user pressed.

@@ -92,6 +92,8 @@ pub enum FlagId {
     Middleware,
     /// `--record`.
     Record,
+    /// `-s, --stdio`.
+    Stdio,
 }
 
 /// What a flag takes.
@@ -127,6 +129,8 @@ pub struct FlagSpec {
     pub help: &'static str,
     /// The environment variable that sets the same thing.
     pub env: Option<&'static str>,
+    /// The flags it cannot be given with.
+    pub conflicts: &'static [FlagId],
 }
 
 /// One positional argument.
@@ -217,6 +221,7 @@ const fn value(id: FlagId, long: &'static str, name: &'static str, help: &'stati
         },
         help,
         env: None,
+        conflicts: &[],
     }
 }
 
@@ -228,6 +233,7 @@ const fn switch(id: FlagId, long: &'static str, help: &'static str) -> FlagSpec 
         kind: FlagKind::Switch,
         help,
         env: None,
+        conflicts: &[],
     }
 }
 
@@ -245,6 +251,16 @@ const PROMPT: FlagSpec = FlagSpec {
         "prompt",
         "TEXT",
         "Run this one prompt to completion, print the answer and exit",
+    )
+};
+
+const STDIO: FlagSpec = FlagSpec {
+    short: Some('s'),
+    conflicts: &[FlagId::Prompt],
+    ..switch(
+        FlagId::Stdio,
+        "stdio",
+        "Run until stdin ends, speaking the hook's protocol (such as Open Responses) over stdin and stdout",
     )
 };
 
@@ -270,13 +286,17 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: "run",
             about: "Run an agent: load its manifest, link its hooks and start its driver.",
             args: &[MANIFEST_NAME],
-            flags: &[PROMPT],
+            flags: &[PROMPT, STDIO],
             examples: &[
                 ("aw", "chat with the agent of the manifest selected from this directory"),
                 ("aw run work", "chat with manifests/work.toml from the aw home"),
                 (
                     "aw run -p \"summarise README.md\"",
                     "run one prompt and print the answer",
+                ),
+                (
+                    "aw -s -m agent.toml",
+                    "serve the agent over stdin and stdout, to a program that speaks its hook's protocol",
                 ),
             ],
         },

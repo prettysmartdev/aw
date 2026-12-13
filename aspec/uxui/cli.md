@@ -15,7 +15,7 @@ aw should feel calm, fast and obvious. It says little when things work, shows pr
 
 ## Streams, terminals and colour
 
-- Results go to stdout; progress, prompts, warnings and errors go to stderr.
+- Results go to stdout; progress, prompts, warnings and errors go to stderr. In stdio mode stdout carries only protocol lines (see [Stdio mode](#stdio-mode)).
 - Decoration (colour, spinners, bars, cursor movement) appears only when the stream it is written to is a terminal.
 - Colour follows `--color auto|always|never`, then `NO_COLOR` (disables), then `CLICOLOR_FORCE` (enables), then terminal detection.
 - Palette, used sparingly and never as the only signal:
@@ -175,7 +175,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 
 - Sequences end with `ST` (`ESC \`). The title aw replaces is saved with `CSI 22;0t` before its first title and restored with `CSI 23;0t` when it is done; titles are written only to terminals known to keep that stack, elsewhere aw sends progress alone. Desktop notifications are not sent.
 - `[aw.terminal]` sets it: `osc = "auto"` (default), `"on"` or `"off"`, and `title`, a template using `{state}` (`working`, `needs you`, `error`, nothing when idle; a separator next to an empty `{state}` goes with it) and `{manifest}` (the manifest's name); `title = ""` leaves the title alone. An unknown mode or placeholder is AW0145. The title is stripped of control characters and cut to 80 characters. Changing the table is a neutral reload, applied from the next state.
-- `auto` writes only when the run is a chat (no `-p`, stdin a terminal), stderr is a terminal, `TERM` is not `dumb`, and the environment names a terminal aw knows: `WT_SESSION` (Windows Terminal); `TERM` `xterm-kitty` or `xterm-ghostty`, or `KITTY_WINDOW_ID`; `TERM_PROGRAM` `ghostty` or `WezTerm`; `TERM_PROGRAM=vscode` (progress only); `TERM_PROGRAM=iTerm.app` (title, and progress when `TERM_FEATURES` has `P`); `VTE_VERSION` 5000 or later. `on` skips the terminal check and sends progress alone to a terminal aw does not know; `off` never writes. `NO_COLOR` does not turn it off. aw sends no query to the terminal.
+- `auto` writes only when the run is a chat (no `-p` or `-s`, stdin a terminal), stderr is a terminal, `TERM` is not `dumb`, and the environment names a terminal aw knows: `WT_SESSION` (Windows Terminal); `TERM` `xterm-kitty` or `xterm-ghostty`, or `KITTY_WINDOW_ID`; `TERM_PROGRAM` `ghostty` or `WezTerm`; `TERM_PROGRAM=vscode` (progress only); `TERM_PROGRAM=iTerm.app` (title, and progress when `TERM_FEATURES` has `P`); `VTE_VERSION` 5000 or later. `on` skips the terminal check and sends progress alone to a terminal aw does not know; `off` never writes. `NO_COLOR` does not turn it off. aw sends no query to the terminal.
 - Components cannot write these sequences: the sanitizer still removes them. The state comes from what the host observes: the driver's calls to the output stack and key reads.
 
 ### Output
@@ -209,6 +209,14 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - `aw run -p "…"` runs one prompt to completion and exits.
 - Piped stdin is read as the prompt.
 - Without a terminal, only the final assistant text is written to stdout; tool activity goes to stderr as plain lines. Approvals that need an answer fail with exit code 2 unless the manifest's gates decide on their own.
+
+### Stdio mode
+- `aw -s` (`--stdio`, also on `aw run`) serves the agent to a program over stdin and stdout, instead of to a person. It runs a live session until stdin ends, Ctrl-C or SIGTERM, each a clean exit with code 0 once the session has ended; a turn in flight is interrupted first, so the protocol hook can end its response. A failed turn does not end the session.
+- `-s` with `-p` is a usage error (AW0500): `-s/--stdio cannot be given with -p/--prompt`. A one-shot run is `-s` with one line on stdin.
+- The manifest names the hook that speaks the protocol, with `permissions = { stdio = true }`; `aw-openresponses` speaks Open Responses. Only that hook writes stdout, one line at a time; without one, stdout stays empty.
+- There is no chat: no line editor, status lines, spinner, colour or terminal state. Hooks' terminal writes go to stderr, terminal reads see the end of input, and key reads are unavailable. Approvals of a widening reload or manifest edit are refused (AW0230); gate questions go to the prompt stack.
+- aw's own output on stderr (errors, warnings, notices and the closing line) is JSONL: one record per line, `{"time", "level", "hook": "aw", "message", "fields": {…}}`, where an error's fields hold `code`, `help`, `location` and `causes`. Usage errors, found before the session starts, are printed as prose.
+- The first run's setup and onboarding are skipped.
 
 ## Files and locations
 

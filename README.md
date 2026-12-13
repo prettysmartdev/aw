@@ -49,13 +49,15 @@ Components get no files, hosts, env vars or processes unless their entry grants 
 | Kind | Does | aw's components |
 |---|---|---|
 | `driver` | runs the loop | `aw-driver-default` |
-| `input` | reads user turns | `aw-input-stdin` |
-| `context` | builds each model request | `aw-context-basic`, `aw-context-compact` |
+| `input` | reads user turns | `aw-input-stdin`, `aw-openresponses` |
+| `context` | builds each model request | `aw-context-basic`, `aw-context-compact`, `aw-openresponses` |
 | `model` | calls an LLM, streams events | `aw-model-anthropic`, `aw-model-openai`, `aw-model-retry` |
 | `tools` | lists and runs tools | `aw-tools-fs`, `aw-tools-shell`, `aw-mcp` |
 | `gate` | allows or denies tool calls | `aw-gate-ask` |
-| `prompt` | asks the user yes/no and choice questions | `aw-output-cli` |
-| `output` | shows the stream and the session's events: turns, tool calls, errors | `aw-output-cli` |
+| `prompt` | asks the user yes/no and choice questions | `aw-output-cli`, `aw-openresponses` |
+| `output` | shows the stream and the session's events: turns, tool calls, errors | `aw-output-cli`, `aw-openresponses` |
+
+`aw -s` serves an agent to another program over stdin and stdout; `aw-openresponses` speaks Open Responses there. See [Serving an agent over stdio](docs/02-chatting.md#serving-an-agent-over-stdio).
 
 Interfaces are WIT, on WASI 0.3. See [`wit/`](wit/) and [WIT interfaces](docs/06-wit-interfaces.md).
 

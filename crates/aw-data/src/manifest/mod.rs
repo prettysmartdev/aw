@@ -402,6 +402,9 @@ pub struct Permissions {
     /// Whether the hook may suggest the user's next message, shown in the
     /// chat's input line, through `aw:host/terminal.suggest`.
     pub suggest: bool,
+    /// Whether the hook may read stdin and write stdout as lines in stdio
+    /// mode (`aw -s`), through `aw:host/stdio`.
+    pub stdio: bool,
 }
 
 /// The most status lines one hook may be granted.

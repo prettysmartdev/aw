@@ -21,6 +21,7 @@ mod home;
 mod loopback;
 pub mod mcp;
 mod models;
+pub mod openresponses;
 mod registry;
 mod web;
 

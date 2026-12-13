@@ -8,6 +8,7 @@ mod manifest;
 mod process;
 mod state;
 mod status;
+mod stdio;
 mod terminal;
 mod text;
 
@@ -19,5 +20,6 @@ pub(crate) use process::ProcessPolicy;
 pub(crate) use state::StateStore;
 pub(crate) use status::StatusBoard;
 pub use status::{StatusColor, StatusLine, StatusSpan};
+pub use stdio::{MAX_STDIO_LINE, StdioError};
 pub(crate) use terminal::NoTerminal;
 pub use terminal::{Key, NamedKey, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};

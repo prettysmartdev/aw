@@ -167,6 +167,8 @@ struct RawPermissions {
     manifest: bool,
     #[serde(default)]
     suggest: bool,
+    #[serde(default)]
+    stdio: bool,
 }
 
 #[derive(Deserialize)]
@@ -489,6 +491,7 @@ impl Parser<'_> {
                 only(permissions.terminal, "terminal")?;
                 only(permissions.manifest, "manifest")?;
                 only(permissions.suggest, "suggest")?;
+                only(permissions.stdio, "stdio")?;
                 // `./bin/x` names a program in the plugin; resolving it
                 // needs the plugin, so it is checked when the plugin is read.
                 let process = std::mem::take(&mut permissions.process)
@@ -852,6 +855,7 @@ impl Parser<'_> {
             terminal: raw.terminal,
             manifest: raw.manifest,
             suggest: raw.suggest,
+            stdio: raw.stdio,
         })
     }
 
@@ -1268,6 +1272,7 @@ permissions.terminal = true
             "terminal = true",
             "manifest = true",
             "suggest = true",
+            "stdio = true",
         ] {
             let field = grant.split(' ').next().unwrap_or_default();
             let parsed = parse_text(&format!(

@@ -14,6 +14,7 @@ mod osc;
 mod parse;
 mod render;
 mod statusline;
+mod stdio;
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -99,6 +100,7 @@ fn terminal(
         live: None,
         block: None,
         console: None,
+        jsonl: false,
     }
 }
 

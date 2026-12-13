@@ -497,6 +497,16 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
         explanation: r#"A hook suggests what you might send next through `aw:host/terminal.suggest`: aw shows it dim in the input line, and it becomes your message only if you press Tab and then Enter. Even so, a suggestion can steer you, so a hook makes one only with `permissions = { suggest = true }`, which `aw add` offers when the component asks for it. Without it, the call fails inside the hook and the session continues."#,
     },
     ErrorDoc {
+        code: "AW0240",
+        summary: "a hook used stdin and stdout without the `stdio` grant",
+        explanation: r#"In stdio mode (`aw -s`) stdin and stdout are a line protocol, such as Open Responses, that one hook speaks through `aw:host/stdio`. Only a hook granted `stdio = true` may read or write them; the call fails inside the hook and the session continues. Grant it to the hook that speaks the protocol, and to no other."#,
+    },
+    ErrorDoc {
+        code: "AW0241",
+        summary: "a hook used stdin and stdout outside stdio mode",
+        explanation: r#"`aw:host/stdio` works only in stdio mode (`aw -s`), where stdin and stdout belong to the hook's protocol. In a chat or a one-shot run they belong to the terminal, so the call fails inside the hook. Run the agent with `aw -s`, or use a hook that talks to the terminal."#,
+    },
+    ErrorDoc {
         code: "AW0270",
         summary: "a hook's request resolved to an address that is not public",
         explanation: r#"A hook sent an HTTP request to a host its grants allow through a pattern, such as `*:443`, and the host's name resolved to an address that is not public: loopback, private, shared, link-local (where cloud metadata services live), multicast or unspecified, in IPv4 or IPv6 form. aw resolves the name itself, checks every address, and connects only to one it checked, so a name cannot be re-pointed after the check. The request fails inside the hook and the session continues. If the hook should reach that host, grant it by name:

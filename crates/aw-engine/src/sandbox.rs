@@ -71,6 +71,10 @@ pub(crate) struct HookCtx {
     pub(crate) suggest: bool,
     /// Whether the user was told this instance may not suggest.
     pub(crate) suggest_denied: bool,
+    /// Whether the hook may use stdin and stdout as lines in stdio mode.
+    pub(crate) stdio: bool,
+    /// Whether the user was told this instance may not use stdio.
+    pub(crate) stdio_denied: bool,
     config: WasiConfigVariables,
 }
 
@@ -182,6 +186,8 @@ impl Sandbox {
             schemes: self.grants.schemes.clone(),
             suggest: self.grants.suggest,
             suggest_denied: false,
+            stdio: self.grants.stdio,
+            stdio_denied: false,
             config: config.unwrap_or(&self.config).iter().cloned().collect(),
             services,
         };

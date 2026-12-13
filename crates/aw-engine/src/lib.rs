@@ -56,8 +56,8 @@ pub use error::{
 };
 pub use graph::Reconfigured;
 pub use host::{
-    Key, LogRecord, NamedKey, StatusColor, StatusLine, StatusSpan, StreamInfo, Terminal, TerminalError, TerminalInfo,
-    TerminalStream,
+    Key, LogRecord, MAX_STDIO_LINE, NamedKey, StatusColor, StatusLine, StatusSpan, StdioError, StreamInfo, Terminal,
+    TerminalError, TerminalInfo, TerminalStream,
 };
 pub use inspect::{ComponentInfo, ExportedHook, InspectError};
 pub use live::{HookCall, LiveHook, LiveHooks};

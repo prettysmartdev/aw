@@ -69,11 +69,13 @@ aw run [NAME] [OPTIONS]
 | Flag | Meaning |
 |---|---|
 | `-p, --prompt <TEXT>` | Run this one prompt to completion, print the answer and exit. |
+| `-s, --stdio` | Run until stdin ends, speaking the hook's protocol (such as Open Responses) over stdin and stdout. |
 
 ```sh
 aw                               # chat with the agent of the manifest selected from this directory
 aw run work                      # chat with manifests/work.toml from the aw home
 aw run -p "summarise README.md"  # run one prompt and print the answer
+aw -s -m agent.toml              # serve the agent over stdin and stdout, to a program that speaks its hook's protocol
 ```
 
 ## `aw init`

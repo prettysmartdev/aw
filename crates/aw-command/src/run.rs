@@ -33,6 +33,12 @@ pub trait RunFrontend: Frontend + ReloadApproval {
     fn terminal_state(&mut self, signal: &TerminalSignal) {
         let _ = signal;
     }
+
+    /// From now on the run is in stdio mode: aw's own diagnostics go to
+    /// stderr as JSON lines ([`notice_line`](crate::notice_line),
+    /// [`status_line`](crate::status_line), [`error_line`](crate::error_line)),
+    /// never as prose, and nothing is drawn.
+    fn stdio_mode(&mut self) {}
 }
 
 /// `aw run`, ready to run.
@@ -46,6 +52,8 @@ pub struct RunCommand {
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
     suggestion: Option<String>,
+    /// Stdio mode (`aw -s`).
+    stdio: bool,
 }
 
 /// Builds a [`RunCommand`].
@@ -58,6 +66,7 @@ pub struct RunCommandBuilder {
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
     suggestion: Option<String>,
+    stdio: bool,
 }
 
 /// How a run that completed ended.
@@ -78,6 +87,7 @@ impl RunCommand {
             flags: BTreeMap::new(),
             interrupts: Interrupts::default(),
             suggestion: None,
+            stdio: false,
         }
     }
 
@@ -89,6 +99,9 @@ impl RunCommand {
     /// Loads the components, pins new ones in the lock file and runs the
     /// driver to completion.
     pub async fn run_with_frontend(mut self, frontend: &mut dyn RunFrontend) -> Result<RunOutcome, AwError> {
+        if self.stdio {
+            frontend.stdio_mode();
+        }
         let runtime = Runtime::new()?;
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;
@@ -129,10 +142,11 @@ impl RunCommand {
             history,
             history_size: HISTORY_SIZE,
             commands: SlashCommands::of(&self.manifest, &prepared),
+            stdio: self.stdio,
         });
         self.manifest.pin(&lock);
         let settings = settings_of(&self.manifest, &prepared, &self.flags)?;
-        let chat = self.prompt.is_none() && console.info().input_terminal;
+        let chat = !self.stdio && self.prompt.is_none() && console.info().input_terminal;
         let states = TerminalStates::new(
             self.manifest.terminal(),
             &self.env,
@@ -141,7 +155,11 @@ impl RunCommand {
             self.manifest.label(),
         );
         let hang_ups = self.interrupts.hang_ups();
-        let terminal = ChatTerminal::new(console, self.interrupts, self.prompt);
+        let terminal = if self.stdio {
+            ChatTerminal::stdio(console, self.interrupts)
+        } else {
+            ChatTerminal::new(console, self.interrupts, self.prompt)
+        };
         if let Some(text) = self.suggestion {
             // Shown only in a chat; the terminal drops it otherwise.
             terminal.suggest(text);
@@ -242,8 +260,22 @@ impl RunCommandBuilder {
         self
     }
 
+    /// Runs in stdio mode (`aw -s`): until stdin ends, with stdin and
+    /// stdout the line protocol of the hook granted `stdio`.
+    pub fn stdio(mut self, stdio: bool) -> Self {
+        self.stdio = stdio;
+        self
+    }
+
     /// Checks the prompt, then finds and resolves the manifest.
     pub fn build(self) -> Result<RunCommand, AwError> {
+        if self.stdio && self.prompt.is_some() {
+            return Err(UsageError::Conflicts {
+                a: "-s/--stdio".to_string(),
+                b: "-p/--prompt".to_string(),
+            }
+            .into());
+        }
         if self.prompt.as_ref().is_some_and(|prompt| prompt.trim().is_empty()) {
             return Err(UsageError::EmptyPrompt.into());
         }
@@ -257,6 +289,7 @@ impl RunCommandBuilder {
             flags: self.flags,
             interrupts: self.interrupts,
             suggestion: self.suggestion,
+            stdio: self.stdio,
         })
     }
 }

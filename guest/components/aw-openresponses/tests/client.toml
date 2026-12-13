@@ -1,0 +1,11 @@
+# With `approvals = "client"` the client answers; a wrong answer is refused
+# and the question still waits.
+config = { approvals = "client" }
+permissions = { stdio = true }
+stdin = [
+    '{"type":"aw:approval_response","id":"appr_1","choice":"maybe"}',
+    '{"type":"aw:approval_response","id":"appr_1","choice":"y"}',
+]
+
+[[call]]
+ask = { text = "Run `rm -rf build`?", choices = [["y", "Yes"], ["n", "No"]], default = "n" }

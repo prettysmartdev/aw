@@ -73,6 +73,14 @@ pub enum UsageError {
         /// The kinds it creates.
         choices: &'static [&'static str],
     },
+    /// Two flags that cannot be given together.
+    #[error("{a} cannot be given with {b}")]
+    Conflicts {
+        /// The flag, as `-s/--name`.
+        a: String,
+        /// The flag it conflicts with, the same way.
+        b: String,
+    },
     /// The prompt given with `-p` is empty.
     #[error("the prompt given with -p/--prompt is empty")]
     EmptyPrompt,
@@ -122,6 +130,18 @@ pub(crate) fn check(invocation: &Invocation) -> Result<(), UsageError> {
         }
     }
     for flag in catalogue.global_flags.iter().chain(spec.flags) {
+        if invocation.flags.contains_key(&flag.id)
+            && let Some(other) = flag
+                .conflicts
+                .iter()
+                .filter(|other| invocation.flags.contains_key(other))
+                .find_map(|other| catalogue.flag(*other))
+        {
+            return Err(UsageError::Conflicts {
+                a: named(flag),
+                b: named(other),
+            });
+        }
         if let (
             Some(value),
             FlagKind::Value {
@@ -133,6 +153,14 @@ pub(crate) fn check(invocation: &Invocation) -> Result<(), UsageError> {
         }
     }
     Ok(())
+}
+
+/// A flag as `-s/--name`, or `--name` without a short name.
+fn named(flag: &FlagSpec) -> String {
+    match flag.short {
+        Some(short) => format!("-{short}/--{}", flag.long),
+        None => format!("--{}", flag.long),
+    }
 }
 
 fn in_choices(what: &str, value: &str, choices: &'static [&'static str]) -> Result<(), UsageError> {
@@ -189,6 +217,18 @@ mod tests {
             }
         );
         assert!(check(&Invocation::new(CommandId::Cache).with_arg(ArgId::CacheAction, "clean")).is_ok());
+    }
+
+    #[test]
+    fn stdio_mode_runs_no_one_shot_prompt() {
+        let both = Invocation::bare()
+            .with_flag(FlagId::Stdio, FlagValue::On)
+            .with_flag(FlagId::Prompt, FlagValue::Text("hi".into()));
+        assert_eq!(
+            check(&both).unwrap_err().to_string(),
+            "-s/--stdio cannot be given with -p/--prompt"
+        );
+        assert!(check(&Invocation::bare().with_flag(FlagId::Stdio, FlagValue::On)).is_ok());
     }
 
     #[test]

@@ -485,6 +485,7 @@ impl ManifestError {
             | ManifestError::UnknownStack { location, .. }
             | ManifestError::DriverStack { location, .. }
             | ManifestError::InvalidAlias { location, .. }
+            | ManifestError::InvalidTerminal { location, .. }
             | ManifestError::MissingSecret { location, .. }
             | ManifestError::PluginProgramOutside { location, .. }
             | ManifestError::PluginSource { location }
@@ -494,8 +495,7 @@ impl ManifestError {
             | ManifestError::InvalidPlugin { location, .. }
             | ManifestError::PluginIgnored { location, .. }
             | ManifestError::PluginChanged { location, .. }
-            | ManifestError::PluginMissing { location, .. }
-            | ManifestError::InvalidTerminal { location, .. } => Some(location),
+            | ManifestError::PluginMissing { location, .. } => Some(location),
         }
     }
 }

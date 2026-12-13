@@ -484,6 +484,11 @@ fn grants(out: &mut Changes, hook: &str, was: &crate::Grants, now: &crate::Grant
         (true, false) => out.push(name, Class::Narrowing, "suggest (removed)"),
         _ => {}
     }
+    match (was.stdio, now.stdio) {
+        (false, true) => out.push(name, Class::Widening, "stdio (new)"),
+        (true, false) => out.push(name, Class::Narrowing, "stdio (removed)"),
+        _ => {}
+    }
 }
 
 fn set(out: &mut Changes, hook: &str, what: &str, was: &BTreeSet<String>, now: &BTreeSet<String>) {
@@ -1259,6 +1264,12 @@ path = "second.wasm"
                 grant("suggest = true"),
                 Class::Widening,
                 "llm: suggest (new)",
+            ),
+            case(
+                "stdin and stdout in stdio mode",
+                grant("stdio = true"),
+                Class::Widening,
+                "llm: stdio (new)",
             ),
             case(
                 "a new secret reference",

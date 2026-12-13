@@ -8,8 +8,8 @@ use wasmtime::component::{Accessor, HasSelf};
 
 use crate::bindings::terminal::{self, Error, Info, Key as WitKey, StreamInfo as WitStreamInfo};
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
-use crate::host::StatusLine;
 use crate::host::text::{Keep, sanitize};
+use crate::host::{StatusLine, StdioError};
 use crate::sandbox::{HookCtx, Services};
 use crate::session::{Activity, SessionEvent};
 
@@ -37,6 +37,12 @@ pub struct TerminalInfo {
     pub interactive: bool,
     /// Whether the user chats, rather than running one prompt.
     pub chat: bool,
+    /// Whether the session runs until its input ends, a failed turn shown
+    /// and the next one read: a chat, or stdio mode.
+    pub live: bool,
+    /// Whether the session is in stdio mode (`aw -s`): stdin and stdout are
+    /// a line protocol, through `aw:host/stdio`.
+    pub stdio: bool,
 }
 
 /// A key the user pressed.
@@ -225,6 +231,21 @@ pub trait Terminal: Send + Sync {
     fn commands(&self, commands: Vec<crate::CommandInfo>) {
         let _ = commands;
     }
+
+    /// Reads the next line of stdin in stdio mode, without its line ending;
+    /// `None` at the end of input. Reads are served one at a time. Outside
+    /// stdio mode, [`StdioError::Unavailable`].
+    fn read_data_line(&self) -> BoxFuture<'static, Result<Option<String>, StdioError>> {
+        Box::pin(async { Err(StdioError::Unavailable) })
+    }
+
+    /// Writes `line` and a newline to stdout in stdio mode and flushes it;
+    /// the engine has checked it holds no line ending. Outside stdio mode,
+    /// [`StdioError::Unavailable`].
+    fn write_data_line(&self, line: &str) -> Result<(), StdioError> {
+        let _ = line;
+        Err(StdioError::Unavailable)
+    }
 }
 
 /// No terminal: nothing to read, writes are dropped and nobody can answer.
@@ -243,6 +264,8 @@ impl Terminal for NoTerminal {
             unicode: false,
             interactive: false,
             chat: false,
+            live: false,
+            stdio: false,
         }
     }
 
@@ -378,6 +401,7 @@ impl terminal::Host for HookCtx {
             unicode: info.unicode,
             interactive: info.interactive,
             chat: info.chat,
+            live: info.live,
         }
     }
 }

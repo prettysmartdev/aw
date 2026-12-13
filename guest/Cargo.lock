@@ -92,6 +92,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aw-openresponses"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "base64",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aw-output-cli"
 version = "0.1.0"
 dependencies = [
