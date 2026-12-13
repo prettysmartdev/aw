@@ -1,6 +1,6 @@
 # aw - agent-wasm
 
-`aw` is an agent harness where every part (the agent loop, model client, each tool, approval gates, etc.) is an individually sandboxed, hot-swappable component you can reorder, stack, or replace, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
+`aw` is an agent harness where each part (the agent loop, model client, each tool, approval gates, etc.) is an individually sandboxed, hot-swappable component you can reorder, stack, or replace, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
 
 aw is built on WebAssembly (WASI 0.3): see [how it works](#how-it-works).
 
