@@ -4,7 +4,7 @@ We are now over a year into building agent harnesses, and yet agents taking "mis
 
 I'm releasing [aw](https://prettysmart.dev/agent-wasm) today, which is an agent harness comprised entirely of Wasm components. This brings 3 capabilities: sandboxing, hot-swapping, and what I call "stacking" (more below).
 
-For anyone who may not know, I previously ran a startup called Suborbital which was a platform that ran WebAssembly modules to do a bunch of untrusted code things (which is a fun coincidence because agents do untrusted things!). Wasm was pretty immature back in 2021, which made a lot of what we did difficult... but it's come a long way! WASI has matured immensely, as has the language ecosystem support around it.
+Hot-swapping is the part I keep coming back to. You can change the model, a tool, the gate or the context builder in the middle of a conversation, and aw picks it up at your next message without a restart and without losing the conversation. Only the pieces that changed start again; everything else keeps running with its state intact. You can try a new gate on a live session and roll it back if it misbehaves, or let the agent add the one tool it's missing halfway through a task.
 
 ---
 
@@ -16,7 +16,7 @@ For anyone who may not know, I previously ran a startup called Suborbital which 
 
 ## Every part is a component
 
-In aw, every part including the agent loop, the model client, each tool, the approval gate, I/O, etc. are individually sandboxed WebAssembly components. A manifest describes your harness:
+In aw, every part including the agent loop, the model client, each tool, the approval gate, I/O, etc. are individually sandboxed WebAssembly components. A manifest describes your harness, which aw loads and dynamically links at runtime:
 
 ```toml
 [[hook]]
@@ -27,9 +27,7 @@ config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 ```
 
-A hook is one of eight kinds: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt` and `output`.
-
-Anything the manifest leaves out comes from aw's defaults.
+The available hook types are: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt` and `output`.
 
 ## Nothing is granted by default
 
@@ -81,6 +79,8 @@ The new entry grants a program (which is statically classified at runtime as "wi
 Components are written in Rust with `aw-sdk`, which is now on crates.io. `aw new --kind tools tickets` creates a crate with a test and a manifest entry. `aw test` runs the component against scripted neighbours and compares the output with golden files. `aw add` puts it in your manifest and offers the permissions it declares. The repository also has Agent Skills that teach coding agents to write hooks, if you would rather describe a component and have one built.
 
 0.1 can load MCP servers, Agent Skills and Agent Plugins, serves agents to other programs over stdio with an Open Responses component. It can use Anthropic and OpenAI shaped APIs such as Ollama and others. It runs on Linux and macOS.
+
+For anyone who may not know, I previously ran a startup called Suborbital which was a platform that ran WebAssembly modules to do a bunch of untrusted code things (which is a fun coincidence because agents do untrusted things!). Wasm was pretty immature back in 2021, which made a lot of what we did difficult... but it's come a long way! WASI has matured immensely, as has the language ecosystem support around it.
 
 ---
 
