@@ -1,10 +1,11 @@
-# Sourced, hidden, by scripts/demo.tape before the recording starts, from
+# Sourced, hidden, by scripts/demo/steps.tape before each take starts, from
 # the repository root. It builds a throwaway Rust project in
 # /tmp/aw-demo/project with its own aw home, so nothing in your real ~/.aw is
 # read or changed, then runs the agent and the project's tests once, so the
 # recording shows no downloads or compiles.
 
 aw_demo="$PWD/scripts/demo"
+export PS1='$ '
 
 rm -rf /tmp/aw-demo
 mkdir -p /tmp/aw-demo/project/src /tmp/aw-demo/.aws /tmp/aw-demo/warm /tmp/aw-demo/home

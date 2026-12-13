@@ -1,4 +1,4 @@
-# The agent that scripts/demo.tape records: Claude, file tools that see
+# The agent that scripts/demo.sh records: Claude, file tools that see
 # only the directory aw starts in, and the manifest tools, so the agent can
 # change its own setup with your approval.
 
@@ -24,9 +24,11 @@ kind = "tools"
 source = "aw:tools-manifest@0.1"
 permissions = { manifest = true }
 
-# The default gate, told not to ask before the manifest tools that read the
-# manifest or add to it, so the clip shows one review of the change instead
-# of a question for each call. aw itself still asks before any edit that
+# The default gate, told not to ask before listing a directory or before the
+# manifest tools that read the manifest or add to it, so the clip shows one
+# question for the credentials read and one review of the change instead of
+# a question for each call. The sandbox still refuses a listing outside the
+# project. aw itself still asks before any edit that
 # widens what the agent can do, whatever the gate allows.
 [[hook]]
 name = "gate"
@@ -34,6 +36,7 @@ replace = true
 kind = "gate"
 source = "aw:gate-ask@0.1"
 config = { allow = [
+  "list_dir",
   "manifest_show",
   "manifest_available",
   "manifest_reference",
