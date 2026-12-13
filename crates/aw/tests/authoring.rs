@@ -48,6 +48,25 @@ fn init_without_a_terminal_takes_the_defaults_and_names_a_missing_key() {
 }
 
 #[test]
+fn an_added_fetch_tool_shows_its_pattern_grant() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    let fetch = component("aw-tools-fetch");
+    let added = transcript(
+        &home,
+        aw(&home).args(["add", fetch.to_str().unwrap(), "--name", "fetch", "-y"]),
+    );
+    assert!(added.contains("http *:443 (pattern)"), "{added}");
+    let manifest = std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap();
+    assert!(
+        manifest.contains(r#"permissions = { fs = [{ host = "{cwd}", mode = "rw" }], http = ["*:443"] }"#),
+        "{manifest}"
+    );
+    let check = transcript(&home, aw(&home).arg("check"));
+    assert!(check.contains("http *:443 (pattern)"), "{check}");
+}
+
+#[test]
 fn add_pins_the_component_and_grants_only_what_is_accepted() {
     let home = TestHome::new();
     home.write("aw.toml", &agent());

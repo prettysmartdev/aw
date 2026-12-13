@@ -1,0 +1,6 @@
+call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"https://other.test/\"}"}
+ok {"call_id":"call-1","content":[{"Text":"https://other.test/ is not in the hook's `allow` list: *.example.com"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"https://secret.example.com/\"}"}
+ok {"call_id":"call-1","content":[{"Text":"https://secret.example.com/ is refused by the hook's `deny` pattern `secret.example.com`"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"https://docs.example.com/\",\"method\":\"POST\"}"}
+ok {"call_id":"call-1","content":[{"Text":"method POST is not allowed; this hook allows GET (config `methods`)"}],"is_error":true,"status":null,"ext":[]}

@@ -147,11 +147,12 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
 | `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
 | `aw-skills` | `dirs`: where skills are looked for, each relative to every granted directory or absolute; `allowed_tools`: let an active skill's `allowed-tools` skip the gates below (experimental); `tools`: the tool each `allowed-tools` name stands for; `catalog`: list the skills in the system prompt, else in the `skill_activate` tool's description; `max_body_bytes`: the most of a skill's instructions sent. Context, tools, gate and commands in one instance; see [Skills](#skills). Needs an `fs` grant of each directory to read. | `[".agents/skills", "skills"]`; `false`; `Read` → `read_file`, `Write` → `write_file`, `Edit` → `edit_file`, `Bash` → `shell`; `true`; `65536` |
+| `aw-tools-fetch` | `allow`, `deny`: URL or host patterns, such as `https://docs.rs/*` or `*.github.com`, that narrow the grants (`deny` first); `methods`; `max_bytes`, the largest body `fetch` reads; `max_download_bytes`; `max_output_bytes`, the largest answer; `timeout_ms`; `redirects`; `downgrade`, follow `https` → `http` redirects when `http` is granted; `user_agent`; `headers`: `{ "<host>" = { "<name>" = <value or secret> } }`, sent only to that exact host; `headers_from_model`, let the model set `Authorization`, `Cookie`, `Host` and `Proxy-*`. Tools: `fetch` and `download`; see [Web access](#web-access). Asks for `http = ["*:443"]` and a read-write `fs` grant. | `[]` (everything granted); `[]`; `["GET", "HEAD"]`; 5 MiB; 100 MiB; 100 KiB; `30000`; `5`; `false`; `aw-tools-fetch/<version>`; `{}`; `false` |
 | `aw-tools-manifest` | none. Tools: `manifest_show`, `manifest_available`, `manifest_add_hook`, `manifest_remove_hook`, `manifest_set_config`, `manifest_set_permissions`, `manifest_set_limits`, `manifest_move_hook`, `manifest_bind`, `manifest_preview`; command `/manifest [undo]`. Lets the model change the agent; needs `permissions = { manifest = true }`. See [Edits from the agent](#edits-from-the-agent). | |
 
 #### Ollama
 
-`aw-model-openai` reaches Ollama at `base_url = "http://localhost:11434/v1"` with `permissions = { http = ["localhost:11434"] }` and no key. Ollama differs from OpenAI in ways to know:
+`aw-model-openai` reaches Ollama at `base_url = "http://localhost:11434/v1"` with `permissions = { http = ["localhost:11434"], schemes = ["http"] }` and no key: Ollama speaks plain HTTP, which only hooks granted the `http` scheme may use. `aw init` and `aw add` write both grants for the Ollama preset. Ollama differs from OpenAI in ways to know:
 
 - It cuts requests longer than its context length, a few thousand tokens by default, without an error. Start it with a larger `OLLAMA_CONTEXT_LENGTH` and add `aw-context-compact` with a `threshold` below it.
 - A model that is not pulled fails with the `ollama pull` command to run; a server that is not running fails with `ollama serve`.
@@ -166,6 +167,23 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 - **Lenient.** A skill whose name does not match its directory, has characters the specification does not allow, or is too long, or whose frontmatter has unknown fields, still loads, with a warning that `/skills` repeats. One with no description or frontmatter that does not parse is skipped. A skill whose name is not a valid command name has no `/<skill>` command.
 - **`allowed-tools`.** With `allowed_tools = true`, an active skill's `allowed-tools` allow matching calls without asking: `Read` and the other names `tools` maps allow every call of that tool, and `Bash(git:*)` allows `shell` commands that start with `git` and contain none of `;`, `&`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)` or a line break. A name `tools` does not map is ignored and listed by `/skills`. The gate sits where the `skills` entry is, above the default `ask` gate. Turning this on lets the skills you install decide what runs without asking. Since the entry is a gate, any change to its config is a widening reload.
 - **Scripts.** A skill's scripts run only through the tools you add, such as `aw-tools-shell`, through the gates as any other call.
+
+#### Web access
+
+`aw-tools-fetch` gives the model web access as two tools, through the gates like any other: `fetch` answers with a page as text (HTML as Markdown, without scripts, styles, navigation and footers, links made absolute; JSON pretty-printed; binary content refused), and `download` saves a body to a file in a granted directory, written to a temporary file and renamed, with its size and SHA-256. Neither is a default: add it when the agent should reach the web.
+
+```toml
+[[hook]]
+name = "fetch"
+source = "aw:tools-fetch@0.1"
+config = { allow = ["https://docs.rs/*", "https://*.github.com/*"], methods = ["GET"] }
+permissions = { http = ["docs.rs:443", "*.github.com:443"], fs = [{ host = "{cwd}", mode = "rw" }] }
+```
+
+- **Grants are the boundary.** Only the hosts in `http`, over `https`, and never an address that is not public unless the host is granted by name ([Capabilities and limits](04-capabilities-and-limits.md#grants)). `allow`, `deny` and `methods` only narrow that. Each redirect is a new request, checked again, up to `redirects`.
+- **Other schemes.** `schemes = ["http"]` allows plain HTTP; `["data"]` decodes `data:` URLs; `["file"]` reads `file:` URLs within the `fs` grants. `ftp:` is not supported: it needs raw sockets, which no hook is granted.
+- **Secrets.** `headers` values may be secrets, as in `{ "api.github.com" = { Authorization = { env = "GITHUB_TOKEN" } } }`. The model never sees them, and they go only to that host, never across a redirect to another.
+- **Untrusted text.** An answer starts with the URL it came from and says it is web content. Nothing else stops a page from carrying instructions: keep a gate in front of tools that act.
 
 #### MCP servers
 
@@ -214,7 +232,7 @@ The other hook keeps its setting as `/set <hook>.<key>` and its command as `/<ho
 What a hook may touch and how much it may use. Nothing is granted by default. [Capabilities and limits](04-capabilities-and-limits.md) has every grant, limit and what a component gets without any.
 
 ```toml
-permissions = { fs = [{ host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true, manifest = true }
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }], http = ["api.example.com:443", "*.example.org:443"], schemes = ["http"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true, manifest = true }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
 ```
 
@@ -272,7 +290,7 @@ hooks.lint = { permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }, config 
 | Field | Meaning |
 |---|---|
 | `path` or `name` | The plugin's directory: a path relative to the manifest, or a directory in `plugins/` of your aw config. Exactly one ([AW0171](08-error-reference.md#aw0171)); it must exist ([AW0408](08-error-reference.md#aw0408)). |
-| `permissions` | What the plugin's MCP servers may use: `http`, `env` and `process` only. A `process` entry starting with `./` is a program in the plugin ([AW0170](08-error-reference.md#aw0170) if it is not). |
+| `permissions` | What the plugin's MCP servers may use: `http`, `schemes`, `env` and `process` only. A `process` entry starting with `./` is a program in the plugin ([AW0170](08-error-reference.md#aw0170) if it is not). |
 | `hooks.<name>` | `permissions` and `config` for an aw hook the plugin ships ([AW0172](08-error-reference.md#aw0172) if it ships none of that name). A plugin's hook gets these grants and no others. |
 | `skills`, `mcp` | `false` leaves the plugin's skills or MCP servers out. |
 

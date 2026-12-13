@@ -45,7 +45,8 @@ Prefer `aw add` over writing an entry by hand: it pins the digest in the lock fi
 - Grant the least that works. Every capability comes only from `permissions`; a component's own requests grant nothing. `aw check` lists requests that are not granted.
 - Never write a secret into a manifest: use `{ env = "NAME" }` in `config`.
 - `fs` grants mount a host directory; `{cwd}` is the directory aw runs in and `{home}` the user's home directory (no other `{…}` placeholder exists: AW0160). Leave out `guest` so the hook sees the directory at its host path, the one the shell uses; set `guest = "/path"` only when the hook needs a fixed path. Use `mode = "ro"` unless the hook must write. Symbolic links out of a granted directory are refused: grant their target too.
-- `http` grants are exact `host:port` pairs, never wildcards.
+- `http` grants are `host:port`, or a pattern: `*.example.com:443` (subdomains only), `*:443` (any public host), `example.com:*` (any port); never `*:*`, and `*` only as a whole label. A pattern never reaches an IP address, `localhost` or a private address; grant those by name, as `localhost:11434`.
+- `https` is the only scheme a hook has by default; plain HTTP needs `schemes = ["http"]` beside the `http` grant (Ollama: `http = ["localhost:11434"], schemes = ["http"]`).
 - `[[plugin]]` loads an Agent Plugin (`path` or `name`); its parts become hooks `<plugin>:skills`, `<plugin>:mcp` and `<plugin>:<hook>`, with only the grants the entry gives (`permissions` for MCP servers, `hooks.<name>.permissions` for its own hooks). See the `aw-plugins` skill.
 - `conversation = "write"` lets a hook other than the driver rewrite what the model is told; grant it only to hooks that need it, such as `aw-context-compact`.
 - After changing a component, run `aw update`; a digest that differs from the lock file is an error, never a warning.

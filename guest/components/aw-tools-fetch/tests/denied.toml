@@ -1,0 +1,4 @@
+# Without an http grant a request is refused, and the error says so.
+
+[[call]]
+call = { name = "fetch", arguments = '{"url":"https://example.com/"}' }

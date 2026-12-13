@@ -385,6 +385,8 @@ impl AwError {
             },
             AwError::Denied(denial) => match denial.capability {
                 DeniedCapability::Http { .. } => ("AW0213", Runtime),
+                DeniedCapability::HttpAddress { .. } => ("AW0270", Runtime),
+                DeniedCapability::HttpScheme { .. } => ("AW0271", Runtime),
                 DeniedCapability::Process { .. } => ("AW0216", Runtime),
                 DeniedCapability::ConversationWrite => ("AW0220", Runtime),
                 DeniedCapability::Status { .. } => ("AW0222", Runtime),
@@ -460,6 +462,12 @@ impl AwError {
             AwError::Denied(denial) => match &denial.capability {
                 DeniedCapability::Http { authority } => {
                     format!("grant it in the hook's permissions:\npermissions = {{ http = [\"{authority}\"] }}")
+                }
+                DeniedCapability::HttpAddress { authority, .. } => format!(
+                    "if the hook should reach it, grant that host by name, not through a pattern:\npermissions = {{ http = [\"{authority}\"] }}"
+                ),
+                DeniedCapability::HttpScheme { scheme, .. } => {
+                    format!("grant the scheme in the hook's permissions:\npermissions = {{ schemes = [\"{scheme}\"] }}")
                 }
                 DeniedCapability::Process { program } => {
                     format!("grant it in the hook's permissions:\npermissions = {{ process = [\"{program}\"] }}")
@@ -696,6 +704,8 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::DuplicateGuestPath { .. } => ("AW0144", Usage),
         ManifestError::InvalidTerminal { .. } => ("AW0145", Usage),
         ManifestError::UnknownPlaceholder { .. } => ("AW0160", Usage),
+        ManifestError::InvalidHttpPattern { .. } => ("AW0180", Usage),
+        ManifestError::InvalidScheme { .. } => ("AW0181", Usage),
         ManifestError::NoHomeForGrant { .. } => ("AW0161", Usage),
         ManifestError::PluginProgramOutside { .. } => ("AW0170", Usage),
         ManifestError::PluginSource { .. } => ("AW0171", Usage),
@@ -946,6 +956,12 @@ fn manifest_help(error: &ManifestError) -> String {
         }
         ManifestError::NoHomeForGrant { .. } => {
             "write the directory out in full instead of `{home}`, or set HOME".to_string()
+        }
+        ManifestError::InvalidHttpPattern { .. } => {
+            "use `*` only as the whole leftmost label or the whole host, with a port:\nhttp = [\"api.example.com:443\", \"*.example.com:443\", \"*:443\"]".to_string()
+        }
+        ManifestError::InvalidScheme { .. } => {
+            "write the scheme in lowercase without `:`:\nschemes = [\"http\"]".to_string()
         }
         ManifestError::PluginProgramOutside { .. } => {
             "grant a program inside the plugin, such as `./bin/server`, or a program name or absolute path".to_string()
@@ -1534,6 +1550,27 @@ mod tests {
                 "set HOME",
             ),
             (
+                m(ManifestError::InvalidHttpPattern {
+                    hook: "a".into(),
+                    grant: "*:*".into(),
+                    reason: "any host on any port".into(),
+                    location: location(),
+                }),
+                "AW0180",
+                Usage,
+                "\"*.example.com:443\"",
+            ),
+            (
+                m(ManifestError::InvalidScheme {
+                    hook: "a".into(),
+                    scheme: "HTTP".into(),
+                    location: location(),
+                }),
+                "AW0181",
+                Usage,
+                "schemes = [\"http\"]",
+            ),
+            (
                 m(ManifestError::PluginProgramOutside {
                     plugin: "p".into(),
                     program: "./../x".into(),
@@ -1801,6 +1838,31 @@ mod tests {
                 "AW0213",
                 Runtime,
                 "http = [\"api.example.com:443\"]",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::HttpAddress {
+                        authority: "intranet.example.com:443".into(),
+                        address: "10.0.0.5".parse().unwrap(),
+                        reason: "a private address",
+                    },
+                }),
+                "AW0270",
+                Runtime,
+                "http = [\"intranet.example.com:443\"]",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::HttpScheme {
+                        scheme: "http".into(),
+                        authority: "localhost:11434".into(),
+                    },
+                }),
+                "AW0271",
+                Runtime,
+                "schemes = [\"http\"]",
             ),
             (
                 AwError::Denied(Denial {

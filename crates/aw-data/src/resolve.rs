@@ -168,6 +168,8 @@ pub struct Grants {
     pub fs: Vec<Preopen>,
     /// HTTP destinations.
     pub http: Vec<HttpGrant>,
+    /// URL schemes besides `https`, which every hook has.
+    pub schemes: Vec<String>,
     /// Environment variables passed through, to the hook and to the
     /// processes it starts.
     pub env: Vec<String>,
@@ -605,6 +607,7 @@ impl ResolvedManifestBuilder<'_> {
         Ok(Grants {
             fs,
             http: entry.permissions.http.clone(),
+            schemes: entry.permissions.schemes.clone(),
             env: entry.permissions.env.clone(),
             process: entry.permissions.process.clone(),
             conversation: entry.permissions.conversation,
@@ -759,6 +762,7 @@ impl ResolvedManifestBuilder<'_> {
                     let grants = Grants {
                         fs: vec![preopen(&root, FsMode::ReadOnly), preopen(&data, FsMode::ReadWrite)],
                         http: entry.permissions.http.clone(),
+                        schemes: entry.permissions.schemes.clone(),
                         env: entry.permissions.env.clone(),
                         process,
                         ..Grants::default()

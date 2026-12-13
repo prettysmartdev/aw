@@ -532,7 +532,7 @@ mod tests {
             (quote! { permissions(process = ["./bin/x"]) }, "program name"),
             (
                 quote! { permissions(net = ["x"]) },
-                "expected `http`, `env`, `fs`, `process`, `conversation`, `status`, `terminal`, `manifest`, `suggest` or `requires`",
+                "expected `http`, `schemes`, `env`, `fs`, `process`, `conversation`, `status`, `terminal`, `manifest`, `suggest` or `requires`",
             ),
             (quote! { permissions(terminal = "yes") }, "expected boolean literal"),
             (quote! { permissions(requires = ["soon"]) }, "version requirement"),

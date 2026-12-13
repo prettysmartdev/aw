@@ -19,7 +19,7 @@ name = "anthropic"
 kind = "model"
 path = '{}'
 config = {{ model = "claude-opus-5-5", api_key = {{ env = "ANTHROPIC_API_KEY" }}, base_url = "{}" }}
-permissions = {{ http = ["{}"] }}
+permissions = {{ http = ["{}"], schemes = ["http"] }}
 "#,
         component("aw-model-anthropic").display(),
         fake.url(),
@@ -129,7 +129,7 @@ fn a_plugins_parts_join_the_agent_with_the_manifests_grants() {
     write_plugin(&home, &mcp);
     let fake = FakeAnthropic::start([Reply::fixture("hello")]);
     let manifest = format!(
-        "{}\n[[plugin]]\npath = \"plugins/devtools\"\npermissions = {{ http = [\"{}\"], process = [\"./bin/server\"] }}\n{}",
+        "{}\n[[plugin]]\npath = \"plugins/devtools\"\npermissions = {{ http = [\"{}\"], schemes = [\"http\"], process = [\"./bin/server\"] }}\n{}",
         MANIFEST_HEADER.replace("defaults = false\n", ""),
         mcp.address(),
         model(&fake)

@@ -59,7 +59,7 @@ name = "anthropic"
 kind = "model"
 path = '{}'
 config = {{ model = "claude-fable-5-2", api_key = {{ env = "ANTHROPIC_API_KEY" }}, base_url = "{}" }}
-permissions = {{ http = ["{}"] }}
+permissions = {{ http = ["{}"], schemes = ["http"] }}
 "#,
         MANIFEST_HEADER.replace("defaults = false\n", ""),
         component("aw-model-anthropic").display(),
@@ -81,7 +81,7 @@ name = "openai"
 kind = "model"
 path = '{}'
 config = {{ {config}, api_key = {{ env = "OPENAI_API_KEY" }}, base_url = "{}" }}
-permissions = {{ http = ["{}"] }}
+permissions = {{ http = ["{}"], schemes = ["http"] }}
 "#,
         MANIFEST_HEADER.replace("defaults = false\n", ""),
         component("aw-model-openai").display(),

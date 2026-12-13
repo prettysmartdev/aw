@@ -11,7 +11,7 @@ use super::{
     Alias, AliasTarget, ConversationAccess, Exposure, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides,
     LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions,
     PluginEntry, PluginHookGrants, PluginSource, Removal, SettingOverride, SourceRef, StackName, TerminalSettings,
-    validate_env_name, validate_name, validate_namespaced_name, validate_program,
+    validate_env_name, validate_name, validate_namespaced_name, validate_program, validate_scheme,
 };
 use crate::oci::InvalidReference;
 use crate::settings::{validate_command_name, validate_flag_name};
@@ -153,6 +153,8 @@ struct RawPermissions {
     fs: Vec<Spanned<RawFsGrant>>,
     #[serde(default)]
     http: Vec<Spanned<String>>,
+    #[serde(default)]
+    schemes: Vec<Spanned<String>>,
     #[serde(default)]
     env: Vec<Spanned<String>>,
     #[serde(default)]
@@ -473,7 +475,7 @@ impl Parser<'_> {
                         Err(ManifestError::InvalidGrant {
                             hook: label.clone(),
                             message: format!(
-                                "a plugin's `permissions` grant its MCP servers only `http`, `env` and `process`; `{field}` is for a hook, under `hooks.<name>.permissions`"
+                                "a plugin's `permissions` grant its MCP servers only `http`, `schemes`, `env` and `process`; `{field}` is for a hook, under `hooks.<name>.permissions`"
                             ),
                             location: location.clone(),
                         })
@@ -765,12 +767,33 @@ impl Parser<'_> {
             .http
             .into_iter()
             .map(|grant| {
-                grant
-                    .get_ref()
-                    .parse()
-                    .map_err(|message| invalid(message, grant.span()))
+                grant.get_ref().parse().map_err(|message: String| {
+                    if grant.get_ref().contains('*') {
+                        ManifestError::InvalidHttpPattern {
+                            hook: hook.into(),
+                            grant: grant.get_ref().as_str().into(),
+                            reason: message.into(),
+                            location: self.file.location(grant.span()),
+                        }
+                    } else {
+                        invalid(message, grant.span())
+                    }
+                })
             })
             .collect::<Result<_, _>>()?;
+        let mut schemes: Vec<String> = Vec::new();
+        for scheme in raw.schemes {
+            if validate_scheme(scheme.get_ref()).is_err() {
+                return Err(ManifestError::InvalidScheme {
+                    hook: hook.to_string(),
+                    scheme: scheme.get_ref().clone(),
+                    location: self.file.location(scheme.span()),
+                });
+            }
+            if !schemes.contains(scheme.get_ref()) {
+                schemes.push(scheme.into_inner());
+            }
+        }
         let env = raw
             .env
             .into_iter()
@@ -821,6 +844,7 @@ impl Parser<'_> {
         Ok(Permissions {
             fs,
             http,
+            schemes,
             env,
             process,
             conversation,
@@ -941,13 +965,7 @@ permissions.terminal = true
         assert!(local.sha256.is_some());
         assert_eq!(local.stack.as_str(), "cheap");
         assert_eq!(local.config.table["reply"].as_str(), Some("hi"));
-        assert_eq!(
-            local.permissions.http,
-            vec![HttpGrant {
-                host: "localhost".into(),
-                port: 11434
-            }]
-        );
+        assert_eq!(local.permissions.http, vec![HttpGrant::exact("localhost", 11434)]);
         assert_eq!(local.permissions.env, vec!["LANG".to_string()]);
         assert_eq!(local.permissions.process, ["git", "/usr/bin/env"]);
         assert_eq!(local.permissions.conversation, ConversationAccess::Read);
@@ -1017,6 +1035,11 @@ permissions.terminal = true
 
     fn hook(fields: &str) -> ManifestError {
         parse_text(&format!("[aw]\nmanifest = 1\n[[hook]]\nname = \"h\"\n{fields}\n")).unwrap_err()
+    }
+
+    fn hook_ok(fields: &str) -> HookEntry {
+        let mut manifest = parse_text(&format!("[aw]\nmanifest = 1\n[[hook]]\nname = \"h\"\n{fields}\n")).unwrap();
+        manifest.hooks.remove(0)
     }
 
     #[test]
@@ -1116,6 +1139,41 @@ permissions.terminal = true
             assert!(
                 matches!(error, ManifestError::InvalidGrant { .. }),
                 "{grant}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_patterns_and_schemes() {
+        let manifest = hook_ok(
+            "kind = \"tools\"\npath = \"a\"\npermissions = { http = [\"*.github.com:443\", \"*:443\"], schemes = [\"http\", \"data\", \"http\"] }",
+        );
+        assert_eq!(
+            manifest
+                .permissions
+                .http
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["*.github.com:443", "*:443"]
+        );
+        assert_eq!(manifest.permissions.schemes, ["http", "data"]);
+        for pattern in ["*:*", "ex*.com:443", "*.*.com:443"] {
+            let error = hook(&format!(
+                "kind = \"tools\"\npath = \"a\"\npermissions = {{ http = [\"{pattern}\"] }}"
+            ));
+            assert!(
+                matches!(&error, ManifestError::InvalidHttpPattern { grant, .. } if &**grant == pattern),
+                "{pattern}: {error:?}"
+            );
+        }
+        for scheme in ["HTTP", "http:"] {
+            let error = hook(&format!(
+                "kind = \"tools\"\npath = \"a\"\npermissions = {{ schemes = [\"{scheme}\"] }}"
+            ));
+            assert!(
+                matches!(&error, ManifestError::InvalidScheme { .. }),
+                "{scheme}: {error:?}"
             );
         }
     }

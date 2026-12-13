@@ -149,7 +149,7 @@ fn record_replays_a_real_model_into_the_transcript() {
     let manifest = home.write(
         "record.toml",
         &format!(
-            "{MANIFEST_HEADER}\n[[hook]]\nname = \"anthropic\"\nkind = \"model\"\npath = '{}'\nconfig = {{ model = \"claude-opus-5-5\", api_key = {{ env = \"ANTHROPIC_API_KEY\" }}, base_url = \"{}\" }}\npermissions = {{ http = [\"{}\"] }}\n",
+            "{MANIFEST_HEADER}\n[[hook]]\nname = \"anthropic\"\nkind = \"model\"\npath = '{}'\nconfig = {{ model = \"claude-opus-5-5\", api_key = {{ env = \"ANTHROPIC_API_KEY\" }}, base_url = \"{}\" }}\npermissions = {{ http = [\"{}\"], schemes = [\"http\"] }}\n",
             anthropic.display(),
             fake.url(),
             fake.address()

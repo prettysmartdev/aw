@@ -1,0 +1,29 @@
+# Claude with web access: `fetch` reads pages as Markdown and `download`
+# saves files into the directory aw starts in.
+#
+#   make guest                       # build the components
+#   export ANTHROPIC_API_KEY=...
+#   aw -m examples/fetch.toml
+#
+# The `http` grant is the boundary: here docs.rs and any subdomain of
+# github.com, over https. A pattern never reaches an IP address, localhost
+# or a name that resolves to a private address; grant such a host by name.
+# `allow` narrows the grant further, and every call still goes through the
+# default `ask` gate.
+
+[aw]
+manifest = 1
+
+[[hook]]
+name = "anthropic"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_anthropic.wasm"
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { http = ["api.anthropic.com:443"] }
+
+[[hook]]
+name = "fetch"
+kind = "tools"
+path = "../target/wasm32-wasip3/release/aw_tools_fetch.wasm"
+config = { allow = ["https://docs.rs/*", "https://*.github.com/*", "https://*.githubusercontent.com/*"], methods = ["GET"] }
+permissions = { http = ["docs.rs:443", "*.github.com:443", "*.githubusercontent.com:443"], fs = [{ host = "{cwd}", mode = "rw" }] }

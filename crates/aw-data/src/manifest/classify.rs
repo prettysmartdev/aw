@@ -429,9 +429,22 @@ fn grants(out: &mut Changes, hook: &str, was: &crate::Grants, now: &crate::Grant
             );
         }
     }
-    let http = |grants: &crate::Grants| grants.http.iter().map(ToString::to_string).collect::<BTreeSet<_>>();
-    set(out, hook, "http", &http(was), &http(now));
     let list = |items: &[String]| items.iter().cloned().collect::<BTreeSet<_>>();
+    let http = |grants: &crate::Grants| {
+        grants
+            .http
+            .iter()
+            .map(|grant| {
+                if grant.is_pattern() {
+                    format!("{grant} (pattern)")
+                } else {
+                    grant.to_string()
+                }
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    set(out, hook, "http", &http(was), &http(now));
+    set(out, hook, "scheme", &list(&was.schemes), &list(&now.schemes));
     set(out, hook, "env", &list(&was.env), &list(&now.env));
     set(out, hook, "process", &list(&was.process), &list(&now.process));
     match (was.conversation, now.conversation) {
@@ -1055,6 +1068,12 @@ path = "second.wasm"
                 "fs: fs DIR read-write (removed)",
             ),
             case(
+                "narrow a pattern to a host",
+                edit("[\"api.example.com:443\"]", "[]"),
+                Class::Narrowing,
+                "llm: http api.example.com:443 (removed)",
+            ),
+            case(
                 "lower a limit",
                 edit("memory_mb = 128", "memory_mb = 64"),
                 Class::Narrowing,
@@ -1171,6 +1190,27 @@ path = "second.wasm"
                 ),
                 Class::Widening,
                 "llm: http evil.example:443 (new)",
+            ),
+            case(
+                "a new http pattern",
+                edit(
+                    "[\"api.example.com:443\"]",
+                    "[\"api.example.com:443\", \"*.example.com:443\"]",
+                ),
+                Class::Widening,
+                "llm: http *.example.com:443 (pattern) (new)",
+            ),
+            case(
+                "a pattern that grows",
+                edit("[\"api.example.com:443\"]", "[\"*:443\"]"),
+                Class::Widening,
+                "llm: http *:443 (pattern) (new)",
+            ),
+            case(
+                "a new scheme",
+                grant("schemes = [\"http\"]"),
+                Class::Widening,
+                "llm: scheme http (new)",
             ),
             case(
                 "a new fs grant",

@@ -198,6 +198,20 @@ Each `[[plugin]]` entry names its directory with exactly one of `path`, relative
 ## AW0172
 A `[[plugin]]` entry gives grants or config to an aw hook the plugin does not ship under `extensions."dev.prettysmart.aw".hooks`. Use one of the names the message lists, or remove the entry.
 
+## AW0180
+An `http` grant is `host:port`, or a pattern: `*.example.com:443` for any subdomain of `example.com` (not `example.com` itself), `*:443` for any public host on port 443, or `example.com:*` for any port of one host. `*` may stand only for the whole leftmost label or the whole host, and `*:*`, any host on any port, is refused. A pattern never matches an IP address or `localhost`, and never reaches an address that is not public: grant such hosts by name.
+
+```toml
+permissions = { http = ["docs.rs:443", "*.github.com:443"] }
+```
+
+## AW0181
+`permissions.schemes` lists the URL schemes a hook may use besides `https`, which every hook has, in lowercase and without `:`, such as `http`, `file` or `data`.
+
+```toml
+permissions = { http = ["localhost:11434"], schemes = ["http"] }
+```
+
 ## Runtime
 
 ## AW0200
@@ -313,6 +327,20 @@ A hook edits the manifest file the session runs, so each edit starts from that f
 
 ## AW0237
 A hook suggests what you might send next through `aw:host/terminal.suggest`: aw shows it dim in the input line, and it becomes your message only if you press Tab and then Enter. Even so, a suggestion can steer you, so a hook makes one only with `permissions = { suggest = true }`, which `aw add` offers when the component asks for it. Without it, the call fails inside the hook and the session continues.
+
+## AW0270
+A hook sent an HTTP request to a host its grants allow through a pattern, such as `*:443`, and the host's name resolved to an address that is not public: loopback, private, shared, link-local (where cloud metadata services live), multicast or unspecified, in IPv4 or IPv6 form. aw resolves the name itself, checks every address, and connects only to one it checked, so a name cannot be re-pointed after the check. The request fails inside the hook and the session continues. If the hook should reach that host, grant it by name:
+
+```toml
+permissions = { http = ["intranet.example.com:443"] }
+```
+
+## AW0271
+Every hook may use `https`. Any other scheme, plain `http` included, must be granted in `permissions.schemes`. A redirect from `https` to `http` is a new request and needs the grant too. The request fails inside the hook and the session continues.
+
+```toml
+permissions = { http = ["localhost:11434"], schemes = ["http"] }
+```
 
 ## Integrity
 

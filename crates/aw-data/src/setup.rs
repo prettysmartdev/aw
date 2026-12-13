@@ -318,15 +318,24 @@ impl ModelSetup {
     }
 
     /// The `http` grants the hook needs in `env`: its endpoint's, then the
-    /// preset's own, without duplicates.
+    /// preset's own, without duplicates, and `schemes = ["http"]` when the
+    /// endpoint is plain HTTP.
     pub fn grants(&self, env: &ProcessEnv) -> Result<Vec<PermissionRequest>, InvalidEndpoint> {
-        let endpoint = self.endpoint(env)?.map(|endpoint| endpoint.authority);
+        let endpoint = self.endpoint(env)?;
+        let plain = endpoint
+            .as_ref()
+            .is_some_and(|endpoint| endpoint.url.starts_with("http://"));
         let mut grants: Vec<PermissionRequest> = Vec::new();
-        for grant in endpoint.into_iter().chain(self.http.iter().cloned()) {
+        let authority = endpoint.map(|endpoint| endpoint.authority);
+        for grant in authority.into_iter().chain(self.http.iter().cloned()) {
             let grant = PermissionRequest::Http(grant);
             if !grants.contains(&grant) {
                 grants.push(grant);
             }
+        }
+        // Every hook has `https`; a plain-HTTP endpoint needs the scheme.
+        if plain {
+            grants.push(PermissionRequest::Scheme("http".to_string()));
         }
         Ok(grants)
     }
@@ -404,10 +413,7 @@ impl Url {
 
     fn authority(&self) -> HttpGrant {
         let port = self.port.unwrap_or(if self.scheme == "https" { 443 } else { 80 });
-        HttpGrant {
-            host: self.host.clone(),
-            port,
-        }
+        HttpGrant::exact(self.host.clone(), port)
     }
 }
 
@@ -489,6 +495,20 @@ mod tests {
             at(Some("https://proxy/ollama/v1/")),
             pair("https://proxy/ollama/v1", "proxy:443")
         );
+        let schemes = |value: Option<&str>| {
+            let env = match value {
+                Some(value) => ProcessEnv::new("/").with_var("OLLAMA_HOST", value),
+                None => ProcessEnv::new("/"),
+            };
+            setup
+                .grants(&env)
+                .unwrap()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(schemes(None), ["http localhost:11434", "scheme http"]);
+        assert_eq!(schemes(Some("https://gpu")), ["http gpu:443"]);
         let error = at(Some("ftp://x")).unwrap_err();
         assert_eq!(
             error.to_string(),
