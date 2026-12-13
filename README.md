@@ -6,7 +6,9 @@ aw is built on WebAssembly (WASI 0.3): see [how it works](#how-it-works).
 
 If you want an agent that does something weird (talks to one specific internal API, uses a model nobody else supports, approves tool calls based on the phase of the moon, etc), you write or swap one small component and keep the rest.
 
-<!-- demo GIF goes here -->
+<p align="center">
+  <img src="docs/assets/demo.gif" width="900" alt="aw refusing a read outside the project, then adding a cargo-only tool to its own manifest after you approve it">
+</p>
 
 ## Things you can build
 

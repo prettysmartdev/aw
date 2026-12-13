@@ -51,13 +51,7 @@ Record it after a release, never before: the demo manifest uses aw's published c
 
 4. **Watch both takes** against the list under [Check the take](#check-the-take). If one is off, run step 3 again.
 
-5. **Commit the GIF.** `docs/assets/demo.gif` is the one asset in the repository. The first time, put it in the README in place of the `<!-- demo GIF goes here -->` line:
-
-   ```markdown
-   ![aw refusing a read outside the project, then adding a cargo-only tool to its own manifest after you approve it](docs/assets/demo.gif)
-   ```
-
-   Commit it on a branch and open a pull request to `main`. For later releases, commit the new GIF the same way.
+5. **Commit the GIF.** `docs/assets/demo.gif` is the one asset in the repository, and the README already shows it, centred. Commit the new one on a branch and open a pull request to `main`.
 
 The agent's manifest is [`demo/aw.toml`](demo/aw.toml); change its `model` there. Each take is a short tape of its own settings, [`demo/dark.tape`](demo/dark.tape) or [`demo/light.tape`](demo/light.tape) (theme, font size, outputs), that sources the shared steps. The steps wait for aw's own prompts (`Allow …?`, `Apply?`, the `›` input line) rather than for fixed times, so a slow answer makes a take longer, not broken. A prompt the steps do not expect, though, stops the take until a wait times out, and the script with it.
 
