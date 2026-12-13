@@ -78,7 +78,7 @@ impl Parse for Marks {
 }
 
 /// `["a", "b"]`.
-fn strings(input: ParseStream) -> syn::Result<Vec<String>> {
+pub(crate) fn strings(input: ParseStream) -> syn::Result<Vec<String>> {
     let content;
     syn::bracketed!(content in input);
     let items = content.parse_terminated(<LitStr as Parse>::parse, Token![,])?;
@@ -86,7 +86,7 @@ fn strings(input: ParseStream) -> syn::Result<Vec<String>> {
 }
 
 /// A literal default as JSON: a string, number or `true`/`false`.
-fn default(expr: &Expr) -> syn::Result<String> {
+pub(crate) fn default(expr: &Expr) -> syn::Result<String> {
     let negative = matches!(expr, Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)));
     let lit = match expr {
         Expr::Lit(lit) => &lit.lit,
@@ -115,7 +115,7 @@ fn default(expr: &Expr) -> syn::Result<String> {
 }
 
 /// The last segment of a type's path and its first generic argument.
-fn last_segment(ty: &Type) -> Option<(String, Option<&Type>)> {
+pub(crate) fn last_segment(ty: &Type) -> Option<(String, Option<&Type>)> {
     let Type::Path(path) = ty else {
         return None;
     };
@@ -131,7 +131,7 @@ fn last_segment(ty: &Type) -> Option<(String, Option<&Type>)> {
 }
 
 /// Whether the type is a `Secret`, or an `Option` of one.
-fn is_secret(ty: &Type) -> bool {
+pub(crate) fn is_secret(ty: &Type) -> bool {
     match last_segment(ty) {
         Some((name, _)) if name == "Secret" => true,
         Some((name, Some(inner))) if name == "Option" => is_secret(inner),
@@ -154,7 +154,7 @@ fn type_of(ty: &Type) -> Option<&'static str> {
 }
 
 /// The first paragraph of the doc comment, as one line.
-fn doc_line(attrs: &[syn::Attribute]) -> String {
+pub(crate) fn doc_line(attrs: &[syn::Attribute]) -> String {
     let mut words = Vec::new();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("doc")) {
         if let syn::Meta::NameValue(pair) = &attr.meta
@@ -173,7 +173,7 @@ fn doc_line(attrs: &[syn::Attribute]) -> String {
 
 /// The key serde reads the field from: `#[serde(rename = "…")]`, else its
 /// name.
-fn serde_key(field: &syn::Field) -> syn::Result<Option<String>> {
+pub(crate) fn serde_key(field: &syn::Field) -> syn::Result<Option<String>> {
     let mut key = None;
     for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| {

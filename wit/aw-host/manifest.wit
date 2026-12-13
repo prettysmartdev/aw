@@ -128,6 +128,32 @@ interface manifest {
         /// The grants it asks for, as `aw check` lists them, such as
         /// `status 1 line`; each is approved by the user when added.
         grants: list<string>,
+        /// Every key its `config` may set, in declaration order. The host
+        /// refuses a hook whose config sets another key, a value of
+        /// another type or leaves out a required key.
+        config: list<config-key-info>,
+    }
+
+    /// One key of a component's `config`, as its `aw:metadata` declares
+    /// it.
+    record config-key-info {
+        /// The key, as `config = { … }` names it.
+        key: string,
+        /// What it does.
+        doc: string,
+        /// What it takes, in words: `a string`, `true or false`, `a whole
+        /// number`, `a number`, `a list of strings`, `one of "a", "b"`, or
+        /// `a table or list, as its description says`.
+        takes: string,
+        /// Its value when the config leaves it out, as TOML writes it,
+        /// such as `["sh", "-c"]`, or in words when it is worked out at
+        /// run time; none when it has no default.
+        default: option<string>,
+        /// Whether the hook cannot start without it.
+        required: bool,
+        /// Whether it holds a secret, which the config writes as
+        /// `{ env = "NAME" }`.
+        secret: bool,
     }
 
     /// aw's published components, which a hook may add with `add-hook`.

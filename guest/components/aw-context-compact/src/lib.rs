@@ -43,15 +43,17 @@ const PREFIX: &str = "Summary of the earlier conversation:";
 const MAX_RESULT: usize = 2_000;
 
 /// The hook's config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Compact {
     /// The estimated size of a request, in tokens of about four characters,
     /// above which older turns are summarised.
     #[serde(default = "default_threshold")]
+    #[config(default = 100000)]
     threshold: usize,
     /// How many of the latest user turns are always sent word for word.
     #[serde(default = "default_keep_turns")]
+    #[config(default = 2)]
     keep_turns: usize,
 }
 

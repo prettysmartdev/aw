@@ -175,6 +175,17 @@ fn errors_render_with_code_pointer_and_fix() {
             ]),
             vec!["run"],
         ),
+        (
+            "invalid_config",
+            manifest(&[
+                hook("driver", "driver", "driver", ""),
+                format!(
+                    "[[hook]]\nname = \"cargo\"\nkind = \"tools\"\npath = '{}'\nconfig = {{ program = \"cargo\" }}\n",
+                    aw_test::components_dir().join("aw_tools_shell.wasm").display()
+                ),
+            ]),
+            vec!["run"],
+        ),
         ("bad_flag", agent(), vec!["run", "--frobnicate"]),
         ("named_not_found", agent(), vec!["run", "work"]),
     ];

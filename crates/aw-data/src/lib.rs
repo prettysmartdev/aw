@@ -5,6 +5,7 @@
 //! Wasmtime, no network and no terminal.
 
 mod config;
+mod config_keys;
 mod defaults;
 mod digest;
 mod env;
@@ -27,7 +28,8 @@ mod source;
 pub mod vars;
 mod version;
 
-pub use config::ResolvedConfig;
+pub use config::{ResolvedConfig, Shape};
+pub use config_keys::{ConfigKeyDecl, ConfigProblem, ConfigType, check_config};
 pub use defaults::{
     AvailableComponent, Components, DEV_COMPONENTS_VAR, DefaultHook, Defaults, STARTER_FILES, STARTER_MANIFEST,
     STARTER_MODELS,

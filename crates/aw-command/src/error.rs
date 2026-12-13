@@ -712,6 +712,7 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::GrantGuestPath { .. } => ("AW0143", Usage),
         ManifestError::DuplicateGuestPath { .. } => ("AW0144", Usage),
         ManifestError::InvalidTerminal { .. } => ("AW0145", Usage),
+        ManifestError::InvalidConfig { .. } => ("AW0146", Usage),
         ManifestError::UnknownPlaceholder { .. } => ("AW0160", Usage),
         ManifestError::InvalidHttpPattern { .. } => ("AW0180", Usage),
         ManifestError::InvalidScheme { .. } => ("AW0181", Usage),
@@ -784,7 +785,7 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
         EngineError::InvalidComponent { .. } => ("AW0307", Integrity),
         EngineError::InvalidMetadata { source, .. } if source.needs_newer_aw() => ("AW0316", Integrity),
         EngineError::InvalidMetadata {
-            source: MetadataError::InvalidSetting { .. },
+            source: MetadataError::InvalidSetting { .. } | MetadataError::InvalidConfigKey { .. },
             ..
         } => ("AW0320", Integrity),
         EngineError::InvalidMetadata { .. } => ("AW0309", Integrity),
@@ -833,7 +834,7 @@ fn inspect_code(error: &InspectError) -> (&'static str, ExitClass) {
         InspectError::Invalid { .. } => ("AW0307", Integrity),
         InspectError::Metadata { source, .. } if source.needs_newer_aw() => ("AW0316", Integrity),
         InspectError::Metadata {
-            source: MetadataError::InvalidSetting { .. },
+            source: MetadataError::InvalidSetting { .. } | MetadataError::InvalidConfigKey { .. },
             ..
         } => ("AW0320", Integrity),
         InspectError::Metadata { .. } => ("AW0309", Integrity),
@@ -889,6 +890,7 @@ const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a loc
 
 fn manifest_help(error: &ManifestError) -> String {
     match error {
+        ManifestError::InvalidConfig { key, problem, .. } => problem.fix(key),
         ManifestError::NotInFile { hook, below: true, .. } => format!(
             "add an entry that replaces it, with `replace = true`, or remove it with remove-hook:\n[[hook]]\nname = \"{hook}\"\nreplace = true"
         ),
@@ -1306,6 +1308,22 @@ mod tests {
                 "AW0145",
                 Usage,
                 "{state}, {manifest}",
+            ),
+            (
+                m(ManifestError::InvalidConfig {
+                    hook: "cargo".into(),
+                    key: "program".into(),
+                    problem: Box::new(aw_data::ConfigProblem::Type {
+                        takes: aw_data::ConfigType::Strings,
+                        found: aw_data::Shape::String,
+                        doc: "The program to run, and any arguments that come first.".into(),
+                        example: "[\"…\"]".into(),
+                    }),
+                    location: Some(Box::new(location())),
+                }),
+                "AW0146",
+                Usage,
+                "write it as `program = [\"…\"]`",
             ),
             (
                 m(ManifestError::NotInFile {

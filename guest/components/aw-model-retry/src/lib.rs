@@ -9,14 +9,16 @@ use aw::prelude::*;
 use serde::Deserialize;
 
 /// The middleware's config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Retry {
     /// How many times to try in all.
     #[serde(default = "default_attempts")]
+    #[config(default = 3)]
     attempts: u32,
     /// The wait before the second try; it doubles for each try after that.
     #[serde(default = "default_delay_ms")]
+    #[config(default = 1000)]
     delay_ms: u64,
 }
 

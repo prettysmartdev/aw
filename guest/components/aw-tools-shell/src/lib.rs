@@ -1,7 +1,10 @@
-//! A `shell` tool that runs a command line with the shell the hook is
-//! granted, in the first granted directory, and answers with its output. A
-//! directory granted without a `guest` path has the same path for the
-//! shell as for the hook's other tools.
+//! A tool that runs a command line with the shell the hook is granted, or
+//! one program with the arguments the model gives, in the first granted
+//! directory, and answers with its output. A directory granted without a
+//! `guest` path has the same path for the program as for the hook's other
+//! tools.
+//!
+//! By default the tool is `shell`, and runs its `command` with `sh -c`:
 //!
 //! ```toml
 //! [[hook]]
@@ -12,9 +15,26 @@
 //! limits = { call_timeout_ms = 120000 }
 //! ```
 //!
-//! The shell runs natively with your rights: what it may do is decided by
+//! With `program`, the tool is named after the program and runs it directly,
+//! without a shell, with its `args`, one item each: `{"args": ["build",
+//! "--release"]}` runs `cargo build --release`. Only the granted program
+//! starts, so no argument can start another one.
+//!
+//! ```toml
+//! [[hook]]
+//! name = "cargo"
+//! kind = "tools"
+//! path = "components/aw_tools_shell.wasm"
+//! config = { program = ["cargo"] }
+//! permissions = { process = ["cargo"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
+//! limits = { call_timeout_ms = 600000 }
+//! ```
+//!
+//! The program runs natively with your rights: what it may do is decided by
 //! the gate, not the sandbox. A command is killed when it runs past the
 //! hook's `limits.call_timeout_ms`.
+
+use std::path::Path;
 
 use aw::prelude::*;
 use aw::process::{Command, ExitStatus};
@@ -27,21 +47,101 @@ use serde::Deserialize;
 /// longer output, where errors usually are.
 const MAX_OUTPUT: usize = 30_000;
 
-/// The hook's config.
-#[derive(Deserialize)]
+/// The hook's config, as the manifest gives it.
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
-struct Shell {
-    /// The program and the arguments the command line follows; the program
-    /// must be granted in `permissions.process`.
-    #[serde(default = "sh")]
-    shell: Vec<String>,
+struct Config {
+    /// The shell and its arguments, which the model's `command` string
+    /// follows as one last argument; the program must be granted in
+    /// `permissions.process`. Set `shell` or `program`, not both.
+    #[config(default = ["sh", "-c"])]
+    shell: Option<Vec<String>>,
+    /// Instead of `shell`: one program, and any arguments that always come
+    /// first, such as `["cargo"]`, that runs with the model's arguments,
+    /// each as one argument and through no shell; the program must be
+    /// granted in `permissions.process`. The tool is then named after the
+    /// program and takes `args`, a list.
+    program: Option<Vec<String>>,
+    /// The tool's name; by default `shell`, or the program's file name with
+    /// `program`.
+    name: Option<String>,
     /// The directory commands run in, as the hook sees it; by default the
     /// first granted directory.
     cwd: Option<String>,
 }
 
-fn sh() -> Vec<String> {
-    vec!["sh".to_string(), "-c".to_string()]
+/// The hook.
+#[derive(Deserialize)]
+#[serde(try_from = "Config")]
+struct Shell {
+    /// The tool's name.
+    name: String,
+    /// What the tool runs.
+    runs: Runs,
+    /// The directory commands run in, if the config sets it.
+    cwd: Option<String>,
+}
+
+/// What the tool runs: a program and the arguments that come before the
+/// model's.
+enum Runs {
+    /// The model's command line, as one last argument.
+    CommandLine(String, Vec<String>),
+    /// The model's arguments, each as one argument.
+    Args(String, Vec<String>),
+}
+
+impl TryFrom<Config> for Shell {
+    type Error = String;
+
+    fn try_from(config: Config) -> Result<Self, String> {
+        let (runs, default_name) = match (config.shell, config.program) {
+            (Some(_), Some(_)) => {
+                return Err(
+                    "set `shell` or `program`, not both: `program` runs one program with the model's \
+                            arguments, `shell` runs a command line"
+                        .to_string(),
+                );
+            }
+            (None, Some(program)) => {
+                let (program, args) = program
+                    .split_first()
+                    .ok_or("`program` is empty: give the program to run, such as [\"cargo\"]")?;
+                let name = tool_name(program);
+                (Runs::Args(program.clone(), args.to_vec()), name)
+            }
+            (shell, None) => {
+                let shell = shell.unwrap_or_else(|| vec!["sh".to_string(), "-c".to_string()]);
+                let (program, args) = shell
+                    .split_first()
+                    .ok_or("`shell` is empty: give the shell and its arguments, such as [\"sh\", \"-c\"]")?;
+                (Runs::CommandLine(program.clone(), args.to_vec()), "shell".to_string())
+            }
+        };
+        let name = config.name.unwrap_or(default_name);
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return Err(format!(
+                "`name` {name:?} is not a tool name: use letters, digits, `_` and `-`"
+            ));
+        }
+        Ok(Shell {
+            name,
+            runs,
+            cwd: config.cwd,
+        })
+    }
+}
+
+/// A tool name for `program`: its file name, with any character a tool
+/// name can't have as `_`.
+fn tool_name(program: &str) -> String {
+    let file = Path::new(program)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| program.to_string());
+    file.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .collect()
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -50,21 +150,39 @@ struct Run {
     command: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct RunArgs {
+    /// The arguments, one item each, without the program's name.
+    args: Vec<String>,
+}
+
 #[aw::hook(permissions(process = ["sh"], env = ["PATH", "HOME"], fs = [{ mode = "rw" }]))]
 impl Tools for Shell {
     async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
-        let mut tools = vec![ToolSpec::new::<Run>("shell", self.description())];
+        let spec = match &self.runs {
+            Runs::CommandLine(..) => ToolSpec::new::<Run>(&self.name, self.description()),
+            Runs::Args(..) => ToolSpec::new::<RunArgs>(&self.name, self.description()),
+        };
+        let mut tools = vec![spec];
         tools.extend(next.list().await?);
         Ok(tools)
     }
 
     async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<ToolResult> {
-        if call.name != "shell" {
+        if call.name != self.name {
             return next.call(call).await;
         }
-        Ok(match call.args::<Run>() {
-            Ok(args) => self.run(&call.id, &args.command).await,
-            Err(error) => ToolResult::error(&call.id, format!("invalid arguments for shell: {error}")),
+        let command = match &self.runs {
+            Runs::CommandLine(program, args) => call
+                .args::<Run>()
+                .map(|run| Command::new(program).args(args).arg(run.command)),
+            Runs::Args(program, args) => call
+                .args::<RunArgs>()
+                .map(|run| Command::new(program).args(args).args(run.args)),
+        };
+        Ok(match command {
+            Ok(command) => self.run(&call.id, command).await,
+            Err(error) => ToolResult::error(&call.id, format!("invalid arguments for {}: {error}", self.name)),
         })
     }
 }
@@ -75,10 +193,19 @@ impl Shell {
             Some(dir) => format!(" in {dir}"),
             None => String::new(),
         };
+        let runs = match &self.runs {
+            Runs::CommandLine(program, args) => {
+                format!("Runs a command line with `{}`{cwd} and", join(program, args))
+            }
+            Runs::Args(program, args) => format!(
+                "Runs `{}`{cwd} with the arguments in `args`, one item each, without a shell: \
+                 quotes, globs, pipes and `;` reach it as plain text, and",
+                join(program, args)
+            ),
+        };
         format!(
-            "Runs a command line with `{}`{cwd} and returns its output, standard output and error interleaved. \
-             Commands that run too long are killed.",
-            self.shell.join(" ")
+            "{runs} returns its output, standard output and error interleaved. \
+             Commands that run too long are killed."
         )
     }
 
@@ -86,11 +213,7 @@ impl Shell {
         self.cwd.clone().or_else(|| aw::fs::granted_dirs().into_iter().next())
     }
 
-    async fn run(&self, call_id: &str, command_line: &str) -> ToolResult {
-        let Some((program, args)) = self.shell.split_first() else {
-            return ToolResult::error(call_id, "the hook's `shell` config is empty");
-        };
-        let mut command = Command::new(program).args(args).arg(command_line);
+    async fn run(&self, call_id: &str, mut command: Command) -> ToolResult {
         if let Some(dir) = self.cwd() {
             command = command.cwd(dir);
         }
@@ -117,6 +240,14 @@ impl Shell {
                 .with_status(status.to_string()),
         }
     }
+}
+
+/// `program` and `args`, as a command line shows them.
+fn join(program: &str, args: &[String]) -> String {
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `output` without trailing whitespace, and with the middle left out when
@@ -151,6 +282,58 @@ fn ceil(text: &str, index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn configure(config: &str) -> Result<Shell, String> {
+        let config: Config = serde_json::from_str(config).map_err(|error| error.to_string())?;
+        Shell::try_from(config)
+    }
+
+    #[test]
+    fn the_default_is_a_shell_tool_running_sh() {
+        let shell = configure("{}").unwrap();
+        assert_eq!(shell.name, "shell");
+        assert!(matches!(&shell.runs, Runs::CommandLine(program, args) if program == "sh" && args == &["-c"]));
+    }
+
+    #[test]
+    fn a_program_is_named_after_its_file_and_takes_arguments() {
+        let shell = configure(r#"{"program": ["/usr/bin/cargo", "+nightly"]}"#).unwrap();
+        assert_eq!(shell.name, "cargo");
+        assert!(
+            matches!(&shell.runs, Runs::Args(program, args) if program == "/usr/bin/cargo" && args == &["+nightly"])
+        );
+        assert_eq!(tool_name("python3.12"), "python3_12");
+        assert_eq!(
+            configure(r#"{"program": ["cargo"], "name": "rust"}"#).unwrap().name,
+            "rust"
+        );
+    }
+
+    #[test]
+    fn configs_that_cannot_work_say_why() {
+        let both = configure(r#"{"shell": ["sh", "-c"], "program": ["cargo"]}"#)
+            .err()
+            .unwrap();
+        assert!(both.contains("not both"), "{both}");
+        assert!(
+            configure(r#"{"program": []}"#)
+                .err()
+                .unwrap()
+                .contains("`program` is empty")
+        );
+        assert!(
+            configure(r#"{"shell": []}"#)
+                .err()
+                .unwrap()
+                .contains("`shell` is empty")
+        );
+        assert!(
+            configure(r#"{"name": "my tool"}"#)
+                .err()
+                .unwrap()
+                .contains("not a tool name")
+        );
+    }
 
     #[test]
     fn short_output_is_kept() {

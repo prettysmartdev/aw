@@ -72,7 +72,8 @@ pub use explain::{ERRORS, ErrorDoc, ExplainCommand, ExplainCommandBuilder, error
 pub use frontend::{Answer, Ask, Frontend, Notice, Question, Status, StatusKind};
 pub use init::{DEFAULT_MANIFEST, InitCommand, InitCommandBuilder, InitFrontend, Initialised};
 pub use inspect::{
-    InspectCommand, InspectCommandBuilder, InspectFrontend, InspectedHook, InspectedSetting, InspectedTool, Inspection,
+    InspectCommand, InspectCommandBuilder, InspectFrontend, InspectedConfigKey, InspectedHook, InspectedSetting,
+    InspectedTool, Inspection,
 };
 pub use jsonl::{error_line, notice_line, status_line};
 pub use ls::{ListedManifest, LsCommand, LsCommandBuilder, LsFrontend, ManifestList};

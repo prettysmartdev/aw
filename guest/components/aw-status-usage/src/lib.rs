@@ -54,7 +54,7 @@ const TOTALS: State<Totals> = State::new("totals");
 const CATALOG: State<Catalog> = State::new("models");
 
 /// The hook's config.
-#[derive(Deserialize, aw::Settings)]
+#[derive(Deserialize, aw::Settings, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct StatusUsage {
     /// Shows the session's usage after the provider and model: tokens,
@@ -65,6 +65,11 @@ struct StatusUsage {
     /// The usage fields of the status line, in order, as a JSON list.
     #[setting(runtime, json)]
     #[serde(default = "Field::defaults")]
+    #[config(
+        json,
+        doc = "The usage fields of the status line, in order: a list of `tokens`, `cache`, `cost` and `context`.",
+        default = ["tokens", "cache", "cost", "context"]
+    )]
     fields: Vec<Field>,
     /// Prints a line at the end of each turn (needs the terminal).
     #[serde(default)]

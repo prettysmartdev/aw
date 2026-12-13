@@ -927,6 +927,70 @@ fn no_hook_edits_itself_or_an_entry_that_holds_the_manifest_grant() {
 }
 
 #[test]
+fn config_the_component_does_not_read_is_refused_before_it_is_written() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, &manifest_tools());
+    let running = manifest(&home);
+    let shell = aw_test::components_dir().join("aw_tools_shell.wasm");
+    fake.push([
+        // The edit from the log that prompted the check: a string where
+        // `program` takes a list.
+        Reply::tool_use(
+            "manifest_add_hook",
+            serde_json::json!({
+                "hook": "cargo",
+                "toml": format!(
+                    "kind = \"tools\"\npath = '{}'\nconfig = {{ program = \"cargo\" }}\npermissions = {{ process = [\"cargo\"] }}",
+                    shell.display()
+                ),
+            }),
+        ),
+        Reply::tool_use(
+            "manifest_set_config",
+            serde_json::json!({"hook": "anthropic", "key": "modle", "value": "claude-sonnet-5-5"}),
+        ),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let mut aw = chat(&home);
+
+    expect(&mut aw, "› ");
+    aw.send("add a cargo tool\r").unwrap();
+    // Refused before any approval is asked: the widening prompt never shows.
+    let before = match aw.expect("error[AW0146]: hook `cargo`'s config `program`") {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => fail(&mut aw, &format!("waiting for AW0146: {error}")),
+    };
+    assert!(!before.contains("Apply?"), "asked before checking: {before:?}");
+    expect(&mut aw, "error[AW0146]: hook `anthropic` has no config key");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    // The next turn runs: nothing broken was written for it to load.
+    aw.send("go on\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› ");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+    assert_eq!(manifest(&home), running, "nothing written");
+    let refused = tool_results(&fake.requests()[2]);
+    assert_eq!(refused.matches("error[AW0146]").count(), 2, "{refused}");
+    assert!(
+        refused.contains("hook `cargo`'s config `program` must be a list of strings, not a string"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("hook `anthropic` has no config key `modle`"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(r#"program = [\"…\"]"#),
+        "the model is told how to write it: {refused}"
+    );
+}
+
+#[test]
 fn an_edit_over_a_changed_file_is_a_conflict_and_writes_nothing() {
     let home = TestHome::new();
     let fake = FakeAnthropic::start([]);

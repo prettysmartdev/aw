@@ -5,6 +5,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::config_keys::{ConfigKeyDecl, parse_config};
 use crate::manifest::{ConversationAccess, FsMode, HttpGrant, MAX_STATUS_LINES};
 use crate::resolve::Grants;
 use crate::settings::{SettingDecl, parse_settings};
@@ -36,6 +37,9 @@ pub struct ComponentMetadata {
     /// The settings the component declares: config keys that flags and
     /// run-time commands may change, each key once.
     pub settings: Vec<SettingDecl>,
+    /// The config keys the component reads, each once; none when it does
+    /// not declare them, and then its config is not checked.
+    pub config: Option<Vec<ConfigKeyDecl>>,
 }
 
 /// One capability a component asks for.
@@ -104,6 +108,14 @@ pub enum MetadataError {
         /// What is wrong with it.
         reason: String,
     },
+    /// A declared config key is invalid.
+    #[error("its `aw:metadata` config key `{key}` is invalid: {reason}")]
+    InvalidConfigKey {
+        /// The key, as written.
+        key: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// A declared slash command is invalid.
     #[error("its `aw:metadata` command `{name}` is invalid: {reason}")]
     InvalidCommand {
@@ -138,6 +150,8 @@ struct RawMetadata {
     commands: Vec<serde_json::Value>,
     #[serde(default)]
     settings: Vec<serde_json::Value>,
+    #[serde(default)]
+    config: Option<Vec<serde_json::Value>>,
 }
 
 /// `"requires": [">=0.2"]`, as `docs/06-wit-interfaces.md` defines it, or one requirement as a
@@ -235,6 +249,9 @@ impl ComponentMetadata {
                     metadata.commands.push(command);
                 }
                 parse_settings(raw.settings, &mut metadata.settings)?;
+                if let Some(config) = raw.config {
+                    parse_config(config, metadata.config.get_or_insert_with(Vec::new))?;
+                }
             }
         }
         Ok(metadata)

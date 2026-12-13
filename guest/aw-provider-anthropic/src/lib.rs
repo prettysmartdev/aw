@@ -47,21 +47,27 @@ pub const BASE_URL: &str = "https://api.anthropic.com";
 /// The provider's name, as usage reports it in `aw.provider`.
 pub const PROVIDER: &str = "anthropic";
 
+/// The beta that lets a request say what happens to replayed thinking blocks
+/// whose conversation changed, sent as `anthropic-beta` with every request
+/// that replays thinking.
+pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
 /// Starts a streaming completion of `req` at `base_url` and returns its
 /// events as they arrive.
 ///
 /// Fails before streaming when the API refuses the request; a stream that
 /// fails later ends with a [`ModelEvent::Error`].
 pub async fn complete(base_url: &str, api_key: &str, req: &Request, options: &Options) -> aw::Result<Events> {
-    let body = serde_json::to_vec(&request_body(req, options))?;
-    let response = http::Request::post(format!("{}/v1/messages", base_url.trim_end_matches('/')))
+    let body = request_body(req, options);
+    let mut request = http::Request::post(format!("{}/v1/messages", base_url.trim_end_matches('/')))
         .header("x-api-key", api_key)
         .header("anthropic-version", API_VERSION)
         .header("content-type", "application/json")
-        .header("accept", "text/event-stream")
-        .body(body)
-        .send()
-        .await?;
+        .header("accept", "text/event-stream");
+    if body.get("thinking").is_some() {
+        request = request.header("anthropic-beta", THINKING_BINDING_BETA);
+    }
+    let response = request.body(serde_json::to_vec(&body)?).send().await?;
     let status = response.status();
     if status != 200 {
         let text = response.into_body().text().await.unwrap_or_default();
@@ -137,6 +143,12 @@ pub struct Options {
 /// and empty text is dropped, as the API requires. The system prompt and the
 /// last message are marked for prompt caching.
 ///
+/// A request that replays thinking asks the API to drop the thinking blocks
+/// whose conversation has changed since they were made, instead of refusing
+/// the request: a manifest reload that changes the tools, or a compaction
+/// that keeps the last turns, changes it. That needs
+/// [`THINKING_BINDING_BETA`], which [`complete`] sends.
+///
 /// ```
 /// use aw_provider_anthropic::{Options, request_body};
 ///
@@ -186,7 +198,28 @@ pub fn request_body(req: &Request, options: &Options) -> Value {
     if let Some(effort) = &options.effort {
         body.insert("output_config".into(), json!({"effort": effort}));
     }
+    if replays_thinking(&req.messages) {
+        body.insert(
+            "thinking".into(),
+            json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}),
+        );
+    }
     Value::Object(body)
+}
+
+/// Whether `messages` send thinking back to the API: signed or redacted
+/// thinking in an assistant message. Only a thinking model made them, so a
+/// request without them leaves `thinking` to the model's default.
+fn replays_thinking(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .filter(|message| message.role == Role::Assistant)
+        .flat_map(|message| &message.parts)
+        .any(|part| match part {
+            Part::Thinking(thinking) => thinking.signature.is_some(),
+            Part::RedactedThinking(_) => true,
+            _ => false,
+        })
 }
 
 fn mark_for_cache(block: Option<&mut Value>) {
@@ -549,6 +582,24 @@ mod tests {
         assert_eq!(messages[2]["content"][1]["cache_control"]["type"], "ephemeral");
         assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
         assert!(body.get("output_config").is_none());
+        assert_eq!(
+            body["thinking"],
+            json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}),
+            "replayed thinking is dropped, not refused, when the conversation changed"
+        );
+    }
+
+    #[test]
+    fn requests_without_replayed_thinking_leave_thinking_alone() {
+        let unsigned = Message::new(Role::Assistant, vec![Part::Thinking(Thinking::new("hmm"))]);
+        let req = Request::new(vec![Message::user("hi"), unsigned, Message::user("again")]);
+        assert!(request_body(&req, &options()).get("thinking").is_none());
+        let redacted = Message::new(Role::Assistant, vec![Part::RedactedThinking("opaque".into())]);
+        let req = Request::new(vec![Message::user("hi"), redacted, Message::user("again")]);
+        assert_eq!(
+            request_body(&req, &options())["thinking"]["block_binding"]["prefix_mismatch_behavior"],
+            "drop_block"
+        );
     }
 
     #[test]

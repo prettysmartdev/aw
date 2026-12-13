@@ -21,7 +21,7 @@ use serde::Deserialize;
 const ALWAYS: State<BTreeSet<String>> = State::new("always");
 
 /// The gate's config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Ask {
     /// Tools that run without asking.

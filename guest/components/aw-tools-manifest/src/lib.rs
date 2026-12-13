@@ -16,13 +16,13 @@
 //! entry that holds `manifest`.
 
 use aw::commands::Outcome;
-use aw::manifest::{self, Class, Component, Edit, ManifestError, Position, Preview};
+use aw::manifest::{self, Class, Component, ConfigKey, Edit, ManifestError, Position, Preview};
 use aw::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 /// The hook takes no config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct ManifestTools {}
 
@@ -131,14 +131,15 @@ impl Tools for ManifestTools {
             ToolSpec::without_args(
                 "manifest_available",
                 "Lists aw's published components that manifest_add_hook can add: for each, the line that \
-                 names it in a `[[hook]]` table, the hook kinds it provides, what it does and the grants it \
-                 asks for.",
+                 names it in a `[[hook]]` table, the hook kinds it provides, what it does, the grants it \
+                 asks for, and every key its `config` takes, with its type, default and meaning. A hook's \
+                 config may set only those keys, with values of those types; aw refuses anything else.",
             ),
             ToolSpec::new::<AddHook>(
                 "manifest_add_hook",
-                "Adds a hook to the agent's manifest. Find aw's published components, and the line that \
-                 names each, with manifest_available. A hook that needs a capability the agent does not \
-                 have yet is approved by the user first.",
+                "Adds a hook to the agent's manifest. Find aw's published components, the line that \
+                 names each and the config keys each takes, with manifest_available. A hook that needs a \
+                 capability the agent does not have yet is approved by the user first.",
             ),
             ToolSpec::new::<HookName>(
                 "manifest_remove_hook",
@@ -146,7 +147,8 @@ impl Tools for ManifestTools {
             ),
             ToolSpec::new::<SetConfig>(
                 "manifest_set_config",
-                "Sets or removes one key of a hook's `config` in the agent's manifest.",
+                "Sets or removes one key of a hook's `config` in the agent's manifest. manifest_available \
+                 lists the keys each component takes and their types.",
             ),
             ToolSpec::new::<Table>(
                 "manifest_set_permissions",
@@ -382,8 +384,39 @@ fn listed(components: &[Component]) -> String {
         if !component.grants.is_empty() {
             text.push_str(&format!("  asks for: {}\n", component.grants.join(", ")));
         }
+        if component.config.is_empty() {
+            text.push_str("  config: none\n");
+        } else {
+            text.push_str("  config:\n");
+            for key in &component.config {
+                text.push_str(&format!("    {}\n", config_key(key)));
+            }
+        }
     }
     text
+}
+
+/// One config key as `manifest_available` lists it: `name (required):
+/// what it takes; default …. What it does.`
+fn config_key(key: &ConfigKey) -> String {
+    let mut marks = Vec::new();
+    if key.required {
+        marks.push("required".to_string());
+    }
+    if key.secret {
+        marks.push("secret, written as { env = \"NAME\" }".to_string());
+    }
+    let marks = if marks.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", marks.join(", "))
+    };
+    let default = key
+        .default
+        .as_ref()
+        .map(|default| format!("; default {default}"))
+        .unwrap_or_default();
+    format!("{}{marks}: {}{default}. {}", key.key, key.takes, key.doc)
 }
 
 fn describe(preview: &Preview) -> String {
@@ -465,6 +498,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn available_components_list_their_config() {
+        let components: Vec<Component> = serde_json::from_str(
+            r#"[
+                {"source": "aw:tools-shell@0.1", "entry": "source = \"aw:tools-shell@0.1\"", "kinds": ["tools"],
+                 "description": "Runs commands.", "grants": ["process sh"],
+                 "config": [
+                    {"key": "program", "doc": "The program to run.", "takes": "a list of strings",
+                     "default": null, "required": false, "secret": false},
+                    {"key": "shell", "doc": "The shell.", "takes": "a list of strings",
+                     "default": "[\"sh\", \"-c\"]", "required": false, "secret": false},
+                    {"key": "api_key", "doc": "The key.", "takes": "a string",
+                     "default": null, "required": true, "secret": true}]},
+                {"source": "aw:tools-manifest@0.1", "entry": "source = \"aw:tools-manifest@0.1\"", "kinds": ["tools"],
+                 "description": "", "grants": [], "config": []}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            listed(&components),
+            "aw:tools-shell@0.1 (tools)\n  Runs commands.\n  source = \"aw:tools-shell@0.1\"\n  asks for: process sh\n  config:\n    program: a list of strings. The program to run.\n    shell: a list of strings; default [\"sh\", \"-c\"]. The shell.\n    api_key (required, secret, written as { env = \"NAME\" }): a string. The key.\naw:tools-manifest@0.1 (tools)\n  source = \"aw:tools-manifest@0.1\"\n  config: none\n"
+        );
+    }
+
+    #[test]
     fn positions_parse() {
         assert_eq!(position("first"), Ok(Position::First));
         assert_eq!(position(" last "), Ok(Position::Last));
@@ -544,12 +601,13 @@ mod tests {
             "kinds": ["output", "commands"],
             "description": "A status line.",
             "grants": ["status 1 line"],
+            "config": [],
         }))
         .unwrap();
         assert_eq!(
             listed(&[usage]),
             "aw:status-usage@0.1 (output, commands)\n  A status line.\n  source = \"aw:status-usage@0.1\"\n  \
-             asks for: status 1 line\n"
+             asks for: status 1 line\n  config: none\n"
         );
         assert!(listed(&[]).contains("no components"));
     }

@@ -175,6 +175,21 @@ impl Reloader<'_> {
         Ok((manifest, lock))
     }
 
+    /// Checks the config of each hook of `manifest` whose component's keys
+    /// this release knows without fetching it (aw's own components), so an
+    /// edit that hook could not start with is refused before the user is
+    /// asked to approve it. Every other hook is checked once its component
+    /// is fetched, before anything is written.
+    fn check_known_config(&self, manifest: &ResolvedManifest) -> Result<(), Refused> {
+        let components = aw_data::Components::from_env(&self.env);
+        for hook in manifest.hooks() {
+            if let Some(declared) = components.declared_config(&hook.source) {
+                aw_data::check_config(hook, &declared).map_err(|error| Refused::Invalid(error.into()))?;
+            }
+        }
+        Ok(())
+    }
+
     /// The manifest file as written, then the hooks of the layers below,
     /// as comments.
     fn current(&self) -> Result<String, Refused> {
@@ -220,6 +235,7 @@ impl Reloader<'_> {
         let edited = edit(&SourceFile::new(self.path(), base.clone()), edits, &self.below())
             .map_err(|error| Refused::Invalid(error.into()))?;
         let (after, _) = self.resolve(edited.text)?;
+        self.check_known_config(&after)?;
         let before = self.staged_manifest();
         self.check_targets(hook, before, &after, &edited.targets)?;
         let batch = classify(before, &after);
@@ -351,6 +367,7 @@ impl Reloader<'_> {
         };
         let (after, mut lock) = self.resolve(text.clone())?;
         self.check_targets(hook, self.staged_manifest(), &after, &targets)?;
+        self.check_known_config(&after)?;
         if text == base {
             return Ok(summary(&classify(self.staged_manifest(), &after)));
         }

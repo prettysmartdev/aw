@@ -24,7 +24,7 @@ use aw_provider_openai::{self as openai, Options};
 use serde::Deserialize;
 
 /// The hook's config.
-#[derive(Deserialize, aw::Settings)]
+#[derive(Deserialize, aw::Settings, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct OpenAi {
     /// The model to use.
@@ -34,6 +34,7 @@ struct OpenAi {
     api_key: Option<Secret<String>>,
     /// Where the API is, ending in `/v1`.
     #[serde(default = "default_base_url")]
+    #[config(default = "https://api.openai.com/v1")]
     base_url: String,
     /// The most tokens to generate, unless the request says otherwise; by
     /// default the server's own limit.
@@ -47,6 +48,7 @@ struct OpenAi {
         command = "effort",
         one_of = ["minimal", "low", "medium", "high"]
     )]
+    #[config(one_of = ["minimal", "low", "medium", "high"])]
     reasoning_effort: Option<String>,
     /// The provider usage names, such as `ollama`; by default `openai` for
     /// OpenAI, `ollama` for a server on Ollama's port, else the server's

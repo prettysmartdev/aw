@@ -8,11 +8,12 @@ const DEFAULT_SYSTEM: &str = "You are a helpful assistant working in the user's 
 Answer concisely. Use the tools you are offered when they help, and say what you changed.";
 
 /// The context hook's config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Basic {
     /// The system prompt.
     #[serde(default = "default_system")]
+    #[config(default_doc = "a short prompt for a concise assistant in the terminal that uses its tools")]
     system: String,
     /// The most tokens a completion may generate, passed to the model as
     /// the `max-tokens` parameter.

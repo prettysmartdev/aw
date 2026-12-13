@@ -143,13 +143,29 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | Component | `config` | Default |
 |---|---|---|
 | `aw-model-openai` | `model` (required); `api_key`; `base_url`, ending in `/v1`; `max_tokens`; `reasoning_effort` (`minimal` … `high`); `provider`, the name usage reports (`ollama` from the Ollama preset). Speaks the Chat Completions API of OpenAI and of compatible servers such as Ollama, vLLM and LM Studio. | no key; `https://api.openai.com/v1`; the server's limit; the model's default; `openai` for OpenAI, `ollama` on Ollama's port, else the server's host |
-| `aw-tools-shell` | `shell`: the program and arguments a command line follows; `cwd`. Tool: `shell`. Needs `process = ["sh"]`. | `["sh", "-c"]`; the first directory granted |
+| `aw-tools-shell` | `shell`: the program and arguments a command line follows; or, instead, `program`: one program, and any arguments that come first, that it runs directly with the model's arguments, each as one argument and through no shell; `name`: the tool's name; `cwd`. With `shell` the tool takes a `command` string; with `program` it takes `args`, a list. Needs `process = ["sh"]`, or the program. | `["sh", "-c"]`; none; `shell`, or the program's file name with `program`; the first directory granted |
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
 | `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
 | `aw-openresponses` | `approvals`: who answers gate questions in `aw -s`, `"deny"` or `"client"`. Serves the agent over stdin and stdout with Open Responses, as input, context, output and prompt; needs `permissions = { stdio = true }`, and `conversation = "write"` for a first request that carries earlier messages. See [Serving an agent over stdio](02-chatting.md#serving-an-agent-over-stdio). | `"deny"` |
 | `aw-skills` | `dirs`: where skills are looked for, each relative to every granted directory or absolute; `allowed_tools`: let an active skill's `allowed-tools` skip the gates below (experimental); `tools`: the tool each `allowed-tools` name stands for; `catalog`: list the skills in the system prompt, else in the `skill_activate` tool's description; `max_body_bytes`: the most of a skill's instructions sent. Context, tools, gate and commands in one instance; see [Skills](#skills). Needs an `fs` grant of each directory to read. | `[".agents/skills", "skills"]`; `false`; `Read` → `read_file`, `Write` → `write_file`, `Edit` → `edit_file`, `Bash` → `shell`; `true`; `65536` |
 | `aw-tools-fetch` | `allow`, `deny`: URL or host patterns, such as `https://docs.rs/*` or `*.github.com`, that narrow the grants (`deny` first); `methods`; `max_bytes`, the largest body `fetch` reads; `max_download_bytes`; `max_output_bytes`, the largest answer; `timeout_ms`; `redirects`; `downgrade`, follow `https` → `http` redirects when `http` is granted; `user_agent`; `headers`: `{ "<host>" = { "<name>" = <value or secret> } }`, sent only to that exact host; `headers_from_model`, let the model set `Authorization`, `Cookie`, `Host` and `Proxy-*`. Tools: `fetch` and `download`; see [Web access](#web-access). Asks for `http = ["*:443"]` and a read-write `fs` grant. | `[]` (everything granted); `[]`; `["GET", "HEAD"]`; 5 MiB; 100 MiB; 100 KiB; `30000`; `5`; `false`; `aw-tools-fetch/<version>`; `{}`; `false` |
 | `aw-tools-manifest` | none. Tools: `manifest_show`, `manifest_available`, `manifest_add_hook`, `manifest_remove_hook`, `manifest_set_config`, `manifest_set_permissions`, `manifest_set_limits`, `manifest_move_hook`, `manifest_bind`, `manifest_preview`; command `/manifest [undo]`. Lets the model change the agent; needs `permissions = { manifest = true }`. See [Edits from the agent](#edits-from-the-agent). | |
+
+#### One program or a shell
+
+`aw-tools-shell` grants either a whole shell or one program. With the default `shell = ["sh", "-c"]` and `process = ["sh"]`, the model's `command` is a shell command line, so it can run anything `sh` can. With `program`, only that program starts, with the arguments the model chooses; quotes, globs, pipes and `;` reach it as plain text, so no argument can start another program:
+
+```toml
+[[hook]]
+name = "cargo"
+kind = "tools"
+source = "aw:tools-shell@0.1"
+config = { program = ["cargo"] }
+permissions = { process = ["cargo"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
+limits = { call_timeout_ms = 600000 }
+```
+
+The model then calls `cargo` with `{"args": ["build", "--release"]}`. A program can still run other code with your rights (`cargo run`, build scripts and tests do), so the default gate asks before each call either way. Two hooks of this component need different `name`s, since a tool name is answered by the first hook that has it.
 
 #### Ollama
 
@@ -193,6 +209,8 @@ permissions = { http = ["docs.rs:443", "*.github.com:443"], fs = [{ host = "{cwd
 ### `config`
 
 Each key becomes one `wasi:config` value. Strings are passed as they are; other values (numbers, booleans, arrays, tables) are passed as JSON. A value written `{ env = "NAME" }`, at any depth, is replaced by the environment variable `NAME` when aw starts. The hook fails to load if it is unset. Secrets are passed only to the hook whose config names them, never to its environment, the lock file or error messages.
+
+A component built with `aw-sdk` declares the config keys it reads, and all of aw's components do. `aw inspect <component>` lists them under `config`, with what each takes, its default and what it does. aw checks a hook's `config` against them before the hook starts. A key the component does not read, a value of the wrong type (`program = "cargo"` where a list is taken) or a missing required key is refused with [AW0146](08-error-reference.md#aw0146), whose fix shows the key written correctly. A component that declares no keys is passed its config unchecked.
 
 ### `settings` and flags
 
@@ -355,7 +373,7 @@ A running agent picks up changes to its manifest without a restart and without l
 
 aw also watches each plugin's `plugin.json` and `mcp.json`; a changed plugin must be pinned again with `aw update` ([AW0325](08-error-reference.md#aw0325)), which changes the lock file and so reloads.
 
-Hooks whose component, config, grants, limits or kinds changed start again, new hooks start, removed hooks stop; the others keep running as they are. Every hook keeps what it remembers (a removed hook's state stays on disk), and settings you changed in the chat stay for hooks that are still there.
+Hooks whose component, config, grants, limits or kinds changed start again, new hooks start, removed hooks stop; the others keep running as they are. Every hook keeps what it remembers (a removed hook's state stays on disk), and settings you changed in the chat stay for hooks that are still there. A reload that changes the tools the model sees keeps the conversation, but with `aw-model-anthropic` the model no longer reads its reasoning from the turns before the reload: the API drops those thinking blocks, since they belong to the tools they were made with.
 
 Each reload is compared with what runs now, hook by hook, after the defaults and `[aw] remove` are merged:
 
@@ -378,7 +396,7 @@ permissions = { manifest = true }
 
 Setting up an agent with `aw init` or the first run asks whether to add this hook (`Let the agent add hooks and change its own setup?`, Yes by default) and, if you say yes, writes exactly this entry into the new manifest. `aw init` without a terminal leaves it out.
 
-`manifest_available` lists aw's published components, which the model can add by name: for each, the `source` line that names it (a `path` to the file in a development build), the hook kinds it provides, what it does and the grants it asks for. Adding one still asks you first whenever it needs a grant.
+`manifest_available` lists aw's published components, which the model can add by name: for each, the `source` line that names it (a `path` to the file in a development build), the hook kinds it provides, what it does, the grants it asks for and the config keys it reads, with what each takes and its default. Adding one still asks you first whenever it needs a grant. An edit whose config the component cannot read (an unknown key, a value of the wrong type or a missing required key) is refused before anything is written ([AW0146](08-error-reference.md#aw0146)), for aw's own components before you are asked to approve it, and the model is told how to write it, so a bad edit never breaks the next message.
 
 The grant is itself widening, and it is never one of aw's defaults. Each batch of edits goes through the same comparison as a reload. A narrowing or neutral batch is written straight away and runs from the next message. A widening one is asked about first, as a reload is (`? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:`), even when a gate allows every tool call. Without a chat it is refused ([AW0230](08-error-reference.md#aw0230)) and the hook is told to ask you to make the change yourself. Either way, the reload that follows does not ask again.
 

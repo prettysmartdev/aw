@@ -3,14 +3,14 @@
 use std::time::Duration;
 
 use aw::status::{Color, Line, Span};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::catalog::Lookup;
 use crate::totals::{Cost, ModelTotals, Tokens, Totals, fill};
 
 /// A usage field of the status line, shown after the provider and model
 /// when `show_usage` is on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Field {
     /// Input and output tokens of the session.

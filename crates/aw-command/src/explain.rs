@@ -260,6 +260,15 @@ The hook then reports paths under `/work`, which programs it starts do not see."
         explanation: r#"`[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). Use one of those values and placeholders; an empty `title` leaves the title alone."#,
     },
     ErrorDoc {
+        code: "AW0146",
+        summary: "a hook's config does not match what its component reads",
+        explanation: r#"A component built with aw-sdk declares every config key it reads, with its type and whether it is required, and aw checks a hook's `config` against that before the hook starts: when the agent starts, and before a manifest edit is written. The error names the key: it is not one the component reads, its value is of the wrong type (such as a string where the component takes a list of strings), it is not one of the values the key takes, or a required key is missing. The fix shows the key written correctly and what it does. `aw inspect <component>` lists every key; the model sees them through `manifest_available`.
+
+```toml
+config = { program = ["cargo"] }   # a list of strings, not program = "cargo"
+```"#,
+    },
+    ErrorDoc {
         code: "AW0160",
         summary: "an fs grant's path holds a placeholder aw does not know",
         explanation: r#"An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
@@ -621,8 +630,8 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     },
     ErrorDoc {
         code: "AW0320",
-        summary: "a component declares an invalid setting",
-        explanation: r#"A component's `aw:metadata` declares a setting aw cannot use: two settings share a key, flag or command, a type or default is invalid, a flag or command name is not a lowercase word, a command is given to a setting that cannot change while the session runs, or a setting that holds a secret is a flag or command. Rebuild the component; with aw-sdk, `#[derive(aw::Settings)]` checks these when it compiles."#,
+        summary: "a component declares an invalid setting or config key",
+        explanation: r#"A component's `aw:metadata` declares a setting aw cannot use: two settings share a key, flag or command, a type or default is invalid, a flag or command name is not a lowercase word, a command is given to a setting that cannot change while the session runs, or a setting that holds a secret is a flag or command; or a config key aw cannot use: two keys share a name, a type or default is invalid, a required key has a default, or a secret is not a string. Rebuild the component; with aw-sdk, `#[derive(aw::Settings)]` and `#[derive(aw::Config)]` check these when it compiles."#,
     },
     ErrorDoc {
         code: "AW0321",

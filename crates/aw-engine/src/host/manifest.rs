@@ -38,6 +38,18 @@ impl<T> wit::HostWithStore<T> for HasSelf<HookCtx> {
                     kinds: component.kinds,
                     description: component.description,
                     grants: component.grants.iter().map(ToString::to_string).collect(),
+                    config: component
+                        .config
+                        .iter()
+                        .map(|key| wit::ConfigKeyInfo {
+                            key: key.key.clone(),
+                            doc: key.doc.clone(),
+                            takes: key.ty.described(),
+                            default: key.default_text(),
+                            required: key.required,
+                            secret: key.secret,
+                        })
+                        .collect(),
                 })
                 .collect()),
             _ => Err(Error::Failed("the session gave no components".to_string())),

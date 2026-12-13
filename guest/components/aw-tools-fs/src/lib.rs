@@ -24,7 +24,7 @@ use serde::Deserialize;
 const MAX_READ: usize = 100_000;
 
 /// The hook's config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Files {
     /// The directory relative paths are in, as the hook sees it; by default

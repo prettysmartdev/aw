@@ -121,9 +121,57 @@ impl Components {
         ComponentMetadata::parse([text.as_bytes()]).ok()
     }
 
+    /// The config keys and settings this release copied of the component
+    /// `source` names, so a hook's config can be checked before anything
+    /// is fetched: `aw:<name>@<version>` at this release's version or
+    /// series, or, in a development build, a file of the components
+    /// directory. None for any other source and for a component the table
+    /// does not know.
+    pub fn declared_config(&self, source: &SourceRef) -> Option<ComponentMetadata> {
+        let name = match (self, source) {
+            (Components::Published, SourceRef::Oci { reference, .. }) => {
+                let current = match &reference.reference {
+                    Reference::Tag(tag) => *tag == release_series() || tag == published::VERSION,
+                    Reference::Digest(_) => false,
+                };
+                reference
+                    .repository
+                    .strip_prefix(&format!("{AW_NAMESPACE}/aw-"))
+                    .filter(|_| current && reference.registry == AW_REGISTRY)?
+                    .to_string()
+            }
+            (Components::Local(dir), SourceRef::Path { resolved, .. }) => {
+                let same = |path: &Path| {
+                    path == resolved
+                        || matches!((path.canonicalize(), resolved.canonicalize()), (Ok(a), Ok(b)) if a == b)
+                };
+                published::COMPONENTS
+                    .iter()
+                    .map(|(name, _, _, _, _)| *name)
+                    .find(
+                        |name| matches!(local_source(dir, name), SourceRef::Path { resolved, .. } if same(&resolved)),
+                    )?
+                    .to_string()
+            }
+            _ => return None,
+        };
+        let (_, _, _, settings, info) = published::COMPONENTS
+            .iter()
+            .find(|(component, _, _, _, _)| *component == name)?;
+        let info: PublishedInfo = serde_json::from_str(info).ok()?;
+        let mut json = serde_json::Map::new();
+        json.insert("config".to_string(), serde_json::Value::Array(info.config));
+        if let Some(settings) = settings {
+            json.insert("settings".to_string(), serde_json::from_str(settings).ok()?);
+        }
+        let text = serde_json::Value::Object(json).to_string();
+        ComponentMetadata::parse([text.as_bytes()]).ok()
+    }
+
     /// Every component this release publishes, as a hook author or the model
     /// may add one: how a `[[hook]]` names it, its kinds, a one-line
-    /// description and the grants it asks for, from the published table.
+    /// description, the grants it asks for and the config keys it reads,
+    /// from the published table.
     /// A development build names the local files instead.
     pub fn available(&self) -> Vec<AvailableComponent> {
         published::COMPONENTS
@@ -134,6 +182,14 @@ impl Components {
                 let grants = ComponentMetadata::parse([grants.as_bytes()])
                     .map(|metadata| metadata.permissions)
                     .unwrap_or_default();
+                let config = serde_json::json!({ "config": info.config }).to_string();
+                let config = ComponentMetadata::parse([config.as_bytes()])
+                    .ok()
+                    .and_then(|metadata| metadata.config)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|key| !key.hidden)
+                    .collect();
                 let source = self.starter(name);
                 let entry = match &source {
                     SourceRef::Oci { written, .. } => format!("source = {}", toml::Value::from(written.as_str())),
@@ -145,6 +201,7 @@ impl Components {
                     kinds: info.kinds,
                     description: info.description,
                     grants,
+                    config,
                 })
             })
             .collect()
@@ -199,6 +256,9 @@ struct PublishedInfo {
     kinds: Vec<String>,
     #[serde(default)]
     permissions: serde_json::Value,
+    /// The config keys its `aw:metadata` declares.
+    #[serde(default)]
+    config: Vec<serde_json::Value>,
 }
 
 /// One of aw's published components, as [`Components::available`] lists it.
@@ -216,6 +276,9 @@ pub struct AvailableComponent {
     pub description: String,
     /// The grants it asks for.
     pub grants: Vec<crate::PermissionRequest>,
+    /// The config keys a manifest may set for it, without those aw sets
+    /// itself.
+    pub config: Vec<crate::ConfigKeyDecl>,
 }
 
 /// `aw:<name>@<version>`.
@@ -368,6 +431,39 @@ mod tests {
             .find(|component| component.source.ends_with("aw_status_usage.wasm"))
             .unwrap();
         assert_eq!(usage.entry, "path = \"/components/aw_status_usage.wasm\"");
+    }
+
+    #[test]
+    fn declared_config_comes_from_the_table_for_this_releases_components_only() {
+        let keys = |metadata: Option<ComponentMetadata>| -> Option<Vec<String>> {
+            Some(metadata?.config?.into_iter().map(|key| key.key).collect())
+        };
+        let published = Components::Published;
+        let shell = keys(published.declared_config(&aw_source("tools-shell", &release_series()))).unwrap();
+        assert!(shell.contains(&"program".to_string()), "{shell:?}");
+        assert!(keys(published.declared_config(&aw_source("tools-shell", published::VERSION))).is_some());
+        assert_eq!(
+            published.declared_config(&aw_source("tools-shell", "0.0")),
+            None,
+            "another version"
+        );
+        assert_eq!(published.declared_config(&aw_source("nope", &release_series())), None);
+        let anthropic = published
+            .declared_config(&aw_source("model-anthropic", &release_series()))
+            .unwrap();
+        assert!(!anthropic.settings.is_empty(), "settings come too, for flags");
+
+        let dir = PathBuf::from("/components");
+        let local = Components::Local(dir.clone());
+        assert!(keys(local.declared_config(&local_source(&dir, "tools-shell"))).is_some());
+        assert_eq!(
+            local.declared_config(&local_source(Path::new("/elsewhere"), "tools-shell")),
+            None
+        );
+        assert_eq!(
+            local.declared_config(&aw_source("tools-shell", &release_series())),
+            None
+        );
     }
 
     #[test]

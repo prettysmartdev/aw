@@ -40,11 +40,16 @@ enum Approvals {
 }
 
 /// The hooks' config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct OpenResponses {
     /// Who answers questions.
     #[serde(default)]
+    #[config(
+        one_of = ["deny", "client"],
+        default = "deny",
+        doc = "Who answers gate questions: `deny` (aw answers no and tells the client) or `client` (the client answers with `aw:approval_response`)."
+    )]
     approvals: Approvals,
     /// The session's responses; loaded from state at first use.
     #[serde(skip)]

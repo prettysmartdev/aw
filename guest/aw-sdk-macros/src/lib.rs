@@ -1,6 +1,7 @@
 //! The procedural macros of `aw-sdk`, used as `#[aw::hook]` and
 //! `#[aw::tools]`. See the `aw` crate for their documentation.
 
+mod config;
 mod metadata;
 mod permissions;
 mod settings;
@@ -142,6 +143,24 @@ fn add_models(item: &mut ItemImpl, args: &Args) {
         }
     };
     item.items.push(ImplItem::Fn(models));
+}
+
+/// Declares every key of a hook's config struct in the component's
+/// `aw:metadata`: its serde name, the first paragraph of its doc comment,
+/// its type, its default and whether it is required, so the host checks a
+/// manifest's config against it and tells the model how to write it.
+/// `#[config(…)]` on a field takes `default = <literal or list of
+/// literals>`, `default_doc = "…"` for a default worked out at run time,
+/// `one_of = ["a", "b"]` or `json` when the field's type does not say,
+/// `hidden` for a key aw sets itself, `doc = "…"` and `key = "…"`. A field
+/// with `#[serde(default = "…")]` must say its default; `#[serde(skip)]`
+/// fields are not keys.
+///
+/// The examples are on `aw::Config`, where they compile against the SDK.
+#[proc_macro_derive(Config, attributes(config))]
+pub fn derive_config(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    config::expand(&input).unwrap_or_else(Error::into_compile_error).into()
 }
 
 /// Declares the fields of a hook's config struct marked `#[setting(…)]` as

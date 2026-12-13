@@ -151,7 +151,7 @@ struct Row {
     digest: Option<String>,
     setup: Option<String>,
     settings: Option<String>,
-    /// `{"description", "kinds", "permissions"}`, as JSON.
+    /// `{"description", "kinds", "permissions", "config"}`, as JSON.
     info: String,
 }
 
@@ -192,8 +192,8 @@ fn table(version: &str, rows: &[Row]) -> Result<String> {
          /// SHA-256 of its bytes (`None` until a release publishes it), the\n\
          /// `setup` presets and `settings` of its `aw:metadata`, as JSON, when it\n\
          /// has any, and what the model is told of it: its one-line description\n\
-         /// (the crate's), the hook kinds it exports and the permissions its\n\
-         /// `aw:metadata` asks for, as JSON.\n\
+         /// (the crate's), the hook kinds it exports, the permissions its\n\
+         /// `aw:metadata` asks for and the config keys it declares, as JSON.\n\
          #[rustfmt::skip]\n\
          pub(crate) const COMPONENTS: &[Published] = &[\n{lines}];\n\
          \n\
@@ -248,7 +248,9 @@ fn metadata_array(bytes: &[u8], key: &str) -> Result<Option<String>> {
 
 /// What the published table says of component `name` for a model to
 /// choose it: the `description` of its crate, the hook kinds it exports and
-/// the permissions its `aw:metadata` asks for, as one compact JSON object.
+/// the permissions its `aw:metadata` asks for and the config keys it
+/// declares, as one compact JSON object. A component that declares no
+/// config keys is refused.
 fn info(root: &Path, name: &str, bytes: &[u8]) -> Result<String> {
     let manifest = root.join(format!("guest/components/aw-{name}/Cargo.toml"));
     let text = std::fs::read_to_string(&manifest).with_context(|| format!("cannot read {}", manifest.display()))?;
@@ -259,6 +261,7 @@ fn info(root: &Path, name: &str, bytes: &[u8]) -> Result<String> {
         .with_context(|| format!("{} has no description", manifest.display()))?;
     let mut kinds = Vec::new();
     let mut permissions = serde_json::Map::new();
+    let mut config: Option<Vec<Value>> = None;
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         match payload? {
             wasmparser::Payload::ComponentExportSection(exports) => {
@@ -278,8 +281,12 @@ fn info(root: &Path, name: &str, bytes: &[u8]) -> Result<String> {
             }
             wasmparser::Payload::CustomSection(section) if section.name() == "aw:metadata" => {
                 for object in serde_json::Deserializer::from_slice(section.data()).into_iter::<Value>() {
-                    if let Some(Value::Object(asked)) = object?.get("permissions") {
+                    let object = object?;
+                    if let Some(Value::Object(asked)) = object.get("permissions") {
                         permissions.extend(asked.clone());
+                    }
+                    if let Some(Value::Array(keys)) = object.get("config") {
+                        config.get_or_insert_with(Vec::new).extend(keys.iter().cloned());
                     }
                 }
             }
@@ -292,10 +299,14 @@ fn info(root: &Path, name: &str, bytes: &[u8]) -> Result<String> {
             .position(|known| known == kind)
             .unwrap_or(HOOK_KINDS.len())
     });
+    let config = config.with_context(|| {
+        format!("aw-{name} declares no config keys: derive `aw::Config` on its config struct, so the model is told how to configure it")
+    })?;
     Ok(serde_json::to_string(&serde_json::json!({
         "description": description,
         "kinds": kinds,
         "permissions": permissions,
+        "config": config,
     }))?)
 }
 

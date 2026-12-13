@@ -1,0 +1,19 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args(&args))"
+---
+exit: 2
+--- stdout
+--- stderr
+  driver  compiling
+  driver  compiled  [TIME]
+  cargo  compiling
+  cargo  compiled  [TIME]
+Ready  2 compiled  [TIME]
+aw.lock  pinned 2 components
+error[AW0146]: hook `cargo`'s config `program` must be a list of strings, not a string
+  --> aw.toml:14:10
+   |
+14 | config = { program = "cargo" }
+   |
+help: write it as `program = ["…"]`. `program`: Instead of `shell`: one program, and any arguments that always come first, such as `["cargo"]`, that runs with the model's arguments, each as one argument and through no shell; the program must be granted in `permissions.process`. The tool is then named after the program and takes `args`, a list.

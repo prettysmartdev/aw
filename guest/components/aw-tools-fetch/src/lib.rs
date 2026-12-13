@@ -41,7 +41,7 @@ const MIB: u64 = 1024 * 1024;
 const GUARDED_HEADERS: [&str; 3] = ["host", "authorization", "cookie"];
 
 /// The hook's config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Fetch {
     /// URL or host patterns the tools may fetch; empty for everything the
@@ -53,21 +53,27 @@ struct Fetch {
     deny: Vec<String>,
     /// Methods the model may use.
     #[serde(default = "methods")]
+    #[config(default = ["GET", "HEAD"])]
     methods: Vec<String>,
-    /// The largest body `fetch` reads.
+    /// The largest body `fetch` reads, in bytes.
     #[serde(default = "max_bytes")]
+    #[config(default = 5242880)]
     max_bytes: u64,
-    /// The largest file `download` writes.
+    /// The largest file `download` writes, in bytes.
     #[serde(default = "max_download_bytes")]
+    #[config(default = 104857600)]
     max_download_bytes: u64,
-    /// The largest text returned to the model.
+    /// The largest text returned to the model, in bytes.
     #[serde(default = "max_output_bytes")]
+    #[config(default = 102400)]
     max_output_bytes: usize,
-    /// Per request, wall-clock.
+    /// How long one request may take, in milliseconds.
     #[serde(default = "timeout_ms")]
+    #[config(default = 30000)]
     timeout_ms: u64,
     /// The most redirects followed.
     #[serde(default = "redirects")]
+    #[config(default = 5)]
     redirects: u32,
     /// Whether a redirect from `https` to `http` is followed, when `http` is
     /// granted.
@@ -75,8 +81,10 @@ struct Fetch {
     downgrade: bool,
     /// The `User-Agent` sent.
     #[serde(default = "user_agent")]
+    #[config(default_doc = "aw-tools-fetch/<version>")]
     user_agent: String,
-    /// Headers added to every request to a host, by exact host name.
+    /// Headers added to every request to a host, by exact host name: a
+    /// table of tables, `{ "<host>" = { "<name>" = <value or secret> } }`.
     #[serde(default)]
     headers: BTreeMap<String, BTreeMap<String, String>>,
     /// Whether the model may set `Host`, `Authorization`, `Cookie` and

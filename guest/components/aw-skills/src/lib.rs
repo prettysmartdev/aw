@@ -48,13 +48,14 @@ const MAX_RESOURCES: usize = 50;
 const MAX_READ: usize = 100 * 1024;
 
 /// The hook's config.
-#[derive(Deserialize, aw::Settings)]
+#[derive(Deserialize, aw::Settings, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Skills {
     /// Where to look for skill directories, as a JSON list: each relative
     /// to every granted directory, or absolute.
     #[setting(json)]
     #[serde(default = "default_dirs")]
+    #[config(default = [".agents/skills", "skills"])]
     dirs: Vec<String>,
     /// Lets an active skill's `allowed-tools` skip the gates below.
     #[setting(default = false)]
@@ -68,9 +69,11 @@ struct Skills {
     /// is only in `skill_activate`'s description.
     #[setting(default = true)]
     #[serde(default = "yes")]
+    #[config(default = true)]
     catalog: bool,
     /// The most bytes of an active skill's instructions sent to the model.
     #[serde(default = "default_max_body")]
+    #[config(default = 65536)]
     max_body_bytes: usize,
     #[serde(skip)]
     scanner: RefCell<Scanner>,

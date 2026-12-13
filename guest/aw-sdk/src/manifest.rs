@@ -230,6 +230,27 @@ pub struct Component {
     pub description: String,
     /// The grants it asks for, as `aw check` lists them.
     pub grants: Vec<String>,
+    /// Every key its `config` may set.
+    pub config: Vec<ConfigKey>,
+}
+
+/// One key of a component's `config`, as [`available`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigKey {
+    /// The key, as `config = { … }` names it.
+    pub key: String,
+    /// What it does.
+    pub doc: String,
+    /// What it takes, in words, such as `a list of strings`.
+    pub takes: String,
+    /// Its value when left out, as TOML writes it, or in words when it is
+    /// worked out at run time.
+    pub default: Option<String>,
+    /// Whether the hook cannot start without it.
+    pub required: bool,
+    /// Whether it holds a secret, written as `{ env = "NAME" }`.
+    pub secret: bool,
 }
 
 /// Why a manifest call changed nothing.
@@ -349,6 +370,18 @@ pub async fn available() -> Result<Vec<Component>, ManifestError> {
             kinds: info.kinds,
             description: info.description,
             grants: info.grants,
+            config: info
+                .config
+                .into_iter()
+                .map(|key| ConfigKey {
+                    key: key.key,
+                    doc: key.doc,
+                    takes: key.takes,
+                    default: key.default,
+                    required: key.required,
+                    secret: key.secret,
+                })
+                .collect(),
         })
         .collect())
 }

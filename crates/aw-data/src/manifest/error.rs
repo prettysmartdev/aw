@@ -335,6 +335,18 @@ pub enum ManifestError {
         /// The `uses` or `stack` field.
         location: Location,
     },
+    /// A hook's config does not match the keys its component declares.
+    #[error("{}", problem.sentence(hook, key))]
+    InvalidConfig {
+        /// The hook.
+        hook: String,
+        /// The config key.
+        key: String,
+        /// What is wrong with it.
+        problem: Box<crate::config_keys::ConfigProblem>,
+        /// The hook's `config`, when it is in the manifest.
+        location: Option<Box<Location>>,
+    },
     /// No hook is a driver.
     #[error("{} has no driver hook", path.display())]
     NoDriver {
@@ -456,6 +468,7 @@ impl ManifestError {
                 location.as_ref()
             }
             ManifestError::NotBelow { location, .. } => location.as_deref(),
+            ManifestError::InvalidConfig { location, .. } => location.as_deref(),
             ManifestError::SettingCollision { location, .. } | ManifestError::ShadowsBuiltin { location, .. } => {
                 location.as_deref()
             }

@@ -16,7 +16,7 @@ use aw::terminal::{self, Style, TerminalError};
 use serde::Deserialize;
 
 /// The input hook. It takes no config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 struct Stdin;
 
 /// The slash commands this hook answers itself, with what each does; the

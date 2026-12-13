@@ -502,6 +502,10 @@ impl Settings {
     /// Two hooks claiming a flag or command without an alias, a name the
     /// host keeps (`reserved`), and an alias or override naming nothing are
     /// errors.
+    ///
+    /// Each hook's config is checked first against the config keys its
+    /// component declares ([`crate::check_config`]), so a session or a
+    /// reload never starts a hook its config cannot work for.
     pub fn build<'a>(
         manifest: &ResolvedManifest,
         metadata: impl Fn(&str) -> Option<&'a ComponentMetadata>,
@@ -512,6 +516,9 @@ impl Settings {
         let mut command_claims: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
         for hook in manifest.hooks() {
             let declared = metadata(&hook.name);
+            if let Some(declared) = declared {
+                crate::check_config(hook, declared)?;
+            }
             let decls = declared
                 .map(|metadata| metadata.settings.as_slice())
                 .unwrap_or_default();
@@ -1510,5 +1517,139 @@ mod tests {
                 assert!(!is_reference(value), "{value}");
             }
         }
+    }
+
+    fn shell_metadata() -> ComponentMetadata {
+        ComponentMetadata::parse([concat!(
+            r#"{"settings":[{"key":"model","doc":"Model ID","type":"string","flag":true}],"config":["#,
+            r#"{"key":"program","doc":"The one program it runs.","type":"strings","default":[]},"#,
+            r#"{"key":"timeout","doc":"Seconds.","type":"float","default":30},"#,
+            r#"{"key":"verbose","doc":"Say more.","type":"bool","default":false},"#,
+            r#"{"key":"count","doc":"How many.","type":"int","default":1},"#,
+            r#"{"key":"who","doc":"Who answers.","type":{"enum":["deny","client"]},"default":"deny"},"#,
+            r#"{"key":"api_key","doc":"The key.","type":"string","required":true,"secret":true},"#,
+            r#"{"key":"model","doc":"Model ID","type":"string","required":true},"#,
+            r#"{"key":"extra","doc":"Anything.","type":"json","default":{}},"#,
+            r#"{"key":"plugin","doc":"Set by aw.","type":"string","default":"","hidden":true}"#,
+            r#"]}"#
+        )
+        .as_bytes()])
+        .unwrap()
+    }
+
+    fn config_error(config: &str) -> ManifestError {
+        let f = Fixture::new();
+        let shell = shell_metadata();
+        let text = hook("shell", "tools", &format!("config = {{ {config} }}"));
+        build(&f, &text, &[("shell", &shell)]).unwrap_err()
+    }
+
+    fn fix(error: &ManifestError) -> String {
+        let ManifestError::InvalidConfig { problem, key, .. } = error else {
+            panic!("{error:?}");
+        };
+        problem.fix(key)
+    }
+
+    const KEY: &str = "api_key = \"k\"";
+
+    #[test]
+    fn config_that_matches_the_declared_keys_is_accepted() {
+        let f = Fixture::new();
+        let shell = shell_metadata();
+        let configs = [
+            KEY.to_string(),
+            format!("{KEY}, program = [\"cargo\"], timeout = 5, verbose = true, count = 3, who = \"client\""),
+            format!("{KEY}, program = [], timeout = 2.5, extra = {{ a = [1, 2] }}, model = \"m\""),
+            "api_key = \"inline\"".to_string(),
+        ];
+        for config in configs {
+            let text = hook("shell", "tools", &format!("config = {{ {config} }}"));
+            build(&f, &text, &[("shell", &shell)]).unwrap_or_else(|error| panic!("{config}: {error}"));
+        }
+        // A component that declares no keys is not checked.
+        let open = ComponentMetadata::parse([br#"{"aw":1}"#.as_slice()]).unwrap();
+        let text = hook("shell", "tools", "config = { anything = 1 }");
+        build(&f, &text, &[("shell", &open)]).unwrap();
+    }
+
+    #[test]
+    fn a_string_where_a_list_is_taken_is_refused_with_the_key_written_right() {
+        let error = config_error(&format!("{KEY}, program = \"cargo\""));
+        assert_eq!(
+            error.to_string(),
+            "hook `shell`'s config `program` must be a list of strings, not a string"
+        );
+        assert_eq!(
+            fix(&error),
+            "write it as `program = [\"…\"]`. `program`: The one program it runs."
+        );
+        assert!(error.location().is_some(), "points at the hook's config");
+    }
+
+    #[test]
+    fn each_wrong_type_is_named() {
+        let cases = [
+            ("timeout = \"5\"", "`timeout` must be a number, not a string"),
+            ("verbose = 1", "`verbose` must be true or false, not a whole number"),
+            (
+                "count = 1.5",
+                "`count` must be a whole number, not a number with a fraction",
+            ),
+            ("program = [1]", "`program` must be a list of strings, not a list"),
+            (
+                "program = { a = 1 }",
+                "`program` must be a list of strings, not a table",
+            ),
+            (
+                "who = [\"deny\"]",
+                "`who` must be one of \"deny\", \"client\", not a list",
+            ),
+        ];
+        for (config, message) in cases {
+            let error = config_error(&format!("{KEY}, {config}"));
+            assert!(error.to_string().contains(message), "{config}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_value_outside_one_of_is_refused() {
+        let error = config_error(&format!("{KEY}, who = \"anyone\""));
+        assert_eq!(
+            error.to_string(),
+            "hook `shell`'s config `who` must be one of \"deny\", \"client\""
+        );
+        assert!(
+            fix(&error).starts_with("write it as `who = \"deny\"`"),
+            "{}",
+            fix(&error)
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_lists_the_keys_but_not_hidden_ones() {
+        let error = config_error(&format!("{KEY}, progam = [\"cargo\"]"));
+        assert_eq!(error.to_string(), "hook `shell` has no config key `progam`");
+        assert_eq!(
+            fix(&error),
+            "use one of: program, timeout, verbose, count, who, api_key, model, extra"
+        );
+        let f = Fixture::new();
+        let none = ComponentMetadata::parse([br#"{"config":[]}"#.as_slice()]).unwrap();
+        let text = hook("shell", "tools", "config = { a = 1 }");
+        let error = build(&f, &text, &[("shell", &none)]).unwrap_err();
+        assert_eq!(fix(&error), "remove `a`: the hook's component reads no config");
+    }
+
+    #[test]
+    fn a_missing_required_key_is_refused_unless_a_flag_can_set_it() {
+        let error = config_error("program = [\"cargo\"]");
+        assert_eq!(error.to_string(), "hook `shell` needs config `api_key`");
+        assert_eq!(
+            fix(&error),
+            "write it as `api_key = { env = \"NAME\" }`. `api_key`: The key."
+        );
+        // `model` is required too, but it is a setting, so a flag may supply it.
+        assert!(!config_error("").to_string().contains("model"));
     }
 }

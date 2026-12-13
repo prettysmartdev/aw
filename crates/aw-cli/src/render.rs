@@ -431,6 +431,12 @@ impl Painter {
                 let _ = writeln!(out, "    {}", setting.line());
             }
         }
+        if let Some(config) = report.config.as_ref().filter(|config| !config.is_empty()) {
+            let _ = writeln!(out, "  {}", self.paint(Inspection::CONFIG, Paint::Dim));
+            for key in config {
+                let _ = writeln!(out, "    {}", key.line());
+            }
+        }
         let _ = writeln!(out, "  {}", self.paint(Inspection::IMPORTS, Paint::Dim));
         for import in &report.imports {
             let _ = writeln!(out, "    {import}");

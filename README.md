@@ -1,8 +1,10 @@
-# aw
+# aw - agent-wasm
 
-aw is an agent harness where every part of the logic is a WebAssembly component: the loop, the model client, tools, context building, approval gates, output, etc. The `aw` binary loads the components from a `manifest.toml`, links them, configures each one’s sandbox, and runs the `driver` component, which orchestrates whatever agent loop it defines.
+`aw` is an agent harness that is comprised entirely of dynamically linked WebAssembly components. It is designed to be tightly sandboxed, infinitely flexible, and remixed live - even mid-session.
 
-If you want an agent that does something weird (talks to one specific internal API, uses a model nobody else supports, approves tool calls based on the phase of the moon, runs a loop shaped differently from a chat), you write or swap one small component and keep the rest.
+aw's agent loop, model client, tools, context builder, approval gates, output, etc. are all WASI v0.3 components that can be removed, reordered, stacked, swapped, or forked. The `aw` binary loads the components from a `manifest.toml`, links them, configures each one’s sandbox, and runs the `driver` component, which orchestrates whatever agent loop it defines. The components are hot-swappable mid-session so your harness can be tweaked and reworked on the fly.
+
+If you want an agent that does something weird (talks to one specific internal API, uses a model nobody else supports, approves tool calls based on the phase of the moon, etc), you write or swap one small component and keep the rest.
 
 ## Install
 
@@ -42,9 +44,9 @@ source = "aw:tools-fs@0.1"
 permissions.fs = [{ host = "{cwd}", mode = "rw" }]
 ```
 
-Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component. Hooks of the same kind **stack** in manifest order, so a `model` entry above `claude` can wrap it to retry, cache, redact or route. 
+Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component (or can be removed). Hooks of the same kind **stack** in manifest order, so one `model` component can wrap another like middleware to retries, caching, redaction or routing, or any other custom functionality you may dream up. 
 
-Components get no files, hosts, env vars or processes unless their entry grants them. A granted resource runs natively with your rights, outside the sandbox, so grant only programs you trust. Components are local files (`path`) or OCI references (`source`), pinned by digest in `aw.lock`.
+Components get no file access, network access, env vars or processes unless their entry grants them. A granted shell or program resource runs natively with your rights, outside the sandbox, so grant only programs you trust. Components are local files (`path`) or OCI references (`source`), pinned by digest in `aw.lock`.
 
 ## Hook kinds
 
@@ -59,7 +61,7 @@ Components get no files, hosts, env vars or processes unless their entry grants 
 | `prompt` | asks the user yes/no and choice questions | `aw-output-cli`, `aw-openresponses` |
 | `output` | shows the stream and the session's events: turns, tool calls, errors | `aw-output-cli`, `aw-openresponses` |
 
-`aw -s` serves an agent to another program over stdin and stdout; `aw-openresponses` speaks Open Responses there. See [Serving an agent over stdio](docs/02-chatting.md#serving-an-agent-over-stdio).
+`aw -s` serves an agent to another program over stdin and stdout. You can use a component like `aw-openresponses` to speak any protocol such as OpenResponses over that interface. See [Serving an agent over stdio](docs/02-chatting.md#serving-an-agent-over-stdio).
 
 Interfaces are WIT, on WASI 0.3. See [`wit/`](wit/) and [WIT interfaces](docs/06-wit-interfaces.md).
 
@@ -95,15 +97,16 @@ aw test                       # run against scripted neighbours, compare golden 
 aw add target/wasm32-wasip3/release/tickets.wasm   # add to your manifest, grant what it asks for
 ```
 
-[`skills/`](skills/) has Agent Skills, published as an Agent Plugin, that teach coding agents to write hooks. [Writing hooks](docs/05-writing-hooks.md) covers the rest.
+[`skills/`](skills/) includes seveal Agent Skills, published as standard Agent Plugins that teach coding agents to write hooks. [Writing hooks](docs/05-writing-hooks.md) covers the rest.
 
 ## Things you can build
 
-- A coding agent with a shell tool limited to `cargo` and `git`, compaction done by a local model.
-- A model router that answers easy turns itself, with a local model, and passes hard ones down to a strong one. Choosing between whole named model stacks each turn is planned ([#16](https://github.com/prettysmartdev/aw/issues/16)).
+- A coding agent with a shell tool limited to `cargo` and `git`
+- Compaction done by a local model with a custom prompt.
+- A model router that answers easy turns with a local model, and passes hard ones down to a strong one. Choosing between whole model component stacks each turn is planned ([#16](https://github.com/prettysmartdev/aw/issues/16)).
 - A gate that asks a decision model whether a tool call is safe and only prompts you when it is unsure.
-- A context filter that shows the model 10 of your 300 MCP tools per turn.
-- A plan-then-execute driver reusing every other default hook.
+- A context filter that shows the model 10 random tools from your MCP tools list, just for chaos.
+- A plan mode that allows only reading except for one file.
 - So many more, probably!
 
 ## Commands

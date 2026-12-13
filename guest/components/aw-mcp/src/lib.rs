@@ -45,7 +45,7 @@ use crate::servers::Server;
 const MAX_NAME: usize = 64;
 
 /// The hook's config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Mcp {
     /// Servers by name, as in `mcp.json`.
@@ -55,9 +55,11 @@ struct Mcp {
     file: Option<String>,
     /// The Agent Plugin the servers come from, which aw sets for a
     /// plugin's MCP hook: its root and data directories.
+    #[config(hidden, json)]
     plugin: Option<plugin::PluginDirs>,
     /// How long one request to a server may take, in milliseconds.
     #[serde(default = "default_timeout_ms")]
+    #[config(default = 60000)]
     timeout_ms: u64,
     /// The connected servers and their tools, once listed.
     #[serde(skip)]

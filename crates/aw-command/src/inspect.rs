@@ -83,6 +83,9 @@ pub struct Inspection {
     pub tools: Vec<InspectedTool>,
     /// The settings it declares.
     pub settings: Vec<InspectedSetting>,
+    /// The config keys it reads, without those aw sets itself; `None`
+    /// when it does not declare them, so aw does not check its config.
+    pub config: Option<Vec<InspectedConfigKey>>,
     /// Whether it exports slash commands, `aw:hooks/commands`.
     pub commands: bool,
 }
@@ -126,6 +129,42 @@ impl InspectedSetting {
     }
 }
 
+/// One config key a component reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InspectedConfigKey {
+    /// The key, as `config = { … }` names it.
+    pub key: String,
+    /// What it takes, as `a list of strings`.
+    pub takes: String,
+    /// Its default as a manifest writes it, or in words when it is worked
+    /// out at run time.
+    pub default: Option<String>,
+    /// Whether the hook cannot start without it.
+    pub required: bool,
+    /// Whether it holds a secret, written as `{ env = "NAME" }`.
+    pub secret: bool,
+    /// What it does.
+    pub doc: String,
+}
+
+impl InspectedConfigKey {
+    /// One line: `key  takes  [default]  required  secret  doc`.
+    pub fn line(&self) -> String {
+        let mut parts = vec![self.key.clone(), self.takes.clone()];
+        if let Some(default) = &self.default {
+            parts.push(format!("[default: {default}]"));
+        }
+        if self.required {
+            parts.push("required".to_string());
+        }
+        if self.secret {
+            parts.push("secret".to_string());
+        }
+        parts.push(self.doc.clone());
+        parts.join("  ")
+    }
+}
+
 /// One hook a component exports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InspectedHook {
@@ -151,6 +190,8 @@ impl Inspection {
     pub const IMPORTS: &'static str = "imports";
     /// The label of the list of settings.
     pub const SETTINGS: &'static str = "settings";
+    /// The label of the list of config keys.
+    pub const CONFIG: &'static str = "config";
 
     /// The one-line fields a report shows, each with its label.
     pub fn fields(&self) -> Vec<(&'static str, String)> {
@@ -236,6 +277,20 @@ impl InspectCommand {
                     doc: decl.doc.clone(),
                 })
                 .collect(),
+            config: info.metadata.config.as_ref().map(|decls| {
+                decls
+                    .iter()
+                    .filter(|decl| !decl.hidden)
+                    .map(|decl| InspectedConfigKey {
+                        key: decl.key.clone(),
+                        takes: decl.ty.described(),
+                        default: decl.default_text(),
+                        required: decl.required,
+                        secret: decl.secret,
+                        doc: decl.doc.clone(),
+                    })
+                    .collect()
+            }),
             commands: info.commands,
         };
         if self.json {

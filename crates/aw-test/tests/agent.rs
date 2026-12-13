@@ -649,6 +649,33 @@ fn a_tools_hook_cannot_reach_the_gates_state_or_write_the_conversation() {
     assert_eq!(denial.capability, DeniedCapability::ConversationWrite);
 }
 
+/// `aw-tools-shell` with `program` is a tool named after the program that
+/// passes each of the model's arguments to it as one argument, through no
+/// shell.
+#[test]
+fn a_program_tool_passes_each_argument_through_no_shell() {
+    let home = TestHome::new();
+    let calls = r#"[{"name": "echo", "arguments": {"args": ["a  b", "; touch pwned", "$(pwd)"]}}]"#;
+    let manifest = format!(
+        "{MANIFEST_HEADER}{}\n[[hook]]\nname = \"echo\"\nkind = \"tools\"\npath = '{}'\nconfig = {{ program = [\"echo\"] }}\npermissions = {{ process = [\"echo\"], env = [\"PATH\"], fs = [{{ host = \"{{cwd}}\", mode = \"rw\" }}] }}\n",
+        hook(
+            "driver",
+            "driver",
+            "driver",
+            &format!("config = {{ tool_calls = '{calls}' }}")
+        ),
+        component("aw-tools-shell").display(),
+    );
+    let env = home.env().with_var("PATH", "/usr/bin:/bin");
+    let manifest = home.resolve_with(&manifest, Default::default(), &env);
+    let trace = home.run_in(&manifest, &env).trace().join("\n");
+    assert!(
+        trace.contains("call echo: ok: a  b ; touch pwned $(pwd)"),
+        "each argument reaches echo as it was given:\n{trace}"
+    );
+    assert!(!home.work_dir().join("pwned").exists(), "no shell ran the arguments");
+}
+
 /// The file tools and the shell, both granted the working directory without
 /// a guest path, name a file by the same absolute path.
 #[test]

@@ -20,12 +20,13 @@ use aw::{Conversation, ToolRefusal, ToolRun, context, driver, gate, input, model
 use serde::Deserialize;
 
 /// The driver's config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Loop {
     /// The most completions in one turn, so a model that keeps calling tools
     /// cannot run forever.
     #[serde(default = "default_max_steps")]
+    #[config(default = 100)]
     max_steps: u32,
 }
 

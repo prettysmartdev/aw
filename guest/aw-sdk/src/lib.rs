@@ -118,6 +118,49 @@ pub mod stdio;
 pub mod terminal;
 pub mod tools;
 
+/// `#[derive(aw::Config)]` on a hook's config struct declares every key it
+/// reads, with its type, doc comment, default and whether it is required.
+/// aw checks a manifest's config against the declaration before the hook
+/// starts, and `aw:host/manifest.available` tells the model how to write
+/// it:
+///
+/// ```
+/// #[derive(serde::Deserialize, aw::Config)]
+/// #[serde(deny_unknown_fields)]
+/// struct Fetcher {
+///     /// The API key, from a secret.
+///     api_key: aw::Secret<String>,
+///     /// How long one request may take, in milliseconds.
+///     #[serde(default = "timeout_ms")]
+///     #[config(default = 30000)]
+///     timeout_ms: u64,
+///     /// Methods the model may use.
+///     #[serde(default)]
+///     #[config(one_of = ["GET", "POST"], default = "GET")]
+///     method: Method,
+///     /// The directory files go to; by default the first granted one.
+///     dir: Option<String>,
+/// }
+/// # #[derive(serde::Deserialize, Default)]
+/// # enum Method { #[default] GET, POST }
+/// fn timeout_ms() -> u64 {
+///     30_000
+/// }
+/// ```
+///
+/// A default that serde reads from a function must be said, since the
+/// derive cannot read the function:
+///
+/// ```compile_fail
+/// #[derive(serde::Deserialize, aw::Config)]
+/// struct Quiet {
+///     /// How long one request may take.
+///     #[serde(default = "timeout_ms")]
+///     timeout_ms: u64,
+/// }
+/// # fn timeout_ms() -> u64 { 1 }
+/// ```
+pub use aw_sdk_macros::Config;
 /// `#[derive(aw::Settings)]` on a hook's config struct declares the fields
 /// marked `#[setting(…)]` as settings, which flags and slash commands can
 /// set:
@@ -274,6 +317,22 @@ pub mod __private {
 
     pub use crate::bindings::exports;
     pub use crate::bindings::types as wit;
+
+    /// Whether the default serde reads for config key `key` is the one
+    /// `#[derive(aw::Config)]` declares, as JSON: the test the derive
+    /// writes for each key whose default comes from a function. Only tests
+    /// call it, so it panics with the mismatch.
+    #[allow(clippy::panic)]
+    pub fn check_config_default<T: serde::Serialize>(key: &str, value: &T, declared: &str) {
+        let value = serde_json::to_value(value);
+        let declared: Result<serde_json::Value, _> = serde_json::from_str(declared);
+        match (value, declared) {
+            (Ok(value), Ok(declared)) if value == declared => {}
+            (value, declared) => panic!(
+                "config key `{key}`: serde's default is {value:?}, but `#[config(default = …)]` says {declared:?}"
+            ),
+        }
+    }
 }
 
 /// Exports a hand-written [`Commands`] implementation: for commands known

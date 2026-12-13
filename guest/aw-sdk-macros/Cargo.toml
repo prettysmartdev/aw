@@ -1,6 +1,6 @@
 [package]
 name = "aw-sdk-macros"
-description = "Procedural macros of aw-sdk: #[aw::hook] and #[aw::tools]."
+description = "Procedural macros of aw-sdk: #[aw::hook], #[aw::tools] and the Settings and Config derives."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

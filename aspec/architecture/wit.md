@@ -44,6 +44,19 @@ A component may carry custom sections named `aw:metadata`, in any of its core mo
 
 The manifest decides how each setting is exposed, per hook: `settings.<key> = { flag = false, runtime = false, command = "e" }` hides or renames the flag and command, or locks the setting for the session; it can never make a setting `runtime` that its component does not allow. A hook in a named stack (`stack = "summary"`) serves other hooks, not the user, so its settings claim no flag or command unless its `settings` entry names one; `/set` still reaches them. Two settings that claim the same flag or command, or a setting command and an input hook's own command, are an error (AW0134) until `[aw.aliases]` gives the name to one: `model = "llm.model"` for a setting, `dream = "tone:dream"` for a hook's command. No setting or alias takes a name aw uses itself: the global and `run` flags, and the built-in commands `/set` (AW0136). A driver's settings take flags but never change at run time: the driver runs the whole session.
 
+`config` lists every config key the component reads, settings included, so the host can check a hook's `config` before the hook starts and tell the model what a component takes:
+
+```json
+{"config": [
+  {"key": "program", "doc": "The one program the tool runs, as a list: its path or name first, then any arguments always passed before the model's.", "type": "strings"},
+  {"key": "shell", "doc": "The shell that runs each command, as a list.", "type": "strings", "default": ["sh", "-c"]},
+  {"key": "user_agent", "doc": "The User-Agent header.", "type": "string", "default_doc": "aw/<version>"},
+  {"key": "api_key", "doc": "The API key.", "type": "string", "required": true, "secret": true},
+  {"key": "plugin", "doc": "The plugin the server comes from.", "type": "string", "hidden": true}]}
+```
+
+`key` is a bare TOML key and `doc` says what it does, written for the model as much as for people. `type` is `string`, `bool`, `int`, `float`, `strings` (a list of strings), `json` (any value; the doc says its shape) or `{"enum": [...]}`. `default` is its value when left out, of its type, and `default_doc` says it in words when it is worked out at run time; a key has at most one of them, and a `required` key has neither. `secret` (strings only) marks a key written as `{ env = "NAME" }`. `hidden` marks a key aw sets itself, which is checked but never offered. An invalid key makes the metadata invalid (AW0320). The host checks each hook's config against the keys when it builds the session's settings, so at start, at a reload and before a manifest edit is written (for aw's own components, whose keys the published table carries, before the user is even asked to approve the edit; for others, once the component is fetched): a key the component does not read, a value of the wrong type or outside its `enum`, and a missing `required` key are AW0146, whose fix shows the key written right and its doc. A required key that is also a setting may be left out, since a flag can supply it. A component without `config` is not checked, so components built before it keep loading; `#[derive(aw::Config)]` writes it, and every default component must declare it (`cargo xtask sync` refuses one that does not). `aw inspect` lists the keys, and `aw:host/manifest`'s `component-info` carries them to `aw-tools-manifest`, which lists them in `manifest_available`.
+
 ## Rules
 
 1. **WASI 0.3 only.** Interfaces use native `async func`, `stream<T>` and `future<T>`.

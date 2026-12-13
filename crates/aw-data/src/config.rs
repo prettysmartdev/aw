@@ -22,6 +22,9 @@ pub struct ResolvedConfig {
 #[derive(Clone, PartialEq, Eq)]
 struct Entry {
     value: String,
+    /// What the manifest wrote, for checking it against the component's
+    /// declaration.
+    shape: Shape,
     secret: bool,
     /// The variables its `{ env = "NAME" }` references read, in order.
     refs: Vec<String>,
@@ -33,6 +36,7 @@ impl ResolvedConfig {
         let mut entries = BTreeMap::new();
         for (key, value) in &config.table {
             let mut refs = Vec::new();
+            let shape = Shape::of(value);
             let json = to_json(value, env, &mut refs).map_err(|var| ManifestError::MissingSecret {
                 hook: hook.to_string(),
                 var,
@@ -46,6 +50,7 @@ impl ResolvedConfig {
                 key.clone(),
                 Entry {
                     value,
+                    shape,
                     secret: !refs.is_empty(),
                     refs,
                 },
@@ -71,6 +76,7 @@ impl ResolvedConfig {
             key.to_string(),
             Entry {
                 value,
+                shape: Shape::Set,
                 secret: false,
                 refs: Vec::new(),
             },
@@ -89,6 +95,67 @@ impl ResolvedConfig {
         self.entries
             .iter()
             .map(|(key, entry)| (key.as_str(), entry.value.as_str()))
+    }
+
+    /// Every key and the shape of the value the manifest wrote for it, in
+    /// key order.
+    pub fn shapes(&self) -> impl Iterator<Item = (&str, Shape)> {
+        self.entries.iter().map(|(key, entry)| (key.as_str(), entry.shape))
+    }
+}
+
+/// The kind of value a config key holds, as the manifest wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// A string, or a `{ env = "NAME" }` secret.
+    String,
+    /// A whole number.
+    Int,
+    /// A number with a fraction.
+    Float,
+    /// `true` or `false`.
+    Bool,
+    /// A list of strings, or an empty list.
+    Strings,
+    /// Another list.
+    List,
+    /// A table.
+    Table,
+    /// A value a setting set, already read as the setting's type.
+    Set,
+}
+
+impl Shape {
+    fn of(value: &toml::Value) -> Self {
+        let text = |value: &toml::Value| match value {
+            toml::Value::String(_) => true,
+            toml::Value::Table(table) => secret_var(table).is_some(),
+            _ => false,
+        };
+        match value {
+            toml::Value::String(_) | toml::Value::Datetime(_) => Shape::String,
+            toml::Value::Integer(_) => Shape::Int,
+            toml::Value::Float(_) => Shape::Float,
+            toml::Value::Boolean(_) => Shape::Bool,
+            toml::Value::Array(items) if items.iter().all(text) => Shape::Strings,
+            toml::Value::Array(_) => Shape::List,
+            toml::Value::Table(table) if secret_var(table).is_some() => Shape::String,
+            toml::Value::Table(_) => Shape::Table,
+        }
+    }
+
+    /// What it is, as an error names it: `a string`, `a list`.
+    pub fn described(self) -> &'static str {
+        match self {
+            Shape::String => "a string",
+            Shape::Int => "a whole number",
+            Shape::Float => "a number with a fraction",
+            Shape::Bool => "true or false",
+            Shape::Strings => "a list of strings",
+            Shape::List => "a list",
+            Shape::Table => "a table",
+            Shape::Set => "a setting's value",
+        }
     }
 }
 

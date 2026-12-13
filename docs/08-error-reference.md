@@ -179,6 +179,13 @@ Two fs grants of one hook would show their directories at the same path inside t
 ## AW0145
 `[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). Use one of those values and placeholders; an empty `title` leaves the title alone.
 
+## AW0146
+A component built with aw-sdk declares every config key it reads, with its type and whether it is required, and aw checks a hook's `config` against that before the hook starts: when the agent starts, and before a manifest edit is written. The error names the key: it is not one the component reads, its value is of the wrong type (such as a string where the component takes a list of strings), it is not one of the values the key takes, or a required key is missing. The fix shows the key written correctly and what it does. `aw inspect <component>` lists every key; the model sees them through `manifest_available`.
+
+```toml
+config = { program = ["cargo"] }   # a list of strings, not program = "cargo"
+```
+
 ## AW0160
 An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
 
@@ -408,7 +415,7 @@ The component given to `aw add`, `aw init --model` or `aw test` is a valid WASI 
 The registry's manifest gives the component a size, and the registry sent more bytes than that. aw discards them and caches nothing. A one-off can be a broken transfer; if it repeats, the registry or something between it and you is serving modified content.
 
 ## AW0320
-A component's `aw:metadata` declares a setting aw cannot use: two settings share a key, flag or command, a type or default is invalid, a flag or command name is not a lowercase word, a command is given to a setting that cannot change while the session runs, or a setting that holds a secret is a flag or command. Rebuild the component; with aw-sdk, `#[derive(aw::Settings)]` checks these when it compiles.
+A component's `aw:metadata` declares a setting aw cannot use: two settings share a key, flag or command, a type or default is invalid, a flag or command name is not a lowercase word, a command is given to a setting that cannot change while the session runs, or a setting that holds a secret is a flag or command; or a config key aw cannot use: two keys share a name, a type or default is invalid, a required key has a default, or a secret is not a string. Rebuild the component; with aw-sdk, `#[derive(aw::Settings)]` and `#[derive(aw::Config)]` check these when it compiles.
 
 ## AW0321
 A warning. A plugin's `mcp.json` is not valid JSON, targets another Agent Plugins version than 1.0.0, or has fields other than `$schema` and `mcpServers`. aw leaves its MCP servers out and loads the plugin's other parts. An invalid server entry inside a valid file is skipped by the MCP hook, with a warning in the log.

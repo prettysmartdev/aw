@@ -24,7 +24,7 @@ use crate::activity::Ticker;
 use crate::style::Style;
 
 /// The hooks' config.
-#[derive(Deserialize)]
+#[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Cli {
     /// Shows the model's thinking, dim, instead of only how long it took.

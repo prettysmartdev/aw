@@ -110,6 +110,8 @@ pub struct WrittenAt {
     pub stack: Option<Location>,
     /// The `uses` field.
     pub uses: Option<Location>,
+    /// The `config` field, or the entry when it has none.
+    pub config: Option<Location>,
 }
 
 impl ResolvedHook {
@@ -556,6 +558,7 @@ impl ResolvedManifestBuilder<'_> {
             written: WrittenAt {
                 stack: entry.stack_location.clone(),
                 uses: Some(entry.uses_location.clone().unwrap_or_else(|| entry.location.clone())),
+                config: Some(entry.config.location.clone()),
             },
             settings: entry.settings.clone(),
         })

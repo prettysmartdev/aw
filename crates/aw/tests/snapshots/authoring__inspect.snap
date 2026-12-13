@@ -15,6 +15,8 @@ exit: 0
     write_file  Creates or replaces a file with the given content, creating its directory if needed.
     list_dir    Lists a directory: one entry per line, directories ending in `/`.
     edit_file   Replaces one exact piece of text in a file.
+  config
+    root  a string  The directory relative paths are in, as the hook sees it; by default the first granted directory.
   imports
     wasi:clocks/types@0.3.0
     wasi:config/store@0.2.0-rc.1

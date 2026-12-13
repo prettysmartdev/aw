@@ -52,10 +52,12 @@ A hook is a type implementing its kind's trait. aw creates one value per compone
 use aw::prelude::*;
 
 /// Adds a signature line to every system prompt.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Signature {
+    /// The line added to the system prompt.
     #[serde(default = "default_line")]
+    #[config(default = "Sign every answer with a haiku.")]
     line: String,
 }
 
@@ -77,7 +79,17 @@ impl Context for Signature {
 config = { line = "Answer in French." }
 ```
 
-A config value that fails to parse fails the hook's first call with a message naming the key. Wrap API keys in `aw::Secret<String>`: its `Debug` output is redacted, it cannot be displayed or serialised, and `expose()` gives the value where it is needed. In the manifest, write the key as `{ env = "NAME" }` so it comes from the environment.
+`#[derive(aw::Config)]` writes every field into the component's metadata as a config key, with its doc comment, its type, its default and whether it is required. aw checks each hook's `config` against them before the hook starts, at start, at a reload and before a manifest edit is written, and refuses a key the component does not read, a value of the wrong type or a missing required key with [AW0146](08-error-reference.md#aw0146). `aw inspect` lists the keys, and the model reads them in `manifest_available`, so write each doc comment for someone setting the key who cannot see your code.
+
+The derive reads what serde reads:
+
+- A field without a default is required, unless it is an `Option`. Each field needs a doc comment.
+- `String`, `bool`, the integer types and the float types are what they say, and a `Vec`, `BTreeSet` or `HashSet` of `String` is `a list of strings`.
+- `serde_json::Value`, maps and other lists are any value (`json`): say their shape in the doc comment.
+- `aw::Secret<String>` is a secret, written `{ env = "NAME" }`.
+- Any other type, such as an enum, needs `#[config(one_of = ["a", "b"])]` for the words it is read from, or `#[config(json)]`.
+
+A default that serde takes from a function, `#[serde(default = "f")]`, must also be stated: `#[config(default = …)]` with a literal or a list of literals, or `#[config(default_doc = "…")]` in words when it is worked out at run time. The derive generates a unit test that checks the stated default equals `f()`, so `cargo test` catches them drifting apart. `#[config(doc = "…")]` and `#[config(key = "…")]` override the doc comment and the key, and `#[config(hidden)]` marks a key that aw sets itself, which is checked but never offered. A component without the derive is not checked, and a config value that fails to parse fails the hook's first call with a message naming the key. Wrap API keys in `aw::Secret<String>`: its `Debug` output is redacted, it cannot be displayed or serialised, and `expose()` gives the value where it is needed. In the manifest, write the key as `{ env = "NAME" }` so it comes from the environment.
 
 ## Several kinds in one component
 
