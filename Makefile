@@ -51,7 +51,8 @@ install:
 # Releases aw from the release/vX.Y.Z branch the release-prep skill prepared
 # (.agents/skills/release-prep), through to the published, verified release:
 # publishes the components, merges the release pull request, tags it and
-# follows the release workflow (aspec/devops/cicd.md). Its preflight checks
+# follows the release workflow, then publishes the SDK crates to crates.io
+# once the release is verified (aspec/devops/cicd.md). Its preflight checks
 # everything first and changes nothing until it passes. Run it again to resume.
 release:
 	@scripts/release.sh run "$(VERSION)"

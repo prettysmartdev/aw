@@ -6,9 +6,14 @@ members = ["aw-sdk", "aw-sdk-macros", "aw-provider-anthropic", "aw-provider-open
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+repository = "https://github.com/prettysmartdev/aw"
 publish = false
 
 [workspace.dependencies]
+# The crates `make release` publishes to crates.io depend on each other at
+# exactly the release's version; scripts/set-version.sh keeps these in step.
+aw-sdk = { path = "aw-sdk", version = "=0.1.0" }
+aw-sdk-macros = { path = "aw-sdk-macros", version = "=0.1.0" }
 serde_json = { version = "1", features = ["preserve_order"] }
 wit-bindgen = { version = "0.64", features = ["async-spawn"] }
 

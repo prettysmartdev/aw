@@ -1,20 +1,21 @@
-//! Bindings generated from the WIT packages in `wit/`. Nothing here is public
-//! API: hooks use the types and functions the rest of the SDK builds on them,
-//! which convert to and from these at the boundary.
+//! Bindings generated from the WIT packages in `wit/`: a link to the
+//! repository's `wit/`, so that `cargo publish` packages them with the crate.
+//! Nothing here is public API: hooks use the types and functions the rest of
+//! the SDK builds on them, which convert to and from these at the boundary.
 
 wit_bindgen::generate!({
     world: "aw:worlds/hook",
     path: [
-        "../../wit/deps/clocks.wit",
-        "../../wit/deps/random.wit",
-        "../../wit/deps/filesystem.wit",
-        "../../wit/deps/sockets.wit",
-        "../../wit/deps/cli.wit",
-        "../../wit/deps/http.wit",
-        "../../wit/deps/config.wit",
-        "../../wit/aw-hooks",
-        "../../wit/aw-host",
-        "../../wit/aw-worlds",
+        "wit/deps/clocks.wit",
+        "wit/deps/random.wit",
+        "wit/deps/filesystem.wit",
+        "wit/deps/sockets.wit",
+        "wit/deps/cli.wit",
+        "wit/deps/http.wit",
+        "wit/deps/config.wit",
+        "wit/aw-hooks",
+        "wit/aw-host",
+        "wit/aw-worlds",
     ],
     with: {
         "aw:hooks/types@0.1.0/hook-error": crate::Error,
@@ -38,16 +39,16 @@ macro_rules! exports {
             wit_bindgen::generate!({
                 world: $world,
                 path: [
-                    "../../wit/deps/clocks.wit",
-                    "../../wit/deps/random.wit",
-                    "../../wit/deps/filesystem.wit",
-                    "../../wit/deps/sockets.wit",
-                    "../../wit/deps/cli.wit",
-                    "../../wit/deps/http.wit",
-                    "../../wit/deps/config.wit",
-                    "../../wit/aw-hooks",
-                    "../../wit/aw-host",
-                    "../../wit/aw-worlds",
+                    "wit/deps/clocks.wit",
+                    "wit/deps/random.wit",
+                    "wit/deps/filesystem.wit",
+                    "wit/deps/sockets.wit",
+                    "wit/deps/cli.wit",
+                    "wit/deps/http.wit",
+                    "wit/deps/config.wit",
+                    "wit/aw-hooks",
+                    "wit/aw-host",
+                    "wit/aw-worlds",
                 ],
                 with: {
                     "wasi:cli/environment@0.3.0": crate::bindings::wasi::cli::environment,

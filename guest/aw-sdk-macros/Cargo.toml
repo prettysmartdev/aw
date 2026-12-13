@@ -4,7 +4,9 @@ description = "Procedural macros of aw-sdk: #[aw::hook], #[aw::tools] and the Se
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io by `make release` (aspec/devops/cicd.md).
+publish = true
 
 [lib]
 proc-macro = true

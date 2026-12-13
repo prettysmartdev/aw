@@ -12,9 +12,14 @@ If you want an agent that does something weird (talks to one specific internal A
 curl -s https://prettysmart.dev/install/aw.sh | sh
 ```
 
+<details>
+<summary>Installer details and other ways to install</summary>
+
 The installer downloads the latest release for your platform, checks it against the release's `SHA256SUMS`, and asks where to put `aw`: `~/.local/bin`, or `/usr/local/bin` with `sudo`. Run it again to upgrade. In a script or a Dockerfile, `CI=true` or `-y` (`… | sh -s -- -y`) installs to `~/.local/bin` without asking.
 
 Or download the archive for your platform from [Releases](https://github.com/prettysmartdev/aw/releases), check it against `SHA256SUMS`, and put `aw` on your `PATH`. The Linux binaries are static; the macOS ones need only the system libraries.
+
+</details>
 
 ```sh
 export ANTHROPIC_API_KEY=...
@@ -44,7 +49,7 @@ source = "aw:tools-fs@0.1"
 permissions.fs = [{ host = "{cwd}", mode = "rw" }]
 ```
 
-Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component (or can be removed). Hooks of the same kind **stack** in manifest order, so one `model` component can wrap another like middleware to retries, caching, redaction or routing, or any other custom functionality you may dream up. 
+Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component (or can be removed). Hooks of the same kind **stack** in manifest order, so one `model` component can wrap another like middleware to add retries, caching, redaction, routing, or any other custom functionality you may dream up. 
 
 Components get no file access, network access, env vars or processes unless their entry grants them. A granted shell or program resource runs natively with your rights, outside the sandbox, so grant only programs you trust. Components are local files (`path`) or OCI references (`source`), pinned by digest in `aw.lock`.
 

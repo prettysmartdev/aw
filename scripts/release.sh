@@ -5,12 +5,12 @@
 #   scripts/release.sh status X.Y.Z   # make release-status VERSION=vX.Y.Z: reports only
 #
 # `run` starts from the release/vX.Y.Z branch the release-prep skill
-# committed, and ends when the release is published and verified. Its
-# preflight checks everything it can, and changes nothing until all of it
-# passes. It keeps
-# no state of its own: each step checks GitHub, git and ghcr.io to see
-# whether it is done, so running it again resumes where it stopped, from any
-# clone. Written for bash 3.2, as macOS ships it.
+# committed, and ends when the release is published and verified and, after
+# that, the SDK crates are on crates.io. Its preflight checks everything it
+# can, and changes nothing until all of it passes. It keeps no state of its
+# own: each step checks GitHub, git, ghcr.io and crates.io to see whether it
+# is done, so running it again resumes where it stopped, from any clone.
+# Written for bash 3.2, as macOS ships it.
 set -euo pipefail
 
 usage() {
@@ -38,12 +38,16 @@ TABLE=crates/aw-data/src/published.rs
 NOTES=docs/releases/$TAG.md
 REQUIRED_CHECKS="make check (ubuntu-latest)|make check (macos-latest)"
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl"
+CRATES="aw-sdk-macros aw-sdk aw-provider-anthropic aw-provider-openai"
+CRATES_IO=https://crates.io
+# crates.io asks API clients to name themselves.
+CRATES_UA="aw-release (https://github.com/$REPO)"
 POLL=${AW_RELEASE_POLL:-15}
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 START=$(date +%s)
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'rm -rf "$TMP"; git worktree prune 2> /dev/null || true' EXIT
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   BOLD=$'\033[1m' DIM=$'\033[2m' RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' RESET=$'\033[0m'
@@ -52,7 +56,7 @@ else
 fi
 TAB=$'\t'
 STEP=0
-STEPS=10
+STEPS=11
 STEP_TITLE=""
 PROBLEMS=0
 # Set during preflight: a failed check is reported, the checks go on, and
@@ -402,6 +406,13 @@ check_release_branch() {
     versions_ok=0
     check_failed "guest/Cargo.lock is not at $VERSION" "run: scripts/set-version.sh $VERSION"
   fi
+  local crate
+  for crate in aw-sdk aw-sdk-macros; do
+    if ! grep -q "^$crate = { path = \"[^\"]*\", version = \"=$VERSION\" }$" guest/Cargo.toml; then
+      versions_ok=0
+      check_failed "guest/Cargo.toml does not require $crate at exactly $VERSION" "run: scripts/set-version.sh $VERSION"
+    fi
+  done
   if [ "$(scripts/published-digests.sh "$TABLE" | head -n 1)" != "$VERSION" ]; then
     versions_ok=0
     check_failed "$TABLE is not at $VERSION" "run: scripts/set-version.sh $VERSION"
@@ -421,6 +432,135 @@ check_release_branch() {
   fi
 }
 
+# --- crates.io ----------------------------------------------------------------
+
+# Hook authors build on these, published at the release's version only once
+# the release is verified, so crates.io never has a version aw has not
+# released. In dependency order: each requires the ones before it exactly.
+
+# Whether crate $1 is on crates.io at VERSION. Returns 2 when crates.io
+# cannot be asked.
+crate_published() {
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' --retry 2 -A "$CRATES_UA" \
+    "$CRATES_IO/api/v1/crates/$1/$VERSION" || true)
+  case $code in
+    200) return 0 ;;
+    404) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# Sets PENDING to the crates not yet on crates.io at VERSION. Fails when
+# crates.io cannot be asked.
+find_pending_crates() {
+  local name
+  PENDING=""
+  for name in $CRATES; do
+    if crate_published "$name"; then
+      :
+    elif [ $? -eq 1 ]; then
+      PENDING="$PENDING $name"
+    else
+      return 1
+    fi
+  done
+  PENDING=${PENDING# }
+}
+
+# The token `cargo login` saved, or nothing when cargo keeps it elsewhere.
+cargo_token() {
+  local home=${CARGO_HOME:-$HOME/.cargo} file
+  for file in "$home/credentials.toml" "$home/credentials"; do
+    [ -f "$file" ] || continue
+    sed -n '/^\[registry\]/,/^\[/s/^token *= *"\(.*\)"$/\1/p' "$file" | head -n 1
+    return
+  done
+}
+
+# Checks that cargo can publish the crates in PENDING: the `cargo login`
+# token still stands on crates.io, and its account owns those crates that
+# exist. A token cargo keeps in a credential provider cannot be read here,
+# so it is left to `cargo publish`.
+check_crates_auth() {
+  local token login name code
+  token=$(cargo_token)
+  if [ -z "$token" ]; then
+    warn "no token in ${CARGO_HOME:-$HOME/.cargo}/credentials.toml to check: publishing to crates.io at the end uses the login cargo has (run cargo login if it has none)"
+    return
+  fi
+  # The token goes to crates.io only, from a file rather than the command line.
+  (umask 077 && printf 'Authorization: %s\n' "$token" > "$TMP/crates-auth")
+  code=$(curl -s -o "$TMP/me" -w '%{http_code}' --retry 2 -A "$CRATES_UA" -H @"$TMP/crates-auth" \
+    "$CRATES_IO/api/v1/me" || true)
+  rm -f "$TMP/crates-auth"
+  case $code in
+    200) login=$(grep -o '"login":"[^"]*"' "$TMP/me" | head -n 1 | cut -d'"' -f4 || true) ;;
+    401 | 403)
+      check_failed "crates.io does not accept the token \`cargo login\` saved: it has expired or been revoked" \
+        "make a new one at $CRATES_IO/settings/tokens with the publish-new and publish-update scopes, then run: cargo login"
+      return
+      ;;
+    *)
+      check_failed "cannot check your crates.io login (HTTP ${code:-none})" "check your connection, then run this again"
+      return
+      ;;
+  esac
+  [ -n "$login" ] || { check_failed "crates.io accepted the token but named no account" "run this again"; return; }
+  ok "cargo is logged in to crates.io as $login, to publish ${PENDING// /, } at the end"
+  for name in $PENDING; do
+    code=$(curl -s -o "$TMP/owners" -w '%{http_code}' --retry 2 -A "$CRATES_UA" \
+      "$CRATES_IO/api/v1/crates/$name/owner_user" || true)
+    # A crate not on crates.io yet is new: its first publish makes $login its owner.
+    if [ "$code" = 200 ] && ! grep -qF "\"login\":\"$login\"" "$TMP/owners"; then
+      check_failed "your crates.io account $login does not own $name, so it cannot publish it" \
+        "an owner adds you with: cargo owner --add $login $name"
+    elif [ "$code" != 200 ] && [ "$code" != 404 ]; then
+      check_failed "cannot read the owners of $name from crates.io (HTTP ${code:-none})" "run this again"
+    fi
+  done
+}
+
+check_crates_io() {
+  if ! find_pending_crates; then
+    check_failed "cannot reach crates.io to see which crates are published" "check your connection, then run this again"
+    return
+  fi
+  if [ -z "$PENDING" ]; then
+    ok "${CRATES// /, } are already on crates.io at $VERSION"
+    return
+  fi
+  if ! command -v cargo > /dev/null; then
+    check_failed "cargo is not installed, so ${PENDING// /, } cannot be published to crates.io"
+    return
+  fi
+  check_crates_auth
+}
+
+# Publishes the crates not yet on crates.io from the tagged source.
+publish_crates() {
+  local commit=$1 name tree="$TMP/crates"
+  find_pending_crates || stop "cannot reach crates.io to see which crates are published" \
+    "check your connection, then run this again"
+  for name in $CRATES; do
+    case " $PENDING " in *" $name "*) ;; *) ok "$name $VERSION is already on crates.io" ;; esac
+  done
+  [ -n "$PENDING" ] || return 0
+  git worktree add --quiet --detach "$tree" "$commit"
+  for name in $PENDING; do
+    say "publishing $name $VERSION from $TAG"
+    # cargo waits until crates.io serves each crate, so the next can need it.
+    if ! (cd "$tree/guest" && cargo publish --quiet --package "$name"); then
+      git worktree remove --force "$tree"
+      stop "cargo publish failed for $name" \
+        "for an expired token, run cargo login; then run this again: published crates are skipped" \
+        "the tag cannot change: a problem in the tagged source is fixed on main and released as $SERIES.$((${VERSION##*.} + 1))"
+    fi
+    ok "published https://crates.io/crates/$name/$VERSION"
+  done
+  git worktree remove --force "$tree"
+}
+
 # --- run --------------------------------------------------------------------
 
 release_run() {
@@ -435,6 +575,7 @@ release_run() {
     tag_commit=$(remote_tag_commit)
     pr=$(pr_fields)
   fi
+  check_crates_io
   IFS=$TAB read -r number state url head merge_commit <<< "${pr:-}"
   if [ -n "$tag_commit" ]; then
     ok "$TAG is already pushed, at ${tag_commit:0:12}: following its release"
@@ -600,9 +741,14 @@ release_run() {
   step "Verify the published release"
   verify_published "$tag_commit"
 
+  # Only now, so crates.io never has a version aw has not released.
+  step "Publish the SDK crates to crates.io"
+  publish_crates "$tag_commit"
+
   local s=$(($(date +%s) - START))
   printf '\n%saw %s is released%s in %dm%02ds.\n' "$BOLD$GREEN" "$VERSION" "$RESET" $((s / 60)) $((s % 60))
   printf '  https://github.com/%s/releases/tag/%s\n  curl -s %s | sh\n' "$REPO" "$TAG" "$INSTALLER"
+  printf '  https://crates.io/crates/aw-sdk/%s\n' "$VERSION"
   if git rev-parse --verify --quiet "refs/heads/$BRANCH" > /dev/null; then
     printf '  %s is merged; delete it when you like: git switch main && git pull && git branch -d %s\n' "$BRANCH" "$BRANCH"
   fi
@@ -719,6 +865,13 @@ release_status() {
     fi
   else
     say "$TAG not tagged"
+  fi
+  if ! find_pending_crates; then
+    say "cannot reach crates.io"
+  elif [ -z "$PENDING" ]; then
+    ok "on crates.io at $VERSION: ${CRATES// /, }"
+  else
+    say "not on crates.io at $VERSION yet: ${PENDING// /, }"
   fi
 }
 

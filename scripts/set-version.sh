@@ -2,7 +2,8 @@
 # Sets aw's version for a release, as the release-prep skill does:
 #   scripts/set-version.sh 0.2.0
 # Writes it to Cargo.toml and guest/Cargo.toml (whose versions must match:
-# `aw new` scaffolds `aw-sdk` at the host's), refreshes both lock files, and
+# `aw new` scaffolds `aw-sdk` at the host's) and to the exact versions the
+# guest's published crates require of each other, refreshes both lock files, and
 # sets the published-components table to the version with no digests: the
 # digests of another version's components are not this one's, and `make
 # release` publishes and pins the new ones.
@@ -23,6 +24,11 @@ for manifest in Cargo.toml guest/Cargo.toml; do
     { print }' "$manifest" > "$manifest.tmp"
   mv "$manifest.tmp" "$manifest"
 done
+
+# The exact versions the crates published to crates.io require of each other.
+sed -E "s/^(aw-sdk(-macros)? = \{ path = \"[^\"]*\", version = \"=)[^\"]*\"/\1$version\"/" \
+  guest/Cargo.toml > guest/Cargo.toml.tmp
+mv guest/Cargo.toml.tmp guest/Cargo.toml
 
 table=crates/aw-data/src/published.rs
 sed -e "s/^pub(crate) const VERSION: &str = \"[^\"]*\";\$/pub(crate) const VERSION: \&str = \"$version\";/" \

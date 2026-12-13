@@ -1,0 +1,22 @@
+---
+source: crates/aw-data/src/manifest/edit.rs
+expression: diff(&text)
+---
+--- aw.toml
++++ aw.toml
+@@ -25,4 +25,15 @@
+ # The project, read-write.
+ fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
+ 
++[[hook]]
++name = "status"
++kind = "tools"
++path = "status.wasm"
++
++[hook.config]
++shell = "bash"
++
++[hook.permissions]
++terminal = true
++
+ # Trailing words.

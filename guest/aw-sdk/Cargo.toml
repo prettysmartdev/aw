@@ -4,13 +4,15 @@ description = "Write aw hooks: one trait per hook kind, typed config, state and 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io by `make release` (aspec/devops/cicd.md).
+publish = true
 
 [lib]
 name = "aw"
 
 [dependencies]
-aw-sdk-macros = { path = "../aw-sdk-macros" }
+aw-sdk-macros.workspace = true
 futures = "0.3"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

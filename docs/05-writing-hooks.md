@@ -13,7 +13,7 @@ aw new --kind gate no-rm               # a gate that ends its stack
 aw new --kind model --middleware short # a model middleware that wraps the next model hook
 ```
 
-Every kind can be created: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt` and `output`; every kind but `driver` has a middleware form. The crate pins the nightly toolchain aw's own components use, builds for `wasm32-wasip3` (`rustup target add wasm32-wasip3` once) and depends on the `aw-sdk` version released with your aw.
+Every kind can be created: `driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt` and `output`; every kind but `driver` has a middleware form. The crate pins the nightly toolchain aw's own components use, builds for `wasm32-wasip3` (`rustup target add wasm32-wasip3` once) and depends on the `aw-sdk` version released with your aw, from crates.io.
 
 ```sh
 cd no-rm
@@ -233,7 +233,7 @@ A hook can call the head of any kind's stack through the module of that kind: `a
 
 ## Model providers
 
-`aw::http` sends requests over `wasi:http` and reads Server-Sent Events from the response with `response.into_body().events()`, and `aw::provider` turns them into model events. The `aw-provider-anthropic` crate maps aw's request to the Anthropic Messages API and its stream back to model events, which is all `aw-model-anthropic` does:
+`aw::http` sends requests over `wasi:http` and reads Server-Sent Events from the response with `response.into_body().events()`, and `aw::provider` turns them into model events. Both provider crates are on crates.io at each aw version; depend on them at your `aw-sdk` version. The `aw-provider-anthropic` crate maps aw's request to the Anthropic Messages API and its stream back to model events, which is all `aw-model-anthropic` does:
 
 ```rust
 use aw::prelude::*;
