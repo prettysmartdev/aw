@@ -4,7 +4,7 @@ We are now over a year into building agent harnesses, and yet agents taking "mis
 
 I'm releasing [aw](https://prettysmart.dev/agent-wasm) today, which is an agent harness comprised entirely of Wasm components. This brings 3 capabilities: sandboxing, hot-swapping, and what I call "stacking" (more below).
 
-Hot-swapping is the part I keep coming back to. You can change the model, a tool, the gate or the context builder in the middle of a conversation, and aw picks it up at your next message without a restart and without losing the conversation. Only the pieces that changed start again; everything else keeps running with its state intact. You can try a new gate on a live session and roll it back if it misbehaves, or let the agent add the one tool it's missing halfway through a task.
+The sandboxing aspect is very important, and it was the initial reason I started this project, but it's not the fun part. Hot-swapping entire parts of your harness has some really exciting implications; you can change the interface, add a tool, tweak the permission gate or the context builder in the middle of a conversation, and aw picks it up at the next turn without a restart and without losing the conversation. You can even give the agent permission to edit its own harness mid-run.
 
 ---
 
