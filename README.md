@@ -1,8 +1,8 @@
 # aw - agent-wasm
 
-`aw` is an agent harness where the agent loop, the model client, each tool and the approval gate are separate components you can swap or stack, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
+`aw` is an agent harness where every part (the agent loop, model client, each tool, approval gates, etc.) are individually sandboxed hot-swappable components you can reorder, stack, or replace; even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
 
-They are sandboxed WASI 0.3 WebAssembly components, loaded and linked by a small Rust host. See [How it works](#how-it-works).
+aw is built on WASI v0.3: see [how it works](#how-it-works).
 
 If you want an agent that does something weird (talks to one specific internal API, uses a model nobody else supports, approves tool calls based on the phase of the moon, etc), you write or swap one small component and keep the rest.
 
@@ -11,11 +11,10 @@ If you want an agent that does something weird (talks to one specific internal A
 ## Things you can build
 
 - A coding agent with a shell tool limited to `cargo` and `git`
-- A model router that answers easy turns with a local model, and passes hard ones down to a strong one. Choosing between whole model component stacks each turn is planned ([#16](https://github.com/prettysmartdev/aw/issues/16)).
+- Show the model 10 random tools from your MCP list, just for chaos.
+- A model router that answers easy turns with a local model, and passes hard ones to a strong one.
 - A gate that asks a decision model whether a tool call is safe and only prompts you when it is unsure.
 - A plan mode that allows only reading except for one file.
-
-You could also run compaction on a local model with a custom prompt, or show the model 10 random tools from your MCP list just for chaos. So many more, probably!
 
 ## Install
 
@@ -64,7 +63,7 @@ source = "aw:tools-fs@0.1"
 permissions.fs = [{ host = "{cwd}", mode = "rw" }]
 ```
 
-Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component (or can be removed). Hooks of the same kind **stack** in manifest order, so one `model` component can wrap another like middleware to add retries, caching, redaction, routing, or any other custom functionality you may dream up. 
+Anything you leave out (driver, input, context, gate, prompt, output) uses aw's default component (or can be removed). Hooks of the same kind **stack** in manifest order, so one `model` component can wrap another (like middleware) to add retries, caching, redaction, routing, or any other custom functionality you may dream up. 
 
 Components get no file access, network access, env vars or processes unless their entry grants them. A granted shell or program resource runs natively with your rights, outside the sandbox, so grant only programs you trust. Components are local files (`path`) or OCI references (`source`), pinned by digest in `aw.lock`.
 
