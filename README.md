@@ -1,8 +1,8 @@
 # aw - agent-wasm
 
-`aw` is an agent harness where every part (the agent loop, model client, each tool, approval gates, etc.) are individually sandboxed hot-swappable components you can reorder, stack, or replace; even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
+`aw` is an agent harness where every part (the agent loop, model client, each tool, approval gates, etc.) is individually sandboxed hot-swappable components you can reorder, stack, or replace, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
 
-aw is built on WASI v0.3: see [how it works](#how-it-works).
+aw is built on WebAssembly (WASI 0.3): see [how it works](#how-it-works).
 
 If you want an agent that does something weird (talks to one specific internal API, uses a model nobody else supports, approves tool calls based on the phase of the moon, etc), you write or swap one small component and keep the rest.
 
@@ -10,11 +10,11 @@ If you want an agent that does something weird (talks to one specific internal A
 
 ## Things you can build
 
-- A coding agent with a shell tool limited to `cargo` and `git`
-- Show the model 10 random tools from your MCP list, just for chaos.
+- A coding agent with a shell tool limited to `cargo` and `git`.
 - A model router that answers easy turns with a local model, and passes hard ones to a strong one.
 - A gate that asks a decision model whether a tool call is safe and only prompts you when it is unsure.
 - A plan mode that allows only reading except for one file.
+- A context filter that shows the model 10 random tools from your MCP list, just for chaos.
 
 ## Install
 
