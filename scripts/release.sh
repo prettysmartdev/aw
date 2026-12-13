@@ -494,19 +494,35 @@ check_crates_auth() {
   code=$(curl -s -o "$TMP/me" -w '%{http_code}' --retry 2 -A "$CRATES_UA" -H @"$TMP/crates-auth" \
     "$CRATES_IO/api/v1/me" || true)
   rm -f "$TMP/crates-auth"
+  # A token with endpoint scopes, such as publish-new and publish-update,
+  # authenticates but may not read /me: crates.io refuses it with a 403
+  # other than "authentication failed", which only a bad token gets.
   case $code in
     200) login=$(grep -o '"login":"[^"]*"' "$TMP/me" | head -n 1 | cut -d'"' -f4 || true) ;;
     401 | 403)
-      check_failed "crates.io does not accept the token \`cargo login\` saved: it has expired or been revoked" \
-        "make a new one at $CRATES_IO/settings/tokens with the publish-new and publish-update scopes, then run: cargo login"
-      return
+      if [ "$code" = 401 ] || grep -q '"authentication failed"' "$TMP/me"; then
+        check_failed "crates.io does not accept the token \`cargo login\` saved: it has expired or been revoked" \
+          "make a new one at $CRATES_IO/settings/tokens with the publish-new and publish-update scopes, then run: cargo login"
+        return
+      fi
+      login=""
       ;;
     *)
       check_failed "cannot check your crates.io login (HTTP ${code:-none})" "check your connection, then run this again"
       return
       ;;
   esac
-  [ -n "$login" ] || { check_failed "crates.io accepted the token but named no account" "run this again"; return; }
+  if [ -z "$login" ]; then
+    ok "crates.io accepts the token \`cargo login\` saved, to publish ${PENDING// /, } at the end"
+    # A scoped token cannot say whose it is, so owners cannot be compared.
+    for name in $PENDING; do
+      code=$(curl -s -o /dev/null -w '%{http_code}' --retry 2 -A "$CRATES_UA" "$CRATES_IO/api/v1/crates/$name" || true)
+      if [ "$code" = 200 ]; then
+        warn "$name is on crates.io, and a scoped token cannot say whose it is: if you do not own it, cargo publish will refuse it at the end"
+      fi
+    done
+    return
+  fi
   ok "cargo is logged in to crates.io as $login, to publish ${PENDING// /, } at the end"
   for name in $PENDING; do
     code=$(curl -s -o "$TMP/owners" -w '%{http_code}' --retry 2 -A "$CRATES_UA" \
