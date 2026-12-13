@@ -9,10 +9,39 @@
 - Nightly: live provider and registry tests (pulling the released components from ghcr.io), binary-size report, dependency audit.
 
 ## Release
-- `make release VERSION=x.y.z` checks that the workspace and guest are at that version and the tree is clean, then tags the commit `vx.y.z` and pushes the tag; `.github/workflows/release.yml` then:
-  1. builds every default component once and publishes those bytes to `ghcr.io/prettysmartdev/aw-<name>` as OCI artifacts (one `application/wasm` layer), tagged `x.y.z` and `x.y`,
-  2. writes their digests and the `setup` presets of the default model components into the published-components table (`cargo xtask published`) that the binaries are built with, and opens a pull request committing it to `main`,
-  3. builds the static `aw` binaries (and `awpkg`, planned, #9) for Linux (musl) and macOS on x86_64 and aarch64 with the `dist` profile; `aw-test` and its fake programs never ship,
-  4. publishes `aw-x.y.z-<target>.tar.gz` archives with `SHA256SUMS` as a GitHub release and renders `packaging/homebrew/aw.rb.in` into the tap `prettysmartdev/homebrew-tap` (with the `HOMEBREW_TAP_TOKEN` secret),
-  5. verifies the release as its last job: downloads an archive, checks its digest, sets up an agent in an empty aw home and pulls every component anonymously from ghcr.io.
-- From decision to verified release in under an hour. Expensive checks that do not protect correctness or security run nightly instead of blocking the release.
+A release is prepared, then run with one command.
+
+- **Prepare** with the release-prep skill (`.agents/skills/release-prep`): on a `release/vX.Y.Z` branch it sets the version, checks the docs, writes `docs/releases/vX.Y.Z.md` and a blog post, and runs the pre-release checks. It commits, and pushes nothing.
+- **Release** with `make release VERSION=vX.Y.Z`, run by the maintainer from that branch. It prints each step as it goes, follows the GitHub Actions runs job by job, and returns only when the release is published and verified. It keeps no state of its own: each step checks GitHub, git and ghcr.io to see whether it is done, so after any failure the same command, from any clone, resumes where it stopped.
+- `make release-status VERSION=vX.Y.Z` reports how far a release has got, and changes nothing.
+
+### Steps of `make release`
+1. **Preflight.** `gh` is logged in with write access and the `read:packages` scope, the release workflows are on `main`, the install script is live at `https://prettysmart.dev/install/aw.sh`, and every `aw-*` package on ghcr.io is public. The checkout is on a clean `release/vX.Y.Z` that contains `origin/main`, with `Cargo.toml`, `guest/Cargo.toml`, both lock files and the published-components table at the version, and `docs/releases/vX.Y.Z.md` written without placeholders. Preflight runs every check and lists every problem; nothing is changed until all pass.
+2. **Push** `release/vX.Y.Z`.
+3. **Publish the components.** Dispatches `.github/workflows/release-components.yml` on the branch. It builds every component in `guest/components/`, publishes each to `ghcr.io/prettysmartdev/aw-<name>:x.y.z` as an OCI artifact with one `application/wasm` layer, and writes the published-components table (`cargo xtask published`) from the published bytes. A component version is published once: one already on ghcr.io is reused, never replaced, so a re-run gives the same table. `make release` commits the table to the branch, so the tagged source pins exactly the bytes its binaries load.
+4. **Check that every package is public.** Every `aw-*` package under the organisation on ghcr.io must be public, read from the GitHub packages API: those of this release's components, of earlier ones, and of components no longer in the tree. Visibility is per package, so this covers every published tag. Each pinned component must also pull anonymously at its digest. New ghcr.io packages start private: on a first release, and whenever a release adds a component, this step lists the packages with their settings pages and waits: make them public, press `y`, and it checks again, for as long as it takes (`q` stops the release). A pinned component that is public but cannot be pulled yet is waited for the same way. Preflight (step 1) and the final check (step 10) check visibility with the same loop. Without a terminal to answer at, the release stops with the list instead.
+5. **Open the release pull request** from the branch to `main`, with the release notes as its body.
+6. **Wait for CI** (`make check` on Linux and macOS) on the release commit. A failure stops the release. Run the command again to re-run checks that failed, or push a fix to the branch first.
+7. **Merge** the pull request with a merge commit, only at the commit CI passed. A required review or other branch protection stops the release until it is satisfied.
+8. **Tag** the merge commit `vX.Y.Z` (annotated) and push the tag.
+9. **Follow `.github/workflows/release.yml`**, which the tag starts. It builds only from the tagged source:
+   1. `verify`: the versions, the notes, and that every pinned component is public at its digest.
+   2. `binaries`: static `aw` for Linux (musl) and macOS on x86_64 and aarch64 with the `dist` profile (and `awpkg`, planned, #9). `aw-test` and its fake programs never ship.
+   3. `promote`: tags every component `x.y`, which `aw init` writes as `aw:<name>@x.y`.
+   4. `smoke`: on Linux x86_64 and aarch64 and macOS aarch64, checks an archive, sets up an agent in an empty aw home and pulls every component anonymously.
+   5. `publish`: the GitHub release `aw x.y.z` with the `aw-x.y.z-<target>.tar.gz` archives, `SHA256SUMS`, and notes from `scripts/release-notes.sh`: the release notes, how to install, the pinned digests, then the merged pull requests GitHub lists. A re-run never replaces the archives of a published release.
+   6. `install`: installs with `curl -s https://prettysmart.dev/install/aw.sh | sh`, as the docs say, and checks the version: on Ubuntu x86_64 and aarch64 (dash), macOS (bash as `sh`) and Alpine (busybox `ash`, with `wget` for want of `curl`).
+   7. `verify-published`: downloads every archive as anyone would and checks `SHA256SUMS`, and both tags of every component.
+
+   A failed job stops the release; running the command again re-runs the failed jobs. The tag never moves: a problem in the tagged source is fixed on `main` and released as the next patch version.
+10. **Verify the published release** from the maintainer's machine: the release is public with every archive and is GitHub's latest (which the install script installs), every component's `x.y` tag is the released one, and every `aw-*` package is public.
+
+Homebrew is not part of the release: the tap repository `prettysmartdev/homebrew-tap` picks up new releases with its own automation.
+
+Nothing becomes public before the smoke tests pass except the components (step 3) and their `x.y` tags (step 9.3). From decision to verified release in under an hour. Expensive checks that do not protect correctness or security run nightly instead of blocking the release.
+
+### One-time setup
+- **Workflow permissions.** Each release job asks for only what it needs (`packages: write` to publish components, `contents: write` to publish the release). The repository default can stay read-only.
+- **Install script.** `https://prettysmart.dev/install/aw.sh`, served outside this repository and written for POSIX `sh`, installs the latest release. It finds the archive by its target triple (`aw-<version>-<triple>.tar.gz`) and installs it only if it matches its line in the release's `SHA256SUMS` (`<sha256>  <file>`, as `shasum -a 256` writes it). Neither the archive names nor that file may change without the script.
+- **ghcr.io.** The organisation allows public packages (Settings > Packages). The first publish of each component creates its package, private, and links it to this repository through the `org.opencontainers.image.source` annotation. Make each package public, and check that this repository has the Write role under its Manage Actions access. `make release` lists the links and waits while one is not public.
+- **Maintainer.** `gh` logged in with write access to this repository and the `read:packages` scope (`gh auth refresh -h github.com -s read:packages`), and `git` able to push branches and tags to it. The preflight of `make release` checks all of the above that it can see.

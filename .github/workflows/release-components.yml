@@ -1,0 +1,112 @@
+# Publishes aw's components for a release (aspec/devops/cicd.md). `make
+# release` dispatches it on the release/vX.Y.Z branch, waits for it, and
+# commits the published-components table it produces to that branch, so the
+# tagged source pins exactly the bytes on ghcr.io.
+#
+# A component version is published once: when ghcr.io already has
+# aw-<name>:<version>, its bytes are reused and never replaced, so a re-run
+# after a failure gives the same table.
+name: release-components
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, as x.y.z"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release-components-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  NAMESPACE: ghcr.io/prettysmartdev
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  publish:
+    name: Publish components
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Check the version
+        run: |
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::'$VERSION' is not x.y.z"; exit 1; }
+          case "$GITHUB_REF_NAME" in
+            "release/v$VERSION") ;;
+            *) echo "::error::run this on release/v$VERSION, not $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          for manifest in Cargo.toml guest/Cargo.toml; do
+            grep -q "^version = \"$VERSION\"" "$manifest" || { echo "::error::$manifest is not at $VERSION"; exit 1; }
+          done
+      - name: Toolchains
+        run: |
+          rustup toolchain install
+          cd guest && rustup toolchain install
+      - name: Build components
+        run: make guest
+      - uses: oras-project/setup-oras@v1
+      - name: Publish, or reuse what is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | oras login ghcr.io --username "${{ github.actor }}" --password-stdin
+          echo '{"architecture":"wasm","os":"wasip3"}' > "$RUNNER_TEMP/config.json"
+          built="$PWD/target/wasm32-wasip3/release"
+          published="$RUNNER_TEMP/published"
+          mkdir -p "$published"
+          {
+            echo "## Components $VERSION"
+            echo
+            echo "| Component | SHA-256 | |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for dir in guest/components/aw-*; do
+            name=$(basename "$dir")
+            file="aw_$(echo "${name#aw-}" | tr - _).wasm"
+            ref="$NAMESPACE/$name:$VERSION"
+            if oras manifest fetch "$ref" > /dev/null 2>&1; then
+              # Already published: these bytes are the release's.
+              (cd "$RUNNER_TEMP" && rm -rf pull && mkdir pull && cd pull && oras pull --quiet "$ref")
+              cp "$RUNNER_TEMP/pull/$file" "$published/$file"
+              if cmp -s "$built/$file" "$published/$file"; then
+                state="reused"
+              else
+                state="reused; the build differs, so it is not what this commit builds"
+                echo "::warning::$ref is already published with other bytes; the release keeps the published ones. Release a new version to publish a change."
+              fi
+            else
+              cp "$built/$file" "$published/$file"
+              (cd "$published" && oras push "$ref" \
+                --config "$RUNNER_TEMP/config.json:application/vnd.wasm.config.v0+json" \
+                --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+                --annotation "org.opencontainers.image.version=$VERSION" \
+                --annotation "org.opencontainers.image.licenses=Apache-2.0" \
+                "$file:application/wasm")
+              state="published"
+            fi
+            digest=$(shasum -a 256 "$published/$file" | cut -d' ' -f1)
+            echo "$name $digest $state"
+            echo "| \`$name\` | \`$digest\` | $state |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "PUBLISHED_DIR=$published" >> "$GITHUB_ENV"
+      - name: Write the published-components table
+        run: cargo xtask published "$PUBLISHED_DIR"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: published-table
+          path: crates/aw-data/src/published.rs
+          if-no-files-found: error

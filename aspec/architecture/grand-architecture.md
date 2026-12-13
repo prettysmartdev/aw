@@ -52,7 +52,7 @@ Every change upholds these.
 - **Suggestions.** A suggested next message is held by Layer 2's `ChatTerminal`: `aw:host/terminal.suggest` from a hook granted `suggest = true` (checked, sanitised to one plain line of at most 200 characters and dropped without a chat by the engine) and the host's own first-run onboarding (`FirstRunCommand` queues `ONBOARDING_SUGGESTION` through `RunCommand::suggestion`) go into the same one-slot queue, the last one wins, and the next `read_line` takes it and hands it to the frontend's `Console::read_line` as a `Suggestion`. The frontend only draws it as a dim placeholder with its key hint and binds Tab to insert it; it never decides what or when.
 - **Skills and plugins** (planned: #18, #19). Agent Skills are served by a component (`aw-skills`, #18). Agent Plugins are manifest entries that the host expands into skills and MCP configuration; plugins can carry aw hooks under the `dev.prettysmart.aw` namespace (#19).
 - **Model setup.** A model component declares how to set it up in its metadata (`setup` presets: provider, model config key, suggested models, key variable, endpoint, grants) and can list its backend's models through `model.models()`. `aw init` and `aw add` read the presets and ask the component for its models through Layer 1's `ModelCatalog`, which runs it sandboxed with exactly the preset's grants; the host has no table of providers and probes nothing. The release copies the presets of its default model components into the published-components table, pinned with their digests, so first-run setup reads them without fetching. The table also carries each published component's one-line description (its crate's `description`), exported kinds and requested grants, which `aw:host/manifest.available` lists (`Components::available`). First-run setup asks whether to add `aw-tools-manifest`, writing it with `manifest = true` into the new manifest, not into the defaults.
-- **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>`. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
+- **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release-components workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>` and `make release` commits before tagging, so a tagged commit pins exactly what its binaries load. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
 - **Packaging** (planned: #9, #10). `awpkg` turns a manifest and its components into a single branded binary with frozen grants, and forks packaged agents through `extends`.
 
 ## Host layers
@@ -123,7 +123,8 @@ Presentation and input only.
 ### Other host crates
 - `crates/aw-test`: offline test support for `cargo test`. It re-exports `aw_engine::harness` and adds fakes and fixtures (a fake Anthropic API, temporary aw homes, the fixture components). It is only ever a dev-dependency: no shipped crate links it, and `xtask` rejects any other dependency on it.
 - `crates/awpkg` (planned, #9): the packaging binary, a consumer of Layers 0–2 with its own frontend.
-- `crates/xtask`: WIT, layer and skill checks, the published-components table and release tagging (`cargo xtask`).
+- `crates/xtask`: WIT, layer and skill checks and the published-components table (`cargo xtask`).
+- `scripts/`: the release command behind `make release` (`release.sh`) and the small shell helpers it shares with the release workflows.
 
 ## Guest side
 - `guest/aw-sdk` and `guest/aw-sdk-macros` are the only way components touch WIT: one trait per kind, `Next<…>` for middleware, `#[aw::hook]` (with `permissions(…)`, `setup(…)` and `commands(…)` for the metadata) and `#[aw::tools]` (with `permissions(…)`), `#[derive(aw::Settings)]` and `#[aw::commands]` with `aw::commands::{Outcome, run, list}`, typed config with `Secret<T>`, `aw::log!`, `State<T>`, `aw::terminal` (with `aw::terminal::Style`, which writes only the styling and line redraws the host keeps), `aw::status`, `aw::driver::render` to assemble a completion, and the HTTP and server-sent-event helpers providers build on (`aw::http`, `aw::sse`, `aw::provider`). The SDK owns its types (`#[non_exhaustive]`, with builders) and converts them to the generated bindings at the boundary; it re-exports no generated type.
@@ -167,10 +168,11 @@ aw/
 │   └── deps/
 ├── examples/               # example manifests, run by the end-to-end tests
 ├── skills/                 # authoring skills, published as an Agent Plugin
+├── .agents/skills/         # skills for working on this repository, such as release-prep
 ├── plugin.json             # the Agent Plugin manifest of skills/
 ├── docs/                   # user documentation
-├── packaging/              # Homebrew formula template
-├── .github/workflows/      # ci, nightly, release
+├── scripts/                # the release command and its helpers
+├── .github/workflows/      # ci, nightly, release-components, release
 ├── .gitignore
 └── Makefile
 ```

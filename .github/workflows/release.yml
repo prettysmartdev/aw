@@ -1,7 +1,15 @@
-# Builds and publishes a release when `make release VERSION=x.y.z` pushes the
-# tag vx.y.z (aspec/devops/cicd.md): the default components to
-# ghcr.io/prettysmartdev/aw-*, static aw binaries with checksums, the
-# Homebrew formula, and a smoke test of what was published.
+# Builds and publishes a release when `make release` pushes the tag vX.Y.Z
+# (aspec/devops/cicd.md). The tagged commit already pins the default
+# components the release-components workflow published, so everything here
+# builds from the tagged source alone:
+#
+#   verify -> binaries -> promote -> smoke -> publish -> install, verify-published
+#
+# Homebrew is not handled here: the tap repository updates itself from new
+# releases.
+# Nothing becomes public before the smoke tests pass, except the components'
+# x.y tags (promote), which `aw init` needs. Every job can be re-run: `make
+# release` re-runs the failed ones when it is run again.
 name: release
 
 on:
@@ -17,15 +25,15 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   NAMESPACE: ghcr.io/prettysmartdev
+  TARGETS: aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl
 
 jobs:
-  components:
-    name: Publish components
+  verify:
+    name: Verify the tagged source
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
       contents: read
-      packages: write
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -37,45 +45,40 @@ jobs:
           git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
       - id: version
-        name: Version
+        name: Versions and notes
         run: |
           version="${GITHUB_REF_NAME#v}"
-          grep -q "^version = \"$version\"" Cargo.toml || { echo "Cargo.toml is not at $version" >&2; exit 1; }
+          for manifest in Cargo.toml guest/Cargo.toml; do
+            grep -q "^version = \"$version\"" "$manifest" || { echo "::error::$manifest is not at $version"; exit 1; }
+          done
+          table_version=$(scripts/published-digests.sh | head -n 1)
+          [ "$table_version" = "$version" ] || { echo "::error::the published-components table is for $table_version, not $version"; exit 1; }
+          [ -f "docs/releases/v$version.md" ] || { echo "::error::docs/releases/v$version.md is missing"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Toolchains
-        run: |
-          rustup toolchain install
-          cd guest && rustup toolchain install
-      - name: Build components
-        run: make guest
-      - name: Write the published-components table
-        run: cargo xtask published
-      - uses: oras-project/setup-oras@v1
-      - name: Push components
+      - name: The pinned components are public and match
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "$GH_TOKEN" | oras login ghcr.io --username "${{ github.actor }}" --password-stdin
-          echo '{"architecture":"wasm","os":"wasip3"}' > "$RUNNER_TEMP/config.json"
-          cd target/wasm32-wasip3/release
-          for dir in ../../../guest/components/aw-*; do
-            name=$(basename "$dir")
-            file="aw_$(echo "${name#aw-}" | tr - _).wasm"
-            oras push "$NAMESPACE/$name:$VERSION,${VERSION%.*}" \
-              --config "$RUNNER_TEMP/config.json:application/vnd.wasm.config.v0+json" \
-              --annotation "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
-              --annotation "org.opencontainers.image.version=$VERSION" \
-              "$file:application/wasm"
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: published-table
-          path: crates/aw-data/src/published.rs
+          failed=0
+          while read -r name digest; do
+            if [ "$digest" = "-" ]; then
+              echo "::error::aw-$name has no digest in the published-components table"; failed=1; continue
+            fi
+            if ! public=$(scripts/ghcr-digest.sh "prettysmartdev/aw-$name" "$VERSION"); then
+              echo "::error::$NAMESPACE/aw-$name:$VERSION cannot be pulled anonymously: make the package public"; failed=1; continue
+            fi
+            if [ "$public" != "$digest" ]; then
+              echo "::error::$NAMESPACE/aw-$name:$VERSION is $public, the table pins $digest"; failed=1; continue
+            fi
+            echo "aw-$name $digest"
+          done <<EOF
+          $(scripts/published-digests.sh | tail -n +2)
+          EOF
+          exit "$failed"
 
   binaries:
     name: Build ${{ matrix.target }}
-    needs: components
+    needs: verify
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     permissions:
@@ -89,7 +92,7 @@ jobs:
           - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: aarch64-apple-darwin, os: macos-latest }
     env:
-      VERSION: ${{ needs.components.outputs.version }}
+      VERSION: ${{ needs.verify.outputs.version }}
       TARGET: ${{ matrix.target }}
     steps:
       - name: Checkout
@@ -99,10 +102,6 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
-      - uses: actions/download-artifact@v4
-        with:
-          name: published-table
-          path: crates/aw-data/src
       - name: Toolchain
         run: |
           rustup toolchain install
@@ -112,11 +111,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build
         run: cargo build --locked --profile dist --target "$TARGET" -p aw --bin aw
-      - name: Check that it is static
-        if: runner.os == 'Linux'
+      - name: Check the binary
         run: |
-          file "target/$TARGET/dist/aw"
-          file "target/$TARGET/dist/aw" | grep -q "static"
+          bin="target/$TARGET/dist/aw"
+          file "$bin"
+          if [ "$RUNNER_OS" = Linux ]; then file "$bin" | grep -q "static"; fi
+          case "$TARGET" in
+            "$(rustc -vV | sed -n 's/^host: //p')") "$bin" --version | grep -F "$VERSION" ;;
+          esac
       - name: Archive
         run: |
           archive="aw-$VERSION-$TARGET.tar.gz"
@@ -129,17 +131,18 @@ jobs:
         with:
           name: aw-${{ matrix.target }}
           path: aw-*.tar.gz*
+          if-no-files-found: error
 
-  release:
-    name: GitHub release
-    needs: [components, binaries]
+  promote:
+    name: Tag the components ${{ needs.verify.outputs.version }} as their series
+    needs: [verify, binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      packages: write
     env:
-      VERSION: ${{ needs.components.outputs.version }}
+      VERSION: ${{ needs.verify.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
@@ -149,75 +152,18 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-      - name: Checksums
+      - uses: oras-project/setup-oras@v1
+      - name: Point x.y at x.y.z
         run: |
-          mkdir release
-          mv artifacts/aw-*/aw-*.tar.gz release/
-          (cd release && shasum -a 256 aw-*.tar.gz > SHA256SUMS)
-          cat release/SHA256SUMS
-      - name: Publish the release
-        run: gh release create "$GITHUB_REF_NAME" release/* --title "aw $VERSION" --generate-notes --verify-tag
-      - name: Propose the published-components table
-        run: |
-          branch="published-components-$VERSION"
-          cp artifacts/published-table/published.rs crates/aw-data/src/published.rs
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git commit -am "Pin the default components published with $VERSION"
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          git -c http.extraheader="AUTHORIZATION: basic $auth" push origin "$branch"
-          gh pr create --base main --head "$branch" \
-            --title "Pin the default components published with $VERSION" \
-            --body "Digests of the components the $GITHUB_REF_NAME release pushed to ghcr.io, so builds from main load them."
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SHA256SUMS
-          path: release/SHA256SUMS
-
-  homebrew:
-    name: Update the Homebrew tap
-    needs: [components, release]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      VERSION: ${{ needs.components.outputs.version }}
-      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-    steps:
-      - name: Checkout
-        # actions/checkout cannot fetch from a SHA-256 repository.
-        run: |
-          git init --quiet --object-format=sha256 .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
-          git checkout --quiet --detach FETCH_HEAD
-      - uses: actions/download-artifact@v4
-        with:
-          name: SHA256SUMS
-      - name: Push Formula/aw.rb
-        if: env.TAP_TOKEN != ''
-        run: |
-          git clone "https://x-access-token:$TAP_TOKEN@github.com/prettysmartdev/homebrew-tap.git" tap
-          mkdir -p tap/Formula
-          packaging/homebrew/render.sh "$VERSION" SHA256SUMS > tap/Formula/aw.rb
-          cd tap
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/aw.rb
-          git commit -m "aw $VERSION"
-          git push
-      - name: No tap token
-        if: env.TAP_TOKEN == ''
-        run: echo "::warning::HOMEBREW_TAP_TOKEN is not set; the tap was not updated"
+          echo "$GH_TOKEN" | oras login ghcr.io --username "${{ github.actor }}" --password-stdin
+          for dir in guest/components/aw-*; do
+            name=$(basename "$dir")
+            oras tag "$NAMESPACE/$name:$VERSION" "${VERSION%.*}"
+          done
 
   smoke:
     name: Smoke test (${{ matrix.target }})
-    needs: [components, release]
+    needs: [verify, promote]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
@@ -227,25 +173,166 @@ jobs:
       matrix:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: aarch64-apple-darwin, os: macos-latest }
     env:
-      VERSION: ${{ needs.components.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      TARGET: ${{ matrix.target }}
     steps:
-      - name: Download and verify
+      - uses: actions/download-artifact@v4
+        with:
+          name: aw-${{ matrix.target }}
+      - name: Unpack and check
         run: |
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --pattern "aw-$VERSION-${{ matrix.target }}.tar.gz" --pattern SHA256SUMS
-          grep " aw-$VERSION-${{ matrix.target }}.tar.gz\$" SHA256SUMS | shasum -a 256 -c
-          tar -xzf "aw-$VERSION-${{ matrix.target }}.tar.gz"
+          shasum -a 256 -c "aw-$VERSION-$TARGET.tar.gz.sha256"
+          tar -xzf "aw-$VERSION-$TARGET.tar.gz"
           ./aw --version | grep -F "$VERSION"
-      - name: Set up an agent and pull every component from ghcr.io
+      - name: Set up an agent and pull every component anonymously
         run: |
           export AW_HOME="$RUNNER_TEMP/aw-home"
           export ANTHROPIC_API_KEY=smoke-test
+          unset AW_REGISTRY_AUTH
           cd "$RUNNER_TEMP"
           "$GITHUB_WORKSPACE/aw" init < /dev/null
           "$GITHUB_WORKSPACE/aw" check 2> fetch.log
           cat fetch.log
           grep -q "fetched" fetch.log
           "$GITHUB_WORKSPACE/aw" check
+
+  publish:
+    name: Publish the GitHub release
+    needs: [verify, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: aw-*
+          path: artifacts
+      - name: Archives and checksums
+        run: |
+          mkdir release
+          for target in $TARGETS; do
+            archive="aw-$VERSION-$target.tar.gz"
+            (cd "artifacts/aw-$target" && shasum -a 256 -c "$archive.sha256")
+            mv "artifacts/aw-$target/$archive" release/
+          done
+          (cd release && shasum -a 256 aw-*.tar.gz > SHA256SUMS)
+          cat release/SHA256SUMS
+      - name: Release notes
+        run: scripts/release-notes.sh "$VERSION" | tee notes.md
+      - name: Publish
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft > draft.txt 2>/dev/null; then
+            # A re-run: never replace the bytes of a published release.
+            gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --dir existing
+            if ! cmp -s existing/SHA256SUMS release/SHA256SUMS; then
+              echo "::error::$GITHUB_REF_NAME is already published with other archives; release a new version instead"
+              exit 1
+            fi
+            if [ "$(cat draft.txt)" = true ]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file notes.md --draft=false --latest
+            fi
+            echo "$GITHUB_REF_NAME is already published with these archives"
+          else
+            gh release create "$GITHUB_REF_NAME" release/* \
+              --verify-tag --latest \
+              --title "aw $VERSION" \
+              --notes-file notes.md --generate-notes
+          fi
+
+  install:
+    name: Install with the install script (${{ matrix.name }})
+    needs: [verify, publish]
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 10
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Ubuntu x86_64, dash", os: ubuntu-latest }
+          - { name: "Ubuntu aarch64, dash", os: ubuntu-24.04-arm }
+          - { name: "macOS, bash as sh", os: macos-latest }
+          # busybox ash, and busybox wget in place of curl, which Alpine lacks.
+          - { name: "Alpine, busybox", os: ubuntu-latest, container: "alpine:latest" }
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    defaults:
+      run:
+        shell: sh
+    steps:
+      - name: curl -s https://prettysmart.dev/install/aw.sh | sh
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          if command -v curl > /dev/null; then fetch="curl -s"; else fetch="wget -qO-"; fi
+          # CI=true makes the script non-interactive: it installs to ~/.local/bin.
+          # Retried, as it reads the latest release from GitHub's API anonymously.
+          for attempt in 1 2 3; do
+            if $fetch https://prettysmart.dev/install/aw.sh | CI=true sh; then break; fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 20
+          done
+          "$HOME/.local/bin/aw" --version | tee version.txt
+          grep -qx "aw $VERSION" version.txt
+
+  verify-published:
+    name: Verify what was published
+    needs: [verify, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Archives, as anyone downloads them
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          curl -fsSL --retry 5 -o SHA256SUMS "$base/SHA256SUMS"
+          for target in $TARGETS; do
+            curl -fsSL --retry 5 -o "aw-$VERSION-$target.tar.gz" "$base/aw-$VERSION-$target.tar.gz"
+          done
+          shasum -a 256 -c SHA256SUMS
+      - name: Components, by version and series
+        run: |
+          {
+            echo "## aw $VERSION"
+            echo
+            echo "| Component | ${VERSION} | ${VERSION%.*} |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          while read -r name digest; do
+            exact=$(scripts/ghcr-digest.sh "prettysmartdev/aw-$name" "$VERSION") || exact=missing
+            series=$(scripts/ghcr-digest.sh "prettysmartdev/aw-$name" "${VERSION%.*}") || series=missing
+            if [ "$exact" != "$digest" ] || [ "$series" != "$digest" ]; then failed=1; fi
+            echo "| \`aw-$name\` | \`$exact\` | \`$series\` |" >> "$GITHUB_STEP_SUMMARY"
+          done <<EOF
+          $(scripts/published-digests.sh | tail -n +2)
+          EOF
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::a component's published tags do not match the digests this release pins"
+            exit 1
+          fi

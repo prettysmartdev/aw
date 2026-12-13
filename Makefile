@@ -5,7 +5,7 @@ NEXTEST := $(shell command -v cargo-nextest 2>/dev/null)
 # Guest crates' unit tests and doctests run natively, on the guest toolchain.
 GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
 
-.PHONY: setup build guest test lint check docs install release
+.PHONY: setup build guest test lint check docs install release release-status
 
 setup:
 	rustup toolchain install
@@ -48,10 +48,14 @@ docs:
 install:
 	cargo install --locked --path crates/aw --root $(HOME)/.local
 
-# Tags the commit v$(VERSION) and pushes the tag; the release workflow does
-# the rest (aspec/devops/cicd.md).
+# Releases aw from the release/vX.Y.Z branch the release-prep skill prepared
+# (.agents/skills/release-prep), through to the published, verified release:
+# publishes the components, merges the release pull request, tags it and
+# follows the release workflow (aspec/devops/cicd.md). Its preflight checks
+# everything first and changes nothing until it passes. Run it again to resume.
 release:
-ifndef VERSION
-	$(error usage: make release VERSION=x.y.z)
-endif
-	cargo xtask release $(VERSION)
+	@scripts/release.sh run "$(VERSION)"
+
+# Reports how far a release has got.
+release-status:
+	@scripts/release.sh status "$(VERSION)"
