@@ -2,7 +2,7 @@
 
 `aw` is an agent harness where the agent loop, the model client, each tool and the approval gate are separate components you can swap or stack, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
 
-Each piece is a sandboxed WASI 0.3 WebAssembly component, loaded and linked by a small Rust host. See [How it works](#how-it-works).
+They are sandboxed WASI 0.3 WebAssembly components, loaded and linked by a small Rust host. See [How it works](#how-it-works).
 
 If you want an agent that does something weird (talks to one specific internal API, uses a model nobody else supports, approves tool calls based on the phase of the moon, etc), you write or swap one small component and keep the rest.
 
