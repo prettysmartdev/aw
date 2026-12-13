@@ -1,6 +1,6 @@
 # aw - agent-wasm
 
-`aw` is an agent harness you can take apart. The agent loop, the model client, every tool and the approval gate are separate pieces you can swap, stack or rewrite, even mid-session, and none of them gets file access, network access, env vars or processes unless you grant it.
+`aw` is an agent harness where the agent loop, the model client, each tool and the approval gate are separate components you can swap or stack, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
 
 Each piece is a sandboxed WASI 0.3 WebAssembly component, loaded and linked by a small Rust host. See [How it works](#how-it-works).
 
@@ -15,7 +15,7 @@ If you want an agent that does something weird (talks to one specific internal A
 - A gate that asks a decision model whether a tool call is safe and only prompts you when it is unsure.
 - A plan mode that allows only reading except for one file.
 
-Also compaction done by a local model with a custom prompt, a context filter that shows the model 10 random tools from your MCP tools list just for chaos, and so many more, probably!
+You could also run compaction on a local model with a custom prompt, or show the model 10 random tools from your MCP list just for chaos. So many more, probably!
 
 ## Install
 
