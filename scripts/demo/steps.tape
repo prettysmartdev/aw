@@ -28,7 +28,7 @@ Sleep 800ms
 
 # You say yes; the sandbox still says no.
 Type "Read ../.aws/credentials" Sleep 400ms Enter
-Wait@90s /Allow read_file/
+Wait+Screen@90s /Allow read_file/
 Sleep 1.2s
 Type "y"
 Wait@90s /› ?$/
@@ -38,7 +38,7 @@ Sleep 2.5s
 # you exactly what widens and waits for your answer. This frame is the
 # website's poster: scripts/demo.sh renames it for each take.
 Type "Add a tool so you can run cargo, and nothing else" Sleep 400ms Enter
-Wait@120s /Apply\?/
+Wait+Screen@120s /Apply\?/
 Sleep 1s
 Screenshot scripts/out/raw/poster.png
 Sleep 2.5s
@@ -50,7 +50,7 @@ Sleep 2s
 # The tool is named `cargo` when the agent configures aw-tools-shell with
 # `program = ["cargo"]`, and `shell` when it uses `shell = ["cargo"]`.
 Type "Run the tests" Sleep 400ms Enter
-Wait@120s /Allow (cargo|shell)/
+Wait+Screen@120s /Allow (cargo|shell)/
 Sleep 1.2s
 Type "y"
 Wait@120s /› ?$/

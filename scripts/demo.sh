@@ -78,10 +78,13 @@ codec_is() { # file codec
 background_is() { # file hex [seconds into a video]
   local file=$1 hex=$2 seek=${3:-0} got want i d
   # The pixel at (4, 4) is padding, so always background. An image has one
-  # frame, so it is read from the start.
+  # frame, so it is read from the start. The frame becomes RGB before the
+  # crop: in a video's 4:2:0 colour, crop rounds a 1-pixel width down to 0.
+  # A read that fails leaves got empty, which fails the check rather than
+  # stopping the script.
   case $file in *.png) seek=0 ;; esac
-  got=($(ffmpeg -loglevel error -ss "$seek" -i "$file" -frames:v 1 -vf crop=1:1:4:4 \
-    -f rawvideo -pix_fmt rgb24 - | od -An -tu1))
+  got=($(ffmpeg -loglevel error -ss "$seek" -i "$file" -frames:v 1 -vf format=rgb24,crop=1:1:4:4 \
+    -f rawvideo -pix_fmt rgb24 - | od -An -tu1 || true))
   want=($((16#${hex:0:2})) $((16#${hex:2:2})) $((16#${hex:4:2})))
   for i in 0 1 2; do
     d=$((${got[i]:-999} - want[i]))
