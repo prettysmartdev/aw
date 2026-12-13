@@ -223,7 +223,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - The aw home is `$AW_HOME`, else `~/.aw` if it exists, else the XDG base directories (`config`, `cache`, `data`, `state`).
 - Named manifests live in `manifests/<name>.toml` with `<name>.lock` beside them. A project's `aw.toml` keeps its `aw.lock` beside it.
 - Manifest selection, first match wins: `-m, --manifest <path>` → `aw run <name>` → `$AW_MANIFEST` (path or name) → `./aw.toml` → `manifests/default.toml`.
-- Session state, logs, plugin data (planned, #19) and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest.
+- Session state, logs, plugin data (`<data>/plugins/<name>`) and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest.
 - Nothing is written next to a manifest except its lock file.
 - A manifest may say which aw it needs with `[aw] requires = ">=0.2"`. An aw that does not meet it, or that does not know the file's `manifest` version, stops with one error saying to update aw (AW0117, AW0103) before it reports any field it does not know.
 

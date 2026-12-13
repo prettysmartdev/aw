@@ -91,6 +91,22 @@ impl Dreams {
 - `Outcome::done(text)` shows text; `Outcome::quiet()` shows nothing; `Outcome::submit(text)` sends text to the agent as the user's turn (skills, prompts, `/dream`); `Outcome::choose(question, command)` asks, then runs `/<command> <answer key>` (pickers); `Outcome::Exit` ends the session.
 - An `Err` is shown to the user as the command's failure; use the `aw::Error` variant that fits.
 - The impl can sit beside `#[aw::hook]` impls of any kind, on the same type and instance; a component may also offer only commands.
+- Commands known only at run time (one per file, say) can't be methods: implement `aw::Commands` yourself and export it with `aw::export_commands!(Type)`. `list` is called on every lookup, so it may change between turns; names must start with a letter and use only lowercase letters, digits, `-` and `_`. `aw-skills` offers one command per skill this way.
+
+```rust
+#[derive(serde::Deserialize)]
+struct Notes {}
+
+impl aw::Commands for Notes {
+    async fn list(&self) -> aw::Result<Vec<aw::commands::CommandSpec>> {
+        Ok(vec![aw::commands::CommandSpec::new("today", "Shows today's notes")])
+    }
+    async fn invoke(&self, name: &str, args: &str) -> aw::Result<aw::commands::Outcome> {
+        Ok(aw::commands::Outcome::done(format!("/{name} {args}")))
+    }
+}
+aw::export_commands!(Notes);
+```
 - Commands run between turns, in the hook's own instance, with only its own grants. A name another hook also offers is typed `/<hook>:<name>` unless the manifest's `[aw.aliases]` gives it to one; aw's own `/set`, `/reload` and setting commands cannot be shadowed.
 
 ## Test

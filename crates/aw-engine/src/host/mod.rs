@@ -2,6 +2,7 @@
 
 mod commands;
 mod conversation;
+mod grants;
 pub(crate) mod log;
 mod manifest;
 mod process;

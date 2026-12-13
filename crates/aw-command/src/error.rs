@@ -385,6 +385,8 @@ impl AwError {
             },
             AwError::Denied(denial) => match denial.capability {
                 DeniedCapability::Http { .. } => ("AW0213", Runtime),
+                DeniedCapability::HttpAddress { .. } => ("AW0270", Runtime),
+                DeniedCapability::HttpScheme { .. } => ("AW0271", Runtime),
                 DeniedCapability::Process { .. } => ("AW0216", Runtime),
                 DeniedCapability::ConversationWrite => ("AW0220", Runtime),
                 DeniedCapability::Status { .. } => ("AW0222", Runtime),
@@ -462,6 +464,12 @@ impl AwError {
             AwError::Denied(denial) => match &denial.capability {
                 DeniedCapability::Http { authority } => {
                     format!("grant it in the hook's permissions:\npermissions = {{ http = [\"{authority}\"] }}")
+                }
+                DeniedCapability::HttpAddress { authority, .. } => format!(
+                    "if the hook should reach it, grant that host by name, not through a pattern:\npermissions = {{ http = [\"{authority}\"] }}"
+                ),
+                DeniedCapability::HttpScheme { scheme, .. } => {
+                    format!("grant the scheme in the hook's permissions:\npermissions = {{ schemes = [\"{scheme}\"] }}")
                 }
                 DeniedCapability::Process { program } => {
                     format!("grant it in the hook's permissions:\npermissions = {{ process = [\"{program}\"] }}")
@@ -663,8 +671,15 @@ fn dir_of(path: &Path) -> String {
     path.parent().unwrap_or(path).display().to_string()
 }
 
+/// A manifest problem aw continued after, as a warning line: the message,
+/// its code and its fix.
+pub(crate) fn warning_text(error: &ManifestError) -> String {
+    let (code, _) = manifest_code(error);
+    format!("{error} ({code}): {}", manifest_help(error))
+}
+
 fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
-    use ExitClass::{NotFound, Usage};
+    use ExitClass::{Integrity, NotFound, Usage};
     match error {
         ManifestError::Read { .. } => ("AW0100", Usage),
         ManifestError::Syntax { .. } => ("AW0101", Usage),
@@ -697,6 +712,19 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::GrantGuestPath { .. } => ("AW0143", Usage),
         ManifestError::DuplicateGuestPath { .. } => ("AW0144", Usage),
         ManifestError::InvalidTerminal { .. } => ("AW0145", Usage),
+        ManifestError::UnknownPlaceholder { .. } => ("AW0160", Usage),
+        ManifestError::InvalidHttpPattern { .. } => ("AW0180", Usage),
+        ManifestError::InvalidScheme { .. } => ("AW0181", Usage),
+        ManifestError::NoHomeForGrant { .. } => ("AW0161", Usage),
+        ManifestError::PluginProgramOutside { .. } => ("AW0170", Usage),
+        ManifestError::PluginSource { .. } => ("AW0171", Usage),
+        ManifestError::UnknownPluginHook { .. } => ("AW0172", Usage),
+        ManifestError::PluginMcpInvalid { .. } => ("AW0321", Integrity),
+        ManifestError::PluginHookInvalid { .. } => ("AW0322", Integrity),
+        ManifestError::InvalidPlugin { .. } => ("AW0323", Integrity),
+        ManifestError::PluginIgnored { .. } => ("AW0324", Integrity),
+        ManifestError::PluginChanged { .. } => ("AW0325", Integrity),
+        ManifestError::PluginMissing { .. } => ("AW0408", NotFound),
     }
 }
 
@@ -932,6 +960,45 @@ fn manifest_help(error: &ManifestError) -> String {
                 .to_string()
         }
         ManifestError::GrantPathMissing { .. } => "create the directory, or fix `host` in the grant".to_string(),
+        ManifestError::UnknownPlaceholder { .. } => {
+            "use `{cwd}` for the directory aw runs in or `{home}` for your home directory, or write the path out:\nfs = [{ host = \"{home}/.agents/skills\", mode = \"ro\" }]".to_string()
+        }
+        ManifestError::NoHomeForGrant { .. } => {
+            "write the directory out in full instead of `{home}`, or set HOME".to_string()
+        }
+        ManifestError::InvalidHttpPattern { .. } => {
+            "use `*` only as the whole leftmost label or the whole host, with a port:\nhttp = [\"api.example.com:443\", \"*.example.com:443\", \"*:443\"]".to_string()
+        }
+        ManifestError::InvalidScheme { .. } => {
+            "write the scheme in lowercase without `:`:\nschemes = [\"http\"]".to_string()
+        }
+        ManifestError::PluginProgramOutside { .. } => {
+            "grant a program inside the plugin, such as `./bin/server`, or a program name or absolute path".to_string()
+        }
+        ManifestError::PluginSource { .. } => {
+            "give the plugin's directory, or the name of one in your aw config's plugins directory:\npath = \"./plugins/devtools\"\nname = \"devtools\"".to_string()
+        }
+        ManifestError::UnknownPluginHook { ships, .. } if ships.is_empty() => {
+            "the plugin ships no aw hooks: remove `hooks.<name>`".to_string()
+        }
+        ManifestError::UnknownPluginHook { ships, .. } => format!("name one of the hooks it ships: {}", ships.join(", ")),
+        ManifestError::PluginMcpInvalid { .. } => {
+            "fix the plugin's mcp.json, or leave its MCP servers out with `mcp = false`; its other parts still load"
+                .to_string()
+        }
+        ManifestError::PluginHookInvalid { .. } => {
+            "fix the hook's entry under `extensions.\"dev.prettysmart.aw\".hooks` in plugin.json; the plugin's other parts still load".to_string()
+        }
+        ManifestError::InvalidPlugin { .. } => {
+            "fix plugin.json to match Agent Plugins 1.0.0, or remove the `[[plugin]]` entry".to_string()
+        }
+        ManifestError::PluginIgnored { .. } => "nothing to do: aw loads the plugin's other parts".to_string(),
+        ManifestError::PluginChanged { .. } => {
+            "if you changed the plugin, or trust the change, pin it again with `aw update`".to_string()
+        }
+        ManifestError::PluginMissing { .. } => {
+            "create the directory, or fix `path` or `name` in the `[[plugin]]` entry".to_string()
+        }
         ManifestError::UnknownSetting { declared, .. } if declared.is_empty() => {
             "its component declares no settings: remove the `settings` entry".to_string()
         }
@@ -1473,6 +1540,132 @@ mod tests {
                 "different `guest` path",
             ),
             (
+                m(ManifestError::UnknownPlaceholder {
+                    hook: "a".into(),
+                    placeholder: "{config}".into(),
+                    location: location(),
+                }),
+                "AW0160",
+                Usage,
+                "{home}/.agents/skills",
+            ),
+            (
+                m(ManifestError::NoHomeForGrant {
+                    hook: "a".into(),
+                    location: location(),
+                }),
+                "AW0161",
+                Usage,
+                "set HOME",
+            ),
+            (
+                m(ManifestError::InvalidHttpPattern {
+                    hook: "a".into(),
+                    grant: "*:*".into(),
+                    reason: "any host on any port".into(),
+                    location: location(),
+                }),
+                "AW0180",
+                Usage,
+                "\"*.example.com:443\"",
+            ),
+            (
+                m(ManifestError::InvalidScheme {
+                    hook: "a".into(),
+                    scheme: "HTTP".into(),
+                    location: location(),
+                }),
+                "AW0181",
+                Usage,
+                "schemes = [\"http\"]",
+            ),
+            (
+                m(ManifestError::PluginProgramOutside {
+                    plugin: "p".into(),
+                    program: "./../x".into(),
+                    location: location(),
+                }),
+                "AW0170",
+                Usage,
+                "./bin/server",
+            ),
+            (
+                m(ManifestError::PluginSource { location: location() }),
+                "AW0171",
+                Usage,
+                "name = \"devtools\"",
+            ),
+            (
+                m(ManifestError::UnknownPluginHook {
+                    plugin: "p".into(),
+                    hook: "x".into(),
+                    ships: Box::new(["lint".into()]),
+                    location: location(),
+                }),
+                "AW0172",
+                Usage,
+                "it ships: lint",
+            ),
+            (
+                m(ManifestError::PluginMcpInvalid {
+                    plugin: "p".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0321",
+                Integrity,
+                "mcp = false",
+            ),
+            (
+                m(ManifestError::PluginHookInvalid {
+                    plugin: "p".into(),
+                    hook: "`x`".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0322",
+                Integrity,
+                "dev.prettysmart.aw",
+            ),
+            (
+                m(ManifestError::InvalidPlugin {
+                    plugin: "p".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0323",
+                Integrity,
+                "Agent Plugins 1.0.0",
+            ),
+            (
+                m(ManifestError::PluginIgnored {
+                    plugin: "p".into(),
+                    message: "x".into(),
+                    location: location(),
+                }),
+                "AW0324",
+                Integrity,
+                "nothing to do",
+            ),
+            (
+                m(ManifestError::PluginChanged {
+                    plugin: "p".into(),
+                    location: location(),
+                }),
+                "AW0325",
+                Integrity,
+                "aw update",
+            ),
+            (
+                m(ManifestError::PluginMissing {
+                    path: "/p".into(),
+                    location: location(),
+                }),
+                "AW0408",
+                NotFound,
+                "`[[plugin]]` entry",
+            ),
+            (
                 AwError::Locate(LocateError::NoManifest { searched: vec![] }),
                 "AW0120",
                 Usage,
@@ -1654,6 +1847,31 @@ mod tests {
                 "AW0213",
                 Runtime,
                 "http = [\"api.example.com:443\"]",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::HttpAddress {
+                        authority: "intranet.example.com:443".into(),
+                        address: "10.0.0.5".parse().unwrap(),
+                        reason: "a private address",
+                    },
+                }),
+                "AW0270",
+                Runtime,
+                "http = [\"intranet.example.com:443\"]",
+            ),
+            (
+                AwError::Denied(Denial {
+                    hook: hook(),
+                    capability: DeniedCapability::HttpScheme {
+                        scheme: "http".into(),
+                        authority: "localhost:11434".into(),
+                    },
+                }),
+                "AW0271",
+                Runtime,
+                "schemes = [\"http\"]",
             ),
             (
                 AwError::Denied(Denial {

@@ -45,7 +45,7 @@ fn tools_of_http_and_stdio_servers_are_offered_and_called() {
                 fake.url()
             ),
             &format!(
-                "http = [\"{}\"]\nprocess = ['{stdio}']\nfs = [{{ host = '{{cwd}}', guest = '/work' }}]",
+                "http = [\"{}\"]\nschemes = [\"http\"]\nprocess = ['{stdio}']\nfs = [{{ host = '{{cwd}}', guest = '/work' }}]",
                 fake.address()
             ),
         )
@@ -104,7 +104,8 @@ fn invalid_and_ungranted_servers_are_skipped() {
                 fake.url(),
                 fake.url()
             ),
-            &format!(r#"http = ["{}", "127.0.0.1:9"]"#, fake.address()),
+            &format!(r#"http = ["{}", "127.0.0.1:9"]
+schemes = ["http"]"#, fake.address()),
         )
         .await;
         let tools = hook.list().await.unwrap().unwrap();

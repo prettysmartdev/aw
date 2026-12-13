@@ -26,7 +26,7 @@ name = "ollama"
 kind = "model"
 path = "../target/wasm32-wasip3/release/aw_model_openai.wasm"
 config = { model = "qwen3:8b", base_url = "http://localhost:11434/v1" }
-permissions = { http = ["localhost:11434"] }
+permissions = { http = ["localhost:11434"], schemes = ["http"] }
 
 [[hook]]
 name = "fs"

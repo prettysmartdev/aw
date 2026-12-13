@@ -173,7 +173,8 @@ impl Components {
 
     /// The default hooks these components provide.
     pub fn defaults(&self) -> Defaults {
-        Defaults::new(
+        Defaults::with_components(
+            self.clone(),
             DEFAULT_HOOKS
                 .iter()
                 .map(|(hook, component, terminal)| {
@@ -258,6 +259,9 @@ fn release_series() -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Defaults {
     hooks: Vec<DefaultHook>,
+    /// Where aw's own components come from, for the hooks plugins expand
+    /// into; the published ones when none is given.
+    components: Option<Components>,
 }
 
 /// One default hook. A manifest entry replaces it, in its place, only with
@@ -289,7 +293,24 @@ impl Defaults {
 
     /// A custom set of defaults, in stack order.
     pub fn new(hooks: Vec<DefaultHook>) -> Self {
-        Self { hooks }
+        Self {
+            hooks,
+            components: None,
+        }
+    }
+
+    /// The default hooks of `components`, which also serve the hooks
+    /// plugins expand into.
+    pub fn with_components(components: Components, hooks: Vec<DefaultHook>) -> Self {
+        Self {
+            hooks,
+            components: Some(components),
+        }
+    }
+
+    /// Where aw's own components come from.
+    pub fn components(&self) -> Components {
+        self.components.clone().unwrap_or(Components::Published)
     }
 
     /// The default hooks.

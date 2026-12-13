@@ -260,6 +260,53 @@ The hook then reports paths under `/work`, which programs it starts do not see."
         explanation: r#"`[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). Use one of those values and placeholders; an empty `title` leaves the title alone."#,
     },
     ErrorDoc {
+        code: "AW0160",
+        summary: "an fs grant's path holds a placeholder aw does not know",
+        explanation: r#"An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
+
+```toml
+permissions = { fs = [{ host = "{cwd}", mode = "ro" }, { host = "{home}/.agents/skills", mode = "ro" }] }
+```"#,
+    },
+    ErrorDoc {
+        code: "AW0161",
+        summary: "an fs grant names `{home}` and there is no home directory",
+        explanation: r#"An fs grant's `host` path uses `{home}`, and aw found no home directory for the user running it (`HOME` is unset). Write the directory out in full instead, or set `HOME`."#,
+    },
+    ErrorDoc {
+        code: "AW0170",
+        summary: "a plugin's `process` grant is not a program inside the plugin",
+        explanation: r#"A `[[plugin]]` entry grants a program as `./path`, which names a file in the plugin's directory, and that path does not resolve to a file inside it, symbolic links resolved. Grant a program the plugin ships, a program name found on PATH, or an absolute path."#,
+    },
+    ErrorDoc {
+        code: "AW0171",
+        summary: "a `[[plugin]]` entry needs `path` or `name`",
+        explanation: r#"Each `[[plugin]]` entry names its directory with exactly one of `path`, relative to the manifest, and `name`, a directory in the `plugins` directory of your aw config."#,
+    },
+    ErrorDoc {
+        code: "AW0172",
+        summary: "`hooks.<name>` names a hook the plugin does not ship",
+        explanation: r#"A `[[plugin]]` entry gives grants or config to an aw hook the plugin does not ship under `extensions."dev.prettysmart.aw".hooks`. Use one of the names the message lists, or remove the entry."#,
+    },
+    ErrorDoc {
+        code: "AW0180",
+        summary: "an http grant is not a valid pattern",
+        explanation: r#"An `http` grant is `host:port`, or a pattern: `*.example.com:443` for any subdomain of `example.com` (not `example.com` itself), `*:443` for any public host on port 443, or `example.com:*` for any port of one host. `*` may stand only for the whole leftmost label or the whole host, and `*:*`, any host on any port, is refused. A pattern never matches an IP address or `localhost`, and never reaches an address that is not public: grant such hosts by name.
+
+```toml
+permissions = { http = ["docs.rs:443", "*.github.com:443"] }
+```"#,
+    },
+    ErrorDoc {
+        code: "AW0181",
+        summary: "a `schemes` grant is not a URL scheme",
+        explanation: r#"`permissions.schemes` lists the URL schemes a hook may use besides `https`, which every hook has, in lowercase and without `:`, such as `http`, `file` or `data`.
+
+```toml
+permissions = { http = ["localhost:11434"], schemes = ["http"] }
+```"#,
+    },
+    ErrorDoc {
         code: "AW0200",
         summary: "the WebAssembly engine could not start",
         explanation: r#"The WebAssembly engine could not start. This is a bug in aw; please report it."#,
@@ -460,6 +507,24 @@ The hook then reports paths under `/work`, which programs it starts do not see."
         explanation: r#"`aw:host/stdio` works only in stdio mode (`aw -s`), where stdin and stdout belong to the hook's protocol. In a chat or a one-shot run they belong to the terminal, so the call fails inside the hook. Run the agent with `aw -s`, or use a hook that talks to the terminal."#,
     },
     ErrorDoc {
+        code: "AW0270",
+        summary: "a hook's request resolved to an address that is not public",
+        explanation: r#"A hook sent an HTTP request to a host its grants allow through a pattern, such as `*:443`, and the host's name resolved to an address that is not public: loopback, private, shared, link-local (where cloud metadata services live), multicast or unspecified, in IPv4 or IPv6 form. aw resolves the name itself, checks every address, and connects only to one it checked, so a name cannot be re-pointed after the check. The request fails inside the hook and the session continues. If the hook should reach that host, grant it by name:
+
+```toml
+permissions = { http = ["intranet.example.com:443"] }
+```"#,
+    },
+    ErrorDoc {
+        code: "AW0271",
+        summary: "a hook used a URL scheme it was not granted",
+        explanation: r#"Every hook may use `https`. Any other scheme, plain `http` included, must be granted in `permissions.schemes`. A redirect from `https` to `http` is a new request and needs the grant too. The request fails inside the hook and the session continues.
+
+```toml
+permissions = { http = ["localhost:11434"], schemes = ["http"] }
+```"#,
+    },
+    ErrorDoc {
         code: "AW0301",
         summary: "a component does not match the lock file",
         explanation: r#"A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest."#,
@@ -560,6 +625,31 @@ The hook then reports paths under `/work`, which programs it starts do not see."
         explanation: r#"A component's `aw:metadata` declares a setting aw cannot use: two settings share a key, flag or command, a type or default is invalid, a flag or command name is not a lowercase word, a command is given to a setting that cannot change while the session runs, or a setting that holds a secret is a flag or command. Rebuild the component; with aw-sdk, `#[derive(aw::Settings)]` checks these when it compiles."#,
     },
     ErrorDoc {
+        code: "AW0321",
+        summary: "a plugin's mcp.json is invalid, so its MCP servers are left out",
+        explanation: r#"A warning. A plugin's `mcp.json` is not valid JSON, targets another Agent Plugins version than 1.0.0, or has fields other than `$schema` and `mcpServers`. aw leaves its MCP servers out and loads the plugin's other parts. An invalid server entry inside a valid file is skipped by the MCP hook, with a warning in the log."#,
+    },
+    ErrorDoc {
+        code: "AW0322",
+        summary: "a plugin's aw hook is invalid, so it is left out",
+        explanation: r#"A warning. An entry under `extensions."dev.prettysmart.aw".hooks` in a plugin's `plugin.json` is not a valid `[[hook]]` table, names a file outside the plugin or a registry source, reads an environment variable in its config, or reuses a name. aw leaves that hook out and loads the plugin's other parts."#,
+    },
+    ErrorDoc {
+        code: "AW0323",
+        summary: "a plugin's plugin.json is invalid",
+        explanation: r#"A plugin's `plugin.json` is missing, is not valid JSON, or breaks the closed Agent Plugins 1.0.0 schema: `$schema` must be `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, `name` must be 1 to 64 lowercase letters, digits, `-` and `.`, and every field must have its type. The manifest asked for the plugin, so aw does not start without it."#,
+    },
+    ErrorDoc {
+        code: "AW0324",
+        summary: "aw ignores part of a plugin",
+        explanation: r#"A notice. A plugin has fields `plugin.json` does not define, an `extensions` that is not an object, or a `hooks.json` (an Agent Plugins 1.1.0 draft feature aw does not run). aw ignores them and loads the rest."#,
+    },
+    ErrorDoc {
+        code: "AW0325",
+        summary: "a plugin changed since it was pinned",
+        explanation: r#"The lock file pins a digest of every file in each plugin, and the plugin's files no longer match it. A plugin's MCP servers and hooks run its code, so a change is never taken silently. If you changed the plugin or trust the change, run `aw update` to pin it again."#,
+    },
+    ErrorDoc {
         code: "AW0401",
         summary: "the manifest path does not exist",
         explanation: r#"The manifest given with `-m` or `$AW_MANIFEST` does not exist."#,
@@ -593,6 +683,11 @@ The hook then reports paths under `/work`, which programs it starts do not see."
         code: "AW0407",
         summary: "a registry does not have the component",
         explanation: r#"The registry has no component with that name and tag, or no longer has the exact component the lock file pins. Check the source; if a pinned component was removed on purpose, `aw update` pins what the registry has now."#,
+    },
+    ErrorDoc {
+        code: "AW0408",
+        summary: "a plugin directory does not exist",
+        explanation: r#"A `[[plugin]]` entry names a directory that does not exist: `path` relative to the manifest, or `name` in the `plugins` directory of your aw config. Create it or fix the entry."#,
     },
     ErrorDoc {
         code: "AW0500",

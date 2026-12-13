@@ -9,9 +9,9 @@ use toml::Spanned;
 
 use super::{
     Alias, AliasTarget, ConversationAccess, Exposure, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides,
-    LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions, Removal,
-    SettingOverride, SourceRef, StackName, TerminalSettings, validate_env_name, validate_name,
-    validate_namespaced_name, validate_program,
+    LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions,
+    PluginEntry, PluginHookGrants, PluginSource, Removal, SettingOverride, SourceRef, StackName, TerminalSettings,
+    validate_env_name, validate_name, validate_namespaced_name, validate_program, validate_scheme,
 };
 use crate::oci::InvalidReference;
 use crate::settings::{validate_command_name, validate_flag_name};
@@ -27,6 +27,27 @@ struct RawManifest {
     aw: RawAw,
     #[serde(default)]
     hook: Vec<Spanned<RawHook>>,
+    #[serde(default)]
+    plugin: Vec<Spanned<RawPlugin>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPlugin {
+    path: Option<Spanned<String>>,
+    name: Option<Spanned<String>>,
+    permissions: Option<RawPermissions>,
+    #[serde(default)]
+    hooks: BTreeMap<String, Spanned<RawPluginHook>>,
+    skills: Option<bool>,
+    mcp: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPluginHook {
+    permissions: Option<RawPermissions>,
+    config: Option<Spanned<toml::Table>>,
 }
 
 /// The fields that say which aw and which format a manifest is for, read
@@ -133,6 +154,8 @@ struct RawPermissions {
     #[serde(default)]
     http: Vec<Spanned<String>>,
     #[serde(default)]
+    schemes: Vec<Spanned<String>>,
+    #[serde(default)]
     env: Vec<Spanned<String>>,
     #[serde(default)]
     process: Vec<Spanned<String>>,
@@ -208,7 +231,13 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         }
         hooks.push(hook);
     }
+    let plugins = raw
+        .plugin
+        .into_iter()
+        .map(|raw_plugin| parser.plugin(raw_plugin))
+        .collect::<Result<_, _>>()?;
     Ok(Manifest {
+        plugins,
         defaults: raw.aw.defaults.unwrap_or(true),
         requires,
         remove,
@@ -418,6 +447,114 @@ impl Parser<'_> {
         })
     }
 
+    /// One `[[plugin]]` entry.
+    fn plugin(&self, raw: Spanned<RawPlugin>) -> Result<PluginEntry, ManifestError> {
+        let header = raw.span();
+        let raw = raw.into_inner();
+        let location = self.file.location(header.start..header.start + "[[plugin]]".len());
+        let source = match (raw.path, raw.name) {
+            (Some(path), None) => PluginSource::Path {
+                resolved: self.dir().join(path.get_ref()),
+                written: path.into_inner(),
+            },
+            (None, Some(name)) => {
+                if !crate::plugin::valid_plugin_name(name.get_ref()) {
+                    return Err(ManifestError::InvalidName {
+                        name: name.get_ref().clone(),
+                        location: self.file.location(name.span()),
+                    });
+                }
+                PluginSource::Named(name.into_inner())
+            }
+            _ => return Err(ManifestError::PluginSource { location }),
+        };
+        let label = source.written();
+        let permissions = match raw.permissions {
+            None => Permissions::default(),
+            Some(mut permissions) => {
+                let only = |set: bool, field: &str| {
+                    if set {
+                        Err(ManifestError::InvalidGrant {
+                            hook: label.clone(),
+                            message: format!(
+                                "a plugin's `permissions` grant its MCP servers only `http`, `schemes`, `env` and `process`; `{field}` is for a hook, under `hooks.<name>.permissions`"
+                            ),
+                            location: location.clone(),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                };
+                only(!permissions.fs.is_empty(), "fs")?;
+                only(permissions.conversation.is_some(), "conversation")?;
+                only(permissions.status.is_some(), "status")?;
+                only(permissions.terminal, "terminal")?;
+                only(permissions.manifest, "manifest")?;
+                only(permissions.suggest, "suggest")?;
+                only(permissions.stdio, "stdio")?;
+                // `./bin/x` names a program in the plugin; resolving it
+                // needs the plugin, so it is checked when the plugin is read.
+                let process = std::mem::take(&mut permissions.process)
+                    .into_iter()
+                    .map(|program| {
+                        if program.get_ref().starts_with("./") {
+                            return Ok(program.into_inner());
+                        }
+                        validate_program(program.get_ref())
+                            .map(|()| program.get_ref().clone())
+                            .map_err(|message| ManifestError::InvalidGrant {
+                                hook: label.clone(),
+                                message,
+                                location: self.file.location(program.span()),
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut parsed = self.permissions(&label, permissions)?;
+                parsed.process = process;
+                parsed
+            }
+        };
+        let hooks = raw
+            .hooks
+            .into_iter()
+            .map(|(name, hook)| {
+                let span = hook.span();
+                let hook = hook.into_inner();
+                if validate_name(&name).is_err() {
+                    return Err(ManifestError::InvalidName {
+                        name,
+                        location: self.file.location(span),
+                    });
+                }
+                let permissions = hook
+                    .permissions
+                    .map(|permissions| self.permissions(&name, permissions))
+                    .transpose()?
+                    .unwrap_or_default();
+                let config = hook.config.map(|config| HookConfig {
+                    location: self.file.location(config.span()),
+                    table: config.into_inner(),
+                });
+                Ok((
+                    name,
+                    PluginHookGrants {
+                        permissions,
+                        config,
+                        location: self.file.location(span),
+                    },
+                ))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(PluginEntry {
+            source,
+            permissions,
+            hooks,
+            skills: raw.skills.unwrap_or(true),
+            mcp: raw.mcp.unwrap_or(true),
+            location,
+        })
+    }
+
     /// One `settings.<key>` entry of a hook.
     fn setting_override(
         &self,
@@ -614,6 +751,13 @@ impl Parser<'_> {
                 if grant.host.is_empty() {
                     return Err(invalid("fs host path is empty".to_string(), span));
                 }
+                if let Some(placeholder) = unknown_placeholder(&grant.host) {
+                    return Err(ManifestError::UnknownPlaceholder {
+                        hook: hook.to_string(),
+                        placeholder,
+                        location: self.file.location(span),
+                    });
+                }
                 Ok(FsGrant {
                     host: grant.host,
                     guest: grant.guest,
@@ -626,12 +770,33 @@ impl Parser<'_> {
             .http
             .into_iter()
             .map(|grant| {
-                grant
-                    .get_ref()
-                    .parse()
-                    .map_err(|message| invalid(message, grant.span()))
+                grant.get_ref().parse().map_err(|message: String| {
+                    if grant.get_ref().contains('*') {
+                        ManifestError::InvalidHttpPattern {
+                            hook: hook.into(),
+                            grant: grant.get_ref().as_str().into(),
+                            reason: message.into(),
+                            location: self.file.location(grant.span()),
+                        }
+                    } else {
+                        invalid(message, grant.span())
+                    }
+                })
             })
             .collect::<Result<_, _>>()?;
+        let mut schemes: Vec<String> = Vec::new();
+        for scheme in raw.schemes {
+            if validate_scheme(scheme.get_ref()).is_err() {
+                return Err(ManifestError::InvalidScheme {
+                    hook: hook.to_string(),
+                    scheme: scheme.get_ref().clone(),
+                    location: self.file.location(scheme.span()),
+                });
+            }
+            if !schemes.contains(scheme.get_ref()) {
+                schemes.push(scheme.into_inner());
+            }
+        }
         let env = raw
             .env
             .into_iter()
@@ -682,6 +847,7 @@ impl Parser<'_> {
         Ok(Permissions {
             fs,
             http,
+            schemes,
             env,
             process,
             conversation,
@@ -721,8 +887,33 @@ impl Parser<'_> {
     }
 }
 
+/// The first `{…}` in an fs grant's host path that is not a placeholder aw
+/// knows (`{cwd}`, `{home}`), with its braces.
+fn unknown_placeholder(host: &str) -> Option<String> {
+    let mut rest = host;
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start..];
+        let end = after.find('}').map_or(after.len(), |end| end + 1);
+        let placeholder = &after[..end];
+        if !crate::manifest::PLACEHOLDERS.contains(&placeholder) {
+            return Some(placeholder.to_string());
+        }
+        rest = &after[end..];
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn grants_name_only_known_placeholders() {
+        assert_eq!(unknown_placeholder("{cwd}/docs"), None);
+        assert_eq!(unknown_placeholder("{home}/.agents/skills"), None);
+        assert_eq!(unknown_placeholder("plain/{cwd}"), None);
+        assert_eq!(unknown_placeholder("{config}/skills").as_deref(), Some("{config}"));
+        assert_eq!(unknown_placeholder("{cwd}/{nope").as_deref(), Some("{nope"));
+    }
     use std::path::PathBuf;
 
     use super::*;
@@ -778,13 +969,7 @@ permissions.terminal = true
         assert!(local.sha256.is_some());
         assert_eq!(local.stack.as_str(), "cheap");
         assert_eq!(local.config.table["reply"].as_str(), Some("hi"));
-        assert_eq!(
-            local.permissions.http,
-            vec![HttpGrant {
-                host: "localhost".into(),
-                port: 11434
-            }]
-        );
+        assert_eq!(local.permissions.http, vec![HttpGrant::exact("localhost", 11434)]);
         assert_eq!(local.permissions.env, vec!["LANG".to_string()]);
         assert_eq!(local.permissions.process, ["git", "/usr/bin/env"]);
         assert_eq!(local.permissions.conversation, ConversationAccess::Read);
@@ -854,6 +1039,11 @@ permissions.terminal = true
 
     fn hook(fields: &str) -> ManifestError {
         parse_text(&format!("[aw]\nmanifest = 1\n[[hook]]\nname = \"h\"\n{fields}\n")).unwrap_err()
+    }
+
+    fn hook_ok(fields: &str) -> HookEntry {
+        let mut manifest = parse_text(&format!("[aw]\nmanifest = 1\n[[hook]]\nname = \"h\"\n{fields}\n")).unwrap();
+        manifest.hooks.remove(0)
     }
 
     #[test]
@@ -958,6 +1148,41 @@ permissions.terminal = true
     }
 
     #[test]
+    fn http_patterns_and_schemes() {
+        let manifest = hook_ok(
+            "kind = \"tools\"\npath = \"a\"\npermissions = { http = [\"*.github.com:443\", \"*:443\"], schemes = [\"http\", \"data\", \"http\"] }",
+        );
+        assert_eq!(
+            manifest
+                .permissions
+                .http
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["*.github.com:443", "*:443"]
+        );
+        assert_eq!(manifest.permissions.schemes, ["http", "data"]);
+        for pattern in ["*:*", "ex*.com:443", "*.*.com:443"] {
+            let error = hook(&format!(
+                "kind = \"tools\"\npath = \"a\"\npermissions = {{ http = [\"{pattern}\"] }}"
+            ));
+            assert!(
+                matches!(&error, ManifestError::InvalidHttpPattern { grant, .. } if &**grant == pattern),
+                "{pattern}: {error:?}"
+            );
+        }
+        for scheme in ["HTTP", "http:"] {
+            let error = hook(&format!(
+                "kind = \"tools\"\npath = \"a\"\npermissions = {{ schemes = [\"{scheme}\"] }}"
+            ));
+            assert!(
+                matches!(&error, ManifestError::InvalidScheme { .. }),
+                "{scheme}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
     fn limit_errors() {
         for limit in ["memory_mb = 0", "memory_mb = 5000", "call_timeout_ms = -1"] {
             let error = hook(&format!("kind = \"tools\"\npath = \"a\"\nlimits = {{ {limit} }}"));
@@ -1037,6 +1262,31 @@ permissions.terminal = true
             "{error:?}"
         );
         assert_eq!(line, 2);
+    }
+
+    #[test]
+    fn plugin_permissions_grant_only_what_mcp_servers_use() {
+        for grant in [
+            "fs = [{ host = \"docs\", mode = \"ro\" }]",
+            "status = 1",
+            "terminal = true",
+            "manifest = true",
+            "suggest = true",
+            "stdio = true",
+        ] {
+            let field = grant.split(' ').next().unwrap_or_default();
+            let parsed = parse_text(&format!(
+                "[aw]\nmanifest = 1\n[[plugin]]\npath = \"plugins/p\"\npermissions = {{ {grant} }}\n"
+            ));
+            assert!(
+                matches!(&parsed, Err(ManifestError::InvalidGrant { message, .. }) if message.contains(&format!("`{field}` is for a hook"))),
+                "{grant}: {parsed:?}"
+            );
+        }
+        let allowed = parse_text(
+            "[aw]\nmanifest = 1\n[[plugin]]\npath = \"plugins/p\"\npermissions = { http = [\"api.example.com:443\"], env = [\"LANG\"] }\n",
+        );
+        assert!(allowed.is_ok(), "{allowed:?}");
     }
 
     #[test]

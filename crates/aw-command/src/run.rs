@@ -115,6 +115,9 @@ impl RunCommand {
             frontend,
         )
         .await?;
+        for warning in self.manifest.warnings() {
+            frontend.notice(Notice::Warning(crate::error::warning_text(warning)));
+        }
         if prepared.lock_changed() {
             lock.save(&lock_path)?;
             if pinned == 0 {
@@ -174,7 +177,8 @@ impl RunCommand {
                 error.code()
             )));
         }
-        let files = vec![manifest_path, self.manifest.lock_path()];
+        let mut files = vec![manifest_path, self.manifest.lock_path()];
+        files.extend(self.manifest.plugin_files());
         let writes = Arc::new(HostWrites::default());
         let mut events = Events {
             frontend,

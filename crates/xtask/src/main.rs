@@ -35,7 +35,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ("aw-cli", &["aw-command"]),
     ("aw", &["aw-cli"]),
     ("aw-test", &["aw-data", "aw-engine"]),
-    ("xtask", &[]),
+    ("xtask", &["aw-data"]),
 ];
 
 const USAGE: &str = "usage: cargo xtask <wit-check|layers|skills|sync [--write]|published [dir]|release <version>>";
@@ -612,9 +612,7 @@ fn guest_violations(guest: &[Package], host: &[Package]) -> Vec<String> {
 /// every Rust snippet, there and in `docs/`, compiles against the current
 /// `aw-sdk` or is marked `rust ignore: <reason>`.
 fn skills(root: &Path) -> Result<()> {
-    let plugin: Value =
-        serde_json::from_str(&std::fs::read_to_string(root.join("plugin.json")).context("plugin.json is missing")?)
-            .context("plugin.json is not JSON")?;
+    let plugin = std::fs::read_to_string(root.join("plugin.json")).context("plugin.json is missing")?;
     let mut problems = check_plugin(&plugin);
     let dir = root.join("skills");
     let mut names = Vec::new();
@@ -835,62 +833,22 @@ fn snippet_manifest(name: &str, guest: &Path) -> String {
     )
 }
 
-/// The Agent Plugins 1.0.0 schema `plugin.json` must match.
-const PLUGIN_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
-
-/// Checks `plugin.json` against the Agent Plugins 1.0.0 schema: its required
-/// keys, its `name` pattern, the type of every key and no other keys.
-/// Skills are found by convention in `skills/`, so the schema has no key
-/// for them.
-fn check_plugin(plugin: &Value) -> Vec<String> {
-    let Some(fields) = plugin.as_object() else {
-        return vec!["plugin.json: must be a JSON object".to_string()];
-    };
-    let mut problems = Vec::new();
-    for key in ["$schema", "name"] {
-        if !fields.contains_key(key) {
-            problems.push(format!("plugin.json: `{key}` is missing"));
-        }
+/// Checks `plugin.json` as aw checks a plugin it loads
+/// (`aw_data::plugin`): the closed Agent Plugins 1.0.0 schema, and no
+/// fields it would ignore. Skills are found by convention in `skills/`, so
+/// the schema has no key for them.
+fn check_plugin(text: &str) -> Vec<String> {
+    match aw_data::plugin::PluginManifest::check(text) {
+        Ok(plugin) => plugin
+            .ignored
+            .into_iter()
+            .map(|message| format!("plugin.json: {message}"))
+            .collect(),
+        Err(problems) => problems
+            .into_iter()
+            .map(|problem| format!("plugin.json: {}", problem.message))
+            .collect(),
     }
-    for (key, value) in fields {
-        let fits = match key.as_str() {
-            "$schema" => value.as_str() == Some(PLUGIN_SCHEMA),
-            "name" => value.as_str().is_some_and(valid_plugin_name),
-            "version" | "description" | "homepage" | "repository" | "license" => value.is_string(),
-            "keywords" => value.as_array().is_some_and(|items| items.iter().all(Value::is_string)),
-            "author" => value.as_object().is_some_and(|author| {
-                author
-                    .iter()
-                    .all(|(key, value)| ["name", "email", "url"].contains(&key.as_str()) && value.is_string())
-            }),
-            "extensions" => value
-                .as_object()
-                .is_some_and(|namespaces| namespaces.values().all(Value::is_object)),
-            _ => {
-                problems.push(format!("plugin.json: `{key}` is not in the Agent Plugins 1.0.0 schema"));
-                continue;
-            }
-        };
-        if !fits {
-            problems.push(format!(
-                "plugin.json: `{key}` does not match the Agent Plugins 1.0.0 schema"
-            ));
-        }
-    }
-    problems
-}
-
-/// `^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$`, 1 to 64 characters.
-fn valid_plugin_name(name: &str) -> bool {
-    let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-    (1..=64).contains(&name.len())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
-        && edge(name.chars().next())
-        && edge(name.chars().last())
-        && !name.contains("--")
-        && !name.contains("..")
 }
 
 fn check_skill(dir_name: &str, dir: &Path, text: &str) -> Vec<String> {
@@ -1121,18 +1079,17 @@ mod tests {
 
     #[test]
     fn plugin_json_is_checked_against_the_schema() {
-        let plugin = serde_json::json!({ "$schema": PLUGIN_SCHEMA, "name": "aw", "keywords": ["wasm"] });
+        let schema = aw_data::plugin::PLUGIN_SCHEMA;
+        let plugin = format!(r#"{{"$schema": "{schema}", "name": "aw", "keywords": ["wasm"]}}"#);
         assert!(check_plugin(&plugin).is_empty());
-        let plugin = serde_json::json!({ "$schema": "x", "name": "a--b", "skills": "./skills/" });
+        let plugin = r#"{"$schema": "x", "name": "a--b"}"#;
+        assert_eq!(check_plugin(plugin).len(), 2, "{:?}", check_plugin(plugin));
+        let plugin = format!(r#"{{"$schema": "{schema}", "name": "aw", "skills": "./skills/"}}"#);
         assert_eq!(
             check_plugin(&plugin),
-            [
-                "plugin.json: `$schema` does not match the Agent Plugins 1.0.0 schema",
-                "plugin.json: `name` does not match the Agent Plugins 1.0.0 schema",
-                "plugin.json: `skills` is not in the Agent Plugins 1.0.0 schema",
-            ]
+            ["plugin.json: `skills` is not in the Agent Plugins 1.0.0 schema, so it is ignored"]
         );
-        assert_eq!(check_plugin(&serde_json::json!({})).len(), 2);
+        assert_eq!(check_plugin("{}").len(), 2);
     }
 
     #[test]
@@ -1154,15 +1111,5 @@ mod tests {
         assert_eq!(rust_snippets("text\n```rust ignore\nlet x = 1;\n```\n"), Err(2));
         assert_eq!(rust_snippets("```rust ignore:   \n```\n"), Err(1));
         assert_eq!(rust_snippets("```rust,ignore\n```\n"), Err(1));
-    }
-
-    #[test]
-    fn plugin_names_follow_the_pattern() {
-        for name in ["aw", "a.b-c", "0"] {
-            assert!(valid_plugin_name(name), "{name}");
-        }
-        for name in ["", "-a", "a.", "A", "a..b", "a_b", &"a".repeat(65)] {
-            assert!(!valid_plugin_name(name), "{name}");
-        }
     }
 }

@@ -1,0 +1,12 @@
+# `allow`, `deny` and `methods` narrow the grants before any request.
+permissions = { http = ["*:443"] }
+config = { allow = ["*.example.com"], deny = ["secret.example.com"], methods = ["GET"] }
+
+[[call]]
+call = { name = "fetch", arguments = '{"url":"https://other.test/"}' }
+
+[[call]]
+call = { name = "fetch", arguments = '{"url":"https://secret.example.com/"}' }
+
+[[call]]
+call = { name = "fetch", arguments = '{"url":"https://docs.example.com/","method":"POST"}' }

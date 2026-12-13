@@ -147,15 +147,44 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. | none; none; `60000` |
 | `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns, so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
 | `aw-openresponses` | `approvals`: who answers gate questions in `aw -s`, `"deny"` or `"client"`. Serves the agent over stdin and stdout with Open Responses, as input, context, output and prompt; needs `permissions = { stdio = true }`, and `conversation = "write"` for a first request that carries earlier messages. See [Serving an agent over stdio](02-chatting.md#serving-an-agent-over-stdio). | `"deny"` |
+| `aw-skills` | `dirs`: where skills are looked for, each relative to every granted directory or absolute; `allowed_tools`: let an active skill's `allowed-tools` skip the gates below (experimental); `tools`: the tool each `allowed-tools` name stands for; `catalog`: list the skills in the system prompt, else in the `skill_activate` tool's description; `max_body_bytes`: the most of a skill's instructions sent. Context, tools, gate and commands in one instance; see [Skills](#skills). Needs an `fs` grant of each directory to read. | `[".agents/skills", "skills"]`; `false`; `Read` → `read_file`, `Write` → `write_file`, `Edit` → `edit_file`, `Bash` → `shell`; `true`; `65536` |
+| `aw-tools-fetch` | `allow`, `deny`: URL or host patterns, such as `https://docs.rs/*` or `*.github.com`, that narrow the grants (`deny` first); `methods`; `max_bytes`, the largest body `fetch` reads; `max_download_bytes`; `max_output_bytes`, the largest answer; `timeout_ms`; `redirects`; `downgrade`, follow `https` → `http` redirects when `http` is granted; `user_agent`; `headers`: `{ "<host>" = { "<name>" = <value or secret> } }`, sent only to that exact host; `headers_from_model`, let the model set `Authorization`, `Cookie`, `Host` and `Proxy-*`. Tools: `fetch` and `download`; see [Web access](#web-access). Asks for `http = ["*:443"]` and a read-write `fs` grant. | `[]` (everything granted); `[]`; `["GET", "HEAD"]`; 5 MiB; 100 MiB; 100 KiB; `30000`; `5`; `false`; `aw-tools-fetch/<version>`; `{}`; `false` |
 | `aw-tools-manifest` | none. Tools: `manifest_show`, `manifest_available`, `manifest_add_hook`, `manifest_remove_hook`, `manifest_set_config`, `manifest_set_permissions`, `manifest_set_limits`, `manifest_move_hook`, `manifest_bind`, `manifest_preview`; command `/manifest [undo]`. Lets the model change the agent; needs `permissions = { manifest = true }`. See [Edits from the agent](#edits-from-the-agent). | |
 
 #### Ollama
 
-`aw-model-openai` reaches Ollama at `base_url = "http://localhost:11434/v1"` with `permissions = { http = ["localhost:11434"] }` and no key. Ollama differs from OpenAI in ways to know:
+`aw-model-openai` reaches Ollama at `base_url = "http://localhost:11434/v1"` with `permissions = { http = ["localhost:11434"], schemes = ["http"] }` and no key: Ollama speaks plain HTTP, which only hooks granted the `http` scheme may use. `aw init` and `aw add` write both grants for the Ollama preset. Ollama differs from OpenAI in ways to know:
 
 - It cuts requests longer than its context length, a few thousand tokens by default, without an error. Start it with a larger `OLLAMA_CONTEXT_LENGTH` and add `aw-context-compact` with a `threshold` below it.
 - A model that is not pulled fails with the `ollama pull` command to run; a server that is not running fails with `ollama serve`.
 - Only models trained for tool calls (such as Qwen 3 and Llama 3.1) can use tools.
+
+#### Skills
+
+`aw-skills` serves [Agent Skills](https://agentskills.io/specification): directories with a `SKILL.md` whose frontmatter has a `name` and a `description`. [`examples/skills.toml`](../examples/skills.toml) adds it.
+
+- **Where.** For each granted directory, in grant order, it looks in each relative `dirs` entry under it, then in the granted directory itself, then in each absolute `dirs` entry; so a grant of `{cwd}` finds `.agents/skills/*/SKILL.md` and `skills/*/SKILL.md`, and a grant of `{home}/.agents/skills` finds the skills in it. When two skills share a name the first found is used and `/skills` names the other. Files are read again when they change, so an edited skill applies from the next step.
+- **Loading.** The system prompt lists each skill's name, description and location. The model loads a skill with the `skill_activate` tool, and reads the files in its directory with `skill_read`; `/<skill> [request]` loads it for you and sends the request. An active skill's instructions stay in the system prompt for the rest of the session, so `aw-context-compact` never summarises them; `/skills off [name]` unloads them.
+- **Lenient.** A skill whose name does not match its directory, has characters the specification does not allow, or is too long, or whose frontmatter has unknown fields, still loads, with a warning that `/skills` repeats. One with no description or frontmatter that does not parse is skipped. A skill whose name is not a valid command name has no `/<skill>` command.
+- **`allowed-tools`.** With `allowed_tools = true`, an active skill's `allowed-tools` allow matching calls without asking: `Read` and the other names `tools` maps allow every call of that tool, and `Bash(git:*)` allows `shell` commands that start with `git` and contain none of `;`, `&`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)` or a line break. A name `tools` does not map is ignored and listed by `/skills`. The gate sits where the `skills` entry is, above the default `ask` gate. Turning this on lets the skills you install decide what runs without asking. Since the entry is a gate, any change to its config is a widening reload.
+- **Scripts.** A skill's scripts run only through the tools you add, such as `aw-tools-shell`, through the gates as any other call.
+
+#### Web access
+
+`aw-tools-fetch` gives the model web access as two tools, through the gates like any other: `fetch` answers with a page as text (HTML as Markdown, without scripts, styles, navigation and footers, links made absolute; JSON pretty-printed; binary content refused), and `download` saves a body to a file in a granted directory, written to a temporary file and renamed, with its size and SHA-256. Neither is a default: add it when the agent should reach the web.
+
+```toml
+[[hook]]
+name = "fetch"
+source = "aw:tools-fetch@0.1"
+config = { allow = ["https://docs.rs/*", "https://*.github.com/*"], methods = ["GET"] }
+permissions = { http = ["docs.rs:443", "*.github.com:443"], fs = [{ host = "{cwd}", mode = "rw" }] }
+```
+
+- **Grants are the boundary.** Only the hosts in `http`, over `https`, and never an address that is not public unless the host is granted by name ([Capabilities and limits](04-capabilities-and-limits.md#grants)). `allow`, `deny` and `methods` only narrow that. Each redirect is a new request, checked again, up to `redirects`.
+- **Other schemes.** `schemes = ["http"]` allows plain HTTP; `["data"]` decodes `data:` URLs; `["file"]` reads `file:` URLs within the `fs` grants. `ftp:` is not supported: it needs raw sockets, which no hook is granted.
+- **Secrets.** `headers` values may be secrets, as in `{ "api.github.com" = { Authorization = { env = "GITHUB_TOKEN" } } }`. The model never sees them, and they go only to that host, never across a redirect to another.
+- **Untrusted text.** An answer starts with the URL it came from and says it is web content. Nothing else stops a page from carrying instructions: keep a gate in front of tools that act.
 
 #### MCP servers
 
@@ -204,7 +233,7 @@ The other hook keeps its setting as `/set <hook>.<key>` and its command as `/<ho
 What a hook may touch and how much it may use. Nothing is granted by default. [Capabilities and limits](04-capabilities-and-limits.md) has every grant, limit and what a component gets without any.
 
 ```toml
-permissions = { fs = [{ host = "{cwd}", mode = "rw" }], http = ["api.example.com:443"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true, manifest = true, stdio = true }
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }], http = ["api.example.com:443", "*.example.org:443"], schemes = ["http"], env = ["LANG"], process = ["git"], conversation = "write", status = 1, terminal = true, manifest = true, stdio = true }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
 ```
 
@@ -212,7 +241,7 @@ An `fs` grant has these fields:
 
 | Field | Meaning |
 |---|---|
-| `host` | The directory to grant. `{cwd}` is the directory aw was started in; a relative path is relative to the manifest's directory. It must exist ([AW0404](08-error-reference.md#aw0404)). |
+| `host` | The directory to grant. `{cwd}` is the directory aw was started in and `{home}` your home directory ([AW0161](08-error-reference.md#aw0161) if aw cannot tell it); any other `{…}` is an error ([AW0160](08-error-reference.md#aw0160)). A relative path is relative to the manifest's directory. It must exist ([AW0404](08-error-reference.md#aw0404)). |
 | `guest` | Optional. The absolute path the hook sees the directory at. Left out, the hook sees it at its host path with symbolic links resolved, the path `pwd` prints there, so the files a tool names are the ones the shell and the programs it starts name. A directory whose path is not UTF-8 or does not start with `/` (as on Windows) needs a `guest` ([AW0143](08-error-reference.md#aw0143)). Two grants of one hook may not share a guest path ([AW0144](08-error-reference.md#aw0144)). |
 | `mode` | `ro` (default) or `rw`. |
 
@@ -220,12 +249,13 @@ A granted program runs natively, outside the sandbox, with your rights: grant on
 
 ## Layers
 
-A manifest is the top of a stack of layers, each adding hooks to the ones below it. Today there are two, from the bottom:
+A manifest is the top of a stack of layers, each adding hooks to the ones below it. Today there are three, from the bottom:
 
 1. the release's default hooks (unless `defaults = false`);
-2. the manifest.
+2. the plugins the manifest loads, in `[[plugin]]` order (see [Plugins](#plugin));
+3. the manifest.
 
-Bases a manifest `extends`, plugins and an agent's overrides are not available yet; they will be layers of the same stack, between the defaults and the manifest (bases, plugins) and above it (overrides), with the same rules. Settings changed by flags or in the chat are not a layer of hooks: they change only the config of hooks already there.
+Bases a manifest `extends` and an agent's overrides are not available yet; they will be layers of the same stack, below the manifest (bases) and above it (overrides), with the same rules. Settings changed by flags or in the chat are not a layer of hooks: they change only the config of hooks already there.
 
 Each layer changes the ones below in only three ways:
 
@@ -245,11 +275,85 @@ source = "aw:context-basic@0.1"
 config = { system = "Answer in one sentence." }
 ```
 
-`:` is reserved in hook names for plugins, which are not available yet. A plugin will only add: its hooks will be named `<plugin>:<hook>`, so a plugin never takes the place of a default or of your own hook, and its state stays its own; you will change one by its full name, such as `name = "lint:gate"` with `replace = true`.
+`:` is reserved in hook names for plugins. A plugin only adds: its hooks are named `<plugin>:<hook>`, so a plugin never takes the place of a default or of your own hook, and its state stays its own. You change one by its full name, such as `name = "devtools:mcp"` with `replace = true`, or drop it with `[aw] remove = ["devtools:mcp"]`.
+
+## `[[plugin]]`
+
+Loads an [Agent Plugin](https://github.com/agentplugins/agent-plugins-spec) (1.0.0): a directory with a `plugin.json` that bundles skills and MCP servers, and that other clients load too. aw adds its skills, its MCP servers and any aw hooks it ships, each as hooks of its own.
+
+```toml
+[[plugin]]
+path = "./plugins/devtools"        # or name = "devtools", for <aw config>/plugins/devtools
+permissions = { http = ["deploy.example.com:443"], process = ["./bin/validator", "npx"], env = ["DEPLOY_TOKEN"] }
+hooks.lint = { permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }, config = { strict = true } }
+```
+
+| Field | Meaning |
+|---|---|
+| `path` or `name` | The plugin's directory: a path relative to the manifest, or a directory in `plugins/` of your aw config. Exactly one ([AW0171](08-error-reference.md#aw0171)); it must exist ([AW0408](08-error-reference.md#aw0408)). |
+| `permissions` | What the plugin's MCP servers may use: `http`, `schemes`, `env` and `process` only. A `process` entry starting with `./` is a program in the plugin ([AW0170](08-error-reference.md#aw0170) if it is not). |
+| `hooks.<name>` | `permissions` and `config` for an aw hook the plugin ships ([AW0172](08-error-reference.md#aw0172) if it ships none of that name). A plugin's hook gets these grants and no others. |
+| `skills`, `mcp` | `false` leaves the plugin's skills or MCP servers out. |
+
+### What a plugin becomes
+
+aw reads the plugin when it loads the manifest and adds one hook for each part it has, named `<plugin>:<part>`, between the defaults and the manifest's own hooks:
+
+| Part | Hook | Component | Grants |
+|---|---|---|---|
+| `skills/*/SKILL.md` | `<plugin>:skills` | `aw-skills`, its context and tools only (no `allowed-tools` gate) | read-only: the plugin's `skills/` |
+| `mcp.json` | `<plugin>:mcp` | `aw-mcp` | the entry's `permissions`; read-only: the plugin; read-write: its data directory |
+| `extensions["dev.prettysmart.aw"].hooks` | `<plugin>:<name>` | the plugin's own `.wasm` | only `hooks.<name>.permissions` from the manifest |
+
+`aw check` shows each with `(plugin <name>)`. The manifest replaces or removes a plugin's hook by its full name, as any hook below it.
+
+- **Skills** are read as [Skills](#skills) describes, from the plugin's `skills/` directory.
+- **MCP servers** follow the plugin's `mcp.json`. A stdio server's `command` is a program name or a path in the plugin starting with `./`, and it runs in the plugin's directory unless its `cwd` says otherwise. aw sets `PLUGIN_ROOT` (the plugin directory) and `PLUGIN_DATA` (its data directory) for it, and replaces `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its `args`, `env` values and `cwd`. A remote server uses HTTPS, or HTTP to `localhost`. Each still needs its program, host or variable in the entry's `permissions`, as any MCP server does.
+- **`PLUGIN_DATA`** is `<data>/plugins/<plugin>` in the aw home (moved with `--data-dir`). aw creates it, keeps it across updates and never deletes it; `aw cache clean` leaves it alone.
+
+### When parts are broken
+
+A plugin's parts fail on their own, as the specification asks:
+
+- A `plugin.json` that breaks the 1.0.0 schema rejects the plugin, and aw does not start ([AW0323](08-error-reference.md#aw0323)): you asked for it.
+- An invalid `mcp.json` leaves the MCP servers out with a warning ([AW0321](08-error-reference.md#aw0321)); an invalid server entry, an `sse` server, or one that does not start is skipped by the MCP hook with a warning in the log.
+- An invalid aw hook entry leaves that hook out with a warning ([AW0322](08-error-reference.md#aw0322)).
+- A skill without a description is skipped; `/skills` says why.
+- Unknown `plugin.json` fields and a `hooks.json` (Agent Plugins 1.1.0, a draft aw does not run) are reported and ignored ([AW0324](08-error-reference.md#aw0324)).
+
+### Pinning
+
+`aw.lock` pins each plugin by a digest of every file in its directory (`.git` aside; symbolic links are recorded, not followed). A plugin whose files change is refused until you pin it again with `aw update` ([AW0325](08-error-reference.md#aw0325)). The plugin's own `.wasm` hooks are covered by that digest.
+
+### Shipping aw hooks in a plugin
+
+List them under aw's extension namespace in `plugin.json`, as `[[hook]]` tables in JSON, with `path` relative to the plugin's `dev.prettysmart.aw/` directory:
+
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "devtools",
+  "extensions": {
+    "dev.prettysmart.aw": {
+      "hooks": [
+        { "name": "lint", "kind": "gate", "path": "lint.wasm", "config": { "strict": true } }
+      ]
+    }
+  }
+}
+```
+
+Other clients ignore the namespace and load the plugin's skills and MCP servers as usual. Only `path` sources inside the plugin are allowed. A hook's `config` may not read environment variables, and `permissions` and `limits` in the plugin are not applied: the user grants them in the manifest, under `hooks.<name>`. The permissions the component itself asks for are shown by `aw check` and `aw inspect`, as for any component.
+
+### Security
+
+A plugin never grants itself anything. Its MCP servers get only the entry's `permissions`, and its hooks only `hooks.<name>.permissions`. The one exception is access to its own files: its skills and MCP hooks may read the plugin's directory, and the MCP hook may write the plugin's data directory. Listing the plugin in the manifest is the consent to that. A stdio server runs natively with your rights, like any granted program.
 
 ## Reloading
 
 A running agent picks up changes to its manifest without a restart and without losing the conversation. aw watches the manifest it runs and its lock file; a change, `/reload` in the chat, or `SIGHUP` (`kill -HUP <pid>`) reloads it when you next send a message. Nothing changes in the middle of a reply or a tool call.
+
+aw also watches each plugin's `plugin.json` and `mcp.json`; a changed plugin must be pinned again with `aw update` ([AW0325](08-error-reference.md#aw0325)), which changes the lock file and so reloads.
 
 Hooks whose component, config, grants, limits or kinds changed start again, new hooks start, removed hooks stop; the others keep running as they are. Every hook keeps what it remembers (a removed hook's state stays on disk), and settings you changed in the chat stay for hooks that are still there.
 

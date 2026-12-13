@@ -9,6 +9,7 @@ use syn::{Error, Ident, LitStr, Token, braced, bracketed};
 #[derive(Default)]
 pub(crate) struct Permissions {
     http: Vec<String>,
+    schemes: Vec<String>,
     env: Vec<String>,
     fs: Vec<FsRequest>,
     process: Vec<String>,
@@ -98,6 +99,11 @@ impl Parse for Permissions {
                         permissions.http.push(http(&grant)?);
                     }
                 }
+                "schemes" => {
+                    for scheme in strings(&content)? {
+                        permissions.schemes.push(self::scheme(&scheme)?);
+                    }
+                }
                 "env" => {
                     for name in strings(&content)? {
                         permissions.env.push(env(&name)?);
@@ -120,7 +126,7 @@ impl Parse for Permissions {
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected `http`, `env`, `fs`, `process`, `conversation`, `status`, `terminal`, `manifest`, `suggest`, `stdio` or `requires`",
+                        "expected `http`, `schemes`, `env`, `fs`, `process`, `conversation`, `status`, `terminal`, `manifest`, `suggest`, `stdio` or `requires`",
                     ));
                 }
             }
@@ -174,20 +180,45 @@ pub(crate) fn strings(input: ParseStream) -> syn::Result<Vec<LitStr>> {
 
 /// Checks a `host:port` request.
 pub(crate) fn http(grant: &LitStr) -> syn::Result<String> {
-    let value = grant.value();
+    let value = grant.value().to_ascii_lowercase();
     let valid = value.rsplit_once(':').is_some_and(|(host, port)| {
-        port.parse::<u16>().is_ok()
-            && !host.is_empty()
-            && host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'))
+        let port_ok = port == "*" || port.parse::<u16>().is_ok();
+        let host_ok = if host == "*" {
+            port != "*"
+        } else {
+            let name = host.strip_prefix("*.").unwrap_or(host);
+            !name.is_empty()
+                && (name.contains('.') || !host.starts_with("*."))
+                && !name.contains('*')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'))
+        };
+        port_ok && host_ok
     });
     if valid {
-        Ok(value.to_ascii_lowercase())
+        Ok(value)
     } else {
         Err(Error::new(
             grant.span(),
-            "an http request is `host:port`, as in \"api.example.com:443\"",
+            "an http request is `host:port` or a pattern, as in \"api.example.com:443\", \"*.example.com:443\" or \"*:443\"",
+        ))
+    }
+}
+
+/// Checks a URL scheme name: lowercase, without `:`.
+fn scheme(scheme: &LitStr) -> syn::Result<String> {
+    let value = scheme.value();
+    let valid = value.starts_with(|c: char| c.is_ascii_lowercase())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.'));
+    if valid {
+        Ok(value)
+    } else {
+        Err(Error::new(
+            scheme.span(),
+            "a scheme is lowercase, without `:`, as in \"http\"",
         ))
     }
 }
@@ -277,12 +308,17 @@ impl Permissions {
             .status
             .map(|lines| format!(",\"status\":{lines}"))
             .unwrap_or_default();
+        let schemes = if self.schemes.is_empty() {
+            String::new()
+        } else {
+            format!(",\"schemes\":{}", list(&self.schemes))
+        };
         let terminal = if self.terminal { ",\"terminal\":true" } else { "" };
         let manifest = if self.manifest { ",\"manifest\":true" } else { "" };
         let suggest = if self.suggest { ",\"suggest\":true" } else { "" };
         let stdio = if self.stdio { ",\"stdio\":true" } else { "" };
         format!(
-            "{{\"http\":{},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}{terminal}{manifest}{suggest}{stdio}}}",
+            "{{\"http\":{}{schemes},\"env\":{},\"fs\":[{}],\"process\":{}{conversation}{status}{terminal}{manifest}{suggest}{stdio}}}",
             list(&self.http),
             list(&self.env),
             fs.join(","),
@@ -309,6 +345,39 @@ pub(crate) fn quote_json(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lit(text: &str) -> LitStr {
+        LitStr::new(text, proc_macro2::Span::call_site())
+    }
+
+    #[test]
+    fn http_requests_may_be_patterns() {
+        for grant in [
+            "api.example.com:443",
+            "*.example.com:443",
+            "*:443",
+            "example.com:*",
+            "[::1]:80",
+        ] {
+            assert_eq!(http(&lit(grant)).unwrap(), grant);
+        }
+        for grant in ["*:*", "ex*.com:443", "*.*.com:443", "*.com:443", "example.com", "a b:1"] {
+            assert!(http(&lit(grant)).is_err(), "{grant}");
+        }
+        assert_eq!(scheme(&lit("http")).unwrap(), "http");
+        assert!(scheme(&lit("HTTP")).is_err());
+    }
+
+    #[test]
+    fn schemes_are_written_only_when_asked_for() {
+        let parsed: Permissions = syn::parse_str(r#"http = ["*:443"], schemes = ["http"]"#).unwrap();
+        assert_eq!(
+            parsed.json(),
+            r#"{"http":["*:443"],"schemes":["http"],"env":[],"fs":[],"process":[]}"#
+        );
+        let parsed: Permissions = syn::parse_str(r#"http = ["a.com:443"]"#).unwrap();
+        assert_eq!(parsed.json(), r#"{"http":["a.com:443"],"env":[],"fs":[],"process":[]}"#);
+    }
 
     #[test]
     fn json_strings_are_escaped() {

@@ -1,0 +1,63 @@
+# Skills in the granted directory are listed for the model, activated by
+# the model or by `/<skill>`, and their files are readable. Invalid skills
+# are reported and the rest still load.
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }
+
+[files]
+"skills/pdf/SKILL.md" = """---
+name: pdf
+description: Extracts text from PDF files. Use when the user mentions PDFs.
+---
+# PDF
+
+Run `scripts/extract.py <file>` and summarise the result.
+"""
+"skills/pdf/scripts/extract.py" = "print('text')\n"
+".agents/skills/notes/SKILL.md" = """---
+name: notes
+description: "Keeps notes: use when the user asks to remember something."
+allowed-tools: Read
+---
+Write notes to NOTES.md.
+"""
+"skills/broken/SKILL.md" = """---
+name: broken
+---
+No description.
+"""
+
+[[call]]
+prepare = { prompt = "hello", system = ["You are helpful."] }
+
+[[call]]
+list = true
+
+[[call]]
+call = { name = "skill_activate", arguments = '{"name":"pdf"}' }
+
+[[call]]
+prepare = { prompt = "go on" }
+
+[[call]]
+call = { name = "skill_read", arguments = '{"name":"pdf","path":"scripts/extract.py"}' }
+
+[[call]]
+call = { name = "skill_read", arguments = '{"name":"pdf","path":"../notes/SKILL.md"}' }
+
+[[call]]
+call = { name = "skill_activate", arguments = '{"name":"nope"}' }
+
+[[call]]
+commands = true
+
+[[call]]
+command = "/notes remember the milk"
+
+[[call]]
+command = "/skills"
+
+[[call]]
+command = "/skills off pdf"
+
+[[call]]
+prepare = { prompt = "and now" }

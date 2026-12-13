@@ -1,0 +1,10 @@
+call prepare {"system":["You are helpful."],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+  > context.prepare {"system":["You are helpful."],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+  < unchanged
+ok {"system":["You are helpful."],"messages":[{"role":"User","parts":[{"Text":"hello"}]}],"tools":[],"params":[],"meta":[]}
+call list
+  > tools.list
+  < []
+ok []
+command /skills
+ok {"Done":"no skills found in:\n  /work/.agents/skills\n  /work/skills\n  /work"}

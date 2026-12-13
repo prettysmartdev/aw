@@ -83,6 +83,7 @@ macro_rules! exports {
                     "aw:host/commands@0.1.0": crate::bindings::aw::host::commands,
                     "aw:host/manifest@0.1.0": crate::bindings::aw::host::manifest,
                     "aw:host/stdio@0.1.0": crate::bindings::aw::host::stdio,
+                    "aw:host/grants@0.1.0": crate::bindings::aw::host::grants,
                     "aw:hooks/types@0.1.0": crate::bindings::types,
                     "aw:hooks/input@0.1.0": crate::bindings::aw::hooks::input,
                     "aw:hooks/context@0.1.0": crate::bindings::aw::hooks::context,

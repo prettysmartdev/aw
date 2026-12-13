@@ -5,14 +5,14 @@ use aw_data::manifest::FsMode;
 use std::collections::BTreeMap;
 
 use aw_data::{
-    ConversationAccess, Defaults, Digest, Lockfile, PermissionRequest, ProcessEnv, ResolvedHook, ResolvedManifest,
-    Setting, Settings,
+    ConversationAccess, Defaults, Digest, HookOrigin, Lockfile, PermissionRequest, ProcessEnv, ResolvedHook,
+    ResolvedManifest, Setting, Settings,
 };
 use aw_engine::{LockPolicy, Runtime};
 use serde::Serialize;
 
 use crate::error::{AwError, display_path};
-use crate::frontend::{Frontend, Status, StatusKind, count};
+use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
@@ -66,6 +66,9 @@ pub struct CheckedHook {
     /// Its settings, one each: `key = value (where from)`, with the flag
     /// and command that change it.
     pub settings: Vec<String>,
+    /// The plugin it comes from, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
 }
 
 impl CheckedHook {
@@ -108,6 +111,9 @@ impl CheckCommand {
             frontend,
         )
         .await?;
+        for warning in self.manifest.warnings() {
+            frontend.notice(Notice::Warning(crate::error::warning_text(warning)));
+        }
         // Two hooks claiming one flag or command fail the check here.
         let settings = settings_of(&self.manifest, &prepared, &BTreeMap::new())?;
         let hooks = self
@@ -144,6 +150,10 @@ impl CheckCommand {
                     .filter(|setting| setting.hook == hook.name)
                     .map(|setting| setting_line(&settings, setting))
                     .collect(),
+                plugin: match &hook.origin {
+                    HookOrigin::Plugin { plugin, .. } => Some(plugin.clone()),
+                    _ => None,
+                },
             })
             .collect();
         let report = CheckReport {
@@ -199,7 +209,8 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
         .grants
         .http
         .iter()
-        .map(|grant| format!("http {}:{}", grant.host, grant.port));
+        .map(|grant| PermissionRequest::Http(grant.clone()).to_string());
+    let schemes = hook.grants.schemes.iter().map(|scheme| format!("scheme {scheme}"));
     let vars = hook.grants.env.iter().map(|name| format!("env {name}"));
     let programs = hook.grants.process.iter().map(|program| format!("process {program}"));
     let conversation =
@@ -210,6 +221,7 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
     let suggest = hook.grants.suggest.then(|| PermissionRequest::Suggest.to_string());
     let stdio = hook.grants.stdio.then(|| PermissionRequest::Stdio.to_string());
     fs.chain(http)
+        .chain(schemes)
         .chain(vars)
         .chain(programs)
         .chain(conversation)

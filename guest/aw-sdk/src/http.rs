@@ -1,7 +1,9 @@
 //! Outgoing HTTP requests over `wasi:http`.
 //!
-//! A hook may reach only the `host:port` pairs its manifest entry grants in
-//! `permissions.http`; any other request fails with [`HttpError::Denied`].
+//! A hook may reach only the hosts its manifest entry grants in
+//! `permissions.http`, over `https` unless `permissions.schemes` grants
+//! `http`, and never an address that is not public unless the grant names
+//! the host exactly; any other request fails with [`HttpError::Denied`].
 //!
 //! ```no_run
 //! # async fn demo() -> Result<(), aw::http::HttpError> {
@@ -83,6 +85,24 @@ impl Request {
     /// A `POST` request.
     pub fn post(url: impl Into<String>) -> Self {
         Self::new(Method::Post, url)
+    }
+
+    /// A request with the method `method`, such as `HEAD` or `PUT`, in any
+    /// letter case.
+    pub fn with_method(method: &str, url: impl Into<String>) -> Self {
+        let method = match method.to_ascii_uppercase().as_str() {
+            "GET" => Method::Get,
+            "HEAD" => Method::Head,
+            "POST" => Method::Post,
+            "PUT" => Method::Put,
+            "DELETE" => Method::Delete,
+            "CONNECT" => Method::Connect,
+            "OPTIONS" => Method::Options,
+            "TRACE" => Method::Trace,
+            "PATCH" => Method::Patch,
+            other => Method::Other(other.to_string()),
+        };
+        Self::new(method, url)
     }
 
     fn new(method: Method, url: impl Into<String>) -> Self {
@@ -179,6 +199,11 @@ impl Response {
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    /// Every header, in the order received, names lowercase.
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
     }
 
     /// The body.

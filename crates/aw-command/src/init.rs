@@ -621,7 +621,10 @@ mod tests {
             text.contains(r#"config = { base_url = "http://gpu:9000/v1", model = "qwen3:8b", provider = "ollama" }"#),
             "{text}"
         );
-        assert!(text.contains(r#"permissions = { http = ["gpu:9000"] }"#), "{text}");
+        assert!(
+            text.contains(r#"permissions = { http = ["gpu:9000"], schemes = ["http"] }"#),
+            "{text}"
+        );
     }
 
     #[test]

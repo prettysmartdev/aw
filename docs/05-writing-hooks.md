@@ -42,7 +42,7 @@ impl Model for Example { /* … */ }
 impl Files { /* … */ }
 ```
 
-An `fs` request names the mode, and optionally a `guest` path the hook expects to see the directory at; `aw add` grants the directory aw runs in (`{cwd}`), with the request's `guest` if it has one. Leave `guest` out unless the hook needs a fixed path: without one, the hook sees the directory at its host path, so the paths it reports are the ones the user and the programs it starts use. Find the directories with `aw::fs::granted_dirs()`. A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it; a program started without a working directory runs in the hook's first granted directory, so a hook that starts programs usually asks for an `fs` grant too. `terminal` asks to read and write the terminal, `suggest` to suggest the user's next message, `manifest` to change the agent's manifest. `requires = [">=0.2"]` names the aw versions the component needs; an older aw refuses it (AW0316) instead of ignoring a permission it does not know.
+An `fs` request names the mode, and optionally a `guest` path the hook expects to see the directory at; `aw add` grants the directory aw runs in (`{cwd}`), with the request's `guest` if it has one. Leave `guest` out unless the hook needs a fixed path: without one, the hook sees the directory at its host path, so the paths it reports are the ones the user and the programs it starts use. Find the directories with `aw::fs::granted_dirs()`. A `process` request names a program on `PATH` or by absolute path, exactly as the hook starts it; a program started without a working directory runs in the hook's first granted directory, so a hook that starts programs usually asks for an `fs` grant too. An `http` request is `host:port` or a pattern such as `*.example.com:443` or `*:443`; `schemes = ["http"]` asks for plain HTTP, which no hook has without it. `terminal` asks to read and write the terminal, `suggest` to suggest the user's next message, `manifest` to change the agent's manifest. `requires = [">=0.2"]` names the aw versions the component needs; an older aw refuses it (AW0316) instead of ignoring a permission it does not know.
 
 ## The hook's value and its config
 
@@ -246,9 +246,11 @@ impl Model for Claude {
 }
 ```
 
-The hook needs an `http` grant for each host it calls, such as `permissions = { http = ["api.anthropic.com:443"] }`.
+The hook needs an `http` grant for each host it calls, such as `permissions = { http = ["api.anthropic.com:443"] }`, and `schemes = ["http"]` to speak plain HTTP. A pattern grant such as `*:443` never reaches an IP address, `localhost` or a name that resolves to an address that is not public; those need the host granted by name. `aw::http::Request::with_method` sends any method, and `response.headers()` lists every header.
 
-A model hook can say how to set it up, so that `aw init --model <source>` and `aw add` can configure it without anyone reading its docs. Each `setup(…)` preset names a provider, the config key the model id goes in and the models it suggests, the first one recommended; `key(…)` names the variable the API key comes from and the config key that reads it, and `endpoint(…)` where the API is, which a variable can move. The hook is offered an `http` grant for the endpoint, and for each host in `http = [...]`; `config(…)` adds literal config. A component can carry several presets, as `aw-model-openai` does for OpenAI and Ollama:
+A hook that implements a URL scheme the host does not see used, such as `file:` or `data:`, must check that the user granted it with `aw::grants::schemes()` (always including `https`) and refuse it otherwise.
+
+A model hook can say how to set it up, so that `aw init --model <source>` and `aw add` can configure it without anyone reading its docs. Each `setup(…)` preset names a provider, the config key the model id goes in and the models it suggests, the first one recommended; `key(…)` names the variable the API key comes from and the config key that reads it, and `endpoint(…)` where the API is, which a variable can move. The hook is offered an `http` grant for the endpoint, with `schemes = ["http"]` when its URL is plain HTTP, and for each host in `http = [...]`; `config(…)` adds literal config. A component can carry several presets, as `aw-model-openai` does for OpenAI and Ollama:
 
 ```rust
 use aw::prelude::*;
@@ -354,7 +356,7 @@ impl Dreams {
 }
 ```
 
-`Outcome::done(text)` shows the text (`Outcome::quiet()` nothing), `Outcome::submit(text)` sends it to the agent as the user's message, `Outcome::choose(question, command)` asks the question and runs `/<command> <key>` with the answer, and `Outcome::Exit` ends the session. An error is shown to the user as the command's failure. A command runs in the hook's own instance with its own grants, between turns. A component may offer only commands and implement no kind.
+`Outcome::done(text)` shows the text (`Outcome::quiet()` nothing), `Outcome::submit(text)` sends it to the agent as the user's message, `Outcome::choose(question, command)` asks the question and runs `/<command> <key>` with the answer, and `Outcome::Exit` ends the session. An error is shown to the user as the command's failure. A command runs in the hook's own instance with its own grants, between turns. A component may offer only commands and implement no kind. For commands known only at run time, such as one per file, implement `aw::Commands` (`list` and `invoke`) yourself and export it with `aw::export_commands!(Type)`; `aw-skills` does this. A component exports one set of commands.
 
 An input hook dispatches the lines it reads with `aw::commands::run(line)`, which returns `None` for a line that is not a command, and lists every command with `aw::commands::list()`. `run` needs the `terminal = true` grant, since it acts for the user; `list` needs none. See `aw-input-stdin`.
 

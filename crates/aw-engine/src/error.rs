@@ -412,6 +412,25 @@ pub enum DeniedCapability {
         /// The destination, as `host:port`.
         authority: String,
     },
+    /// An outgoing HTTP request to a granted host whose name resolves to
+    /// an address that is not public; only a grant naming the host
+    /// exactly reaches one.
+    HttpAddress {
+        /// The destination, as `host:port`.
+        authority: String,
+        /// The address it resolved to.
+        address: std::net::IpAddr,
+        /// Why the address is not public, as in "a private address".
+        reason: &'static str,
+    },
+    /// An outgoing request with a URL scheme the hook was not granted, such
+    /// as plain `http`.
+    HttpScheme {
+        /// The scheme.
+        scheme: String,
+        /// The destination, as `host:port`.
+        authority: String,
+    },
     /// Starting a program the hook was not granted.
     Process {
         /// The program, as the hook named it.
@@ -452,6 +471,18 @@ impl fmt::Display for Denial {
         match &self.capability {
             DeniedCapability::Http { authority } => {
                 write!(f, "hook {} was denied network access to {authority}", self.hook)
+            }
+            DeniedCapability::HttpAddress {
+                authority,
+                address,
+                reason,
+            } => write!(
+                f,
+                "hook {} was denied network access to {authority}: it resolves to {address}, {reason}",
+                self.hook
+            ),
+            DeniedCapability::HttpScheme { scheme, authority } => {
+                write!(f, "hook {} was denied {scheme}: requests to {authority}", self.hook)
             }
             DeniedCapability::Process { program } => {
                 write!(f, "hook {} was denied starting the program `{program}`", self.hook)

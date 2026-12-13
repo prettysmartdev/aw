@@ -15,6 +15,7 @@ wasmtime::component::bindgen!({
             import aw:host/commands@0.1.0;
             import aw:host/manifest@0.1.0;
             import aw:host/stdio@0.1.0;
+            import aw:host/grants@0.1.0;
         }
     ",
     path: ["../../wit/deps/config.wit", "../../wit/aw-hooks", "../../wit/aw-host"],
@@ -30,4 +31,4 @@ wasmtime::component::bindgen!({
 });
 
 pub use aw::hooks::types;
-pub(crate) use aw::host::{commands, conversation, log, manifest, process, state, status, stdio, terminal};
+pub(crate) use aw::host::{commands, conversation, grants, log, manifest, process, state, status, stdio, terminal};

@@ -147,7 +147,7 @@ fn http_requests_go_only_to_granted_hosts() {
         &format!(
             r#"[{{"name": "http_get", "arguments": {{"url": "http://127.0.0.1:{port}/"}}}}, {{"name": "http_get", "arguments": {{"url": "http://localhost:{port}/"}}}}]"#
         ),
-        &[sandbox(&format!("permissions = {{ http = ['127.0.0.1:{port}'] }}"))],
+        &[sandbox(&format!("permissions = {{ http = ['127.0.0.1:{port}'], schemes = ['http'] }}"))],
     ));
     let run = home.run(&manifest);
     assert_eq!(

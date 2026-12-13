@@ -1,0 +1,35 @@
+# With `allowed_tools`, an active skill's `allowed-tools` allow matching
+# calls itself; anything else goes on to the gates below (a `> gate.check`
+# line in the golden file).
+config = { allowed_tools = true }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }
+
+[files]
+"skills/git-help/SKILL.md" = """---
+name: git-help
+description: Helps with git.
+allowed-tools: Bash(git:*) Read WebFetch
+---
+Use git.
+"""
+
+[[call]]
+check = { name = "shell", arguments = '{"command":"git status"}' }
+
+[[call]]
+command = "/git-help"
+
+[[call]]
+check = { name = "shell", arguments = '{"command":"git status"}' }
+
+[[call]]
+check = { name = "shell", arguments = '{"command":"git status; rm -rf /"}' }
+
+[[call]]
+check = { name = "read_file", arguments = '{"path":"x"}' }
+
+[[call]]
+check = { name = "write_file", arguments = '{"path":"x"}' }
+
+[[call]]
+command = "/skills"

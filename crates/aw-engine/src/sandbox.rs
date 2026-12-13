@@ -16,6 +16,7 @@ use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView,
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
 use crate::host::{ConversationStore, LogSink, ProcessPolicy, StateStore, StatusBoard, Terminal};
 use crate::limits::{ComputeBudget, LimitExceeded, MemoryCap};
+use crate::net::{self, Resolve, SystemResolver};
 use crate::session::SessionEvent;
 
 /// What every hook of one session shares.
@@ -64,6 +65,8 @@ pub(crate) struct HookCtx {
     pub(crate) terminal_denied: bool,
     /// Whether the hook may read and edit the manifest.
     pub(crate) manifest: bool,
+    /// The URL schemes the hook is granted besides `https`.
+    pub(crate) schemes: Vec<String>,
     /// Whether the hook may suggest the user's next message.
     pub(crate) suggest: bool,
     /// Whether the user was told this instance may not suggest.
@@ -170,6 +173,8 @@ impl Sandbox {
             http_policy: HttpPolicy {
                 hook: self.hook.clone(),
                 allowed: self.grants.http.clone(),
+                schemes: self.grants.schemes.clone(),
+                resolver: Arc::new(SystemResolver),
                 events: services.events.clone(),
             },
             process: self.process.clone(),
@@ -178,6 +183,7 @@ impl Sandbox {
             terminal: self.grants.terminal,
             terminal_denied: false,
             manifest: self.grants.manifest,
+            schemes: self.grants.schemes.clone(),
             suggest: self.grants.suggest,
             suggest_denied: false,
             stdio: self.grants.stdio,
@@ -226,29 +232,57 @@ impl Sandbox {
     }
 }
 
-/// The HTTP allowlist of one hook. Each request is checked, so a redirect to
+/// The HTTP policy of one hook: the hosts and schemes it is granted, and
+/// the addresses it may reach. Each request is checked, so a redirect to
 /// another host is a new request and checked again.
 struct HttpPolicy {
     hook: HookRef,
     allowed: Vec<HttpGrant>,
+    /// Schemes besides `https`.
+    schemes: Vec<String>,
+    resolver: Arc<dyn Resolve>,
     events: UnboundedSender<SessionEvent>,
 }
 
+/// A request the grants allow: where it goes, and whether a grant names
+/// its host exactly, so that it may reach an address that is not public.
+#[derive(Debug, PartialEq, Eq)]
+struct Allowed {
+    host: String,
+    port: u16,
+    named: bool,
+}
+
 impl HttpPolicy {
-    fn allows(&self, uri: &Uri) -> Result<(), String> {
+    fn allows(&self, uri: &Uri) -> Result<Allowed, DeniedCapability> {
         let host = uri.host().unwrap_or_default().to_ascii_lowercase();
-        let port = uri
-            .port_u16()
-            .unwrap_or(if uri.scheme() == Some(&Scheme::HTTP) { 80 } else { 443 });
-        if self
-            .allowed
-            .iter()
-            .any(|grant| grant.host == host && grant.port == port)
-        {
-            Ok(())
-        } else {
-            Err(format!("{host}:{port}"))
+        let plain = uri.scheme() == Some(&Scheme::HTTP);
+        let port = uri.port_u16().unwrap_or(if plain { 80 } else { 443 });
+        let authority = format!("{host}:{port}");
+        let scheme = uri.scheme_str().unwrap_or("https").to_ascii_lowercase();
+        if scheme != "https" && !self.schemes.contains(&scheme) {
+            return Err(DeniedCapability::HttpScheme { scheme, authority });
         }
+        let matching = self.allowed.iter().filter(|grant| grant.allows(&host, port));
+        let mut allowed = None;
+        for grant in matching {
+            let named = grant.names(&host);
+            allowed = Some(named);
+            if named {
+                break;
+            }
+        }
+        match allowed {
+            Some(named) => Ok(Allowed { host, port, named }),
+            None => Err(DeniedCapability::Http { authority }),
+        }
+    }
+
+    fn deny(events: &UnboundedSender<SessionEvent>, hook: &HookRef, capability: DeniedCapability) {
+        let _ = events.send(SessionEvent::Denied(Denial {
+            hook: hook.clone(),
+            capability,
+        }));
     }
 }
 
@@ -268,20 +302,34 @@ impl WasiHttpHooks for HttpPolicy {
         options: Option<RequestOptions>,
         _response_processed: Box<dyn Future<Output = wasmtime_wasi_http::Result<()>> + Send>,
     ) -> ResponseFuture {
-        if let Err(authority) = self.allows(request.uri()) {
-            let _ = self.events.send(SessionEvent::Denied(Denial {
-                hook: self.hook.clone(),
-                capability: DeniedCapability::Http { authority },
-            }));
-            return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
-        }
+        let allowed = match self.allows(request.uri()) {
+            Ok(allowed) => allowed,
+            Err(capability) => {
+                Self::deny(&self.events, &self.hook, capability);
+                return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
+            }
+        };
+        let resolver = self.resolver.clone();
+        let events = self.events.clone();
+        let hook = self.hook.clone();
         Box::new(async move {
-            use http_body_util::BodyExt;
-            let (response, io) = wasmtime_wasi_http::default_send_request(request, options).await?;
-            Ok((
-                response.map(BodyExt::boxed_unsync),
-                Box::new(io) as Box<dyn Future<Output = _> + Send>,
-            ))
+            let Allowed { host, port, named } = allowed;
+            let addresses = match net::checked(resolver.as_ref(), &host, port, named).await? {
+                Ok(addresses) => addresses,
+                Err(refused) => {
+                    Self::deny(
+                        &events,
+                        &hook,
+                        DeniedCapability::HttpAddress {
+                            authority: format!("{host}:{port}"),
+                            address: refused.address,
+                            reason: refused.reason,
+                        },
+                    );
+                    return Err(wasmtime_wasi_http::Error::HttpRequestDenied);
+                }
+            };
+            net::send(request, options, host, addresses).await
         })
     }
 }
@@ -290,32 +338,83 @@ impl WasiHttpHooks for HttpPolicy {
 mod tests {
     use super::*;
 
-    fn policy(allowed: &[&str]) -> HttpPolicy {
+    fn policy(allowed: &[&str], schemes: &[&str]) -> HttpPolicy {
         HttpPolicy {
             hook: HookRef {
                 name: "h".into(),
                 location: None,
             },
             allowed: allowed.iter().map(|grant| grant.parse().unwrap()).collect(),
+            schemes: schemes.iter().map(ToString::to_string).collect(),
+            resolver: Arc::new(SystemResolver),
             events: tokio::sync::mpsc::unbounded_channel().0,
         }
     }
 
+    fn allowed(host: &str, port: u16, named: bool) -> Result<Allowed, DeniedCapability> {
+        Ok(Allowed {
+            host: host.into(),
+            port,
+            named,
+        })
+    }
+
+    fn http(authority: &str) -> Result<Allowed, DeniedCapability> {
+        Err(DeniedCapability::Http {
+            authority: authority.into(),
+        })
+    }
+
     #[test]
     fn http_allowlist_matches_host_and_port() {
-        let policy = policy(&["api.example.com:443", "localhost:11434"]);
+        let policy = policy(&["api.example.com:443", "localhost:11434"], &["http"]);
         let allows = |uri: &str| policy.allows(&uri.parse().unwrap());
-        assert_eq!(allows("https://api.example.com/v1"), Ok(()));
-        assert_eq!(allows("https://API.Example.com:443/v1"), Ok(()));
-        assert_eq!(allows("http://localhost:11434/api"), Ok(()));
         assert_eq!(
-            allows("http://api.example.com/v1"),
-            Err("api.example.com:80".to_string())
+            allows("https://api.example.com/v1"),
+            allowed("api.example.com", 443, true)
         );
         assert_eq!(
-            allows("https://evil.example.com/"),
-            Err("evil.example.com:443".to_string())
+            allows("https://API.Example.com:443/v1"),
+            allowed("api.example.com", 443, true)
         );
-        assert_eq!(allows("http://localhost:8080/"), Err("localhost:8080".to_string()));
+        assert_eq!(allows("http://localhost:11434/api"), allowed("localhost", 11434, true));
+        assert_eq!(allows("http://api.example.com/v1"), http("api.example.com:80"));
+        assert_eq!(allows("https://evil.example.com/"), http("evil.example.com:443"));
+        assert_eq!(allows("http://localhost:8080/"), http("localhost:8080"));
+    }
+
+    #[test]
+    fn patterns_allow_public_hosts_only_by_name_reach_private_ones() {
+        let policy = policy(&["*.example.com:443", "*:8443", "intranet.example.com:443"], &[]);
+        let allows = |uri: &str| policy.allows(&uri.parse().unwrap());
+        assert_eq!(
+            allows("https://api.example.com/"),
+            allowed("api.example.com", 443, false)
+        );
+        assert_eq!(
+            allows("https://intranet.example.com/"),
+            allowed("intranet.example.com", 443, true)
+        );
+        assert_eq!(allows("https://docs.rs:8443/"), allowed("docs.rs", 8443, false));
+        assert_eq!(allows("https://example.com/"), http("example.com:443"));
+        assert_eq!(allows("https://127.0.0.1:8443/"), http("127.0.0.1:8443"));
+        assert_eq!(allows("https://localhost:8443/"), http("localhost:8443"));
+    }
+
+    #[test]
+    fn only_https_is_allowed_without_a_scheme_grant() {
+        let refused = policy(&["localhost:11434", "api.example.com:80"], &[]);
+        assert_eq!(
+            refused.allows(&"http://localhost:11434/api".parse().unwrap()),
+            Err(DeniedCapability::HttpScheme {
+                scheme: "http".into(),
+                authority: "localhost:11434".into()
+            })
+        );
+        let granted = policy(&["localhost:11434"], &["http"]);
+        assert_eq!(
+            granted.allows(&"http://localhost:11434/api".parse().unwrap()),
+            allowed("localhost", 11434, true)
+        );
     }
 }

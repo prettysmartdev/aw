@@ -179,6 +179,39 @@ Two fs grants of one hook would show their directories at the same path inside t
 ## AW0145
 `[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). Use one of those values and placeholders; an empty `title` leaves the title alone.
 
+## AW0160
+An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
+
+```toml
+permissions = { fs = [{ host = "{cwd}", mode = "ro" }, { host = "{home}/.agents/skills", mode = "ro" }] }
+```
+
+## AW0161
+An fs grant's `host` path uses `{home}`, and aw found no home directory for the user running it (`HOME` is unset). Write the directory out in full instead, or set `HOME`.
+
+## AW0170
+A `[[plugin]]` entry grants a program as `./path`, which names a file in the plugin's directory, and that path does not resolve to a file inside it, symbolic links resolved. Grant a program the plugin ships, a program name found on PATH, or an absolute path.
+
+## AW0171
+Each `[[plugin]]` entry names its directory with exactly one of `path`, relative to the manifest, and `name`, a directory in the `plugins` directory of your aw config.
+
+## AW0172
+A `[[plugin]]` entry gives grants or config to an aw hook the plugin does not ship under `extensions."dev.prettysmart.aw".hooks`. Use one of the names the message lists, or remove the entry.
+
+## AW0180
+An `http` grant is `host:port`, or a pattern: `*.example.com:443` for any subdomain of `example.com` (not `example.com` itself), `*:443` for any public host on port 443, or `example.com:*` for any port of one host. `*` may stand only for the whole leftmost label or the whole host, and `*:*`, any host on any port, is refused. A pattern never matches an IP address or `localhost`, and never reaches an address that is not public: grant such hosts by name.
+
+```toml
+permissions = { http = ["docs.rs:443", "*.github.com:443"] }
+```
+
+## AW0181
+`permissions.schemes` lists the URL schemes a hook may use besides `https`, which every hook has, in lowercase and without `:`, such as `http`, `file` or `data`.
+
+```toml
+permissions = { http = ["localhost:11434"], schemes = ["http"] }
+```
+
 ## Runtime
 
 ## AW0200
@@ -301,6 +334,20 @@ In stdio mode (`aw -s`) stdin and stdout are a line protocol, such as Open Respo
 ## AW0241
 `aw:host/stdio` works only in stdio mode (`aw -s`), where stdin and stdout belong to the hook's protocol. In a chat or a one-shot run they belong to the terminal, so the call fails inside the hook. Run the agent with `aw -s`, or use a hook that talks to the terminal.
 
+## AW0270
+A hook sent an HTTP request to a host its grants allow through a pattern, such as `*:443`, and the host's name resolved to an address that is not public: loopback, private, shared, link-local (where cloud metadata services live), multicast or unspecified, in IPv4 or IPv6 form. aw resolves the name itself, checks every address, and connects only to one it checked, so a name cannot be re-pointed after the check. The request fails inside the hook and the session continues. If the hook should reach that host, grant it by name:
+
+```toml
+permissions = { http = ["intranet.example.com:443"] }
+```
+
+## AW0271
+Every hook may use `https`. Any other scheme, plain `http` included, must be granted in `permissions.schemes`. A redirect from `https` to `http` is a new request and needs the grant too. The request fails inside the hook and the session continues.
+
+```toml
+permissions = { http = ["localhost:11434"], schemes = ["http"] }
+```
+
 ## Integrity
 
 ## AW0301
@@ -363,6 +410,21 @@ The registry's manifest gives the component a size, and the registry sent more b
 ## AW0320
 A component's `aw:metadata` declares a setting aw cannot use: two settings share a key, flag or command, a type or default is invalid, a flag or command name is not a lowercase word, a command is given to a setting that cannot change while the session runs, or a setting that holds a secret is a flag or command. Rebuild the component; with aw-sdk, `#[derive(aw::Settings)]` checks these when it compiles.
 
+## AW0321
+A warning. A plugin's `mcp.json` is not valid JSON, targets another Agent Plugins version than 1.0.0, or has fields other than `$schema` and `mcpServers`. aw leaves its MCP servers out and loads the plugin's other parts. An invalid server entry inside a valid file is skipped by the MCP hook, with a warning in the log.
+
+## AW0322
+A warning. An entry under `extensions."dev.prettysmart.aw".hooks` in a plugin's `plugin.json` is not a valid `[[hook]]` table, names a file outside the plugin or a registry source, reads an environment variable in its config, or reuses a name. aw leaves that hook out and loads the plugin's other parts.
+
+## AW0323
+A plugin's `plugin.json` is missing, is not valid JSON, or breaks the closed Agent Plugins 1.0.0 schema: `$schema` must be `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, `name` must be 1 to 64 lowercase letters, digits, `-` and `.`, and every field must have its type. The manifest asked for the plugin, so aw does not start without it.
+
+## AW0324
+A notice. A plugin has fields `plugin.json` does not define, an `extensions` that is not an object, or a `hooks.json` (an Agent Plugins 1.1.0 draft feature aw does not run). aw ignores them and loads the rest.
+
+## AW0325
+The lock file pins a digest of every file in each plugin, and the plugin's files no longer match it. A plugin's MCP servers and hooks run its code, so a change is never taken silently. If you changed the plugin or trust the change, run `aw update` to pin it again.
+
 ## Not found
 
 ## AW0401
@@ -385,6 +447,9 @@ A directory granted with `permissions.fs` does not exist.
 
 ## AW0407
 The registry has no component with that name and tag, or no longer has the exact component the lock file pins. Check the source; if a pinned component was removed on purpose, `aw update` pins what the registry has now.
+
+## AW0408
+A `[[plugin]]` entry names a directory that does not exist: `path` relative to the manifest, or `name` in the `plugins` directory of your aw config. Create it or fix the entry.
 
 ## Usage
 
