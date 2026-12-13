@@ -139,6 +139,25 @@ pub enum ManifestError {
         /// The grant.
         location: Location,
     },
+    /// A filesystem grant's host path holds a placeholder aw does not know.
+    #[error("hook `{hook}` is granted a path with the unknown placeholder {placeholder}")]
+    UnknownPlaceholder {
+        /// The hook.
+        hook: String,
+        /// The placeholder, with its braces.
+        placeholder: String,
+        /// The grant.
+        location: Location,
+    },
+    /// A filesystem grant names `{home}`, and the user has no home
+    /// directory.
+    #[error("hook `{hook}` is granted a path under {{home}}, and there is no home directory")]
+    NoHomeForGrant {
+        /// The hook.
+        hook: String,
+        /// The grant.
+        location: Location,
+    },
     /// A filesystem grant names a host directory that does not exist.
     #[error("hook `{hook}` is granted {}, which does not exist", path.display())]
     GrantPathMissing {
@@ -345,6 +364,8 @@ impl ManifestError {
             | ManifestError::InvalidDigest { location, .. }
             | ManifestError::InvalidGrant { location, .. }
             | ManifestError::GrantPathMissing { location, .. }
+            | ManifestError::UnknownPlaceholder { location, .. }
+            | ManifestError::NoHomeForGrant { location, .. }
             | ManifestError::GrantGuestPath { location, .. }
             | ManifestError::DuplicateGuestPath { location, .. }
             | ManifestError::InvalidLimit { location, .. }

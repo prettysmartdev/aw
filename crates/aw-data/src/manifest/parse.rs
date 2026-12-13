@@ -612,6 +612,13 @@ impl Parser<'_> {
                 if grant.host.is_empty() {
                     return Err(invalid("fs host path is empty".to_string(), span));
                 }
+                if let Some(placeholder) = unknown_placeholder(&grant.host) {
+                    return Err(ManifestError::UnknownPlaceholder {
+                        hook: hook.to_string(),
+                        placeholder,
+                        location: self.file.location(span),
+                    });
+                }
                 Ok(FsGrant {
                     host: grant.host,
                     guest: grant.guest,
@@ -718,8 +725,33 @@ impl Parser<'_> {
     }
 }
 
+/// The first `{…}` in an fs grant's host path that is not a placeholder aw
+/// knows (`{cwd}`, `{home}`), with its braces.
+fn unknown_placeholder(host: &str) -> Option<String> {
+    let mut rest = host;
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start..];
+        let end = after.find('}').map_or(after.len(), |end| end + 1);
+        let placeholder = &after[..end];
+        if !crate::manifest::PLACEHOLDERS.contains(&placeholder) {
+            return Some(placeholder.to_string());
+        }
+        rest = &after[end..];
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn grants_name_only_known_placeholders() {
+        assert_eq!(unknown_placeholder("{cwd}/docs"), None);
+        assert_eq!(unknown_placeholder("{home}/.agents/skills"), None);
+        assert_eq!(unknown_placeholder("plain/{cwd}"), None);
+        assert_eq!(unknown_placeholder("{config}/skills").as_deref(), Some("{config}"));
+        assert_eq!(unknown_placeholder("{cwd}/{nope").as_deref(), Some("{nope"));
+    }
     use std::path::PathBuf;
 
     use super::*;

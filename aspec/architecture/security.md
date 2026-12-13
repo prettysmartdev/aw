@@ -52,5 +52,7 @@ aw runs untrusted code (components, plugins, MCP servers) next to the user's fil
 | Model output | untrusted | tool calls go through gates; nothing is executed on the host directly |
 | Registries | untrusted transport | digests in `aw.lock`, the manifest or the release |
 
+Skills are data the model reads, served by `aw-skills` from directories the user grants (`{home}` names the user's home directory; any other placeholder is AW0160). A skill's text can ask for anything, so it gets nothing by itself: its scripts run only through granted tools and the gates. Its `allowed-tools` frontmatter is honoured only when the user turns on the hook's `allowed_tools` gate config, which is a widening change (rule 23); then an active skill's rules allow matching calls without asking, a `Bash(prefix:*)` rule never matches a command with shell control characters (`;`, `&`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)`, line breaks), and anything else goes to the gates below.
+
 ## Reviews
 Any change to `aw-engine`'s `Sandbox`, the host interfaces, manifest permission parsing or digest verification gets a security-focused review and tests at the boundary it touches (see `aspec/devops/testing.md`).

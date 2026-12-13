@@ -260,6 +260,20 @@ The hook then reports paths under `/work`, which programs it starts do not see."
         explanation: r#"`[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). Use one of those values and placeholders; an empty `title` leaves the title alone."#,
     },
     ErrorDoc {
+        code: "AW0160",
+        summary: "an fs grant's path holds a placeholder aw does not know",
+        explanation: r#"An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
+
+```toml
+permissions = { fs = [{ host = "{cwd}", mode = "ro" }, { host = "{home}/.agents/skills", mode = "ro" }] }
+```"#,
+    },
+    ErrorDoc {
+        code: "AW0161",
+        summary: "an fs grant names `{home}` and there is no home directory",
+        explanation: r#"An fs grant's `host` path uses `{home}`, and aw found no home directory for the user running it (`HOME` is unset). Write the directory out in full instead, or set `HOME`."#,
+    },
+    ErrorDoc {
         code: "AW0200",
         summary: "the WebAssembly engine could not start",
         explanation: r#"The WebAssembly engine could not start. This is a bug in aw; please report it."#,

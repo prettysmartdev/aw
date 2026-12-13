@@ -44,7 +44,7 @@ Prefer `aw add` over writing an entry by hand: it pins the digest in the lock fi
 
 - Grant the least that works. Every capability comes only from `permissions`; a component's own requests grant nothing. `aw check` lists requests that are not granted.
 - Never write a secret into a manifest: use `{ env = "NAME" }` in `config`.
-- `fs` grants mount a host directory; `{cwd}` is the directory aw runs in. Leave out `guest` so the hook sees the directory at its host path, the one the shell uses; set `guest = "/path"` only when the hook needs a fixed path. Use `mode = "ro"` unless the hook must write. Symbolic links out of a granted directory are refused: grant their target too.
+- `fs` grants mount a host directory; `{cwd}` is the directory aw runs in and `{home}` the user's home directory (no other `{…}` placeholder exists: AW0160). Leave out `guest` so the hook sees the directory at its host path, the one the shell uses; set `guest = "/path"` only when the hook needs a fixed path. Use `mode = "ro"` unless the hook must write. Symbolic links out of a granted directory are refused: grant their target too.
 - `http` grants are exact `host:port` pairs, never wildcards.
 - `conversation = "write"` lets a hook other than the driver rewrite what the model is told; grant it only to hooks that need it, such as `aw-context-compact`.
 - After changing a component, run `aw update`; a digest that differs from the lock file is an error, never a warning.

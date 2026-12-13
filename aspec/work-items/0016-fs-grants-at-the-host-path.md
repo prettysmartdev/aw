@@ -42,7 +42,7 @@ work in whatever directory the user grants, at the path its programs see.
 
 ## Security
 - No grant widens: a grant still preopens exactly the directory the user names; only the path it is seen at changes. The component learns the host path of a directory the user granted it (for example the user name in `/home/me/proj`); `guest` hides it where that matters.
-- Symbolic links inside a granted directory lead only to places inside it: wasmtime's preopens refuse absolute links and links out. There is no grant to follow a link out, which would grant its target silently; the user grants the target instead. Granted programs run natively and are not confined by this. `security.md` rule 20 records this.
+- Symbolic links inside a granted directory lead only to places inside it: wasmtime's preopens refuse absolute links and links out. There is no grant to follow a link out, which would grant its target silently; the user grants the target instead. Granted programs run natively and are not confined by this. `security.md` rule 24 records this.
 
 ## Edge cases
 - `{cwd}` that is itself a symbolic link: the hook sees the resolved path, as `pwd -P` and the shell see it.
