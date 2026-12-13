@@ -1,4 +1,4 @@
-# The agent that scripts/demo.tape records: Claude, file tools that see
+# The agent that scripts/demo.sh records: Claude, file tools that see
 # only the directory aw starts in, and the manifest tools, so the agent can
 # change its own setup with your approval.
 

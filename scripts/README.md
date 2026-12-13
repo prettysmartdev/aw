@@ -1,8 +1,8 @@
 # Scripts
 
-## `demo.tape`: the demo GIF and video
+## `demo.sh`: the demo GIF and videos
 
-[`demo.tape`](demo.tape) records aw's demo with [VHS](https://github.com/charmbracelet/vhs), so every take looks the same and can be re-recorded whenever the CLI changes. It shows, in about 35 to 45 seconds depending on the model:
+[`demo.sh`](demo.sh) records aw's demo with [VHS](https://github.com/charmbracelet/vhs) and makes every asset the README and the website use, so the demo can be re-recorded the same way for each release. The demo shows, in about 35 to 45 seconds depending on the model:
 
 1. `aw check` listing each hook and what it is granted.
 2. The agent asked to read `../.aws/credentials`. You approve the tool call, and the read still fails: the file tool was granted the project directory only.
@@ -11,12 +11,12 @@
 
 Record it after a release, never before: the demo manifest uses aw's published components at their series tag (`aw:<name>@0.1`), which `make release` creates only once the release is tagged (`aspec/devops/cicd.md`, step 9).
 
-### Steps
+### Record
 
 1. **Install the tools, once.** On macOS:
 
    ```sh
-   brew install vhs gifsicle                  # VHS brings ttyd and ffmpeg
+   brew install vhs ffmpeg gifsicle
    brew install --cask font-jetbrains-mono
    ```
 
@@ -29,44 +29,44 @@ Record it after a release, never before: the demo manifest uses aw's published c
    aw --version                               # the version just released
    ```
 
-3. **Record**, from the root of an up-to-date checkout of `main`, with your key in the environment (the tape never types it):
+3. **Run it**, from an up-to-date checkout of `main`, with your key in the environment (the takes never type it):
 
    ```sh
    export ANTHROPIC_API_KEY=...
-   vhs scripts/demo.tape
+   scripts/demo.sh
    ```
 
-   It takes a few minutes. Before recording, the tape runs [`demo/setup.sh`](demo/setup.sh) off camera: it builds a throwaway Rust project in `/tmp/aw-demo/project` with its own `AW_HOME`, so your `~/.aw` is never read or changed, and runs the agent and the tests once so nothing is downloaded or compiled on camera. That costs one short model call. If it prints `aw demo: setup failed`, read `/tmp/aw-demo/warm.log`.
+   It checks that every tool is installed, then records two takes, dark and light, of [`demo/steps.tape`](demo/steps.tape), each a few minutes and one run of the agent. Each take first runs [`demo/setup.sh`](demo/setup.sh) off camera: it builds a throwaway Rust project in `/tmp/aw-demo/project` with its own `AW_HOME`, so your `~/.aw` is never read or changed, and runs the agent and the tests once so nothing is downloaded or compiled on camera. That costs one short model call. If setup fails, the take times out and the script says to read `/tmp/aw-demo/warm.log`.
 
-   It writes `scripts/out/demo.gif`, for the README, and `scripts/out/demo.mp4`, for the website, the blog and social posts, which play video inline and compress GIFs badly. `scripts/out/` is ignored by git.
+   Then it writes the assets and checks each one: its size, its codec and no audio for the videos, and its background colour within ±2 per channel of the website's. It lists any that fail.
 
-4. **Check the take** against the list below. If it is off, run step 3 again.
+   | File | For | Limit |
+   |---|---|---|
+   | `docs/assets/demo.gif` | the README (the dark take) | 10 MB, so GitHub shows it |
+   | `scripts/out/web/demo-dark.mp4`, `demo-light.mp4` | the website, the blog and social posts: H.264, faststart, no audio | 3 MB each |
+   | `scripts/out/web/demo-dark.webm`, `demo-light.webm` | the website: VP9, no audio | 3 MB each |
+   | `scripts/out/web/demo-dark-poster.png`, `demo-light-poster.png` | the website: the `Apply?` frame, shown before the video plays | 3 MB each |
 
-5. **Shrink the GIF** into the docs:
+   `scripts/out/` is ignored by git, and so are its videos: hand them to the website rather than committing them. The takes VHS recorded are in `scripts/out/raw/`.
 
-   ```sh
-   mkdir -p docs/assets
-   gifsicle -O3 --lossy=80 scripts/out/demo.gif -o docs/assets/demo.gif
-   ls -lh docs/assets/demo.gif                # keep it under 10 MB so GitHub shows it
-   ```
+4. **Watch both takes** against the list under [Check the take](#check-the-take). If one is off, run step 3 again.
 
-6. **Put it in the README**, in place of the `<!-- demo GIF goes here -->` line:
+5. **Commit the GIF.** `docs/assets/demo.gif` is the one asset in the repository. The first time, put it in the README in place of the `<!-- demo GIF goes here -->` line:
 
    ```markdown
    ![aw refusing a read outside the project, then adding a cargo-only tool to its own manifest after you approve it](docs/assets/demo.gif)
    ```
 
-   Commit `docs/assets/demo.gif` and the README on a branch, and open a pull request to `main`.
+   Commit it on a branch and open a pull request to `main`. For later releases, commit the new GIF the same way.
 
-7. **Clean up**: `rm -rf /tmp/aw-demo`.
-
-The agent's manifest is [`demo/aw.toml`](demo/aw.toml); change its `model` there. The tape waits for aw's own prompts (`Allow …?`, `Apply?`, the `›` input line) rather than for fixed times, so a slow answer makes the clip longer, not broken. A prompt the tape does not expect, though, stops it until a wait times out.
+The agent's manifest is [`demo/aw.toml`](demo/aw.toml); change its `model` there. Each take is a short tape of its own settings, [`demo/dark.tape`](demo/dark.tape) or [`demo/light.tape`](demo/light.tape) (theme, font size, outputs), that sources the shared steps. The steps wait for aw's own prompts (`Allow …?`, `Apply?`, the `›` input line) rather than for fixed times, so a slow answer makes a take longer, not broken. A prompt the steps do not expect, though, stops the take until a wait times out, and the script with it.
 
 ### Check the take
 
 The model chooses the tool calls, so watch each take for these:
 
-- The edit adds `aw-tools-shell` with `config = { program = ["cargo"] }` (or `shell = ["cargo"]`) and `process = ["cargo"]`. If it grants `sh` instead, name the component in the prompt in `demo.tape`: "Add aw-tools-shell so you can run cargo, and nothing else".
+- The edit adds `aw-tools-shell` with `config = { program = ["cargo"] }` (or `shell = ["cargo"]`) and `process = ["cargo"]`. If it grants `sh` instead, name the component in the prompt in `demo/steps.tape`: "Add aw-tools-shell so you can run cargo, and nothing else".
 - The test run asks `Allow cargo` (or `Allow shell`) once. With `shell = ["cargo"]` the tool passes the whole command line to `cargo` as one argument, so a call with `cargo test` instead of `test` fails, the model tries again, and the second question stops the tape until it times out. `program = ["cargo"]` does not have this problem.
 - The credentials read is refused before the model can see the file. aw-tools-fs reports a path outside every granted directory as `it does not exist`, so the model may say the file is missing rather than blocked.
 - No question appears between your request for the cargo tool and `Apply?`. The demo's gate allows the manifest tools that read the manifest or add to it; if the model calls another one, add it to `allow` in `demo/aw.toml`.
+- The posters show the whole `Apply?` diff legibly. At font size 28 the diff's longest lines wrap; if that makes them hard to read, lower `FontSize` in both `demo/dark.tape` and `demo/light.tape`.
