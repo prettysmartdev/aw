@@ -24,13 +24,22 @@ kind = "tools"
 source = "aw:tools-manifest@0.1"
 permissions = { manifest = true }
 
-# The default gate, told not to ask before the manifest tools, so the clip
-# shows one review of the change instead of three questions. aw itself still
-# asks before any edit that widens what the agent can do, whatever the gate
-# allows.
+# The default gate, told not to ask before the manifest tools that read the
+# manifest or add to it, so the clip shows one review of the change instead
+# of a question for each call. aw itself still asks before any edit that
+# widens what the agent can do, whatever the gate allows.
 [[hook]]
 name = "gate"
 replace = true
 kind = "gate"
 source = "aw:gate-ask@0.1"
-config = { allow = ["manifest_show", "manifest_available", "manifest_preview", "manifest_add_hook"] }
+config = { allow = [
+  "manifest_show",
+  "manifest_available",
+  "manifest_reference",
+  "manifest_preview",
+  "manifest_add_hook",
+  "manifest_set_config",
+  "manifest_set_permissions",
+  "manifest_set_limits",
+] }
