@@ -78,9 +78,9 @@ The new entry grants a program (which is statically classified at runtime as "wi
 
 Components are written in Rust with `aw-sdk`, which is now on crates.io. `aw new --kind tools tickets` creates a crate with a test and a manifest entry. `aw test` runs the component against scripted neighbours and compares the output with golden files. `aw add` puts it in your manifest and offers the permissions it declares. A component can also add to aw's interface: settings it declares become command-line flags and slash commands (that's where `aw-model-anthropic`'s `--model` and `/model` come from), and it can offer slash commands of its own that run its code. The repository also has Agent Skills that teach coding agents to write hooks, if you would rather describe a component and have one built.
 
-0.1 can load MCP servers, Agent Skills and Agent Plugins, serves agents to other programs over stdio with an Open Responses component. It can use Anthropic and OpenAI shaped APIs such as Ollama and others. It runs on Linux and macOS.
+0.1 includes components that can load MCP servers, Agent Skills and Agent Plugins. It can also serve agents to other programs over stdio with an Open Responses component. It can use Anthropic and OpenAI shaped APIs including Ollama and others. It runs on Linux and macOS.
 
-For anyone who may not know, I previously ran a startup called Suborbital which was a platform that ran WebAssembly modules to do a bunch of untrusted code things (which is a fun coincidence because agents do untrusted things!). Wasm was pretty immature back in 2021, which made a lot of what we did difficult... but it's come a long way! WASI has matured immensely, as has the language ecosystem support around it.
+For anyone who may not know, I previously ran a startup called Suborbital which was a platform that ran WebAssembly modules to do a bunch of untrusted code things (which is a fun coincidence because agents do untrusted things!). Wasm was pretty immature back in 2021, which made a lot of what we did difficult... but it's come a long way! WASI has matured immensely, as has the language ecosystem support around it. I'm happy to be working with it again, it's been a while.
 
 ---
 
