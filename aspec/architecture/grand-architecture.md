@@ -53,7 +53,7 @@ Every change upholds these.
 - **Skills and plugins.** Agent Skills are served by one component, `aw-skills`, which needs nothing from the host but `fs` grants (`{home}` for `~/.agents/skills`): its context hook lists the skills and keeps active skills' instructions in the system prompt (so compaction never drops them), its tools hook offers `skill_activate` and `skill_read`, its gate optionally honours `allowed-tools`, and its commands, listed live through `aw::export_commands!`, are `/skills` and one `/<skill>` per skill. Agent Plugins (1.0.0) are `[[plugin]]` manifest entries that `aw-data` (`aw_data::plugin`, `ResolvedManifestBuilder`) reads and expands into a plugin layer: `<plugin>:skills` (`aw-skills`, context and tools only), `<plugin>:mcp` (`aw-mcp` with `plugin = { root, data }`, which resolves `./` commands, expands `${PLUGIN_ROOT}`/`${PLUGIN_DATA}` and sets both) and the plugin's own hooks under `extensions["dev.prettysmart.aw"].hooks`, whose grants come only from the entry's `hooks.<name>`. A broken part becomes a warning on the resolved manifest; a broken `plugin.json` is an error. The lock pins each plugin by a tree digest of its files, checked by the engine before components load. See `docs/03-manifests.md` (`[[plugin]]`).
 - **Web access.** The host learns only a grant syntax and an address check that every HTTP-using hook benefits from: pattern grants (`*.example.com:443`, `*:443`, `example.com:*`) and `schemes` in `aw-data`'s `HttpGrant` and `Permissions`, and in `aw-engine` (`sandbox::HttpPolicy`, `net`) a send that checks the scheme and the grant, resolves the name once, refuses addresses that are not public unless the host is granted by name, and connects to the checked address with TLS for the original name. `aw:host/grants` tells a hook the schemes it holds, for those the host never sees used. Everything else, `fetch`, `download`, HTML to Markdown, redirects, `allow`/`deny`, methods and secret headers, is the `aw-tools-fetch` component, published but not a default.
 - **Model setup.** A model component declares how to set it up in its metadata (`setup` presets: provider, model config key, suggested models, key variable, endpoint, grants) and can list its backend's models through `model.models()`. `aw init` and `aw add` read the presets and ask the component for its models through Layer 1's `ModelCatalog`, which runs it sandboxed with exactly the preset's grants; the host has no table of providers and probes nothing. The release copies the presets of its default model components into the published-components table, pinned with their digests, so first-run setup reads them without fetching. The table also carries each published component's one-line description (its crate's `description`), exported kinds and requested grants, which `aw:host/manifest.available` lists (`Components::available`). First-run setup asks whether to add `aw-tools-manifest`, writing it with `manifest = true` into the new manifest, not into the defaults.
-- **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>`. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
+- **Defaults.** Each release pins its default components by digest in the published-components table (`aw-data`), which the release-components workflow writes from the bytes it publishes to `ghcr.io/prettysmartdev/aw-<name>` and `make release` commits before tagging, so a tagged commit pins exactly what its binaries load. Defaults are verified against that table, so the lock file pins only the manifest's own entries. A manifest lists only what it adds or replaces. `AW_DEV_COMPONENTS` points a development build at locally built components instead, unpinned.
 - **Packaging** (planned: #9, #10). `awpkg` turns a manifest and its components into a single branded binary with frozen grants, and forks packaged agents through `extends`.
 
 ## Host layers
@@ -124,7 +124,8 @@ Presentation and input only.
 ### Other host crates
 - `crates/aw-test`: offline test support for `cargo test`. It re-exports `aw_engine::harness` and adds fakes and fixtures (a fake Anthropic API, temporary aw homes, the fixture components). It is only ever a dev-dependency: no shipped crate links it, and `xtask` rejects any other dependency on it.
 - `crates/awpkg` (planned, #9): the packaging binary, a consumer of Layers 0–2 with its own frontend.
-- `crates/xtask`: WIT, layer and skill checks, the published-components table and release tagging (`cargo xtask`).
+- `crates/xtask`: WIT, layer and skill checks and the published-components table (`cargo xtask`).
+- `scripts/`: the release command behind `make release` (`release.sh`) and the small shell helpers it shares with the release workflows.
 
 ## Guest side
 - `guest/aw-sdk` and `guest/aw-sdk-macros` are the only way components touch WIT: one trait per kind, `Next<…>` for middleware, `#[aw::hook]` (with `permissions(…)`, `setup(…)` and `commands(…)` for the metadata) and `#[aw::tools]` (with `permissions(…)`), `#[derive(aw::Settings)]` and `#[aw::commands]` with `aw::commands::{Outcome, run, list}`, typed config with `Secret<T>`, `aw::log!`, `State<T>`, `aw::terminal` (with `aw::terminal::Style`, which writes only the styling and line redraws the host keeps), `aw::status`, `aw::driver::render` to assemble a completion, and the HTTP and server-sent-event helpers providers build on (`aw::http`, `aw::sse`, `aw::provider`). The SDK owns its types (`#[non_exhaustive]`, with builders) and converts them to the generated bindings at the boundary; it re-exports no generated type.
@@ -168,10 +169,11 @@ aw/
 │   └── deps/
 ├── examples/               # example manifests, run by the end-to-end tests
 ├── skills/                 # authoring skills, published as an Agent Plugin
+├── .agents/skills/         # skills for working on this repository, such as release-prep
 ├── plugin.json             # the Agent Plugin manifest of skills/
 ├── docs/                   # user documentation
-├── packaging/              # Homebrew formula template
-├── .github/workflows/      # ci, nightly, release
+├── scripts/                # the release command and its helpers
+├── .github/workflows/      # ci, nightly, release-components, release
 ├── .gitignore
 └── Makefile
 ```
