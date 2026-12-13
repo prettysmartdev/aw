@@ -33,10 +33,10 @@ prev=$(git describe --tags --abbrev=0 2>/dev/null || true)   # empty for the fir
 git log ${prev:+$prev..}HEAD --oneline --no-merges
 git log ${prev:+$prev..}HEAD --merges --oneline              # merged pull requests
 grep -m1 '^version' Cargo.toml
-ls aspec/work-items/ | sort -r | head -15
+gh pr list --state merged --base main --limit 50 --json number,title,closingIssuesReferences
 ```
 
-Read the work items behind the changes (the high numbers are the recent ones), and skim the merged pull requests. For each user-visible change, note what it lets a user do and which doc should mention it. Also read:
+Read the merged pull requests since the last release and the GitHub issues they close (`gh issue view <n>`). For each user-visible change, note what it lets a user do and which doc should mention it. Also read:
 
 - `docs/releases/`: earlier notes, for their format (none before the first release).
 - `docs/blog/`: earlier posts, for voice and length (none before the first).

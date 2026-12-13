@@ -6,6 +6,7 @@ mod error;
 mod history;
 mod kind;
 mod parse;
+mod reference;
 mod terminal;
 mod write;
 
@@ -19,6 +20,7 @@ pub use edit::{Edit, Edited, Position, edit};
 pub use error::ManifestError;
 pub use history::{Backup, HISTORY_DIR, ManifestHistory, ManifestLock};
 pub use kind::{HookKind, UnknownKind};
+pub use reference::{HookReference, ManifestKey, reference};
 pub use terminal::{MAX_TITLE, OscMode, TITLE_PLACEHOLDERS, TerminalSettings, TitleTemplate};
 pub use write::{NEW_MANIFEST_HEADER, NewHook, REQUESTED_FS_HOST};
 

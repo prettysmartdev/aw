@@ -30,7 +30,9 @@ interface manifest {
     }
 
     record add {
-        /// The whole `[[hook]]` table, with or without its header.
+        /// The whole `[[hook]]` table, with or without its header. Without
+        /// it, a `[hook.config]` section is the hook's own `config`, as
+        /// `[config]` is.
         toml: string,
         /// Where it goes; last when none.
         position: option<position>,
@@ -156,8 +158,43 @@ interface manifest {
         secret: bool,
     }
 
+    /// One key of a `[[hook]]` table, of its `permissions` or of its
+    /// `limits`, as `reference` lists it.
+    record manifest-key {
+        /// The key, as its table names it.
+        key: string,
+        /// What it takes, in words, such as `a whole number from 1 to
+        /// 3600000`.
+        takes: string,
+        /// What it is when left out, as TOML writes it or in words; none
+        /// when leaving it out means nothing.
+        default: option<string>,
+        /// The key with an example value, as a line of its table, such as
+        /// `call_timeout_ms = 300000`.
+        example: string,
+        /// What it does.
+        doc: string,
+    }
+
+    /// Every key this aw reads in a `[[hook]]` table, its `permissions`
+    /// and its `limits`. A component's own `config` keys are in
+    /// `component-info.config`.
+    record hook-reference {
+        /// The keys of a `[[hook]]` table.
+        hook: list<manifest-key>,
+        /// The grants a `permissions` table may hold.
+        permissions: list<manifest-key>,
+        /// The keys of a `limits` table.
+        limits: list<manifest-key>,
+    }
+
     /// aw's published components, which a hook may add with `add-hook`.
     available: async func() -> result<list<component-info>, error>;
+
+    /// Every key a `[[hook]]` table, its `permissions` and its `limits`
+    /// take, so a hook can tell the model what `set-permissions` and
+    /// `set-limits` accept.
+    reference: async func() -> result<hook-reference, error>;
 
     /// The manifest file as written, secrets as `{ env = "NAME" }`
     /// references, followed by the hooks of the layers below it (the

@@ -16,7 +16,9 @@
 //! entry that holds `manifest`.
 
 use aw::commands::Outcome;
-use aw::manifest::{self, Class, Component, ConfigKey, Edit, ManifestError, Position, Preview};
+use aw::manifest::{
+    self, Class, Component, ConfigKey, Edit, HookReference, ManifestError, ManifestKey, Position, Preview,
+};
 use aw::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -30,9 +32,12 @@ struct ManifestTools {}
 struct AddHook {
     /// The new hook's name.
     hook: String,
-    /// The rest of the hook's `[[hook]]` table, as TOML, without `name`:
-    /// for example `kind = "model"` and `source = "aw:model-retry@0.1"` on
-    /// their own lines, then `[hook.config]` and its keys.
+    /// The rest of the hook's table as TOML, one key per line, without the
+    /// `[[hook]]` header and without `name`, which the tool adds: for
+    /// example `kind = "model"`, `source = "aw:model-retry@0.1"` and
+    /// `config = { attempts = 5 }`. Tables such as `config` and
+    /// `permissions` may be inline, as here, or sections after the keys,
+    /// `[hook.config]` or `[config]`.
     toml: String,
     /// Where it goes among the file's hooks: `first`, `last`,
     /// `before <hook>` or `after <hook>`. Last when left out; hooks of one
@@ -122,6 +127,9 @@ const TAKES_EFFECT: &str = "It takes effect at the next turn.";
 #[aw::hook(permissions(manifest))]
 impl Tools for ManifestTools {
     async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
+        // The keys come from the running aw, so the descriptions name the
+        // ones it reads; without them the tools still work.
+        let reference = manifest::reference().await.ok();
         let mut tools = vec![
             ToolSpec::without_args(
                 "manifest_show",
@@ -135,11 +143,20 @@ impl Tools for ManifestTools {
                  asks for, and every key its `config` takes, with its type, default and meaning. A hook's \
                  config may set only those keys, with values of those types; aw refuses anything else.",
             ),
+            ToolSpec::without_args(
+                "manifest_reference",
+                "Lists every other key a `[[hook]]` table takes: `kind`, `source`, `stack`, `uses`, \
+                 `permissions`, `limits` and the rest, every grant `permissions` may hold and every \
+                 limit, each with what it takes, its default, an example and what it does. Read it \
+                 before writing a hook's permissions or limits; a component's own config keys are in \
+                 manifest_available.",
+            ),
             ToolSpec::new::<AddHook>(
                 "manifest_add_hook",
                 "Adds a hook to the agent's manifest. Find aw's published components, the line that \
-                 names each and the config keys each takes, with manifest_available. A hook that needs a \
-                 capability the agent does not have yet is approved by the user first.",
+                 names each and the config keys each takes, with manifest_available, and the other keys \
+                 of a `[[hook]]` table with manifest_reference. A hook that needs a capability the agent \
+                 does not have yet is approved by the user first.",
             ),
             ToolSpec::new::<HookName>(
                 "manifest_remove_hook",
@@ -150,16 +167,8 @@ impl Tools for ManifestTools {
                 "Sets or removes one key of a hook's `config` in the agent's manifest. manifest_available \
                  lists the keys each component takes and their types.",
             ),
-            ToolSpec::new::<Table>(
-                "manifest_set_permissions",
-                "Replaces a hook's `permissions` in the agent's manifest. Granting more is approved by the \
-                 user first.",
-            ),
-            ToolSpec::new::<Table>(
-                "manifest_set_limits",
-                "Replaces a hook's `limits` in the agent's manifest. Raising them is approved by the user \
-                 first.",
-            ),
+            ToolSpec::new::<Table>("manifest_set_permissions", permissions_description(reference.as_ref())),
+            ToolSpec::new::<Table>("manifest_set_limits", limits_description(reference.as_ref())),
             ToolSpec::new::<MoveHook>(
                 "manifest_move_hook",
                 "Moves a hook among the agent's hooks; hooks of one kind run in manifest order.",
@@ -189,6 +198,12 @@ impl Tools for ManifestTools {
             "manifest_available" => {
                 return Ok(match manifest::available().await {
                     Ok(components) => ToolResult::ok(&call.id, listed(&components)),
+                    Err(error) => refused(&call, &error),
+                });
+            }
+            "manifest_reference" => {
+                return Ok(match manifest::reference().await {
+                    Ok(reference) => ToolResult::ok(&call.id, referenced(&reference)),
                     Err(error) => refused(&call, &error),
                 });
             }
@@ -393,6 +408,74 @@ fn listed(components: &[Component]) -> String {
             }
         }
     }
+    text.push_str(SEE_REFERENCE);
+    text
+}
+
+const SEE_REFERENCE: &str = "The keys every `[[hook]]` table takes besides `config`, such as `permissions`, \
+                             `limits`, `stack` and `uses`, are listed by manifest_reference.\n";
+
+/// The reference as `manifest_reference` gives it: one block per table,
+/// one key each.
+fn referenced(reference: &HookReference) -> String {
+    let mut text = String::new();
+    let mut table = |title: &str, keys: &[ManifestKey]| {
+        text.push_str(title);
+        text.push('\n');
+        for key in keys {
+            text.push_str(&format!("  {}\n    {}\n", manifest_key(key), key.example));
+        }
+    };
+    table("A `[[hook]]` table takes these keys:", &reference.hook);
+    table(
+        "`permissions` (manifest_set_permissions) holds these grants; a hook has nothing it is not granted:",
+        &reference.permissions,
+    );
+    table(
+        "`limits` (manifest_set_limits) takes these keys; one left out has its default:",
+        &reference.limits,
+    );
+    text.push_str("The keys each component's `config` takes are listed by manifest_available.\n");
+    text
+}
+
+/// One key as `manifest_reference` lists it: `name: what it takes;
+/// default …. What it does.`
+fn manifest_key(key: &ManifestKey) -> String {
+    let default = key
+        .default
+        .as_ref()
+        .map(|default| format!("; default {default}"))
+        .unwrap_or_default();
+    format!("{}: {}{default}. {}", key.key, key.takes, key.doc)
+}
+
+fn permissions_description(reference: Option<&HookReference>) -> String {
+    let mut text = "Replaces a hook's whole `permissions` in the agent's manifest, as its grants written as \
+                    TOML, one per line: a grant left out is removed, so repeat the ones it keeps."
+        .to_string();
+    if let Some(reference) = reference {
+        let examples: Vec<&str> = reference.permissions.iter().map(|key| key.example.as_str()).collect();
+        text.push_str(&format!(" The grants, by example: {}.", examples.join("; ")));
+    }
+    text.push_str(" manifest_reference says what each allows. Granting more is approved by the user first.");
+    text
+}
+
+fn limits_description(reference: Option<&HookReference>) -> String {
+    let mut text = "Replaces a hook's whole `limits` in the agent's manifest, as TOML keys one per line; a \
+                    key left out has its default."
+        .to_string();
+    match reference {
+        Some(reference) => {
+            text.push_str(" The keys:");
+            for key in &reference.limits {
+                text.push_str(&format!(" {} For example `{}`.", manifest_key(key), key.example));
+            }
+        }
+        None => text.push_str(" manifest_reference lists the keys."),
+    }
+    text.push_str(" Raising them is approved by the user first.");
     text
 }
 
@@ -518,6 +601,8 @@ mod tests {
         assert_eq!(
             listed(&components),
             "aw:tools-shell@0.1 (tools)\n  Runs commands.\n  source = \"aw:tools-shell@0.1\"\n  asks for: process sh\n  config:\n    program: a list of strings. The program to run.\n    shell: a list of strings; default [\"sh\", \"-c\"]. The shell.\n    api_key (required, secret, written as { env = \"NAME\" }): a string. The key.\naw:tools-manifest@0.1 (tools)\n  source = \"aw:tools-manifest@0.1\"\n  config: none\n"
+                .to_string()
+                + SEE_REFERENCE
         );
     }
 
@@ -608,6 +693,8 @@ mod tests {
             listed(&[usage]),
             "aw:status-usage@0.1 (output, commands)\n  A status line.\n  source = \"aw:status-usage@0.1\"\n  \
              asks for: status 1 line\n  config: none\n"
+                .to_string()
+                + SEE_REFERENCE
         );
         assert!(listed(&[]).contains("no components"));
     }
@@ -615,5 +702,62 @@ mod tests {
     #[test]
     fn strings_are_quoted() {
         assert_eq!(toml_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    }
+
+    fn reference() -> HookReference {
+        serde_json::from_value(serde_json::json!({
+            "hook": [
+                {"key": "stack", "takes": "a stack name", "default": "\"main\"", "example": "stack = \"cheap\"",
+                 "doc": "The stack it joins."},
+            ],
+            "permissions": [
+                {"key": "process", "takes": "a list of programs", "default": null, "example": "process = [\"sh\"]",
+                 "doc": "Programs it may start."},
+                {"key": "terminal", "takes": "true or false", "default": "false", "example": "terminal = true",
+                 "doc": "The terminal."},
+            ],
+            "limits": [
+                {"key": "call_timeout_ms", "takes": "a whole number from 1 to 3600000", "default": "30000",
+                 "example": "call_timeout_ms = 300000", "doc": "Milliseconds one call may take."},
+            ],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_reference_lists_each_key_with_an_example() {
+        assert_eq!(
+            referenced(&reference()),
+            "A `[[hook]]` table takes these keys:\n  \
+             stack: a stack name; default \"main\". The stack it joins.\n    stack = \"cheap\"\n\
+             `permissions` (manifest_set_permissions) holds these grants; a hook has nothing it is not granted:\n  \
+             process: a list of programs. Programs it may start.\n    process = [\"sh\"]\n  \
+             terminal: true or false; default false. The terminal.\n    terminal = true\n\
+             `limits` (manifest_set_limits) takes these keys; one left out has its default:\n  \
+             call_timeout_ms: a whole number from 1 to 3600000; default 30000. Milliseconds one call may take.\n    \
+             call_timeout_ms = 300000\n\
+             The keys each component's `config` takes are listed by manifest_available.\n"
+        );
+    }
+
+    #[test]
+    fn the_limits_and_permissions_tools_name_their_keys() {
+        let limits = limits_description(Some(&reference()));
+        assert!(
+            limits.contains(
+                "call_timeout_ms: a whole number from 1 to 3600000; default 30000. Milliseconds one call may take. \
+                 For example `call_timeout_ms = 300000`."
+            ),
+            "{limits}"
+        );
+        let permissions = permissions_description(Some(&reference()));
+        assert!(
+            permissions.contains("The grants, by example: process = [\"sh\"]; terminal = true."),
+            "{permissions}"
+        );
+        assert!(permissions.contains("a grant left out is removed"), "{permissions}");
+        // Without the reference the tools point at the tool that has it.
+        assert!(limits_description(None).contains("manifest_reference lists the keys"));
+        assert!(permissions_description(None).contains("manifest_reference says what each allows"));
     }
 }

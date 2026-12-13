@@ -289,6 +289,18 @@ fn hook_table(file: &SourceFile) -> Result<Table, ManifestError> {
                 "give exactly one `[[hook]]` table and nothing else".to_string(),
             ));
         }
+        Some(Item::Table(tables)) => {
+            // `[hook.config]` without the `[[hook]]` header above it: the
+            // hook's own tables, as they are written under the header. A
+            // hook entry has no `hook` key, so nothing else is meant.
+            for (key, item) in tables {
+                if root.contains_key(&key) {
+                    return Err(invalid(file, format!("`{key}` is given twice")));
+                }
+                root.insert(&key, item);
+            }
+            root
+        }
         Some(item) => {
             // `hook = …` as a key of the table itself.
             root.insert("hook", item);
@@ -638,6 +650,35 @@ fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]
         }])
         .unwrap();
         insta::assert_snapshot!(diff(&text));
+    }
+
+    /// `[hook.config]` written without the `[[hook]]` header, as a model
+    /// does when told the tool adds the header and `name`, is the new
+    /// hook's `config`, not a `hook.config` table inside it.
+    #[test]
+    fn a_hook_without_its_header_may_still_write_its_tables_under_hook() {
+        let text = apply(&[Edit::AddHook {
+            toml: "name = \"status\"\nkind = \"tools\"\npath = \"status.wasm\"\n\n[hook.config]\nshell = \"bash\"\n\n[hook.permissions]\nterminal = true\n".into(),
+            position: None,
+        }])
+        .unwrap();
+        assert!(!text.contains("hook.hook"), "{text}");
+        let manifest = Manifest::parse(SourceFile::new("/p/aw.toml", text.clone())).unwrap();
+        let status = manifest.hooks.iter().find(|hook| hook.name == "status").unwrap();
+        assert_eq!(
+            status.config.table.get("shell").and_then(|v| v.as_str()),
+            Some("bash"),
+            "{text}"
+        );
+        assert!(status.permissions.terminal, "{text}");
+        insta::assert_snapshot!(diff(&text));
+
+        let twice = apply(&[Edit::AddHook {
+            toml: "name = \"status\"\npath = \"status.wasm\"\nconfig = { a = 1 }\n[hook.config]\nb = 2\n".into(),
+            position: None,
+        }])
+        .unwrap_err();
+        assert!(twice.to_string().contains("`config` is given twice"), "{twice}");
     }
 
     #[test]

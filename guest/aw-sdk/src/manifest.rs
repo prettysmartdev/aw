@@ -253,6 +253,38 @@ pub struct ConfigKey {
     pub secret: bool,
 }
 
+/// One key of a `[[hook]]` table, of its `permissions` or of its `limits`,
+/// as [`reference`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ManifestKey {
+    /// The key, as its table names it.
+    pub key: String,
+    /// What it takes, in words, such as `a whole number from 1 to 3600000`.
+    pub takes: String,
+    /// What it is when left out, as TOML writes it or in words; `None`
+    /// when leaving it out means nothing.
+    pub default: Option<String>,
+    /// The key with an example value, as a line of its table, such as
+    /// `call_timeout_ms = 300000`.
+    pub example: String,
+    /// What it does.
+    pub doc: String,
+}
+
+/// Every key the running aw reads in a `[[hook]]` table, its
+/// `permissions` and its `limits`, as [`reference`] lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HookReference {
+    /// The keys of a `[[hook]]` table.
+    pub hook: Vec<ManifestKey>,
+    /// The grants a `permissions` table may hold.
+    pub permissions: Vec<ManifestKey>,
+    /// The keys of a `limits` table.
+    pub limits: Vec<ManifestKey>,
+}
+
 /// Why a manifest call changed nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -384,6 +416,30 @@ pub async fn available() -> Result<Vec<Component>, ManifestError> {
                 .collect(),
         })
         .collect())
+}
+
+/// Every key a `[[hook]]` table, its `permissions` and its `limits` take,
+/// as the running aw reads them: what [`Edit::set_permissions`] and
+/// [`Edit::set_limits`] accept. A component's own config keys are in
+/// [`Component::config`].
+pub async fn reference() -> Result<HookReference, ManifestError> {
+    let reference = host::reference().await.map_err(error)?;
+    let keys = |keys: Vec<host::ManifestKey>| {
+        keys.into_iter()
+            .map(|key| ManifestKey {
+                key: key.key,
+                takes: key.takes,
+                default: key.default,
+                example: key.example,
+                doc: key.doc,
+            })
+            .collect()
+    };
+    Ok(HookReference {
+        hook: keys(reference.hook),
+        permissions: keys(reference.permissions),
+        limits: keys(reference.limits),
+    })
 }
 
 /// The manifest file as written, secrets as `{ env = "NAME" }`

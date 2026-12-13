@@ -676,6 +676,45 @@ fn a_program_tool_passes_each_argument_through_no_shell() {
     assert!(!home.work_dir().join("pwned").exists(), "no shell ran the arguments");
 }
 
+/// `manifest_reference` tells the model every key a `[[hook]]` table, its
+/// `permissions` and its `limits` take, from the running aw: the log that
+/// prompted it had a model that knew the shell's config keys but not
+/// that `limits.call_timeout_ms` is what lets a command run longer.
+#[test]
+fn the_manifest_tool_tells_the_model_every_hook_key_grant_and_limit() {
+    let home = TestHome::new();
+    let calls = r#"[{"name": "manifest_reference", "arguments": {}}]"#;
+    let manifest = format!(
+        "{MANIFEST_HEADER}{}\n[[hook]]\nname = \"manifest\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ manifest = true }}\n",
+        hook(
+            "driver",
+            "driver",
+            "driver",
+            &format!("config = {{ tool_calls = '{calls}' }}")
+        ),
+        component("aw-tools-manifest").display(),
+    );
+    let env = home.env();
+    let manifest = home.resolve_with(&manifest, Default::default(), &env);
+    let trace = home.run_in(&manifest, &env).trace().join("\n");
+    // The result spans many lines of the trace.
+    let reference = trace
+        .find("call manifest_reference: ")
+        .map(|at| &trace[at..])
+        .unwrap_or_else(|| panic!("no manifest_reference call:\n{trace}"));
+    assert!(reference.starts_with("call manifest_reference: ok: "), "{reference}");
+    for wanted in [
+        "call_timeout_ms: a whole number from 1 to 3600000; default 30000.",
+        "call_timeout_ms = 300000",
+        "memory_mb: a whole number from 1 to 4096; default 256.",
+        "process = [\"sh\"]",
+        "fs = [{ host = \"{cwd}\", mode = \"rw\" }]",
+        "uses = { model = \"cheap\" }",
+    ] {
+        assert!(reference.contains(wanted), "`{wanted}` is missing:\n{reference}");
+    }
+}
+
 /// The file tools and the shell, both granted the working directory without
 /// a guest path, name a file by the same absolute path.
 #[test]

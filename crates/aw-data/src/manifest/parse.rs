@@ -187,9 +187,9 @@ struct RawLimits {
 }
 
 /// The largest memory cap a hook may ask for, in MiB.
-const MAX_MEMORY_MB: i64 = 4096;
+pub(super) const MAX_MEMORY_MB: i64 = 4096;
 /// The longest per-call deadline a hook may ask for, in milliseconds.
-const MAX_CALL_TIMEOUT_MS: i64 = 3_600_000;
+pub(super) const MAX_CALL_TIMEOUT_MS: i64 = 3_600_000;
 
 pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
     let located = |error: toml::de::Error| (error.message().to_string(), file.location(error.span().unwrap_or(0..0)));
@@ -1325,5 +1325,98 @@ permissions.terminal = true
         let error = parse_text("[aw]\nmanifest = 1\n[[hook]]\nname = \"My Hook\"\nkind = \"model\"\npath = \"a\"\n")
             .unwrap_err();
         assert!(matches!(error, ManifestError::InvalidName { .. }));
+    }
+
+    /// The fields serde reads for `T`, as its derive names them.
+    fn fields<'de, T: Deserialize<'de>>() -> Vec<&'static str> {
+        use serde::de::{self, Visitor};
+
+        #[derive(Debug)]
+        struct Fields(Vec<&'static str>);
+        impl std::fmt::Display for Fields {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{:?}", self.0)
+            }
+        }
+        impl std::error::Error for Fields {}
+        impl de::Error for Fields {
+            fn custom<M: std::fmt::Display>(_: M) -> Self {
+                Fields(Vec::new())
+            }
+        }
+        struct Capture;
+        impl<'de> de::Deserializer<'de> for Capture {
+            type Error = Fields;
+            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Fields> {
+                Err(Fields(Vec::new()))
+            }
+            fn deserialize_struct<V: Visitor<'de>>(
+                self,
+                _: &'static str,
+                fields: &'static [&'static str],
+                _: V,
+            ) -> Result<V::Value, Fields> {
+                Err(Fields(fields.to_vec()))
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
+                unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+            }
+        }
+        match T::deserialize(Capture) {
+            Err(Fields(fields)) => fields,
+            Ok(_) => Vec::new(),
+        }
+    }
+
+    fn keys(keys: &[crate::manifest::ManifestKey]) -> Vec<&'static str> {
+        keys.iter().map(|key| key.key).collect()
+    }
+
+    #[test]
+    fn the_reference_names_every_field_the_parser_reads() {
+        let reference = crate::manifest::reference();
+        let sorted = |mut names: Vec<&'static str>| {
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(sorted(keys(&reference.hook)), sorted(fields::<RawHook>()));
+        assert_eq!(sorted(keys(&reference.permissions)), sorted(fields::<RawPermissions>()));
+        assert_eq!(sorted(keys(&reference.limits)), sorted(fields::<RawLimits>()));
+        assert!(
+            fields::<RawLimits>().contains(&"call_timeout_ms"),
+            "the fields are read"
+        );
+    }
+
+    #[test]
+    fn every_example_in_the_reference_parses() {
+        let reference = crate::manifest::reference();
+        let parses = |table: &str| {
+            let text = format!("[aw]\nmanifest = 1\n[[hook]]\nname = \"x\"\n{table}\n");
+            parse_text(&text)
+                .map(drop)
+                .map_err(|error| format!("{table}: {error:?}"))
+        };
+        for key in &reference.hook {
+            let example = match key.key {
+                "name" => continue,
+                "path" | "source" => key.example.to_string(),
+                _ => format!("path = \"x.wasm\"\n{}", key.example),
+            };
+            parses(&example).unwrap();
+        }
+        for key in &reference.permissions {
+            parses(&format!("path = \"x.wasm\"\n[hook.permissions]\n{}", key.example)).unwrap();
+        }
+        for key in &reference.limits {
+            parses(&format!("path = \"x.wasm\"\n[hook.limits]\n{}", key.example)).unwrap();
+        }
+        let name = reference.hook.iter().find(|key| key.key == "name").unwrap();
+        parse_text(&format!(
+            "[aw]\nmanifest = 1\n[[hook]]\n{}\npath = \"x.wasm\"\n",
+            name.example
+        ))
+        .unwrap();
     }
 }

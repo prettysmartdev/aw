@@ -56,6 +56,28 @@ impl<T> wit::HostWithStore<T> for HasSelf<HookCtx> {
         }
     }
 
+    async fn reference(accessor: &Accessor<T, Self>) -> Result<wit::HookReference, Error> {
+        // The format is this aw's, not the session's: no need to ask it.
+        granted(accessor)?;
+        let keys = |keys: Vec<aw_data::manifest::ManifestKey>| {
+            keys.into_iter()
+                .map(|key| wit::ManifestKey {
+                    key: key.key.to_string(),
+                    takes: key.takes,
+                    default: key.default,
+                    example: key.example.to_string(),
+                    doc: key.doc.to_string(),
+                })
+                .collect()
+        };
+        let reference = aw_data::manifest::reference();
+        Ok(wit::HookReference {
+            hook: keys(reference.hook),
+            permissions: keys(reference.permissions),
+            limits: keys(reference.limits),
+        })
+    }
+
     async fn preview(accessor: &Accessor<T, Self>, edits: Vec<wit::Edit>) -> Result<wit::Summary, Error> {
         summary(call(accessor, ManifestCall::Preview(edits.into_iter().map(edit).collect())).await?)
     }

@@ -1,2 +1,2 @@
 call call {"id":"call-1","name":"shell","arguments":"{\"command\":\"echo started; sleep 10\"}"}
-ok {"call_id":"call-1","content":[{"Text":"started\n[timed out after 200ms: the command was killed]"}],"is_error":true,"status":"timed out after 200ms","ext":[]}
+ok {"call_id":"call-1","content":[{"Text":"started\n[timed out after 200ms: the command was killed; the hook's `limits.call_timeout_ms` in the agent's manifest sets how long a command may run]"}],"is_error":true,"status":"timed out after 200ms","ext":[]}

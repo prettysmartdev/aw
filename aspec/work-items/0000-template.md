@@ -36,4 +36,4 @@ what they get
 - per tier, following `aspec/devops/testing.md`
 
 ## Documentation
-- user-facing docs in `docs/` to update; never work-item-specific docs
+- user-facing docs in `docs/` to update; never issue-specific docs

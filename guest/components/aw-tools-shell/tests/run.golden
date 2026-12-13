@@ -1,7 +1,7 @@
 call list
   > tools.list
   < []
-ok [{"name":"shell","description":"Runs a command line with `sh -c` in /work and returns its output, standard output and error interleaved. Commands that run too long are killed.","input_schema":"{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"The command line to run.\"}},\"required\":[\"command\"]}","ext":[]}]
+ok [{"name":"shell","description":"Runs a command line with `sh -c` in /work and returns its output, standard output and error interleaved. A command is killed when it runs longer than the hook's `limits.call_timeout_ms` in the agent's manifest.","input_schema":"{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"The command line to run.\"}},\"required\":[\"command\"]}","ext":[]}]
 call call {"id":"call-1","name":"shell","arguments":"{\"command\":\"cat notes.txt && ls\"}"}
 ok {"call_id":"call-1","content":[{"Text":"buy milk\nnotes.txt"}],"is_error":false,"status":null,"ext":[]}
 call call {"id":"call-1","name":"shell","arguments":"{\"command\":\"echo no such test >&2; exit 101\"}"}

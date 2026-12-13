@@ -16,7 +16,7 @@ Every decision (architecture, behaviour, security, UX, tests) is governed by `as
 | Local development | `aspec/devops/localdev.md` |
 | Testing | `aspec/devops/testing.md` |
 | CI/CD and releases | `aspec/devops/cicd.md` |
-| Work item template | `aspec/work-items/0000-template.md` |
+| Issue template (GitHub issues) | `aspec/work-items/0000-template.md` |
 
 ## Rules you must not break
 
@@ -43,12 +43,11 @@ Tests never touch the real aw home, the network or a live model (see `aspec/devo
 
 ## Working on an issue
 
-1. Read the issue and every `aspec/` document it touches.
-2. For non-trivial work, write a work item from `aspec/work-items/0000-template.md` in `aspec/work-items/` and keep it updated.
-3. Put each piece in the layer or component `grand-architecture.md` assigns it.
-4. Add tests at the right tier, including the failure paths and their messages.
-5. Update user documentation in `docs/` to describe the current behaviour. Never write work-item-specific docs.
-6. Run `make check`.
+1. Read the issue and every `aspec/` document it touches. Work is tracked in GitHub issues, not in the repository.
+2. Put each piece in the layer or component `grand-architecture.md` assigns it.
+3. Add tests at the right tier, including the failure paths and their messages.
+4. Update user documentation in `docs/` to describe the current behaviour. Never write issue-specific docs.
+5. Run `make check`.
 
 ## Skills
 

@@ -205,7 +205,8 @@ impl Shell {
         };
         format!(
             "{runs} returns its output, standard output and error interleaved. \
-             Commands that run too long are killed."
+             A command is killed when it runs longer than the hook's `limits.call_timeout_ms` in the \
+             agent's manifest."
         )
     }
 
@@ -236,6 +237,14 @@ impl Shell {
             ExitStatus::Exited(code) => {
                 ToolResult::error(call_id, format!("{output}\n[exit code {code}]")).with_status(status.to_string())
             }
+            ExitStatus::TimedOut(_) => ToolResult::error(
+                call_id,
+                format!(
+                    "{output}\n[{status}: the command was killed; the hook's `limits.call_timeout_ms` in the \
+                     agent's manifest sets how long a command may run]"
+                ),
+            )
+            .with_status(status.to_string()),
             _ => ToolResult::error(call_id, format!("{output}\n[{status}: the command was killed]"))
                 .with_status(status.to_string()),
         }
