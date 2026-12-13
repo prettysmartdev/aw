@@ -1060,9 +1060,9 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     assert_eq!(exit_code(&mut aw), 0);
 }
 
-/// Waits for every one of `texts`, in any order: aw draws the prompt and
-/// tells the terminal its state from different tasks, so their order is
-/// not fixed.
+/// Waits for every one of `texts`, in any order: aw writes hooks' text and
+/// draws the prompt from one task and tells the terminal its state from
+/// another, so their order is not fixed.
 #[track_caller]
 fn expect_all(session: &mut Session, texts: &[&str]) {
     let escape = |text: &str| {
@@ -1136,9 +1136,9 @@ fn a_terminal_that_shows_progress_is_told_when_aw_works_waits_and_is_done() {
     expect(&mut aw, &title("aw · needs you"));
     expect(&mut aw, &progress(4));
     aw.send("y").unwrap();
-    expect(&mut aw, &title("aw · working"));
-    expect(&mut aw, &progress(3));
-    expect(&mut aw, "milk**.");
+    // The state is told from the session's events, which may land after
+    // the answer the hooks write straight to the terminal.
+    expect_all(&mut aw, &[&title("aw · working"), &progress(3), "milk**."]);
     expect_all(&mut aw, &[&title("aw"), &progress(0), READING]);
     aw.send("\x04").unwrap();
     expect(&mut aw, "\x1b[23;0t");
@@ -1161,8 +1161,7 @@ fn a_failed_turn_shows_as_an_error_until_the_next_one_and_ctrl_c_clears_progress
     expect_all(&mut aw, &[&title("aw · error"), &progress(2), "› "]);
 
     aw.send("what do my notes say?\r").unwrap();
-    expect(&mut aw, &progress(3));
-    expect(&mut aw, "The notes say");
+    expect_all(&mut aw, &[&progress(3), "The notes say"]);
     aw.send("\x03").unwrap();
     expect(&mut aw, "interrupted");
     expect_all(&mut aw, &[&progress(0), "› "]);
