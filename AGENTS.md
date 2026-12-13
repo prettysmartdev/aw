@@ -53,3 +53,5 @@ Tests never touch the real aw home, the network or a live model (see `aspec/devo
 ## Skills
 
 Authoring skills for building aw hooks live in `skills/<name>/SKILL.md` in the [Agent Skills](https://agentskills.io/specification) format and are published as an Agent Plugin. Keep them in sync with `aw-sdk` and the WIT contracts when either changes.
+
+Skills for working on this repository itself live in `.agents/skills/<name>/SKILL.md`, in the same format, and are not published. To release aw, use `.agents/skills/release-prep`: it prepares the release branch and hands over `make release` (`aspec/devops/cicd.md`).
