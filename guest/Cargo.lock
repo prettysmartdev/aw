@@ -36,6 +36,7 @@ version = "0.1.0"
 dependencies = [
  "aw-sdk",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -313,6 +314,14 @@ dependencies = [
 
 [[package]]
 name = "fixture-input"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "fixture-input-v0-1"
 version = "0.1.0"
 dependencies = [
  "serde_json",

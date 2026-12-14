@@ -4,13 +4,16 @@
 //! The frontend provides the raw [`Console`]; [`ChatTerminal`] decides what
 //! it means and is what hooks reach through `aw:host/terminal`.
 
+use std::collections::VecDeque;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use aw_engine::{Key, StatusLine, StdioError, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
+use aw_engine::{
+    Activity, Key, StatusLine, StdioError, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream,
+};
 use futures::future::BoxFuture;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::frontend::{Status, StatusKind};
 
@@ -141,16 +144,42 @@ pub trait Console: Send + Sync {
     /// How each stream may be decorated, and whether stdin is a terminal.
     fn info(&self) -> ConsoleInfo;
 
-    /// Reads a line with the line editor, showing `prompt`, and `suggestion`
-    /// as a placeholder in the empty line until the user types: Tab puts its
-    /// text in the line, any other key replaces it. `None` at the end of
-    /// input (Ctrl-D); [`TerminalError::Interrupted`] on Ctrl-C at an empty
-    /// prompt.
-    fn read_line(
-        &self,
-        prompt: String,
-        suggestion: Option<Suggestion>,
-    ) -> BoxFuture<'static, Result<Option<String>, TerminalError>>;
+    /// Reads a line with the line editor, showing `prompt`, the line
+    /// started as `start` says. `None` at the end of input (Ctrl-D);
+    /// [`TerminalError::Interrupted`] on Ctrl-C at an empty prompt (Ctrl-C
+    /// with text in the line clears it).
+    fn read_line(&self, prompt: String, start: LineStart) -> BoxFuture<'static, Result<Option<String>, TerminalError>>;
+
+    /// Keeps an input line open while a turn runs, showing `prompt` and
+    /// starting with `text` (what the user typed and did not send before),
+    /// until the returned [`TurnInput`] is stopped.
+    ///
+    /// Each line the user sends (Enter) goes to [`TurnSink::submit`]; Ctrl-C
+    /// at an empty line goes to [`TurnSink::interrupt`], and Ctrl-C with text
+    /// in the line clears the text. It must return without calling `sink`,
+    /// and call it with none of its own locks held: the sink calls back
+    /// [`queued`](Self::queued).
+    ///
+    /// By default there is no input line during a turn: what was typed
+    /// comes back unchanged when it is stopped.
+    fn turn_input(&self, prompt: String, text: String, sink: TurnSink) -> Box<dyn TurnInput> {
+        let _ = (prompt, sink);
+        Box::new(NoTurnInput(text))
+    }
+
+    /// The lines the user sent during the turn that nothing took yet,
+    /// oldest first, in place of those shown before: shown as queued. None
+    /// clears them.
+    fn queued(&self, lines: Vec<String>) {
+        let _ = lines;
+    }
+
+    /// `lines` left the queue for the session, oldest first: shown in the
+    /// transcript as lines the user sent, at this point. [`queued`](Self::queued)
+    /// follows with what is still queued.
+    fn taken(&self, lines: Vec<String>) {
+        let _ = lines;
+    }
 
     /// Reads one keypress. [`TerminalError::Interrupted`] on Ctrl-C.
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>>;
@@ -188,6 +217,68 @@ pub trait Console: Send + Sync {
     fn write_data_line(&self, line: &str) -> Result<(), StdioError> {
         let _ = line;
         Err(StdioError::Unavailable)
+    }
+}
+
+/// How the line editor starts a line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LineStart {
+    /// An empty line.
+    #[default]
+    Empty,
+    /// An empty line, with the suggestion as a placeholder until the user
+    /// types: its key puts its text in the line, any other key replaces it.
+    Suggested(Suggestion),
+    /// The line holds this text, to edit and send with Enter, the cursor at
+    /// its end. It may span lines (`\n`): text typed during the turn and not
+    /// sent, then the queued lines a stopped or failed turn gave back, oldest
+    /// first.
+    Text(String),
+}
+
+/// The input line a [`Console`] keeps open while a turn runs.
+pub trait TurnInput: Send {
+    /// Closes the input line, and returns the text in it that was not
+    /// sent; empty when there is none.
+    fn stop(self: Box<Self>) -> String;
+}
+
+/// No input line during a turn.
+struct NoTurnInput(String);
+
+impl TurnInput for NoTurnInput {
+    fn stop(self: Box<Self>) -> String {
+        self.0
+    }
+}
+
+/// Where a [`Console`]'s turn input sends what the user does.
+#[derive(Clone)]
+pub struct TurnSink(Weak<Shared>);
+
+impl std::fmt::Debug for TurnSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("TurnSink").finish_non_exhaustive()
+    }
+}
+
+impl TurnSink {
+    /// The user sent `line` (Enter): it is queued, for a hook to take or
+    /// the next read to return. A line of only whitespace is dropped.
+    pub fn submit(&self, line: String) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.submit(line);
+        }
+    }
+
+    /// The user pressed Ctrl-C at an empty line: like Ctrl-C during a turn,
+    /// it stops the turn, and a second press within [`DOUBLE_PRESS`] ends
+    /// aw. The lines still queued go back into the next prompt.
+    pub fn interrupt(&self) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.stop_turn();
+            shared.interrupts.press();
+        }
     }
 }
 
@@ -300,8 +391,11 @@ impl Interrupts {
         }
     }
 
-    fn new_turn(&self) {
-        self.0.send_modify(|presses| presses.turn = None);
+    /// A new turn starts; whether a press stopped the one before.
+    fn new_turn(&self) -> Option<Instant> {
+        let mut stopped = None;
+        self.0.send_modify(|presses| stopped = presses.turn.take());
+        stopped
     }
 
     fn turn_interrupted(&self) -> impl Future<Output = ()> + Send + 'static {
@@ -344,6 +438,222 @@ enum Input {
     Stdio,
 }
 
+/// The lines the user sends while a turn runs, and the input line they
+/// type them in: shared by the terminal, the console's [`TurnSink`] and
+/// [`ChatTurns`].
+pub(crate) struct Shared {
+    console: Arc<dyn Console>,
+    interrupts: Interrupts,
+    /// Whether the user chats: only a chat queues anything.
+    chat: bool,
+    queue: Mutex<Queue>,
+    /// Woken when a line is queued.
+    line_queued: Notify,
+}
+
+#[derive(Default)]
+struct Queue {
+    /// Lines sent during a turn that nothing took yet, oldest first.
+    lines: VecDeque<String>,
+    /// Lines a stopped or failed turn gave back, oldest first: the next
+    /// prompt starts with them.
+    restored: Vec<String>,
+    /// Text typed in the input line and not sent, for the next line.
+    typed: String,
+    /// Whether Ctrl-C stopped the running turn, or it failed: lines sent
+    /// from now until the next prompt go back into it.
+    stopped: bool,
+    /// The prompt of the last line read, which the turn input shows too.
+    prompt: String,
+    /// The console's input line while a turn runs.
+    turn_input: Option<Box<dyn TurnInput>>,
+    /// Whether the console reads a line at the prompt.
+    reading: bool,
+    /// Whether the terminal is gone: no turn input starts again.
+    closed: bool,
+    /// How many reads returned a queued line without reading, and how many
+    /// [`ChatTurns::on`] saw.
+    instant_reads: u64,
+    instant_seen: u64,
+}
+
+impl Queue {
+    /// What the console shows as queued: the lines going back into the
+    /// next prompt, then those still queued.
+    fn shown(&self) -> Vec<String> {
+        self.restored.iter().chain(&self.lines).cloned().collect()
+    }
+
+    /// Whether the next read returns the head of the queue: a line is
+    /// queued and no stopped turn gives the queue back.
+    fn next_is_queued(&self) -> bool {
+        !self.lines.is_empty() && !self.stopped && self.restored.is_empty()
+    }
+}
+
+impl Shared {
+    fn new(console: Arc<dyn Console>, interrupts: Interrupts, chat: bool) -> Arc<Self> {
+        Arc::new(Self {
+            console,
+            interrupts,
+            chat,
+            queue: Mutex::new(Queue::default()),
+            line_queued: Notify::new(),
+        })
+    }
+
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn submit(&self, line: String) {
+        if !self.chat || line.trim().is_empty() {
+            return;
+        }
+        let mut queue = self.queue();
+        if queue.stopped {
+            queue.restored.push(line);
+        } else {
+            queue.lines.push_back(line);
+        }
+        // Serialize queue presentation with its mutation. Otherwise a take
+        // can draw the empty queue before this older snapshot is shown.
+        self.console.queued(queue.shown());
+        drop(queue);
+        self.line_queued.notify_waiters();
+    }
+
+    /// The running turn stopped (Ctrl-C) or failed: what is queued goes
+    /// back into the next prompt, and nothing can take it.
+    fn stop_turn(&self) {
+        if !self.chat {
+            return;
+        }
+        let mut queue = self.queue();
+        queue.stopped = true;
+        let lines: Vec<String> = queue.lines.drain(..).collect();
+        // What the console shows stays the same: restored, then queued.
+        queue.restored.extend(lines);
+    }
+
+    /// The driver started a turn: the console keeps the input line open
+    /// until the next read.
+    fn start_turn(self: &Arc<Self>) {
+        let (prompt, text) = {
+            let mut queue = self.queue();
+            if !self.chat || queue.closed || queue.reading || queue.turn_input.is_some() {
+                return;
+            }
+            queue.stopped = false;
+            (queue.prompt.clone(), std::mem::take(&mut queue.typed))
+        };
+        let input = self.console.turn_input(prompt, text, TurnSink(Arc::downgrade(self)));
+        let mut queue = self.queue();
+        if queue.closed || queue.reading || queue.turn_input.is_some() {
+            // A read started meanwhile, or the session ended: the turn is over.
+            drop(queue);
+            let typed = input.stop();
+            append_line(&mut self.queue().typed, typed);
+            return;
+        }
+        queue.turn_input = Some(input);
+    }
+
+    /// Closes the input line of the turn, keeping what was typed in it.
+    fn stop_turn_input(&self) {
+        let input = self.queue().turn_input.take();
+        if let Some(input) = input {
+            let typed = input.stop();
+            append_line(&mut self.queue().typed, typed);
+        }
+    }
+
+    /// Whether the read the engine reported is answered from the queue: a
+    /// turn starts straight from it, so aw does not wait for the user.
+    fn reads_from_queue(&self) -> bool {
+        let mut queue = self.queue();
+        if queue.instant_reads > queue.instant_seen {
+            queue.instant_seen += 1;
+            return true;
+        }
+        // The read was reported before it began.
+        if queue.next_is_queued() {
+            queue.instant_seen += 1;
+            return true;
+        }
+        false
+    }
+
+    /// Whether the next read returns a queued line at once.
+    fn will_read_from_queue(&self) -> bool {
+        let queue = self.queue();
+        queue.next_is_queued() || queue.instant_reads > queue.instant_seen
+    }
+
+    fn take(&self, count: usize) -> Vec<String> {
+        if !self.chat {
+            return Vec::new();
+        }
+        if self.interrupts.0.borrow().turn.is_some() {
+            self.stop_turn();
+        }
+        let mut queue = self.queue();
+        let count = count.min(queue.lines.len());
+        let taken: Vec<String> = queue.lines.drain(..count).collect();
+        if !taken.is_empty() {
+            self.console.taken(taken.clone());
+            self.console.queued(queue.shown());
+        }
+        taken
+    }
+}
+
+/// Adds `text` to `typed` as a line of its own.
+fn append_line(typed: &mut String, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    if !typed.is_empty() {
+        typed.push('\n');
+    }
+    typed.push_str(&text);
+}
+
+/// Marks the console's read done when it ends, or is dropped.
+struct Reading(Arc<Shared>);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.0.queue().reading = false;
+    }
+}
+
+/// Filters presentation activity for a chat: a queued read is not idle.
+/// Turn input starts and failures restore the queue synchronously through
+/// Terminal, independently of when these events reach the frontend.
+#[derive(Clone)]
+pub(crate) struct ChatTurns(Arc<Shared>);
+
+impl ChatTurns {
+    /// Follows `activity`. False for the end of a turn followed by a
+    /// queued line, and for a read answered at once from the queue: aw does
+    /// not wait for the user, so the terminal is not told it is idle.
+    pub(crate) fn on(&self, activity: Activity) -> bool {
+        if !self.0.chat {
+            return true;
+        }
+        match activity {
+            // Turn lifecycle callbacks arrive synchronously through
+            // Terminal, before reads can race these presentation events.
+            Activity::Reading => return !self.0.reads_from_queue(),
+            // The next turn starts straight from the queue.
+            Activity::TurnEnded => return !self.0.will_read_from_queue(),
+            _ => {}
+        }
+        true
+    }
+}
+
 /// The terminal hooks see: the console, with aw's chat behaviour.
 pub struct ChatTerminal {
     console: Arc<dyn Console>,
@@ -353,6 +663,8 @@ pub struct ChatTerminal {
     /// The message suggested for the next line read: the last one given
     /// before it, by aw itself or a hook granted `suggest`.
     suggestion: Arc<Mutex<Option<String>>>,
+    /// The lines sent during a turn.
+    shared: Arc<Shared>,
 }
 
 impl ChatTerminal {
@@ -367,6 +679,7 @@ impl ChatTerminal {
         let chat = matches!(input, Input::Chat { .. });
         interrupts.chatting(chat);
         Self {
+            shared: Shared::new(Arc::clone(&console), interrupts.clone(), chat),
             console,
             interrupts,
             input: Arc::new(Mutex::new(input)),
@@ -374,9 +687,7 @@ impl ChatTerminal {
             suggestion: Arc::new(Mutex::new(None)),
         }
     }
-}
 
-impl ChatTerminal {
     /// The terminal of stdio mode (`aw -s`): it reads no lines or keys,
     /// writes to stderr only, and serves stdin and stdout as lines to the
     /// hook granted `stdio`.
@@ -384,12 +695,18 @@ impl ChatTerminal {
         interrupts.chatting(false);
         interrupts.stdio(true);
         Self {
+            shared: Shared::new(Arc::clone(&console), interrupts.clone(), false),
             console,
             interrupts,
             input: Arc::new(Mutex::new(Input::Stdio)),
             chat: false,
             suggestion: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// What the session's activity means for the chat, to report it to.
+    pub(crate) fn turns(&self) -> ChatTurns {
+        ChatTurns(Arc::clone(&self.shared))
     }
 
     fn is_stdio(&self) -> bool {
@@ -399,6 +716,8 @@ impl ChatTerminal {
 
 impl Drop for ChatTerminal {
     fn drop(&mut self) {
+        self.shared.queue().closed = true;
+        self.shared.stop_turn_input();
         self.interrupts.chatting(false);
         self.interrupts.stdio(false);
     }
@@ -440,38 +759,82 @@ impl Terminal for ChatTerminal {
     }
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
-        self.interrupts.new_turn();
-        let console = Arc::clone(&self.console);
-        let input = Arc::clone(&self.input);
+        let stopped = self.interrupts.new_turn();
         // A suggestion is for this line only, taken or not.
-        let mut suggestion = self
+        let suggestion = self
             .suggestion
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .map(Suggestion::new);
-        Box::pin(async move {
-            let piped = {
-                let mut input = input.lock().unwrap_or_else(PoisonError::into_inner);
-                match &mut *input {
-                    Input::OneShot(prompt) => return Ok(prompt.take()),
-                    Input::Stdio => return Ok(None),
-                    Input::Piped => {
-                        *input = Input::OneShot(None);
-                        true
-                    }
-                    Input::Chat { .. } => false,
+        {
+            let mut input = self.input.lock().unwrap_or_else(PoisonError::into_inner);
+            match &mut *input {
+                Input::OneShot(prompt) => {
+                    let prompt = prompt.take();
+                    return Box::pin(async move { Ok(prompt) });
                 }
-            };
-            if piped {
-                let text = console
-                    .read_input()
-                    .await
-                    .map_err(|error| TerminalError::Io(format!("could not read stdin: {error}")))?;
-                return Ok(Some(text).filter(|text| !text.trim().is_empty()));
+                Input::Stdio => return Box::pin(async { Ok(None) }),
+                Input::Piped => {
+                    *input = Input::OneShot(None);
+                    let console = Arc::clone(&self.console);
+                    return Box::pin(async move {
+                        let text = console
+                            .read_input()
+                            .await
+                            .map_err(|error| TerminalError::Io(format!("could not read stdin: {error}")))?;
+                        Ok(Some(text).filter(|text| !text.trim().is_empty()))
+                    });
+                }
+                Input::Chat { last_interrupt } => {
+                    if let Some(pressed) = stopped {
+                        *last_interrupt = Some(pressed);
+                    }
+                }
             }
+        }
+
+        // The turn is over: its input line closes, keeping what was typed.
+        self.shared.stop_turn_input();
+        let mut start = {
+            let mut queue = self.shared.queue();
+            queue.prompt.clone_from(&prompt);
+            if stopped.is_some() || queue.stopped {
+                // Ctrl-C stopped the turn, or it failed: what is queued goes
+                // back into the line, and nothing goes out until Enter.
+                queue.stopped = false;
+                let lines: Vec<String> = queue.lines.drain(..).collect();
+                queue.restored.extend(lines);
+            }
+            if !queue.restored.is_empty() {
+                let mut text = std::mem::take(&mut queue.typed);
+                for line in std::mem::take(&mut queue.restored) {
+                    append_line(&mut text, line);
+                }
+                self.console.queued(Vec::new());
+                LineStart::Text(text)
+            } else if let Some(line) = queue.lines.pop_front() {
+                // Sent during the turn: returned without reading, and the
+                // suggestion, made for a read, is dropped.
+                queue.instant_reads += 1;
+                let shown = queue.shown();
+                self.console.taken(vec![line.clone()]);
+                self.console.queued(shown);
+                return Box::pin(async move { Ok(Some(line)) });
+            } else if !queue.typed.is_empty() {
+                LineStart::Text(std::mem::take(&mut queue.typed))
+            } else {
+                suggestion.map_or(LineStart::Empty, LineStart::Suggested)
+            }
+        };
+        self.shared.queue().reading = true;
+        let reading = Reading(Arc::clone(&self.shared));
+        let console = Arc::clone(&self.console);
+        let input = Arc::clone(&self.input);
+        Box::pin(async move {
+            let _reading = reading;
             loop {
-                let text = match console.read_line(prompt.clone(), suggestion.take()).await {
+                let text = match console.read_line(prompt.clone(), std::mem::take(&mut start)).await {
                     Ok(Some(text)) => text,
                     Ok(None) => return Ok(None),
                     Err(TerminalError::Interrupted) => {
@@ -499,9 +862,11 @@ impl Terminal for ChatTerminal {
         }
         let console = Arc::clone(&self.console);
         let interrupts = self.interrupts.clone();
+        let shared = Arc::clone(&self.shared);
         Box::pin(async move {
             let key = console.read_key().await;
             if key == Err(TerminalError::Interrupted) {
+                shared.stop_turn();
                 interrupts.press();
             }
             key
@@ -554,6 +919,43 @@ impl Terminal for ChatTerminal {
     fn status(&self, lines: Vec<StatusLine>) {
         self.console.status_lines(lines);
     }
+
+    fn queued(&self) -> Vec<String> {
+        if self.interrupts.0.borrow().turn.is_some() {
+            self.shared.stop_turn();
+        }
+        self.shared.queue().lines.iter().cloned().collect()
+    }
+
+    fn turn_failed(&self) {
+        self.shared.stop_turn();
+    }
+
+    fn turn_started(&self) {
+        self.shared.start_turn();
+    }
+
+    fn take_queued(&self, count: usize) -> Vec<String> {
+        self.shared.take(count)
+    }
+
+    fn line_queued(&self) -> BoxFuture<'static, ()> {
+        if !self.chat {
+            return Box::pin(std::future::pending());
+        }
+        let shared = Arc::clone(&self.shared);
+        Box::pin(async move {
+            loop {
+                let notified = shared.line_queued.notified();
+                let mut notified = std::pin::pin!(notified);
+                notified.as_mut().enable();
+                if !shared.queue().lines.is_empty() {
+                    return;
+                }
+                notified.await;
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -573,6 +975,33 @@ mod tests {
         status: Mutex<Vec<String>>,
         /// The suggestion each line was read with.
         suggested: Mutex<Vec<Option<String>>>,
+        /// How each line was started.
+        starts: Mutex<Vec<LineStart>>,
+        /// The prompt and text of each turn input begun.
+        turn_inputs: Mutex<Vec<(String, String)>>,
+        /// The sink of the last turn input begun.
+        sink: Mutex<Option<TurnSink>>,
+        /// What the user has typed, unsent, in the turn input.
+        typed: Arc<Mutex<String>>,
+        /// How many turn inputs were stopped.
+        stops: Arc<Mutex<usize>>,
+        /// What was shown as queued, each time it changed.
+        queued: Mutex<Vec<Vec<String>>>,
+        /// The lines shown as taken from the queue.
+        taken: Mutex<Vec<String>>,
+    }
+
+    /// A scripted turn input.
+    struct ScriptedTurn {
+        typed: Arc<Mutex<String>>,
+        stops: Arc<Mutex<usize>>,
+    }
+
+    impl TurnInput for ScriptedTurn {
+        fn stop(self: Box<Self>) -> String {
+            *self.stops.lock().unwrap() += 1;
+            std::mem::take(&mut *self.typed.lock().unwrap())
+        }
     }
 
     impl Console for Script {
@@ -593,12 +1022,14 @@ mod tests {
         fn read_line(
             &self,
             _prompt: String,
-            suggestion: Option<Suggestion>,
+            start: LineStart,
         ) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
-            self.suggested
-                .lock()
-                .unwrap()
-                .push(suggestion.map(|suggestion| suggestion.text));
+            let suggestion = match &start {
+                LineStart::Suggested(suggestion) => Some(suggestion.text.clone()),
+                _ => None,
+            };
+            self.suggested.lock().unwrap().push(suggestion);
+            self.starts.lock().unwrap().push(start);
             let next = self.lines.lock().unwrap().pop_front().unwrap_or(Ok(None));
             Box::pin(async move { next })
         }
@@ -626,6 +1057,24 @@ mod tests {
 
         fn status_lines(&self, lines: Vec<StatusLine>) {
             *self.status.lock().unwrap() = lines.iter().map(StatusLine::text).collect();
+        }
+
+        fn turn_input(&self, prompt: String, text: String, sink: TurnSink) -> Box<dyn TurnInput> {
+            self.turn_inputs.lock().unwrap().push((prompt, text.clone()));
+            *self.typed.lock().unwrap() = text;
+            *self.sink.lock().unwrap() = Some(sink);
+            Box::new(ScriptedTurn {
+                typed: Arc::clone(&self.typed),
+                stops: Arc::clone(&self.stops),
+            })
+        }
+
+        fn queued(&self, lines: Vec<String>) {
+            self.queued.lock().unwrap().push(lines);
+        }
+
+        fn taken(&self, lines: Vec<String>) {
+            self.taken.lock().unwrap().extend(lines);
         }
     }
 
@@ -789,5 +1238,277 @@ mod tests {
         // A second stop ends aw.
         interrupts.press();
         assert!(interrupts.forced().now_or_never().is_some());
+    }
+
+    /// A chat whose first line, `first`, was read and whose turn started.
+    fn in_turn(lines: Vec<Result<Option<String>, TerminalError>>) -> (Arc<Script>, ChatTerminal, Interrupts) {
+        let interrupts = Interrupts::default();
+        let script = Arc::new(Script {
+            lines: Mutex::new(lines.into()),
+            ..Script::default()
+        });
+        let terminal = ChatTerminal::new(script.clone(), interrupts.clone(), None);
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("first".into())));
+        terminal.turn_started();
+        assert!(terminal.turns().on(Activity::TurnStarted));
+        (script, terminal, interrupts)
+    }
+
+    fn sink(script: &Script) -> TurnSink {
+        script.sink.lock().unwrap().clone().expect("the turn input began")
+    }
+
+    fn lines(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|text| text.to_string()).collect()
+    }
+
+    #[test]
+    fn a_line_sent_during_a_turn_is_the_next_line_read_without_reading() {
+        let (script, terminal, _) = in_turn(vec![line("first")]);
+        assert_eq!(
+            script.turn_inputs.lock().unwrap().as_slice(),
+            [("> ".into(), String::new())]
+        );
+        sink(&script).submit("second".into());
+        assert_eq!(terminal.queued(), lines(&["second"]));
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("second".into())));
+        assert_eq!(
+            script.starts.lock().unwrap().len(),
+            1,
+            "the console read only the first line"
+        );
+        assert_eq!(*script.stops.lock().unwrap(), 1, "the turn input stops at the read");
+        assert_eq!(script.taken.lock().unwrap().as_slice(), ["second"]);
+        assert_eq!(script.queued.lock().unwrap().as_slice(), [lines(&["second"]), vec![]]);
+    }
+
+    #[test]
+    fn queued_lines_come_back_in_order() {
+        let (script, terminal, _) = in_turn(vec![line("first")]);
+        let sink = sink(&script);
+        for text in ["a", "  ", "b", "c"] {
+            sink.submit(text.into());
+        }
+        assert_eq!(terminal.queued(), lines(&["a", "b", "c"]), "a blank line is not queued");
+        for text in ["a", "b", "c"] {
+            assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some(text.into())));
+        }
+        assert_eq!(script.taken.lock().unwrap().as_slice(), ["a", "b", "c"]);
+        assert_eq!(
+            block_on(terminal.read_line("> ".into())),
+            Ok(None),
+            "then the console reads"
+        );
+    }
+
+    #[test]
+    fn a_read_answered_from_the_queue_does_not_make_the_chat_idle() {
+        let (script, terminal, _) = in_turn(vec![line("first")]);
+        let turns = terminal.turns();
+        assert!(turns.on(Activity::TurnEnded), "with nothing queued, the chat goes idle");
+        sink(&script).submit("a".into());
+        sink(&script).submit("b".into());
+        assert!(!turns.on(Activity::TurnEnded), "the next turn starts from the queue");
+        // Reported before the read begins, and after.
+        assert!(!turns.on(Activity::Reading));
+        block_on(terminal.read_line("> ".into())).unwrap();
+        block_on(terminal.read_line("> ".into())).unwrap();
+        assert!(!turns.on(Activity::TurnEnded), "the queued read can precede its events");
+        assert!(!turns.on(Activity::Reading));
+        assert!(
+            turns.on(Activity::Reading),
+            "with nothing queued, aw waits for the user"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_in_the_turn_input_stops_the_turn_and_a_second_exits() {
+        use futures::FutureExt;
+        let (script, terminal, interrupts) = in_turn(vec![line("first")]);
+        sink(&script).interrupt();
+        block_on(terminal.interrupted());
+        assert!(interrupts.forced().now_or_never().is_none());
+        sink(&script).interrupt();
+        assert!(interrupts.forced().now_or_never().is_some());
+    }
+
+    #[test]
+    fn ctrl_c_moves_queued_lines_into_the_next_prompt() {
+        let (script, terminal, _) = in_turn(vec![line("first"), line("sent")]);
+        let sink = sink(&script);
+        sink.submit("a".into());
+        sink.submit("b".into());
+        *script.typed.lock().unwrap() = "half typed".into();
+        sink.interrupt();
+        assert!(terminal.queued().is_empty(), "nothing can take them now");
+        assert!(terminal.take_queued(5).is_empty());
+        sink.submit("c".into());
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("sent".into())));
+        assert_eq!(
+            script.starts.lock().unwrap().last(),
+            Some(&LineStart::Text("half typed\na\nb\nc".into()))
+        );
+        assert!(terminal.queued().is_empty());
+        assert_eq!(script.queued.lock().unwrap().last(), Some(&vec![]));
+        assert!(script.taken.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ctrl_c_as_a_signal_also_gives_the_queue_back() {
+        let (script, terminal, interrupts) = in_turn(vec![line("first"), line("sent")]);
+        sink(&script).submit("a".into());
+        interrupts.press();
+        assert!(
+            terminal.take_queued(1).is_empty(),
+            "a signal stops taking before the next read"
+        );
+        assert!(terminal.queued().is_empty());
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("sent".into())));
+        assert_eq!(script.starts.lock().unwrap().last(), Some(&LineStart::Text("a".into())));
+    }
+
+    #[test]
+    fn a_failed_turn_moves_queued_lines_into_the_next_prompt() {
+        let (script, terminal, _) = in_turn(vec![line("first"), line("sent"), line("next")]);
+        sink(&script).submit("a".into());
+        sink(&script).submit("b".into());
+        *script.typed.lock().unwrap() = "draft".into();
+        terminal.suggest("suggestion".into());
+        terminal.turn_failed();
+        assert!(terminal.turns().on(Activity::Reading), "the user is waited for");
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("sent".into())));
+        assert_eq!(
+            script.starts.lock().unwrap().last(),
+            Some(&LineStart::Text("draft\na\nb".into()))
+        );
+        assert!(terminal.queued().is_empty());
+        // The next turn starts clean.
+        terminal.turn_started();
+        assert!(terminal.turns().on(Activity::TurnStarted));
+        // The asynchronous presentation event can arrive after the next
+        // turn has started. It must not restore that turn's queue again.
+        assert!(terminal.turns().on(Activity::TurnFailed));
+        sink(&script).submit("next queued".into());
+        assert_eq!(terminal.take_queued(1), lines(&["next queued"]));
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("next".into())));
+        assert_eq!(script.starts.lock().unwrap().last(), Some(&LineStart::Empty));
+    }
+
+    #[test]
+    fn a_second_ctrl_c_exits_after_the_turn_returns_to_the_prompt() {
+        let (script, terminal, _) = in_turn(vec![line("first"), Err(TerminalError::Interrupted), line("not sent")]);
+        sink(&script).interrupt();
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(None));
+        assert!(script.shown.lock().unwrap().is_empty(), "no third press is needed");
+        assert_eq!(script.lines.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lines_already_taken_are_not_given_back() {
+        let (script, terminal, _) = in_turn(vec![line("first"), line("sent")]);
+        let sink = sink(&script);
+        for text in ["a", "b", "c"] {
+            sink.submit(text.into());
+        }
+        assert_eq!(terminal.take_queued(2), lines(&["a", "b"]));
+        assert_eq!(script.taken.lock().unwrap().as_slice(), ["a", "b"]);
+        assert_eq!(script.queued.lock().unwrap().last(), Some(&lines(&["c"])));
+        sink.interrupt();
+        block_on(terminal.read_line("> ".into())).unwrap();
+        assert_eq!(script.starts.lock().unwrap().last(), Some(&LineStart::Text("c".into())));
+    }
+
+    #[test]
+    fn a_queued_read_drops_the_suggestion() {
+        let (script, terminal, _) = in_turn(vec![line("first"), line("typed")]);
+        terminal.suggest("try this".into());
+        sink(&script).submit("queued".into());
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("queued".into())));
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("typed".into())));
+        assert_eq!(script.suggested.lock().unwrap().as_slice(), [None, None]);
+        assert_eq!(script.starts.lock().unwrap().last(), Some(&LineStart::Empty));
+    }
+
+    #[test]
+    fn text_typed_and_not_sent_carries_over() {
+        let (script, terminal, _) = in_turn(vec![line("first"), line("sent")]);
+        sink(&script).submit("queued".into());
+        *script.typed.lock().unwrap() = "draft".into();
+        // The queued line starts a turn; the draft stays in its input line.
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("queued".into())));
+        terminal.turn_started();
+        assert!(terminal.turns().on(Activity::TurnStarted));
+        assert_eq!(
+            script.turn_inputs.lock().unwrap().last(),
+            Some(&("> ".into(), "draft".into()))
+        );
+        // At the end of that turn the prompt starts with it.
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("sent".into())));
+        assert_eq!(
+            script.starts.lock().unwrap().last(),
+            Some(&LineStart::Text("draft".into()))
+        );
+    }
+
+    #[test]
+    fn the_turn_input_runs_only_during_a_turn() {
+        let script = Arc::new(Script {
+            lines: Mutex::new(vec![line("first")].into()),
+            ..Script::default()
+        });
+        let terminal = ChatTerminal::new(script.clone(), Interrupts::default(), None);
+        let turns = terminal.turns();
+        terminal.turn_started();
+        assert!(turns.on(Activity::TurnStarted));
+        assert!(turns.on(Activity::TurnStarted), "a second report changes nothing");
+        assert_eq!(script.turn_inputs.lock().unwrap().len(), 1);
+        drop(terminal);
+        assert_eq!(*script.stops.lock().unwrap(), 1, "the session's end closes it");
+        turns.0.start_turn();
+        assert!(turns.on(Activity::TurnStarted));
+        assert_eq!(script.turn_inputs.lock().unwrap().len(), 1, "and it never opens again");
+    }
+
+    #[test]
+    fn line_queued_completes_when_a_line_is_queued() {
+        use futures::FutureExt;
+        let (script, terminal, _) = in_turn(vec![line("first")]);
+        let mut waiting = terminal.line_queued();
+        assert!((&mut waiting).now_or_never().is_none());
+        sink(&script).submit("a".into());
+        assert!(waiting.now_or_never().is_some());
+        assert!(terminal.line_queued().now_or_never().is_some(), "at once while one is");
+    }
+
+    #[test]
+    fn one_shot_piped_and_stdio_runs_never_start_the_turn_input() {
+        use futures::FutureExt;
+        let one_shot = Arc::new(Script::default());
+        let piped = Arc::new(Script {
+            stdin: Some("from a pipe".into()),
+            ..Script::default()
+        });
+        let stdio = Arc::new(Script::default());
+        let terminals = [
+            (
+                one_shot.clone(),
+                ChatTerminal::new(one_shot, Interrupts::default(), Some("hi".into())),
+            ),
+            (piped.clone(), ChatTerminal::new(piped, Interrupts::default(), None)),
+            (stdio.clone(), ChatTerminal::stdio(stdio, Interrupts::default())),
+        ];
+        for (script, terminal) in terminals {
+            block_on(terminal.read_line(String::new())).unwrap();
+            let turns = terminal.turns();
+            terminal.turn_started();
+            assert!(turns.on(Activity::TurnStarted));
+            assert!(turns.on(Activity::TurnFailed));
+            assert!(turns.on(Activity::Reading));
+            assert!(script.turn_inputs.lock().unwrap().is_empty());
+            assert!(terminal.queued().is_empty());
+            assert!(terminal.take_queued(1).is_empty());
+            assert!(terminal.line_queued().now_or_never().is_none());
+            assert!(script.starts.lock().unwrap().is_empty(), "no line editor either");
+        }
     }
 }

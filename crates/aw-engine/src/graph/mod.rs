@@ -30,7 +30,7 @@ use wasmtime::component::{
 use crate::bindings::types::{Event, HookError, ModelEvent, Request};
 use crate::bindings::{commands, conversation, log, manifest, process, state, status, stdio, terminal};
 use crate::component_store::Prepared;
-use crate::ends::StackEnds;
+use crate::ends::{StackEnds, TerminalDefaults};
 use crate::error::{EngineError, HookFailure, HookRef};
 use crate::sandbox::{HookCtx, Sandbox, Services};
 use crate::session::{Activity, SessionEvent};
@@ -196,7 +196,7 @@ impl Graph {
             // The driver tells the output stack when turns start, end and
             // fail: the session's activity, which only its calls report.
             let activity =
-                (kind == HookKind::Output && hook.joins(HookKind::Driver)).then(|| self.services.events.clone());
+                (kind == HookKind::Output && hook.joins(HookKind::Driver)).then(|| Arc::clone(&self.services));
             let route = Route {
                 interface: wit::interface(kind),
                 hook: hook.name.clone(),
@@ -371,7 +371,11 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasm
     let mut instance = linker.instance(&route.interface)?;
     match kind {
         HookKind::Driver => Ok(()),
-        HookKind::Input => route.forward(&mut instance, "next", |ends, ()| ends.next()),
+        HookKind::Input => {
+            route.forward(&mut instance, "next", |ends, ()| ends.next())?;
+            route.forward_added(&mut instance, "take-waiting", |ends| ends.take_waiting(), false)?;
+            route.forward_added(&mut instance, "waiting", |ends| ends.waiting(), true)
+        }
         HookKind::Context => route.forward(&mut instance, "prepare", |ends, (request,)| ends.prepare(request)),
         HookKind::Model => {
             route.complete(&mut instance)?;
@@ -416,7 +420,7 @@ struct Route {
     turn: Option<Arc<Services>>,
     /// Set on the driver's `output` route: where the session's activity
     /// goes.
-    activity: Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>,
+    activity: Option<Arc<Services>>,
     /// Set on every `tools` route: the importing hook, as the host's
     /// gating of its `tools.call`s needs it.
     caller: Option<Arc<Caller>>,
@@ -431,6 +435,9 @@ enum Target {
 
 /// How the stack ends answer one function.
 type EndCall<P, T> = fn(Arc<dyn StackEnds>, P) -> BoxFuture<'static, Result<T, HookError>>;
+
+/// How the stack ends answer a function without parameters.
+type AddedCall<T> = fn(Arc<dyn StackEnds>) -> BoxFuture<'static, Result<T, HookError>>;
 
 /// The error a caller sees when the hook it called failed.
 fn failed(failure: &HookFailure) -> HookError {
@@ -477,10 +484,15 @@ impl Route {
         let route = self.clone();
         instance.func_wrap_concurrent(function, move |_, params: P| {
             let route = route.clone();
-            if let Some(events) = &route.activity
+            if let Some(services) = &route.activity
                 && let Some(activity) = observe(&params)
             {
-                let _ = events.send(SessionEvent::Activity(activity));
+                if activity == Activity::TurnFailed {
+                    services.terminal.turn_failed();
+                } else if activity == Activity::TurnStarted {
+                    services.terminal.turn_started();
+                }
+                let _ = services.events.send(SessionEvent::Activity(activity));
             }
             Box::pin(async move {
                 let result = match &route.target() {
@@ -493,6 +505,45 @@ impl Route {
                 if let Some(services) = &route.turn {
                     crate::commands::end_turn(services).await;
                 }
+                Ok((result,))
+            })
+        })
+    }
+
+    /// Defines `function`, without parameters, which a later version of the
+    /// interface added (`input.take-waiting` and `input.waiting` in 0.1.1),
+    /// forwarding calls to the target hook or the stack ends. A target built
+    /// against an earlier version does not export it, and is answered for
+    /// as if it were the end of its stack: the adapter that keeps older
+    /// hooks loading. The call is never a turn boundary, even on the
+    /// driver's route. With `cancellable`, the target stops serving the
+    /// call when the caller stops waiting for it, for a call that may never
+    /// complete.
+    fn forward_added<T>(
+        &self,
+        instance: &mut LinkerInstance<'_, HookCtx>,
+        function: &'static str,
+        end: AddedCall<T>,
+        cancellable: bool,
+    ) -> wasmtime::Result<()>
+    where
+        T: ComponentType + Lift + Lower + Send + Sync + 'static,
+    {
+        let route = self.clone();
+        instance.func_wrap_concurrent(function, move |_, (): ()| {
+            let route = route.clone();
+            Box::pin(async move {
+                let result = match route.target() {
+                    Target::End(ends) => end(ends).await,
+                    Target::Hook(target) => match target
+                        .call_if_exported::<(), (Result<T, HookError>,)>(&route.interface, function, (), cancellable)
+                        .await
+                    {
+                        Ok(Some((result,))) => result,
+                        Ok(None) => end(Arc::new(TerminalDefaults)).await,
+                        Err(failure) => Err(failed(&failure)),
+                    },
+                };
                 Ok((result,))
             })
         })
@@ -529,7 +580,8 @@ impl Route {
                     // separate `error` event: it is in the stream.
                     events = events.inspect(move |event| {
                         if matches!(event, ModelEvent::Error(_)) {
-                            let _ = activity.send(SessionEvent::Activity(Activity::TurnFailed));
+                            activity.terminal.turn_failed();
+                            let _ = activity.events.send(SessionEvent::Activity(Activity::TurnFailed));
                         }
                     });
                 }

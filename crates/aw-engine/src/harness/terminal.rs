@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use tokio::sync::Notify;
+
 use crate::{Key, StatusLine, StdioError, StreamInfo, Terminal, TerminalError, TerminalInfo, TerminalStream};
 use futures::future::BoxFuture;
 
@@ -13,6 +15,8 @@ use futures::future::BoxFuture;
 pub struct ScriptedTerminal {
     info: TerminalInfo,
     state: Arc<Mutex<State>>,
+    /// Woken when a line is queued.
+    queued: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -30,6 +34,12 @@ struct State {
     suggested: Vec<Option<String>>,
     /// Every suggestion the host passed on, in order.
     offered: Vec<String>,
+    /// Lines the user sent during a turn that nothing has read yet.
+    queue: VecDeque<String>,
+    /// The lines taken from the queue with `take_queued`, in order.
+    taken: Vec<String>,
+    /// Lines to queue when a question is asked, a batch per `read_key`.
+    asked: VecDeque<Vec<String>>,
 }
 
 impl ScriptedTerminal {
@@ -54,6 +64,7 @@ impl ScriptedTerminal {
                 lines: lines.into_iter().map(Into::into).collect(),
                 ..State::default()
             })),
+            queued: Arc::new(Notify::new()),
         }
     }
 
@@ -144,6 +155,41 @@ impl ScriptedTerminal {
     pub fn stdout(&self) -> String {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).stdout.clone()
     }
+
+    /// Queues `lines` as if the user sent them while a turn runs: the next
+    /// `read_line` returns the first without reading, and `take_queued`
+    /// takes them. Call it at any time, also while the session runs.
+    pub fn queue<S: Into<String>>(&self, lines: impl IntoIterator<Item = S>) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .queue
+            .extend(lines.into_iter().map(Into::into));
+        self.queued.notify_waiters();
+    }
+
+    /// Queues `lines` when the session next asks a question (`read_key`),
+    /// before the key is answered: as if the user sent them while a tool
+    /// call waited for approval. Each call adds one batch, queued by the
+    /// next question that has none yet.
+    pub fn queue_when_asked<S: Into<String>>(self, lines: impl IntoIterator<Item = S>) -> Self {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .asked
+            .push_back(lines.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// The lines still queued, oldest first.
+    pub fn still_queued(&self) -> Vec<String> {
+        Terminal::queued(self)
+    }
+
+    /// The lines `take_queued` took from the queue, oldest first.
+    pub fn taken(&self) -> Vec<String> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).taken.clone()
+    }
 }
 
 impl Terminal for ScriptedTerminal {
@@ -154,6 +200,13 @@ impl Terminal for ScriptedTerminal {
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let suggested = state.pending.take();
+        // A queued line is returned without reading: the suggestion made
+        // for this read is dropped, not shown.
+        if let Some(line) = state.queue.pop_front() {
+            state.suggested.push(None);
+            state.screen.write(&format!("{prompt}{line}\n"));
+            return Box::pin(async move { Ok(Some(line)) });
+        }
         state.suggested.push(suggested);
         let line = state.lines.pop_front();
         if let Some(line) = &line {
@@ -163,13 +216,49 @@ impl Terminal for ScriptedTerminal {
     }
 
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
-        let key = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys
-            .pop_front();
+        let key = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let key = state.keys.pop_front();
+            if let Some(lines) = state.asked.pop_front() {
+                state.queue.extend(lines);
+                drop(state);
+                self.queued.notify_waiters();
+            }
+            key
+        };
         Box::pin(async move { key.ok_or(TerminalError::Unavailable) })
+    }
+
+    fn queued(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.queue.iter().cloned().collect()
+    }
+
+    fn take_queued(&self, count: usize) -> Vec<String> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = count.min(state.queue.len());
+        let taken: Vec<String> = state.queue.drain(..count).collect();
+        for line in &taken {
+            state.screen.write(&format!("{line}\n"));
+        }
+        state.taken.extend(taken.iter().cloned());
+        taken
+    }
+
+    fn line_queued(&self) -> BoxFuture<'static, ()> {
+        let state = Arc::clone(&self.state);
+        let queued = Arc::clone(&self.queued);
+        Box::pin(async move {
+            loop {
+                let notified = queued.notified();
+                let mut notified = std::pin::pin!(notified);
+                notified.as_mut().enable();
+                if !state.lock().unwrap_or_else(PoisonError::into_inner).queue.is_empty() {
+                    return;
+                }
+                notified.await;
+            }
+        })
     }
 
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {

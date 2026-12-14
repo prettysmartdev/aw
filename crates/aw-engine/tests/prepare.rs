@@ -187,7 +187,7 @@ fn a_component_must_export_its_kind() {
     match prepare(&manifest, &mut Lockfile::default(), LockPolicy::Verify) {
         Err(EngineError::MissingExport { hook, interface, .. }) => {
             assert_eq!(hook.name, "driver");
-            assert_eq!(interface, "aw:hooks/driver@0.1.0");
+            assert_eq!(interface, "aw:hooks/driver@0.1.1");
         }
         other => panic!("unexpected {other:?}", other = other.map(|_| ())),
     }

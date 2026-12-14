@@ -24,8 +24,8 @@ mod bindings {
             package fixture:tools;
 
             world tools-gate {
-                include aw:worlds/tools@0.1.0;
-                export aw:hooks/gate@0.1.0;
+                include aw:worlds/tools@0.1.1;
+                export aw:hooks/gate@0.1.1;
             }
         ",
         world: "fixture:tools/tools-gate",

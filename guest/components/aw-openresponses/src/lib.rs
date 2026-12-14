@@ -72,6 +72,16 @@ const SAVED: State<Saved> = State::new("responses");
 
 #[aw::hook(permissions(stdio, conversation = "write"))]
 impl Input for OpenResponses {
+    // One response is in flight at a time. Later response.create lines
+    // belong to later turns, including those queued during an approval.
+    async fn take_waiting(&self) -> aw::Result<Vec<Message>> {
+        Ok(Vec::new())
+    }
+
+    async fn waiting(&self) -> aw::Result<()> {
+        std::future::pending().await
+    }
+
     async fn next(&self) -> aw::Result<Option<Message>> {
         loop {
             let Some(line) = self.line().await? else {

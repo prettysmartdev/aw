@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aw_command::{
-    Console, ConsoleInfo, ConsoleSettings, Key, NamedKey, OutputStyle, SlashCommands, Status, StatusLine, StreamInfo,
-    Suggestion, TerminalError, TerminalStream,
+    Console, ConsoleInfo, ConsoleSettings, Key, LineStart, NamedKey, OutputStyle, SlashCommands, Status, StatusLine,
+    StreamInfo, TerminalError, TerminalStream, TurnInput, TurnSink,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use futures::future::BoxFuture;
@@ -24,7 +24,8 @@ use rustyline::{
 };
 
 use crate::render::Painter;
-use crate::statusline::StatusBlock;
+use crate::statusline::{QueuedLine, StatusBlock};
+use crate::turninput::TurnRow;
 
 /// The process's terminal.
 pub(crate) struct ChatConsole {
@@ -33,6 +34,9 @@ pub(crate) struct ChatConsole {
     err_style: OutputStyle,
     painter: Painter,
     block: Arc<StatusBlock>,
+    /// The prompt of the last line read, which the turn's input row and the
+    /// lines taken from the queue show too.
+    prompt: std::sync::Mutex<String>,
 }
 
 impl ChatConsole {
@@ -50,6 +54,7 @@ impl ChatConsole {
             err_style,
             painter: Painter::new(err_style),
             block,
+            prompt: std::sync::Mutex::new(String::new()),
         }
     }
 }
@@ -93,7 +98,7 @@ fn editor(
 }
 
 /// The width of `prompt` without its escape sequences.
-fn visible(prompt: &str) -> String {
+pub(crate) fn visible(prompt: &str) -> String {
     let mut plain = String::new();
     let mut chars = prompt.chars();
     while let Some(c) = chars.next() {
@@ -115,13 +120,14 @@ fn readline(
     prompt: &str,
     block: &Arc<StatusBlock>,
     pending: Option<Arc<Pending>>,
+    initial: &str,
 ) -> Result<Option<String>, TerminalError> {
     let mut editor =
         editor(settings, Arc::clone(block), pending).map_err(|error| TerminalError::Io(error.to_string()))?;
     if let Some(helper) = editor.helper_mut() {
         helper.prompt = prompt.to_string();
     }
-    match editor.readline(&visible(prompt)) {
+    match editor.readline_with_initial(&visible(prompt), (initial, "")) {
         Ok(line) => {
             let _ = editor.append_history(&settings.history);
             Ok(Some(line))
@@ -132,10 +138,11 @@ fn readline(
     }
 }
 
-/// Reads one keypress in raw mode.
-fn read_key() -> Result<Key, TerminalError> {
+/// Reads one keypress in raw mode. Raw mode stays on when the turn's input
+/// row is open in `block`: the row needs it, and takes the keys back after.
+fn read_key(block: &StatusBlock) -> Result<Key, TerminalError> {
     let io_error = |error: io::Error| TerminalError::Io(error.to_string());
-    crossterm::terminal::enable_raw_mode().map_err(io_error)?;
+    crate::turninput::enable_raw().map_err(io_error)?;
     let key = loop {
         let event = match event::read() {
             Ok(event) => event,
@@ -156,7 +163,9 @@ fn read_key() -> Result<Key, TerminalError> {
             }
         }
     };
-    crossterm::terminal::disable_raw_mode().map_err(io_error)?;
+    if !block.input_open() {
+        crate::turninput::disable_raw().map_err(io_error)?;
+    }
     key
 }
 
@@ -209,11 +218,9 @@ impl Console for ChatConsole {
         }
     }
 
-    fn read_line(
-        &self,
-        prompt: String,
-        suggestion: Option<Suggestion>,
-    ) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+    fn read_line(&self, prompt: String, start: LineStart) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+        prompt.clone_into(&mut self.prompt.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let (suggestion, initial) = starting(start);
         let settings = self
             .settings
             .lock()
@@ -232,18 +239,60 @@ impl Console for ChatConsole {
             block.begin_read();
             let line = {
                 let block = Arc::clone(&block);
-                tokio::task::spawn_blocking(move || readline(&settings, &prompt, &block, pending)).await
+                tokio::task::spawn_blocking(move || readline(&settings, &prompt, &block, pending, &initial)).await
             };
             block.end_read();
             line.map_err(|error| TerminalError::Io(error.to_string()))?
         })
     }
 
+    fn turn_input(&self, prompt: String, text: String, sink: TurnSink) -> Box<dyn TurnInput> {
+        // An input row needs a terminal to read keys from and draw on.
+        if !self.err_style.terminal || !io::stdin().is_terminal() {
+            return Box::new(Typed(text));
+        }
+        prompt.clone_into(&mut self.prompt.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        match TurnRow::start(Arc::clone(&self.block), &prompt, &text, sink) {
+            Some(row) => Box::new(row),
+            None => Box::new(Typed(text)),
+        }
+    }
+
+    fn queued(&self, lines: Vec<String>) {
+        let commands = self
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .commands
+            .clone();
+        self.block.set_queued(queued_lines(lines, &commands));
+    }
+
+    fn taken(&self, lines: Vec<String>) {
+        let prompt = self
+            .prompt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        // As the line editor leaves a line it read: the prompt, the line.
+        for line in lines {
+            let _ = self
+                .block
+                .write_line(TerminalStream::Output, &format!("{prompt}{line}\n"));
+        }
+    }
+
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
-        Box::pin(async {
-            tokio::task::spawn_blocking(read_key)
-                .await
-                .map_err(|error| TerminalError::Io(error.to_string()))?
+        let block = Arc::clone(&self.block);
+        Box::pin(async move {
+            // The turn's input row hides and stops reading keys, so they all
+            // go to the question, and comes back once it is answered.
+            tokio::task::spawn_blocking(move || {
+                let _question = Question::begin(&block);
+                read_key(&block)
+            })
+            .await
+            .map_err(|error| TerminalError::Io(error.to_string()))?
         })
     }
 
@@ -283,6 +332,61 @@ impl Console for ChatConsole {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .commands = commands;
+    }
+}
+
+/// How a line starts: its suggestion, and the text the editor starts with. A
+/// line that starts with text has no suggestion: the text takes its place.
+fn starting(start: LineStart) -> (Option<aw_command::Suggestion>, String) {
+    match start {
+        LineStart::Empty => (None, String::new()),
+        LineStart::Suggested(suggestion) => (Some(suggestion), String::new()),
+        LineStart::Text(text) => (None, text),
+    }
+}
+
+/// No input row: what was typed before comes back as it was.
+struct Typed(String);
+
+impl TurnInput for Typed {
+    fn stop(self: Box<Self>) -> String {
+        self.0
+    }
+}
+
+/// `lines` as shown queued: a line that starts with a slash command its input
+/// hook declares shows that command's summary. The console looks it up and
+/// never writes command text of its own.
+pub(crate) fn queued_lines(lines: Vec<String>, commands: &SlashCommands) -> Vec<QueuedLine> {
+    lines
+        .into_iter()
+        .map(|text| {
+            let summary = text
+                .split_whitespace()
+                .next()
+                .filter(|word| word.starts_with('/'))
+                .and_then(|word| commands.all().iter().find(|command| command.name == word))
+                .map(|command| command.summary.clone())
+                .filter(|summary| !summary.is_empty());
+            QueuedLine { text, summary }
+        })
+        .collect()
+}
+
+/// A question reading keys, from [`StatusBlock::begin_question`] until it is
+/// dropped, however the read ends.
+struct Question<'b>(&'b Arc<StatusBlock>);
+
+impl<'b> Question<'b> {
+    fn begin(block: &'b Arc<StatusBlock>) -> Self {
+        block.begin_question();
+        Self(block)
+    }
+}
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        self.0.end_question();
     }
 }
 
@@ -478,5 +582,63 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["/help"]
         );
+    }
+
+    fn commands() -> SlashCommands {
+        [("/help", "list these commands"), ("/quit", "end the chat")]
+            .into_iter()
+            .map(|(name, summary)| aw_command::SlashCommand {
+                name: name.into(),
+                summary: summary.into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_queued_slash_command_shows_its_input_hooks_summary() {
+        let lines = [
+            "run the tests again",
+            "/quit",
+            "  /help now",
+            "/quitting",
+            "/unknown x",
+            "a /quit",
+        ]
+        .map(String::from)
+        .to_vec();
+        let queued = queued_lines(lines, &commands());
+        let summaries: Vec<Option<&str>> = queued.iter().map(|line| line.summary.as_deref()).collect();
+        assert_eq!(
+            summaries,
+            [
+                None,
+                Some("end the chat"),
+                Some("list these commands"),
+                None,
+                None,
+                None
+            ],
+            "only a command the input hook declares has one"
+        );
+        assert_eq!(
+            queued_lines(vec!["/quit".into()], &SlashCommands::default())[0].summary,
+            None,
+            "the console has no summaries of its own"
+        );
+    }
+
+    #[test]
+    fn initial_text_reaches_the_prompt_in_place_of_a_suggestion() {
+        assert_eq!(
+            starting(LineStart::Text("half typed\nqueued".into())),
+            (None, "half typed\nqueued".to_string())
+        );
+        let (suggestion, initial) = starting(LineStart::Suggested(aw_command::Suggestion::new("add a hook")));
+        assert_eq!(
+            suggestion.map(|suggestion| suggestion.text).as_deref(),
+            Some("add a hook")
+        );
+        assert_eq!(initial, "");
+        assert_eq!(starting(LineStart::Empty), (None, String::new()));
     }
 }

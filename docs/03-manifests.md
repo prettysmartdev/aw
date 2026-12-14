@@ -129,7 +129,7 @@ A hook with the same name and `replace = true` replaces a default in place, with
 
 | Component | `config` | Default |
 |---|---|---|
-| `aw-driver-default` | `max_steps`: model calls in one turn before it stops | `100` |
+| `aw-driver-default` | `max_steps`: model calls in one turn before it stops; `queued`: when messages you send during a turn reach the model, `"between-steps"` (after the tool results of each step, in the same turn) or `"next-turn"` (each as a turn of its own, after this one); see [Typing while the agent works](02-chatting.md#typing-while-the-agent-works) | `100`; `"between-steps"` |
 | `aw-context-basic` | `system`: the system prompt; `max_tokens`: a cap on each answer | a short assistant prompt; none |
 | `aw-gate-ask` | `allow`: tool names allowed without asking, e.g. `["read_file", "list_dir"]` | `[]` |
 | `aw-output-cli` | `show_thinking`: stream the model's thinking dim instead of `thought for 6s` | `false` |

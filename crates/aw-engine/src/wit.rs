@@ -2,8 +2,18 @@
 
 use aw_data::HookKind;
 
-/// The `aw:hooks` package version this host implements.
-pub(crate) const HOOKS_VERSION: &str = "0.1.0";
+/// The `aw:hooks` and `aw:host` package version this host implements.
+///
+/// Versions are semver-compatible when they share their first non-zero
+/// number (`0.1.0` and `0.1.1`): Wasmtime links a component's import of
+/// either to the host's definition, and finds its exports under either, so
+/// components built against every earlier `0.1` release keep loading.
+/// Functions a later version adds are absent from older components; the
+/// graph answers for them (`take-waiting` and `waiting` of `input`).
+pub(crate) const HOOKS_VERSION: &str = "0.1.1";
+
+/// The prefix every version compatible with [`HOOKS_VERSION`] starts with.
+const COMPATIBLE: &str = "0.1.";
 
 /// The interface a hook of `kind` exports, and that its callers import.
 pub(crate) fn interface(kind: HookKind) -> String {
@@ -13,6 +23,15 @@ pub(crate) fn interface(kind: HookKind) -> String {
 /// The interface a hook exports to offer slash commands.
 pub(crate) fn commands_interface() -> String {
     format!("aw:hooks/commands@{HOOKS_VERSION}")
+}
+
+/// Whether `name`, a component's import or export, is `interface` (as
+/// [`interface`] names it) at a version this host is compatible with.
+pub(crate) fn is_compatible(name: &str, interface: &str) -> bool {
+    match (name.split_once('@'), interface.split_once('@')) {
+        (Some((path, version)), Some((wanted, _))) => path == wanted && version.starts_with(COMPATIBLE),
+        _ => false,
+    }
 }
 
 /// Whether an import is one the host provides to every hook.
@@ -43,7 +62,7 @@ pub(crate) fn is_provided_import(name: &str) -> bool {
         let is_hook = HookKind::ALL
             .iter()
             .any(|kind| *kind != HookKind::Driver && kind.as_str() == interface);
-        return (is_hook || interface == "types") && version.starts_with("0.1.");
+        return (is_hook || interface == "types") && version.starts_with(COMPATIBLE);
     }
     false
 }
@@ -81,7 +100,19 @@ mod tests {
 
     #[test]
     fn interfaces_are_versioned() {
-        assert_eq!(interface(HookKind::Model), "aw:hooks/model@0.1.0");
+        assert_eq!(interface(HookKind::Model), "aw:hooks/model@0.1.1");
+    }
+
+    #[test]
+    fn earlier_compatible_versions_match() {
+        let input = interface(HookKind::Input);
+        assert!(is_compatible("aw:hooks/input@0.1.0", &input));
+        assert!(is_compatible("aw:hooks/input@0.1.1", &input));
+        assert!(is_compatible("aw:hooks/input@0.1.7", &input));
+        assert!(!is_compatible("aw:hooks/input@0.2.0", &input));
+        assert!(!is_compatible("aw:hooks/input", &input));
+        assert!(!is_compatible("aw:hooks/output@0.1.0", &input));
+        assert!(!is_compatible("aw:hooks/input@0.1.0", "aw:hooks/input"));
     }
 
     #[test]
@@ -101,6 +132,8 @@ mod tests {
             "aw:host/stdio@0.1.0",
             "aw:hooks/types@0.1.0",
             "aw:hooks/model@0.1.0",
+            "aw:host/terminal@0.1.1",
+            "aw:hooks/input@0.1.1",
         ] {
             assert!(is_provided_import(name), "{name}");
         }

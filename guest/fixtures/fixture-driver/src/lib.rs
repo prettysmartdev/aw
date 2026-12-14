@@ -2,9 +2,11 @@
 //!
 //! It runs the classic loop (input, context, model, output, tools) until
 //! input ends, then makes each tool call listed in its `tool_calls` config.
-//! It never asks the gates: the host does, for every tool call. Every step
-//! is appended to the `trace` state key, one line each, so host tests can
-//! check ordering, stacking and failures.
+//! It never asks the gates: the host does, for every tool call. After each
+//! step's tool results it takes the user messages waiting in the input stack
+//! (`input.take-waiting`) into the turn, each traced as `waiting: <text>`.
+//! Every step is appended to the `trace` state key, one line each, so host
+//! tests can check ordering, stacking and failures.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
 // imports and exports. Its invariants are wit-bindgen's and the component
@@ -95,6 +97,10 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
                 role: Role::Tool,
                 parts: vec![Part::ToolResult(result)],
             });
+        }
+        for message in input::take_waiting().await? {
+            trace.push(format!("waiting: {}", text(&message)));
+            messages.push(message);
         }
     }
 }

@@ -186,6 +186,43 @@ pub async fn read_line(prompt: &str) -> Result<Option<String>, TerminalError> {
     host::read_line(prompt.to_string()).await
 }
 
+/// The lines the user sent during the turn that nothing has read yet,
+/// oldest first. [`read_line`] returns the first of them at once, without
+/// reading. Empty when the user is not chatting, or without the grant
+/// `permissions = { terminal = true }`, which these functions need like
+/// [`read_line`].
+///
+/// An input hook answers [`Input::take_waiting`](crate::Input::take_waiting)
+/// with them: it looks at the queue, then takes the plain messages before
+/// the first slash command, which stays queued for [`read_line`] at the
+/// turn boundary.
+///
+/// ```no_run
+/// # fn demo() -> Vec<String> {
+/// let plain = aw::terminal::queued()
+///     .iter()
+///     .take_while(|line| !line.trim_start().starts_with('/'))
+///     .count();
+/// aw::terminal::take_queued(plain)
+/// # }
+/// ```
+pub fn queued() -> Vec<String> {
+    host::queued()
+}
+
+/// Removes and returns the first `count` queued lines, or every queued line
+/// when fewer are queued. Lines queued since a call to [`queued`] stay
+/// queued behind them.
+pub fn take_queued(count: usize) -> Vec<String> {
+    host::take_queued(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// Completes when a line is queued, at once if one is. It never completes
+/// when the user is not chatting, or without the terminal grant.
+pub async fn line_queued() {
+    host::line_queued().await;
+}
+
 /// Reads a single keypress. If nobody can answer, the host ends the session
 /// with an error telling the user to run in a terminal.
 pub async fn read_key() -> Result<Key, TerminalError> {

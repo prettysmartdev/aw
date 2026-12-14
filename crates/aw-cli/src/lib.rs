@@ -15,6 +15,7 @@ mod parse;
 mod render;
 mod statusline;
 mod stdio;
+mod turninput;
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -78,9 +79,11 @@ pub async fn run(args: Vec<OsString>, env: ProcessEnv, interrupts: Interrupts) -
     }
 }
 
-/// Clears the progress and restores the window title aw set, if it set
-/// any. The binary also calls it from its panic hook.
+/// Leaves the raw mode the input line of a turn entered, if it is open,
+/// clears the progress and restores the window title aw set, if it set any.
+/// The binary also calls it from its panic hook.
 pub fn reset_terminal() {
+    turninput::restore();
     osc::reset();
 }
 

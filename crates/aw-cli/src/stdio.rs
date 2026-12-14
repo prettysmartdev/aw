@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use aw_command::{
-    Console, ConsoleInfo, Key, MAX_STDIO_LINE, Status, StatusLine, StdioError, StreamInfo, Suggestion, TerminalError,
+    Console, ConsoleInfo, Key, LineStart, MAX_STDIO_LINE, Status, StatusLine, StdioError, StreamInfo, TerminalError,
     TerminalStream,
 };
 use futures::future::BoxFuture;
@@ -53,7 +53,7 @@ impl Console for StdioConsole {
     fn read_line(
         &self,
         _prompt: String,
-        _suggestion: Option<Suggestion>,
+        _start: LineStart,
     ) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
         Box::pin(async { Ok(None) })
     }

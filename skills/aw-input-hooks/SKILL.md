@@ -5,7 +5,7 @@ description: "Writes aw input hooks in Rust with aw-sdk: sources of user message
 
 # aw input hooks
 
-An input hook returns the next user message, or `None` when there is no more input and the session should end. The driver calls the head of the input stack once per turn. When the stack runs out there is no more input.
+An input hook returns the next user message, or `None` when there is no more input and the session should end. The driver calls the head of the input stack once per turn, and that call is the turn boundary. When the stack runs out there is no more input. An input hook may also hand over the messages the user sent while a turn runs (see below).
 
 ## An input hook
 
@@ -85,6 +85,55 @@ async fn dispatch(line: &str) -> aw::Result<Option<Option<Message>>> {
 ```
 
 - Keep anything that must outlive the component instance, such as a read position, in `aw::State<T>`.
+
+## Messages sent during a turn
+
+In a chat the user can send messages while a turn runs; the host queues them. `aw::terminal::read_line` returns the first queued line at once, so a hook that only implements `next` already runs each queued message as a turn of its own. To let the driver take them into the running turn (`aw::input::take_waiting()`, `aw::input::waiting()`), also implement `take_waiting` and `waiting`:
+
+```rust
+use aw::prelude::*;
+
+/// Reads messages from the terminal, and hands over those sent during a turn.
+#[derive(serde::Deserialize)]
+struct Line {}
+
+/// How many queued lines come before the first slash command.
+fn plain(queued: &[String]) -> usize {
+    queued.iter().take_while(|line| !line.trim_start().starts_with('/')).count()
+}
+
+#[aw::hook(permissions(terminal))]
+impl aw::Input for Line {
+    async fn next(&self) -> aw::Result<Option<Message>> {
+        Ok(aw::terminal::read_line("> ").await?.map(Message::user))
+    }
+
+    async fn take_waiting(&self) -> aw::Result<Vec<Message>> {
+        let count = plain(&aw::terminal::queued());
+        Ok(aw::terminal::take_queued(count).into_iter().map(Message::user).collect())
+    }
+
+    async fn waiting(&self) -> aw::Result<()> {
+        loop {
+            let queued = aw::terminal::queued();
+            if plain(&queued) > 0 {
+                return Ok(());
+            }
+            if !queued.is_empty() {
+                // A slash command heads the queue: nothing can be taken this turn.
+                std::future::pending::<()>().await;
+            }
+            aw::terminal::line_queued().await;
+        }
+    }
+}
+```
+
+- `take_waiting` and `waiting` are **not** turn boundaries: no setting change or reload applies when they return. So never take a slash command there: leave it, and everything after it, queued for `next` to read and dispatch at the boundary. Peek with `queued()`, then `take_queued(count)`: lines queued between the two calls stay queued behind the ones you take.
+- `take_waiting` returns at once, with an empty list when nothing can be taken. `waiting` completes only when `take_waiting` would return something; the driver races it against other work and drops it at the end of the turn.
+- The queue functions need the terminal grant like `read_line`, but have no error: without it, or outside a chat (`-p`, piped stdin, `aw -s`), `queued` and `take_queued` return nothing and `line_queued` never completes.
+- A hook that does not queue (it reads from somewhere else, or one request is in flight at a time, as with Open Responses) leaves both out. The defaults take nothing and never complete, so the driver gets every message from `next`.
+- Middleware gets pass-through `take_waiting` and `waiting` from `#[aw::hook]` when its `next` takes `next`. Implement them yourself only to rewrite the messages as you rewrite those of `next`, calling `next.take_waiting().await` and `next.waiting().await`.
 
 ## Build, test and add
 

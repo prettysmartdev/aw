@@ -21,8 +21,8 @@ mod bindings {
             package fixture:output;
 
             world output-prompt {
-                include aw:worlds/output@0.1.0;
-                export aw:hooks/prompt@0.1.0;
+                include aw:worlds/output@0.1.1;
+                export aw:hooks/prompt@0.1.1;
             }
         ",
         world: "fixture:output/output-prompt",

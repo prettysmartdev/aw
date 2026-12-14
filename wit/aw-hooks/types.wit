@@ -1,4 +1,4 @@
-package aw:hooks@0.1.0;
+package aw:hooks@0.1.1;
 
 /// Types shared by every hook interface.
 ///

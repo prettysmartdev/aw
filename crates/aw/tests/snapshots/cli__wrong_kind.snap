@@ -8,7 +8,7 @@ exit: 3
 --- stderr
   driver  compiling
   driver  compiled  [TIME]
-error[AW0305]: hook `driver` is a driver hook, but its component does not export `aw:hooks/driver@0.1.0`
+error[AW0305]: hook `driver` is a driver hook, but its component does not export `aw:hooks/driver@0.1.1`
  --> aw.toml:5:1
   |
 5 | [[hook]]

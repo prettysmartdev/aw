@@ -346,3 +346,215 @@ fn more_status_lines_than_granted_are_refused_whole() {
     }
     assert!(terminal.status().is_empty(), "no line of the call is shown");
 }
+
+/// A chat session whose model asks for one tool call before it answers, so
+/// the driver takes waiting messages once, between the two steps. `inputs`
+/// are the input stack's entries; `queued` is what the user sent during the
+/// turn, queued before the session starts.
+fn queue_session(home: &TestHome, inputs: &[String], queued: &[&str]) -> (aw_test::Run, ScriptedTerminal) {
+    let mut hooks = vec![driver("")];
+    hooks.extend(inputs.iter().cloned());
+    hooks.extend([
+        hook(
+            "model",
+            "model",
+            "model",
+            "config = { tool_call = 'lookup', reply = 'done' }",
+        ),
+        hook("output", "output", "output", ""),
+        hook("gate", "gate", "gate", "config = { decision = 'allow' }"),
+        hook("tools", "tools", "tools", "config = { tool = 'lookup', result = '42' }"),
+    ]);
+    let manifest = home.resolve(&manifest(&hooks));
+    let terminal = ScriptedTerminal::chat(Vec::<String>::new());
+    terminal.queue(queued.iter().copied());
+    let run = home.run_on(&manifest, &home.env(), &terminal);
+    (run, terminal)
+}
+
+/// An input hook named `name` yielding `hi`, answering `take-waiting` as its
+/// `queue` config says, with `extra` TOML lines.
+fn queueing_input(name: &str, queue: &str, extra: &str) -> String {
+    hook(
+        name,
+        "input",
+        "input",
+        &format!("config = {{ messages = '[\"hi\"]', queue = '{queue}' }}\n{extra}"),
+    )
+}
+
+/// The trace of a turn in which the driver took `waiting` between steps.
+/// The fixture model asks for the tool whenever a user message comes last,
+/// so a turn that took messages makes one more call.
+fn trace_with_waiting(waiting: &[&str]) -> Vec<String> {
+    let step = ["system: ", "assistant: ", "call lookup: ok: 42"];
+    let mut trace = vec!["input: hi"];
+    trace.extend(step);
+    if !waiting.is_empty() {
+        trace.extend(waiting);
+        trace.extend(step);
+    }
+    trace.extend(["system: ", "assistant: done"]);
+    trace.into_iter().map(str::to_string).collect()
+}
+
+#[test]
+fn a_granted_input_hook_takes_queued_lines_up_to_a_slash_command() {
+    let home = TestHome::new();
+    let input = queueing_input("input", "terminal", "permissions = { terminal = true }");
+    let (run, terminal) = queue_session(&home, &[input], &["also b", "and c", "/model x", "after"]);
+    assert_eq!(run.trace(), trace_with_waiting(&["waiting: also b", "waiting: and c"]));
+    assert!(run.events.is_empty(), "{:?}", run.events);
+    assert_eq!(terminal.taken(), ["also b", "and c"]);
+    // Not a turn boundary: the slash command, and what follows it, wait for
+    // `read-line` at the boundary.
+    assert_eq!(terminal.still_queued(), ["/model x", "after"]);
+}
+
+#[test]
+fn queued_lines_without_the_terminal_grant_are_refused() {
+    let home = TestHome::new();
+    let input = queueing_input("input", "terminal", "");
+    let (run, terminal) = queue_session(&home, &[input], &["also b"]);
+    assert_eq!(run.trace(), trace_with_waiting(&[]));
+    match &run.events[..] {
+        [SessionEvent::Denied(denial)] => {
+            assert_eq!(denial.hook.name, "input");
+            assert_eq!(denial.capability, DeniedCapability::Terminal);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(terminal.taken().is_empty());
+    assert_eq!(terminal.still_queued(), ["also b"]);
+}
+
+#[test]
+fn input_middleware_passes_take_waiting_on() {
+    let home = TestHome::new();
+    let outer = queueing_input("outer", "next", "");
+    let inner = queueing_input("inner", "terminal", "permissions = { terminal = true }");
+    let (run, terminal) = queue_session(&home, &[outer, inner], &["also b"]);
+    assert_eq!(run.trace(), trace_with_waiting(&["waiting: also b"]));
+    assert!(run.events.is_empty(), "{:?}", run.events);
+    assert_eq!(terminal.taken(), ["also b"]);
+}
+
+#[test]
+fn the_end_of_the_input_stack_has_nothing_waiting() {
+    let home = TestHome::new();
+    let input = queueing_input("input", "next", "permissions = { terminal = true }");
+    let (run, terminal) = queue_session(&home, &[input], &["also b"]);
+    assert_eq!(run.trace(), trace_with_waiting(&[]));
+    assert!(run.events.is_empty(), "{:?}", run.events);
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(terminal.still_queued(), ["also b"]);
+}
+
+#[test]
+fn an_input_hook_built_against_0_1_0_loads_and_has_nothing_waiting() {
+    let home = TestHome::new();
+    let input = hook(
+        "input",
+        "input",
+        "input-v0-1",
+        "config = { messages = '[\"hi\"]' }\npermissions = { terminal = true }",
+    );
+    let (run, terminal) = queue_session(&home, &[input], &["also b"]);
+    assert_eq!(run.trace(), trace_with_waiting(&[]));
+    assert!(run.events.is_empty(), "{:?}", run.events);
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    // The line waits for the next turn, one turn per queued message.
+    assert_eq!(terminal.still_queued(), ["also b"]);
+}
+
+/// Runs `test` on a fresh tokio runtime.
+fn block<F: Future>(test: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(test)
+}
+
+/// The input fixture `fixture` with `config`, granted the terminal, on
+/// `terminal`, started in the hook harness.
+async fn harnessed_input(fixture_name: &str, config: &str, terminal: &ScriptedTerminal) -> aw_test::Running {
+    aw_test::Harness::load(fixture(fixture_name))
+        .unwrap()
+        .cache_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
+        .with_config(toml::from_str(config).unwrap())
+        .with_permissions(toml::from_str("terminal = true").unwrap())
+        .with_terminal(terminal.clone())
+        .start()
+        .await
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// How long a call that should not complete is given.
+const NOT_YET: std::time::Duration = std::time::Duration::from_millis(300);
+
+#[test]
+fn waiting_completes_when_a_line_is_queued() {
+    block(async {
+        let terminal = ScriptedTerminal::chat(Vec::<String>::new());
+        let mut hook = harnessed_input("input", "queue = 'terminal'", &terminal).await;
+        assert!(tokio::time::timeout(NOT_YET, hook.waiting()).await.is_err());
+        terminal.queue(["also b"]);
+        let waited = tokio::time::timeout(std::time::Duration::from_secs(10), hook.waiting()).await;
+        assert!(matches!(waited, Ok(Ok(Ok(())))), "{waited:?}");
+        let taken = hook.take_waiting().await.unwrap().unwrap();
+        assert_eq!(taken.len(), 1);
+        assert!(terminal.still_queued().is_empty());
+        hook.stop().await;
+    });
+}
+
+#[test]
+fn waiting_never_completes_for_a_hook_that_doesnt_queue() {
+    block(async {
+        let terminal = ScriptedTerminal::chat(Vec::<String>::new());
+        terminal.queue(["queued"]);
+        // A hook that doesn't queue never completes `waiting`.
+        let mut hook = harnessed_input("input", "messages = '[\"hi\"]'", &terminal).await;
+        let waited = tokio::time::timeout(NOT_YET, hook.waiting()).await;
+        assert!(waited.is_err(), "{waited:?}");
+        assert_eq!(hook.take_waiting().await.unwrap().unwrap(), []);
+        // `next` ends the turn, which waits for no call in flight.
+        let next = tokio::time::timeout(std::time::Duration::from_secs(10), hook.next()).await;
+        assert!(matches!(next, Ok(Ok(Ok(Some(_))))), "{next:?}");
+        hook.stop().await;
+    });
+}
+
+#[test]
+fn the_host_answers_take_waiting_for_a_0_1_0_input_hook() {
+    block(async {
+        let terminal = ScriptedTerminal::chat(Vec::<String>::new());
+        terminal.queue(["queued"]);
+        let mut hook = harnessed_input("input-v0-1", "messages = '[\"hi\"]'", &terminal).await;
+        assert_eq!(hook.take_waiting().await.unwrap().unwrap(), []);
+        assert!(tokio::time::timeout(NOT_YET, hook.waiting()).await.is_err());
+        assert_eq!(terminal.still_queued(), ["queued"]);
+        hook.stop().await;
+    });
+}
+
+#[test]
+fn an_sdk_input_hook_with_nothing_queued_waits_without_trapping() {
+    block(async {
+        let terminal = ScriptedTerminal::chat(Vec::<String>::new());
+        let mut hook = aw_test::Harness::load(aw_test::component("aw-openresponses"))
+            .unwrap()
+            .kind(aw_data::HookKind::Input)
+            .cache_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
+            .with_terminal(terminal.clone())
+            .start()
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let waited = tokio::time::timeout(NOT_YET, hook.waiting()).await;
+        assert!(waited.is_err(), "{waited:?}");
+        assert_eq!(hook.take_waiting().await.unwrap().unwrap(), []);
+        hook.stop().await;
+    });
+}

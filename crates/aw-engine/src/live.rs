@@ -164,6 +164,30 @@ impl LiveHook {
         self.call(HookKind::Input, "next", ()).await
     }
 
+    /// `input.take-waiting`; an input hook built against `aw:hooks@0.1.0`
+    /// answers with nothing, as the graph answers for it.
+    pub async fn take_waiting(&self) -> HookCall<Vec<Message>> {
+        let interface = wit::interface(HookKind::Input);
+        let called = self
+            .handle
+            .call_if_exported::<(), (Result<Vec<Message>, HookError>,)>(&interface, "take-waiting", (), false)
+            .await?;
+        Ok(called.map_or_else(|| Ok(Vec::new()), |(result,)| result))
+    }
+
+    /// `input.waiting`. It may never complete: drop it to stop waiting.
+    pub async fn waiting(&self) -> HookCall<()> {
+        let interface = wit::interface(HookKind::Input);
+        let called = self
+            .handle
+            .call_if_exported::<(), (Result<(), HookError>,)>(&interface, "waiting", (), true)
+            .await?;
+        match called {
+            Some((result,)) => Ok(result),
+            None => std::future::pending().await,
+        }
+    }
+
     /// `context.prepare`.
     pub async fn prepare(&self, request: Request) -> HookCall<Request> {
         self.call(HookKind::Context, "prepare", (request,)).await

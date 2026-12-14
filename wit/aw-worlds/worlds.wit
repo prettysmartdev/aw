@@ -1,4 +1,4 @@
-package aw:worlds@0.1.0;
+package aw:worlds@0.1.1;
 
 /// Everything a hook may import: WASI 0.3, `wasi:config`, the `aw:host`
 /// interfaces and the hook interfaces of every kind it may call. A
@@ -9,23 +9,23 @@ world hook {
     import wasi:http/client@0.3.0;
     import wasi:config/store@0.2.0-rc.1;
 
-    import aw:host/state@0.1.0;
-    import aw:host/conversation@0.1.0;
-    import aw:host/log@0.1.0;
-    import aw:host/terminal@0.1.0;
-    import aw:host/process@0.1.0;
-    import aw:host/status@0.1.0;
-    import aw:host/commands@0.1.0;
-    import aw:host/manifest@0.1.0;
-    import aw:host/stdio@0.1.0;
+    import aw:host/state@0.1.1;
+    import aw:host/conversation@0.1.1;
+    import aw:host/log@0.1.1;
+    import aw:host/terminal@0.1.1;
+    import aw:host/process@0.1.1;
+    import aw:host/status@0.1.1;
+    import aw:host/commands@0.1.1;
+    import aw:host/manifest@0.1.1;
+    import aw:host/stdio@0.1.1;
 
-    import aw:hooks/input@0.1.0;
-    import aw:hooks/context@0.1.0;
-    import aw:hooks/model@0.1.0;
-    import aw:hooks/tools@0.1.0;
-    import aw:hooks/gate@0.1.0;
-    import aw:hooks/prompt@0.1.0;
-    import aw:hooks/output@0.1.0;
+    import aw:hooks/input@0.1.1;
+    import aw:hooks/context@0.1.1;
+    import aw:hooks/model@0.1.1;
+    import aw:hooks/tools@0.1.1;
+    import aw:hooks/gate@0.1.1;
+    import aw:hooks/prompt@0.1.1;
+    import aw:hooks/output@0.1.1;
 }
 
 /// A hook of one kind. A component may target several of these worlds: one
@@ -34,46 +34,46 @@ world hook {
 /// stack.
 world driver {
     include hook;
-    export aw:hooks/driver@0.1.0;
+    export aw:hooks/driver@0.1.1;
 }
 
 world input {
     include hook;
-    export aw:hooks/input@0.1.0;
+    export aw:hooks/input@0.1.1;
 }
 
 world context {
     include hook;
-    export aw:hooks/context@0.1.0;
+    export aw:hooks/context@0.1.1;
 }
 
 world model {
     include hook;
-    export aw:hooks/model@0.1.0;
+    export aw:hooks/model@0.1.1;
 }
 
 world tools {
     include hook;
-    export aw:hooks/tools@0.1.0;
+    export aw:hooks/tools@0.1.1;
 }
 
 world gate {
     include hook;
-    export aw:hooks/gate@0.1.0;
+    export aw:hooks/gate@0.1.1;
 }
 
 world prompt {
     include hook;
-    export aw:hooks/prompt@0.1.0;
+    export aw:hooks/prompt@0.1.1;
 }
 
 world output {
     include hook;
-    export aw:hooks/output@0.1.0;
+    export aw:hooks/output@0.1.1;
 }
 
 /// Slash commands, exported beside a component's other kinds.
 world commands {
     include hook;
-    export aw:hooks/commands@0.1.0;
+    export aw:hooks/commands@0.1.1;
 }

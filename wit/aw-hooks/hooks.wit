@@ -6,12 +6,30 @@ interface driver {
     run: async func() -> result<_, hook-error>;
 }
 
-/// Produces user turns.
+/// Produces user turns, and the messages the user sent while a turn runs.
 interface input {
     use types.{message, hook-error};
 
     /// Returns the next user message, or none when the session should end.
+    /// The driver's call to the head of the stack is the turn boundary.
     next: async func() -> result<option<message>, hook-error>;
+
+    /// Takes the user messages already waiting, without waiting for more.
+    /// Not a turn boundary: no setting change or reload applies. A slash
+    /// command stays queued, with everything after it, for `next` to
+    /// dispatch at the boundary. Empty when nothing waits, or when the
+    /// input hook doesn't queue.
+    ///
+    /// Middleware passes the call on, rewriting the messages as it rewrites
+    /// those of `next`; the end of the stack answers with an empty list.
+    take-waiting: async func() -> result<list<message>, hook-error>;
+
+    /// Completes when `take-waiting` would return at least one message.
+    /// A hook that doesn't queue never completes it. Not a turn boundary.
+    ///
+    /// Middleware passes the call on; the end of the stack never completes
+    /// it.
+    waiting: async func() -> result<_, hook-error>;
 }
 
 /// Builds the model request: system prompt, memory, skills, tools.

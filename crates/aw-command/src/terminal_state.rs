@@ -21,7 +21,8 @@ pub enum TerminalState {
     Working,
     /// A question, an approval or a picker waits for the user.
     Waiting,
-    /// aw waits for the next message.
+    /// aw waits for the next message, with nothing queued: a turn that
+    /// starts straight from the queue goes from working to working.
     Idle,
     /// The last turn failed; until the next one starts.
     Error,
