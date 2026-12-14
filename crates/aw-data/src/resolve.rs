@@ -333,6 +333,20 @@ impl ResolvedManifest {
         Ok(())
     }
 
+    /// Binds each hook to the kinds the hook of the same name has in
+    /// `running`, a bound manifest that [`classify`](crate::manifest::classify)
+    /// finds no change from: what the session runs when a reload changes
+    /// nothing, with this file's text. Unbound, the manifest a later reload
+    /// is classified against would have no kinds and no driver.
+    pub fn bind_kinds_from(&mut self, running: &ResolvedManifest) -> Result<(), ManifestError> {
+        let kinds = running
+            .hooks
+            .iter()
+            .map(|hook| (hook.name.clone(), hook.kinds.clone()))
+            .collect();
+        self.bind_kinds(&kinds)
+    }
+
     /// Logging settings.
     pub fn log(&self) -> &LogSettings {
         &self.log

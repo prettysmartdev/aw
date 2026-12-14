@@ -635,7 +635,12 @@ const RETRY: &str =
 #[test]
 fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
     let home = TestHome::new();
-    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done"), Reply::fixture("done")]);
+    let fake = FakeAnthropic::start([
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
     example(&home, &fake, "");
     let full = manifest(&home);
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -653,6 +658,7 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
     let_the_watcher_see();
     aw.send("again\r").unwrap();
     expect(&mut aw, "manifest reloaded: retry added to model");
+    expect(&mut aw, "changed on disk");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
 
@@ -670,12 +676,21 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
     expect(&mut aw, "manifest reloaded: anthropic changed, lookup added to tools");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
+
+    // A change on disk that changes nothing the agent runs is still shown.
+    home.write("aw.toml", &format!("# a comment\n{changed}{tool}"));
+    let_the_watcher_see();
+    aw.send("once more\r").unwrap();
+    expect(&mut aw, "manifest reloaded: no changes");
+    expect(&mut aw, "changed on disk");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
 
     let requests = fake.requests();
-    assert_eq!(requests.len(), 3, "the retry hook passes each request on once");
+    assert_eq!(requests.len(), 4, "the retry hook passes each request on once");
     assert_eq!(requests[1].body["messages"].as_array().unwrap().len(), 3);
     assert_eq!(requests[2].body["model"], "claude-sonnet-5-5");
     assert_eq!(

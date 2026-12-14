@@ -131,7 +131,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 
 ### Reloads
 - aw watches the manifest it runs and its lock. A change, `/reload` or `SIGHUP` reloads it before the next message is sent; nothing changes mid-turn. `/reload` answers `the manifest reloads before your next message`.
-- A reload that narrows or keeps what the agent can do applies with one line: `↻ manifest reloaded: retry added to model` (`~` without Unicode).
+- A reload that narrows or keeps what the agent can do applies with one line: `↻ manifest reloaded: retry added to model` (`~` without Unicode), followed, dim, by what started it: `changed on disk`, `/reload`, `SIGHUP` or `hook edit`. A reload that finds nothing to change says so the same way, `↻ manifest reloaded: no changes  changed on disk`, so no reload is ever silent.
 - A reload that widens it asks first, drawn by aw itself:
   ```
   ? The manifest changed. These changes widen what the agent can do:

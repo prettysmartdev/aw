@@ -385,10 +385,9 @@ impl Reloader<'_> {
         let lock_path = after.lock_path();
         let lock_before = std::fs::read(&lock_path).ok();
         let (lock_changed, after) = match self.stage(after, &mut lock, &mut approved, ask, frontend).await {
-            // Unchanged before anything was fetched: it runs as the running
-            // manifest does, whose hooks' kinds are known.
-            Ok(Staging::Unchanged(manifest)) if !manifest.is_bound() => (false, self.running.clone()),
-            Ok(Staging::Unchanged(manifest)) => (false, *manifest),
+            // It runs as the running manifest does, whose hooks' kinds are
+            // known.
+            Ok(Staging::Unchanged(manifest)) => (false, self.unchanged(*manifest)),
             Ok(Staging::Ready(reload, _)) => (reload.prepared.lock_changed(), reload.manifest),
             Ok(Staging::Declined) => return Err(Refused::Declined),
             Err(error @ AwError::ReloadRefused { .. }) => return Err(Refused::NeedsApproval(error)),

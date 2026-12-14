@@ -107,7 +107,7 @@ pub(crate) struct Reloader<'r> {
     applying: Option<Staged>,
     /// The manifest a reload handed to the session, and what to say once
     /// it applies.
-    pending: Option<(ResolvedManifest, String)>,
+    pending: Option<(ResolvedManifest, String, ReloadTrigger)>,
     /// What the terminal is told of the session's state.
     terminal: SharedStates,
 }
@@ -212,11 +212,25 @@ impl<'r> Reloader<'r> {
         self
     }
 
+    /// What runs once `manifest`, which [`stage`](Self::stage) found
+    /// unchanged, takes the running one's place: it with the running hooks'
+    /// kinds, as staging may find it unchanged before anything is fetched
+    /// and bound; else the running manifest.
+    pub(crate) fn unchanged(&self, mut manifest: ResolvedManifest) -> ResolvedManifest {
+        if manifest.is_bound() {
+            return manifest;
+        }
+        match manifest.bind_kinds_from(&self.running) {
+            Ok(()) => manifest,
+            Err(_) => self.running.clone(),
+        }
+    }
+
     /// The manifest to reload to, after asking the user if it widens; none
     /// when nothing changed or the reload did not go ahead, which
     /// `frontend` has been told.
-    pub(crate) async fn reload(&mut self, frontend: &mut dyn RunFrontend) -> Option<Reload> {
-        let reload = match self.prepare(frontend).await {
+    pub(crate) async fn reload(&mut self, trigger: ReloadTrigger, frontend: &mut dyn RunFrontend) -> Option<Reload> {
+        let reload = match self.prepare(trigger, frontend).await {
             Ok(reload) => reload,
             Err(error) => {
                 frontend.notice(Notice::Error(error));
@@ -229,7 +243,11 @@ impl<'r> Reloader<'r> {
         reload
     }
 
-    async fn prepare(&mut self, frontend: &mut dyn RunFrontend) -> Result<Option<Reload>, AwError> {
+    async fn prepare(
+        &mut self,
+        trigger: ReloadTrigger,
+        frontend: &mut dyn RunFrontend,
+    ) -> Result<Option<Reload>, AwError> {
         let failed = |cause: AwError| AwError::ReloadFailed { cause: Box::new(cause) };
         let manifest = self
             .target
@@ -252,7 +270,8 @@ impl<'r> Reloader<'r> {
             .await
         {
             Ok(Staging::Unchanged(manifest)) => {
-                self.running = *manifest;
+                self.running = self.unchanged(*manifest);
+                frontend.status(reloaded("no changes", trigger));
                 self.applying = None;
                 Ok(None)
             }
@@ -261,7 +280,7 @@ impl<'r> Reloader<'r> {
                 if reload.prepared.lock_changed() {
                     lock.save(&lock_path).map_err(|error| failed(error.into()))?;
                 }
-                self.pending = Some((reload.manifest.clone(), summary(&late)));
+                self.pending = Some((reload.manifest.clone(), summary(&late), trigger));
                 Ok(Some(*reload))
             }
             Err(error @ AwError::ReloadRefused { .. }) => Err(error),
@@ -377,17 +396,12 @@ impl<'r> Reloader<'r> {
         match result {
             Ok(_) => {
                 self.applying = None;
-                if let Some((manifest, summary)) = pending {
+                if let Some((manifest, summary, trigger)) = pending {
                     self.terminal
                         .borrow_mut()
                         .reconfigure(manifest.terminal(), manifest.label(), frontend);
                     self.running = manifest;
-                    frontend.status(Status {
-                        kind: StatusKind::Reloaded,
-                        subject: None,
-                        text: format!("manifest reloaded: {summary}"),
-                        detail: None,
-                    });
+                    frontend.status(reloaded(&summary, trigger));
                 }
             }
             Err(error) => {
@@ -434,6 +448,28 @@ impl<'r> Reloader<'r> {
             }),
             Err(error) => frontend.notice(Notice::Error(error)),
         }
+    }
+}
+
+/// The line that says a reload ran: what came of it, and what started it,
+/// so a reload the user did not ask for is never silent.
+fn reloaded(summary: &str, trigger: ReloadTrigger) -> Status {
+    Status {
+        kind: StatusKind::Reloaded,
+        subject: None,
+        text: format!("manifest reloaded: {summary}"),
+        detail: Some(trigger_text(trigger).to_string()),
+    }
+}
+
+/// What started a reload, in a few words.
+fn trigger_text(trigger: ReloadTrigger) -> &'static str {
+    match trigger {
+        ReloadTrigger::Watcher => "changed on disk",
+        ReloadTrigger::Command => "/reload",
+        ReloadTrigger::Signal => "SIGHUP",
+        ReloadTrigger::Manifest => "hook edit",
+        _ => "reload",
     }
 }
 
@@ -544,6 +580,22 @@ mod tests {
             summary(&classification),
             "mcp: http api.github.com:443 (new), llm: config model changed"
         );
+    }
+
+    #[test]
+    fn every_reload_says_what_started_it() {
+        let cases = [
+            (ReloadTrigger::Watcher, "changed on disk"),
+            (ReloadTrigger::Command, "/reload"),
+            (ReloadTrigger::Signal, "SIGHUP"),
+            (ReloadTrigger::Manifest, "hook edit"),
+        ];
+        for (trigger, detail) in cases {
+            let status = reloaded("no changes", trigger);
+            assert_eq!(status.kind, StatusKind::Reloaded);
+            assert_eq!(status.text, "manifest reloaded: no changes");
+            assert_eq!(status.detail.as_deref(), Some(detail));
+        }
     }
 
     #[test]

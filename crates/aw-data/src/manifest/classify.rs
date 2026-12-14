@@ -902,13 +902,7 @@ mod tests {
         /// bound: a hook joins its `kind`, a default the kind it is named
         /// after (`ui` joins output and prompt).
         fn resolve(&self, aw: &str, body: &str) -> ResolvedManifest {
-            let text = format!("[aw]\nmanifest = 1\n{aw}\n{body}");
-            let manifest = Manifest::parse(SourceFile::new(self.dir.path().join("aw.toml"), text)).unwrap();
-            let mut resolved = ResolvedManifest::builder(manifest, &self.env, &self.home)
-                .defaults(defaults())
-                .without_driver()
-                .build()
-                .unwrap();
+            let mut resolved = self.unbound(aw, body);
             let kinds = resolved
                 .hooks()
                 .iter()
@@ -923,6 +917,18 @@ mod tests {
                 .collect();
             resolved.bind_kinds(&kinds).unwrap();
             resolved
+        }
+
+        /// `body` after the `[aw]` header, resolved over the defaults, its
+        /// kinds not bound yet: as a reload reads it before fetching.
+        fn unbound(&self, aw: &str, body: &str) -> ResolvedManifest {
+            let text = format!("[aw]\nmanifest = 1\n{aw}\n{body}");
+            let manifest = Manifest::parse(SourceFile::new(self.dir.path().join("aw.toml"), text)).unwrap();
+            ResolvedManifest::builder(manifest, &self.env, &self.home)
+                .defaults(defaults())
+                .without_driver()
+                .build()
+                .unwrap()
         }
     }
 
@@ -1574,6 +1580,33 @@ path = "second.wasm"
         );
         let after = fixture.resolve("", &edit("model = \"small\"", "model = \"large\""));
         assert!(classify(&before, &after).restart.is_empty());
+    }
+
+    #[test]
+    fn a_reload_that_changes_nothing_keeps_the_running_kinds() {
+        let fixture = Fixture::new();
+        let running = fixture.resolve("", BASE);
+        // The same hooks, before anything is fetched: a reload that finds
+        // nothing changed runs this, with its new text.
+        let mut unchanged = fixture.unbound("", &format!("# a comment\n{BASE}"));
+        assert!(classify(&running, &unchanged).is_empty());
+        unchanged.bind_kinds_from(&running).unwrap();
+        assert!(unchanged.is_bound());
+        assert!(running.driver().is_some());
+        assert_eq!(
+            unchanged.driver().map(|hook| hook.name.as_str()),
+            running.driver().map(|hook| hook.name.as_str())
+        );
+
+        // A tools hook added afterwards is only that, not a driver change.
+        let after = fixture.unbound(
+            "",
+            &format!("# a comment\n{BASE}\n[[hook]]\nname = \"gh\"\nkind = \"tools\"\npath = \"shell.wasm\"\n"),
+        );
+        let classification = classify(&unchanged, &after);
+        assert!(classification.restart.is_empty(), "{:?}", classification.restart);
+        let deltas: Vec<String> = classification.hooks.iter().map(ToString::to_string).collect();
+        assert_eq!(deltas, ["gh added to tools"]);
     }
 
     #[test]

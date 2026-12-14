@@ -320,9 +320,9 @@ struct Events<'a, 'r> {
 }
 
 impl SessionFrontend for Events<'_, '_> {
-    fn reload(&mut self, _trigger: ReloadTrigger) -> LocalBoxFuture<'_, Option<Reload>> {
+    fn reload(&mut self, trigger: ReloadTrigger) -> LocalBoxFuture<'_, Option<Reload>> {
         let Events { frontend, reloader, .. } = self;
-        Box::pin(reloader.reload(&mut **frontend))
+        Box::pin(reloader.reload(trigger, &mut **frontend))
     }
 
     fn reloaded(&mut self, result: Result<Reconfigured, EngineError>) {
