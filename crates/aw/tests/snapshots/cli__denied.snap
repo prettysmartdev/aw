@@ -9,8 +9,10 @@ exit: 0
   driver  compiled  [TIME]
   sandbox  compiling
   sandbox  compiled  [TIME]
-Ready  2 compiled  [TIME]
-aw.lock  pinned 2 components
+  gate  compiling
+  gate  compiled  [TIME]
+Ready  3 compiled  [TIME]
+aw.lock  pinned 3 components
 error[AW0213]: hook `sandbox` was denied network access to api.example.com:443
   --> aw.toml:11:1
    |

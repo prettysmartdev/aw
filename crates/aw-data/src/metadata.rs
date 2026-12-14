@@ -47,7 +47,7 @@ pub struct ComponentMetadata {
 pub enum PermissionRequest {
     /// HTTP requests to a `host:port`, or a pattern of them.
     Http(HttpGrant),
-    /// A URL scheme besides `https`, such as `http`.
+    /// A URL scheme besides `https`: only `http`.
     Scheme(String),
     /// An environment variable.
     Env(String),
@@ -284,11 +284,17 @@ impl ComponentMetadata {
                 .map(PermissionRequest::Http)
                 .map_err(MetadataError::Invalid)
         });
-        let schemes = raw.schemes.into_iter().map(|scheme| {
-            crate::manifest::validate_scheme(&scheme)
-                .map(|()| PermissionRequest::Scheme(scheme))
-                .map_err(MetadataError::Invalid)
-        });
+        // `https` and `data:` need no grant, so asking for them asks for
+        // nothing; any other scheme but `http` cannot be granted.
+        let schemes = raw
+            .schemes
+            .into_iter()
+            .filter(|scheme| !matches!(scheme.as_str(), "https" | "data"))
+            .map(|scheme| {
+                crate::manifest::validate_scheme(&scheme)
+                    .map(|()| PermissionRequest::Scheme(scheme))
+                    .map_err(MetadataError::Invalid)
+            });
         let env = raw.env.into_iter().map(|name| {
             crate::manifest::validate_env_name(&name)
                 .map(|()| PermissionRequest::Env(name))
@@ -498,6 +504,24 @@ mod tests {
             "named like the manifest's env grants"
         );
         assert_eq!(ComponentMetadata::parse([]), Ok(ComponentMetadata::default()));
+    }
+
+    #[test]
+    fn http_is_the_only_scheme_a_component_asks_for() {
+        let parse = |text: &str| ComponentMetadata::parse([text.as_bytes()]);
+        let asked = parse(r#"{"permissions":{"schemes":["http","https","data"]}}"#).unwrap();
+        assert_eq!(asked.permissions, [PermissionRequest::Scheme("http".into())]);
+        for scheme in ["file", "ftp"] {
+            assert_eq!(
+                parse(&format!(r#"{{"permissions":{{"schemes":["{scheme}"]}}}}"#))
+                    .unwrap_err()
+                    .to_string(),
+                MetadataError::Invalid(format!(
+                    "`{scheme}` is not a scheme to grant: the only scheme to grant is `http`; `https` is always allowed; `file:` URLs are governed by `fs`; `data:` URLs need no grant"
+                ))
+                .to_string()
+            );
+        }
     }
 
     #[test]

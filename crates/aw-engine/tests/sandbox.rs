@@ -8,8 +8,8 @@ use std::net::TcpListener;
 use aw_engine::{DeniedCapability, FailureReason, SessionEvent};
 use aw_test::{MANIFEST_HEADER, TestHome, hook};
 
-/// A session whose driver makes `calls` (a JSON array) directly to the tools
-/// hooks given.
+/// A session whose driver makes `calls` (a JSON array) to the tools hooks
+/// given, through a gate that allows every call.
 fn calls(calls: &str, tools: &[String]) -> String {
     let driver = hook(
         "driver",
@@ -17,7 +17,13 @@ fn calls(calls: &str, tools: &[String]) -> String {
         "driver",
         &format!("config = {{ tool_calls = '{calls}' }}"),
     );
-    format!("{MANIFEST_HEADER}{driver}{}", tools.concat())
+    format!("{MANIFEST_HEADER}{driver}{}{}", allow_gate(), tools.concat())
+}
+
+/// A gate that allows every call: the host asks the gates before any tool
+/// call runs, and with none every call is refused.
+fn allow_gate() -> String {
+    hook("gate", "gate", "gate", "config = { decision = 'allow' }")
 }
 
 fn sandbox(extra: &str) -> String {
@@ -100,7 +106,7 @@ fn a_secret_reaches_only_the_hook_whose_config_names_it() {
     let home = TestHome::new();
     let env = home.env().with_var("FIXTURE_SECRET", "s3cret");
     let text = format!(
-        "{MANIFEST_HEADER}{}{}{}{}{}",
+        "{MANIFEST_HEADER}{}{}{}{}{}{}",
         hook(
             "driver",
             "driver",
@@ -115,6 +121,7 @@ fn a_secret_reaches_only_the_hook_whose_config_names_it() {
             "config = { reply = { env = 'FIXTURE_SECRET' } }"
         ),
         hook("output", "output", "output", ""),
+        allow_gate(),
         sandbox(""),
     );
     let manifest = home.resolve_with(&text, Default::default(), &env);

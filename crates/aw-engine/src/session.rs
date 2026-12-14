@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use aw_data::{HookKind, ProcessEnv, ResolvedManifest, SettingError, Settings, StackName, session};
 use futures::future::LocalBoxFuture;
@@ -348,6 +349,7 @@ impl Session {
             session_dir,
         } = self;
         let driver = driver.ok_or(EngineError::NoDriver)?;
+        core.services.run();
         core.graph.spawn(&mut core.tasks);
         let handle = core
             .graph
@@ -522,6 +524,7 @@ impl SessionBuilder<'_> {
             aborts: abort_sender,
             registry,
             manifest: manifest_sender,
+            running: AtomicBool::new(false),
         });
         let graph = Graph::link(
             self.runtime.engine(),

@@ -1,4 +1,13 @@
 //! Test fixture: an output hook that reads every event and shows nothing.
+//!
+//! It appends each refused tool call it is told about to its `events` state
+//! key as `refused <tool>: <reason>`. With `tool_call = "<tool>"` it tries
+//! to call that tool when the session starts and appends
+//! `call <tool>: <outcome>` to its `calls` state key.
+//!
+//! It also exports a prompt, which answers with the first choice's key,
+//! or, with `tool_call`, tries that call first and answers with its
+//! outcome, so one component serves both kinds as `aw-output-cli` does.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
 // imports and exports. Its invariants are wit-bindgen's and the component
@@ -8,7 +17,15 @@
 #[allow(unsafe_code)]
 mod bindings {
     wit_bindgen::generate!({
-        world: "aw:worlds/output",
+        inline: "
+            package fixture:output;
+
+            world output-prompt {
+                include aw:worlds/output@0.1.1;
+                export aw:hooks/prompt@0.1.1;
+            }
+        ",
+        world: "fixture:output/output-prompt",
         path: [
             "../../../wit/deps/clocks.wit",
             "../../../wit/deps/random.wit",
@@ -30,7 +47,9 @@ mod bindings {
 
 use bindings::*;
 
-use aw::hooks::types::{Event, HookError, ModelEvent};
+use aw::hooks::tools;
+use aw::hooks::types::{Event, HookError, ModelEvent, Question, ToolActivity, ToolCall};
+use aw::host::state;
 use wit_bindgen::StreamReader;
 
 struct Output;
@@ -41,7 +60,61 @@ impl exports::aw::hooks::output::Guest for Output {
         Ok(())
     }
 
-    async fn notify(_event: Event) -> Result<(), HookError> {
+    async fn notify(event: Event) -> Result<(), HookError> {
+        match event {
+            Event::SessionStart => {
+                if let Some(outcome) = try_call().await {
+                    append("calls", &outcome);
+                }
+            }
+            Event::Tool(ToolActivity::Refused(refusal)) => {
+                append("events", &format!("refused {}: {}", refusal.call.name, refusal.reason));
+            }
+            _ => {}
+        }
         Ok(())
     }
+}
+
+impl exports::aw::hooks::prompt::Guest for Output {
+    async fn ask(question: Question) -> Result<String, HookError> {
+        if let Some(outcome) = try_call().await {
+            return Ok(outcome);
+        }
+        question
+            .choices
+            .first()
+            .map(|choice| choice.key.clone())
+            .ok_or(HookError::Unsupported)
+    }
+}
+
+/// Tries the call `tool_call` names, if any: `call <tool>: <outcome>`.
+async fn try_call() -> Option<String> {
+    let name = config("tool_call")?;
+    let call = ToolCall {
+        id: "from-output".to_string(),
+        name: name.clone(),
+        arguments: "{}".to_string(),
+    };
+    let outcome = match tools::call(call).await {
+        Ok(_) => "ok".to_string(),
+        Err(HookError::Denied(reason)) => format!("denied: {reason}"),
+        Err(other) => format!("{other:?}"),
+    };
+    Some(format!("call {name}: {outcome}"))
+}
+
+/// Appends `line` to the state key `key`.
+fn append(key: &str, line: &str) {
+    let mut lines = state::get(key).ok().flatten().unwrap_or_default();
+    if !lines.is_empty() {
+        lines.push(b'\n');
+    }
+    lines.extend_from_slice(line.as_bytes());
+    let _ = state::set(key, &lines);
+}
+
+fn config(key: &str) -> Option<String> {
+    wasi::config::store::get(key).ok().flatten()
 }

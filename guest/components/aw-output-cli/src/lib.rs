@@ -21,7 +21,7 @@ use aw::terminal::{self, Key, TerminalError};
 use serde::Deserialize;
 
 use crate::activity::Ticker;
-use crate::style::Style;
+use crate::style::{CLEAR_LINE, Style};
 
 /// The hooks' config.
 #[derive(Deserialize, aw::Config)]
@@ -60,7 +60,8 @@ impl Output for Cli {
 
 impl Cli {
     fn stop_ticker(&self) {
-        if let Some(ticker) = self.ticker.borrow_mut().take() {
+        let ticker = self.ticker.borrow_mut().take();
+        if let Some(ticker) = ticker {
             ticker.stop();
         }
     }
@@ -95,6 +96,13 @@ impl Prompt for Cli {
             color: info.status.color,
             unicode: info.unicode,
         };
+        // A gate asks about a call the driver already reported as started:
+        // stop its spinner and clear its line, so the question replaces it.
+        let ticker = self.ticker.borrow_mut().take();
+        if let Some(ticker) = ticker {
+            ticker.stop();
+            terminal::write_status(CLEAR_LINE).await?;
+        }
         if is_picker(&question) {
             return pick(style, info.interactive, &question).await;
         }

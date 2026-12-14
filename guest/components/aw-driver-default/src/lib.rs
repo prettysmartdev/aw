@@ -2,10 +2,11 @@
 //! runs the tool calls the model asks for until it answers without any, then
 //! waits for the next message.
 //!
-//! A tool call is offered to the gates, then run; a call the gates deny, or
-//! to a tool that was not offered, goes back to the model as a failed result
-//! and the loop goes on. A failed turn ends; in a one-shot run it ends the
-//! run with the error.
+//! A tool call goes to the tools stack, which the host sends through the
+//! gates first: the driver never asks the gates itself. A call the gates
+//! deny, or to a tool this driver did not offer, goes back to the model as a
+//! refused result and the loop goes on. A failed turn ends; in a one-shot run
+//! it ends the run with the error.
 //!
 //! The output stack sees each completion as it streams and hears
 //! `session-start`, `turn-start` and `turn-end` around each turn, each tool
@@ -22,7 +23,7 @@
 use std::time::Instant;
 
 use aw::prelude::*;
-use aw::{Conversation, ToolRefusal, ToolRun, context, driver, gate, input, model, output, terminal, tools};
+use aw::{Conversation, ToolRefusal, ToolRun, context, driver, input, model, output, terminal, tools};
 use serde::Deserialize;
 
 /// The driver's config.
@@ -193,34 +194,67 @@ fn complete(req: Request) -> Events {
     events
 }
 
-/// Runs `call` if it was offered and a gate allows it, and returns what the
-/// model is told.
+/// Runs `call` if it was offered, and returns what the model is told. The
+/// host consults the gates on `tools::call`; a call they deny comes back as
+/// `denied` and is reported as refused.
 async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<ToolResult> {
-    let Some(spec) = req.tools.iter().find(|tool| tool.name == call.name).cloned() else {
-        let reason = format!("there is no tool named `{}`", call.name);
+    if let Some(reason) = unoffered(&call, req) {
         return refuse(call, reason).await;
-    };
-    let call = match gate::check(CheckRequest::new(call.clone()).with_spec(spec)).await? {
-        Decision::Allow(allowed) => allowed,
-        Decision::Deny(reason) => return refuse(call, reason).await,
-        _ => return refuse(call, "the gates gave no decision this driver knows".into()).await,
-    };
+    }
     output::notify(Event::Tool(ToolActivity::Started(call.clone()))).await?;
     let started = Instant::now();
-    let result = match tools::call(call.clone()).await {
-        Ok(result) => result,
-        Err(error) => ToolResult::error(&call.id, error.to_string()),
-    };
+    let outcome = outcome(&call, tools::call(call.clone()).await);
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let run = ToolRun::new(call, result.clone(), duration_ms);
-    output::notify(Event::Tool(ToolActivity::Finished(run))).await?;
-    Ok(result)
+    match outcome {
+        Outcome::Ran(result) => {
+            let run = ToolRun::new(call, result.clone(), duration_ms);
+            output::notify(Event::Tool(ToolActivity::Finished(run))).await?;
+            Ok(result)
+        }
+        Outcome::Refused(reason) => refuse(call, reason).await,
+    }
+}
+
+/// Why `call` is refused before it reaches the host: it names a tool that
+/// was not in the request the model answered. This narrows what the model
+/// may call; the host still gates every call.
+fn unoffered(call: &ToolCall, req: &Request) -> Option<String> {
+    if req.tools.iter().any(|tool| tool.name == call.name) {
+        None
+    } else {
+        Some(format!("there is no tool named `{}`", call.name))
+    }
+}
+
+/// How a call to the tools stack ended.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    /// The call ran, successfully or not: the model is told its result.
+    Ran(ToolResult),
+    /// The gates, or the host, refused the call for this reason.
+    Refused(String),
+}
+
+/// What `tools::call` returning `result` means for `call`.
+fn outcome(call: &ToolCall, result: aw::Result<ToolResult>) -> Outcome {
+    match result {
+        Ok(result) => Outcome::Ran(result),
+        Err(aw::Error::Denied(reason)) => Outcome::Refused(reason),
+        Err(error) => Outcome::Ran(ToolResult::error(&call.id, error.to_string())),
+    }
 }
 
 async fn refuse(call: ToolCall, reason: String) -> aw::Result<ToolResult> {
-    let result = ToolResult::error(&call.id, format!("the call was refused: {reason}"));
-    output::notify(Event::Tool(ToolActivity::Refused(ToolRefusal::new(call, reason)))).await?;
+    let (result, activity) = refusal(call, reason);
+    output::notify(Event::Tool(activity)).await?;
     Ok(result)
+}
+
+/// The result the model is told for a refused call, and the activity the
+/// output stack sees.
+fn refusal(call: ToolCall, reason: String) -> (ToolResult, ToolActivity) {
+    let result = ToolResult::error(&call.id, format!("the call was refused: {reason}"));
+    (result, ToolActivity::Refused(ToolRefusal::new(call, reason)))
 }
 
 #[cfg(test)]
@@ -237,6 +271,14 @@ mod tests {
             Poll::Ready(value) => value,
             Poll::Pending => panic!("the scripted step must complete without waiting"),
         }
+    }
+
+    fn call(name: &str) -> ToolCall {
+        ToolCall::new("call_1", name, "{}")
+    }
+
+    fn offered() -> Request {
+        Request::new(Vec::new()).with_tools([ToolSpec::without_args("read_file", "Reads a file.")])
     }
 
     #[test]
@@ -336,5 +378,53 @@ mod tests {
         assert_eq!(result, Err(error));
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].role, Role::Tool);
+    }
+
+    #[test]
+    fn the_driver_never_asks_the_gates_itself() {
+        let source = include_str!("lib.rs");
+        let check = concat!("gate", "::check");
+        assert!(
+            !source.contains(check),
+            "the host consults the gates; the driver must not"
+        );
+    }
+
+    #[test]
+    fn a_call_to_a_tool_that_was_not_offered_is_refused_by_the_driver() {
+        assert_eq!(
+            unoffered(&call("shell"), &offered()),
+            Some("there is no tool named `shell`".into())
+        );
+        assert_eq!(unoffered(&call("read_file"), &offered()), None);
+        let (result, activity) = refusal(call("shell"), "there is no tool named `shell`".into());
+        assert!(result.is_error);
+        assert_eq!(result.text(), "the call was refused: there is no tool named `shell`");
+        assert_eq!(
+            activity,
+            ToolActivity::Refused(ToolRefusal::new(call("shell"), "there is no tool named `shell`"))
+        );
+    }
+
+    #[test]
+    fn a_call_the_gates_deny_is_refused_with_their_reason() {
+        let denied = outcome(&call("read_file"), Err(aw::Error::Denied("the user said no".into())));
+        assert_eq!(denied, Outcome::Refused("the user said no".into()));
+        let (result, activity) = refusal(call("read_file"), "the user said no".into());
+        assert_eq!(result.call_id, "call_1");
+        assert!(result.is_error);
+        assert_eq!(result.text(), "the call was refused: the user said no");
+        assert_eq!(
+            activity,
+            ToolActivity::Refused(ToolRefusal::new(call("read_file"), "the user said no"))
+        );
+    }
+
+    #[test]
+    fn other_failures_are_results_the_model_sees() {
+        let ran = outcome(&call("read_file"), Err(aw::Error::Backend("disk on fire".into())));
+        assert_eq!(ran, Outcome::Ran(ToolResult::error("call_1", "disk on fire")));
+        let ok = ToolResult::ok("call_1", "contents");
+        assert_eq!(outcome(&call("read_file"), Ok(ok.clone())), Outcome::Ran(ok));
     }
 }

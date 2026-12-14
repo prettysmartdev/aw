@@ -1,11 +1,11 @@
 ---
 name: aw-driver-hooks
-description: "Writes aw driver hooks in Rust with aw-sdk: the agent loop itself, which reads input, prepares requests, calls the model, gates and runs tools and renders output. Use when creating or changing an aw component of kind `driver`, or when asked for an aw agent with a different loop."
+description: "Writes aw driver hooks in Rust with aw-sdk: the agent loop itself, which reads input, prepares requests, calls the model, runs tools (which aw gates) and renders output. Use when creating or changing an aw component of kind `driver`, or when asked for an aw agent with a different loop."
 ---
 
 # aw driver hooks
 
-The driver runs the session: `run` returns when the session is over. A session has exactly one driver and drivers do not stack, so there is no driver middleware. It reaches every other kind through the heads of their stacks: `aw::input::next`, `aw::context::prepare`, `aw::model::complete`, `aw::gate::check`, `aw::tools::call` and `aw::output::notify`. `aw::driver::render` shows a completion with the output stack while it assembles the message: output only observes.
+The driver runs the session: `run` returns when the session is over. A session has exactly one driver and drivers do not stack, so there is no driver middleware. It reaches every other kind through the heads of their stacks: `aw::input::next`, `aw::context::prepare`, `aw::model::complete`, `aw::tools::call` and `aw::output::notify`. aw sends every `aw::tools::call` through the gates itself, so a driver never calls `aw::gate::check`. `aw::driver::render` shows a completion with the output stack while it assembles the message: output only observes.
 
 ## A driver hook
 
@@ -36,7 +36,7 @@ impl aw::Driver for Chat {
 
 ## Kind-specific guidance
 
-- Gate every tool call: run it only after `aw::gate::check` returns `Decision::Allow`, run the call it returns (it may be rewritten), and refuse calls to tools that were not offered in the request. See [references/tool-loop.md](references/tool-loop.md).
+- Run each tool call with `aw::tools::call` and never ask the gates yourself: aw gates every call before the tool runs, and a driver that also calls `aw::gate::check` makes the gates run twice. `Err(aw::Error::Denied(reason))` means the call did not run; give the model a refused result with that reason and report `ToolActivity::Refused`. Refuse calls to tools that were not offered in the request without calling the tools stack. See [references/tool-loop.md](references/tool-loop.md).
 - Offer tools with `req.tools = aw::tools::list().await?` before preparing the request.
 - Record every message with `aw::Conversation::append` and build each request from `aw::Conversation::load()`: the conversation is the session's one shared record, which other hooks read and compaction may replace between requests. Only the driver writes it without a grant.
 - Tell the output stack about the session with `aw::output::notify`: `Event::SessionStart`, `TurnStart` and `TurnEnd` around each turn, `Event::Tool` for each tool call, `Event::Error` for a failure that ended a turn, and `SessionEnd`, also when the session fails. A completion's own failure is already in the stream `aw::driver::render` showed; do not repeat it.

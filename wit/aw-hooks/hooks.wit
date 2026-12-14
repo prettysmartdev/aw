@@ -57,6 +57,15 @@ interface model {
 /// Lists and runs tools. Middleware merges its own tools with the next
 /// hook's and passes down calls it does not handle; the end of the stack
 /// refuses a call to a tool no hook has.
+///
+/// The host gates every call that enters the tools stack: it runs a call
+/// only after the gate stack allows it, and answers `denied` with the
+/// reason when a gate denies it, when the stack does not list the tool,
+/// when a gate rewrites it to another tool, and to any call from a hook
+/// that joins `gate`, `prompt` or `output` but not `tools`. A middleware's
+/// call to the next tools hook goes down ungated only when it is the call
+/// the host gave it, unchanged and still in flight; any other call it
+/// makes is gated with the middleware as `origin`. `list` is not gated.
 interface tools {
     use types.{tool-spec, tool-call, tool-result, hook-error};
 
@@ -64,7 +73,10 @@ interface tools {
     call: async func(call: tool-call) -> result<tool-result, hook-error>;
 }
 
-/// Decides whether a tool call may run.
+/// Decides whether a tool call may run. The host calls the gates for every
+/// tool call, before any tool runs; a driver does not call them itself. A
+/// gate may rewrite a call's arguments but not its tool, and the call
+/// keeps its caller's id.
 interface gate {
     use types.{check-request, decision, hook-error};
 

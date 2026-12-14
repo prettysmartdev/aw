@@ -650,19 +650,33 @@ fn valid_name(name: &str) -> bool {
             .all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
 
-/// Checks a scheme name for `permissions.schemes`: lowercase, as in
-/// `http`.
+/// Why `permissions.schemes` grants only `http`: the reason in AW0181.
+pub const SCHEME_RULE: &str = "the only scheme to grant is `http`; `https` is always allowed; `file:` URLs are governed by `fs`; `data:` URLs need no grant";
+
+/// Checks a `permissions.schemes` entry: the only scheme to grant is
+/// `http`. `https` is always allowed, `file:` URLs are bounded by `fs`
+/// grants and `data:` URLs need no grant, so every other entry is refused
+/// with [`SCHEME_RULE`].
 pub fn validate_scheme(scheme: &str) -> Result<(), String> {
-    let valid = scheme.starts_with(|c: char| c.is_ascii_lowercase())
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.'));
-    if valid {
+    if scheme == "http" {
         Ok(())
     } else {
-        Err(format!(
-            "`{scheme}` is not a URL scheme; write it in lowercase without `:`, as in `http`"
-        ))
+        Err(format!("`{scheme}` is not a scheme to grant: {SCHEME_RULE}"))
+    }
+}
+
+/// The fix for a `permissions.schemes` entry [`validate_scheme`] refuses:
+/// what replaces it.
+pub fn scheme_fix(scheme: &str) -> String {
+    let name = scheme.trim_end_matches(':').to_ascii_lowercase();
+    match name.as_str() {
+        "file" => format!(
+            "remove `{scheme}` from `schemes` and grant the directory the hook reads with `fs` instead:\nfs = [{{ host = \"{{cwd}}\", mode = \"ro\" }}]"
+        ),
+        "data" => format!("remove `{scheme}` from `schemes`: `data:` URLs need no grant"),
+        "https" => format!("remove `{scheme}` from `schemes`: every hook may use `https`"),
+        "http" => "write the scheme in lowercase without `:`:\nschemes = [\"http\"]".to_string(),
+        _ => format!("remove `{scheme}` from `schemes`; the only scheme to grant is `http`:\nschemes = [\"http\"]"),
     }
 }
 
@@ -835,12 +849,42 @@ mod http_grant_tests {
     }
 
     #[test]
-    fn schemes_are_lowercase_names() {
-        for scheme in ["http", "file", "data", "ftp", "svn+ssh"] {
-            assert_eq!(validate_scheme(scheme), Ok(()));
+    fn http_is_the_only_scheme_to_grant() {
+        assert_eq!(validate_scheme("http"), Ok(()));
+        for scheme in ["file", "data", "ftp", "https", "svn+ssh", "HTTP", "http:", ""] {
+            assert_eq!(
+                validate_scheme(scheme),
+                Err(format!(
+                    "`{scheme}` is not a scheme to grant: the only scheme to grant is `http`; `https` is always allowed; `file:` URLs are governed by `fs`; `data:` URLs need no grant"
+                )),
+                "{scheme}"
+            );
         }
-        for scheme in ["HTTP", "http:", "", "1http", "ht tp"] {
-            assert!(validate_scheme(scheme).is_err(), "{scheme}");
+    }
+
+    #[test]
+    fn scheme_fixes_say_what_replaces_the_grant() {
+        assert_eq!(
+            scheme_fix("file"),
+            "remove `file` from `schemes` and grant the directory the hook reads with `fs` instead:\nfs = [{ host = \"{cwd}\", mode = \"ro\" }]"
+        );
+        assert_eq!(
+            scheme_fix("data"),
+            "remove `data` from `schemes`: `data:` URLs need no grant"
+        );
+        assert_eq!(
+            scheme_fix("https"),
+            "remove `https` from `schemes`: every hook may use `https`"
+        );
+        assert_eq!(
+            scheme_fix("ftp"),
+            "remove `ftp` from `schemes`; the only scheme to grant is `http`:\nschemes = [\"http\"]"
+        );
+        for scheme in ["HTTP", "http:"] {
+            assert_eq!(
+                scheme_fix(scheme),
+                "write the scheme in lowercase without `:`:\nschemes = [\"http\"]"
+            );
         }
     }
 }

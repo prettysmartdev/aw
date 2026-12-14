@@ -304,8 +304,8 @@ pub struct CheckRequest {
     pub call: ToolCall,
     /// The spec of the tool called, when it was offered.
     pub spec: Option<ToolSpec>,
-    /// Who made the call, when not the model directly, such as a code-mode
-    /// script.
+    /// The hook that made the call, when it is not the driver: set by the
+    /// host, which builds every check request.
     pub origin: Option<String>,
     /// Extensions.
     pub ext: Ext,
@@ -373,12 +373,15 @@ pub struct ToolRefusal {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolActivity {
-    /// A gate allowed the call and it is about to run.
+    /// The call is going to the tools stack, which runs it once the gates
+    /// allow it.
     Started(ToolCall),
     /// The call ran, successfully or not.
     Finished(ToolRun),
-    /// A gate denied the call, or the model asked for a tool it was not
-    /// offered.
+    /// The call did not run: a gate denied it, aw refused it, or the model
+    /// asked for a tool it was not offered. It may follow
+    /// [`ToolActivity::Started`], since the gates decide once the call is on
+    /// its way.
     Refused(ToolRefusal),
 }
 

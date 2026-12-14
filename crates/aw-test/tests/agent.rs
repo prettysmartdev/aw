@@ -53,6 +53,12 @@ fn retry_hook() -> String {
     )
 }
 
+/// A gate that allows every call: the host gates the fixture driver's
+/// scripted calls.
+fn allow_gate() -> String {
+    hook("gate", "gate", "gate", "config = { decision = \"allow\" }")
+}
+
 fn fs_hook() -> String {
     format!(
         "\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ fs = [{{ host = \"{{cwd}}\", mode = \"rw\" }}] }}\n",
@@ -71,6 +77,11 @@ fn agent(home: &TestHome, fake: &FakeAnthropic, extra: &str, terminal: &Scripted
     let env = home.env().with_var("ANTHROPIC_API_KEY", "sk-test");
     let manifest = home.resolve_with_builtin(&manifest, &env);
     home.run_on(&manifest, &env, terminal)
+}
+
+/// How many times the gate asked the user about a call on `screen`.
+fn questions(screen: &str) -> usize {
+    screen.matches("Allow ").count()
 }
 
 /// What the model was sent, request by request.
@@ -149,6 +160,7 @@ fn an_approved_tool_call_runs_and_its_result_goes_back() {
     home.write("notes.txt", "buy milk\n");
     let terminal = ScriptedTerminal::chat(["what do my notes say?"]).keys([Key::Char('y')]);
     agent(&home, &fake, "", &terminal).outcome();
+    assert_eq!(questions(&terminal.screen()), 1, "the gate asks once per call");
     snapshot!("approved_screen", terminal.screen());
     snapshot!("approved_requests", requests(&fake));
 }
@@ -186,6 +198,7 @@ fn a_denied_tool_call_is_refused_and_the_model_is_told() {
     let terminal = ScriptedTerminal::chat(["write the answer"]).keys([Key::Char('n')]);
     agent(&home, &fake, "", &terminal).outcome();
     assert!(!home.work_dir().join("answer.txt").exists());
+    assert_eq!(questions(&terminal.screen()), 1, "the gate asks once per call");
     snapshot!("denied_screen", terminal.screen());
     snapshot!("denied_requests", requests(&fake));
 }
@@ -205,7 +218,78 @@ fn always_allows_a_tool_for_the_rest_of_the_session() {
         std::fs::read_to_string(home.work_dir().join("answer.txt")).unwrap(),
         "42\n"
     );
+    // Asked about the first call only: "always" allows the second.
+    assert_eq!(questions(&terminal.screen()), 1);
     snapshot!("always_screen", terminal.screen());
+}
+
+/// A refused call shows as refused when stdout is not a terminal, as with
+/// `-p`, and the model is told.
+#[test]
+fn a_denied_tool_call_is_refused_when_output_is_piped() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("write_answer"), Reply::fixture("done")]);
+    let terminal = ScriptedTerminal::chat(["write the answer"])
+        .keys([Key::Char('n')])
+        .piped_output()
+        .color(false);
+    agent(&home, &fake, "", &terminal).outcome();
+    assert!(!home.work_dir().join("answer.txt").exists());
+    assert_eq!(terminal.stdout(), "Done.\n");
+    let screen = terminal.screen();
+    assert_eq!(questions(&screen), 1, "{screen}");
+    assert!(screen.contains("refused: the user said no"), "{screen}");
+    let refused = fake.requests()[1].transcript();
+    assert!(
+        refused.contains(r#"tool_result error "the call was refused: the user said no""#),
+        "{refused}"
+    );
+}
+
+/// A context hook's tool call goes through the same gate, which asks the
+/// user once and says which hook made the call; a refusal shows as refused
+/// activity naming the hook, and no tool runs. A call to a tool no hook has
+/// is refused by aw without asking.
+#[test]
+fn a_context_hooks_tool_call_is_gated_and_its_refusal_names_the_hook() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    let ctx = hook(
+        "ctx",
+        "context",
+        "context",
+        r#"config = { tool_call = "write_file", tool_args = '{"path":"answer.txt","content":"x"}' }"#,
+    );
+    let terminal = ScriptedTerminal::chat(["hi"]).keys([Key::Char('n')]).color(false);
+    agent(&home, &fake, &ctx, &terminal).outcome();
+    assert!(!home.work_dir().join("answer.txt").exists(), "no tool ran");
+    let screen = terminal.screen();
+    assert_eq!(questions(&screen), 1, "{screen}");
+    assert!(
+        screen.contains("refused: hook `ctx` called `write_file`: the user said no"),
+        "{screen}"
+    );
+    let request = fake.requests()[0].transcript();
+    assert!(
+        request.contains("tool write_file: denied: the user said no"),
+        "{request}"
+    );
+    snapshot!("context_refused_screen", screen);
+
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    let ctx = hook("ctx", "context", "context", r#"config = { tool_call = "nope" }"#);
+    let terminal = ScriptedTerminal::chat(["hi"]).color(false);
+    agent(&home, &fake, &ctx, &terminal).outcome();
+    let screen = terminal.screen();
+    assert_eq!(
+        questions(&screen),
+        0,
+        "aw refuses an unlisted tool without asking: {screen}"
+    );
+    assert!(
+        screen.contains("refused: hook `ctx` called `nope`: there is no tool named `nope`"),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -656,8 +740,9 @@ fn a_tools_hook_cannot_reach_the_gates_state_or_write_the_conversation() {
 fn a_program_tool_passes_each_argument_through_no_shell() {
     let home = TestHome::new();
     let calls = r#"[{"name": "echo", "arguments": {"args": ["a  b", "; touch pwned", "$(pwd)"]}}]"#;
+    let gate = allow_gate();
     let manifest = format!(
-        "{MANIFEST_HEADER}{}\n[[hook]]\nname = \"echo\"\nkind = \"tools\"\npath = '{}'\nconfig = {{ program = [\"echo\"] }}\npermissions = {{ process = [\"echo\"], env = [\"PATH\"], fs = [{{ host = \"{{cwd}}\", mode = \"rw\" }}] }}\n",
+        "{MANIFEST_HEADER}{gate}{}\n[[hook]]\nname = \"echo\"\nkind = \"tools\"\npath = '{}'\nconfig = {{ program = [\"echo\"] }}\npermissions = {{ process = [\"echo\"], env = [\"PATH\"], fs = [{{ host = \"{{cwd}}\", mode = \"rw\" }}] }}\n",
         hook(
             "driver",
             "driver",
@@ -684,8 +769,9 @@ fn a_program_tool_passes_each_argument_through_no_shell() {
 fn the_manifest_tool_tells_the_model_every_hook_key_grant_and_limit() {
     let home = TestHome::new();
     let calls = r#"[{"name": "manifest_reference", "arguments": {}}]"#;
+    let gate = allow_gate();
     let manifest = format!(
-        "{MANIFEST_HEADER}{}\n[[hook]]\nname = \"manifest\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ manifest = true }}\n",
+        "{MANIFEST_HEADER}{gate}{}\n[[hook]]\nname = \"manifest\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ manifest = true }}\n",
         hook(
             "driver",
             "driver",
@@ -728,8 +814,9 @@ fn file_tools_and_the_shell_name_files_by_the_same_path() {
     std::os::unix::fs::symlink(&outside, work.join("out")).unwrap();
     let calls = r#"[{"name": "write_file", "arguments": {"path": "src/x.rs", "content": "fn main() {}\n"}}, {"name": "list_dir", "arguments": {"path": "src"}}, {"name": "shell", "arguments": {"command": "pwd && ls \"$(pwd)/src/x.rs\""}}, {"name": "read_file", "arguments": {"path": "out/secret.txt"}}]"#;
     let grant = r#"permissions = { process = ["sh", "ls"], env = ["PATH"], fs = [{ host = "{cwd}", mode = "rw" }] }"#;
+    let gate = allow_gate();
     let manifest = format!(
-        "{MANIFEST_HEADER}{}\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = '{}'\n{grant}\n\n[[hook]]\nname = \"shell\"\nkind = \"tools\"\npath = '{}'\n{grant}\n",
+        "{MANIFEST_HEADER}{gate}{}\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = '{}'\n{grant}\n\n[[hook]]\nname = \"shell\"\nkind = \"tools\"\npath = '{}'\n{grant}\n",
         hook(
             "driver",
             "driver",

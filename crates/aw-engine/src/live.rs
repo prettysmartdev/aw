@@ -210,9 +210,10 @@ impl LiveHook {
         self.call(HookKind::Tools, "list", ()).await
     }
 
-    /// `tools.call`.
+    /// `tools.call`, made by the host itself: the hook may pass the call
+    /// down its tools stack ungated, as it may a call the gates allowed.
     pub async fn call_tool(&self, call: ToolCall) -> HookCall<ToolResult> {
-        self.call(HookKind::Tools, "call", (call,)).await
+        graph::call_tool(&self.handle, call).await
     }
 
     /// `gate.check`.

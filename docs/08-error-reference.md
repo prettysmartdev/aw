@@ -213,7 +213,15 @@ permissions = { http = ["docs.rs:443", "*.github.com:443"] }
 ```
 
 ## AW0181
-`permissions.schemes` lists the URL schemes a hook may use besides `https`, which every hook has, in lowercase and without `:`, such as `http`, `file` or `data`.
+The only scheme to grant is `http`; `https` is always allowed; `file:` URLs are governed by `fs`; `data:` URLs need no grant. aw enforces every grant itself, and it has no way to enforce a grant of any other scheme, so a manifest that lists one does not load.
+
+Remove `data` from `schemes`. Replace `schemes = ["file"]` with an `fs` grant for the directory the hook reads:
+
+```toml
+permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }
+```
+
+Plain-HTTP requests still need `http`, as a plugin's `permissions` do:
 
 ```toml
 permissions = { http = ["localhost:11434"], schemes = ["http"] }
@@ -431,6 +439,9 @@ A notice. A plugin has fields `plugin.json` does not define, an `extensions` tha
 
 ## AW0325
 The lock file pins a digest of every file in each plugin, and the plugin's files no longer match it. A plugin's MCP servers and hooks run its code, so a change is never taken silently. If you changed the plugin or trust the change, run `aw update` to pin it again.
+
+## AW0326
+The component imports `aw:host/grants`, which aw no longer provides at any version. A hook used it to read its scheme grants and enforce them itself; every grant is now enforced by aw, so there is nothing left for a hook to read. Rebuild the component against the current `aw-sdk` and drop any use of `aw::grants`. A hook that reads `file:` URLs needs an `fs` grant for the directories it reads instead, which aw enforces; `data:` URLs need no grant.
 
 ## Not found
 

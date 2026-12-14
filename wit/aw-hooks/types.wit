@@ -173,8 +173,9 @@ interface types {
         call: tool-call,
         /// The spec of the tool called, when it was offered.
         spec: option<tool-spec>,
-        /// Who made the call, when not the model directly, such as a
-        /// code-mode script.
+        /// The hook that made the call, when it is not the driver: a hook
+        /// calling tools itself, or a tools hook calling other tools, such
+        /// as for a code-mode script. Set by the host.
         origin: option<string>,
         ext: ext,
     }
@@ -258,7 +259,8 @@ interface types {
         /// The call ran, successfully or not.
         finished(tool-run),
         /// A gate denied the call, or the model asked for a tool it was not
-        /// offered.
+        /// offered. The host also reports so a call of a hook other than
+        /// the driver that it refused, with a reason naming the hook.
         refused(tool-refusal),
     }
 

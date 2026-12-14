@@ -878,7 +878,7 @@ mod tests {
     use crate::defaults::{DefaultHook, Defaults};
     use crate::env::ProcessEnv;
     use crate::home::AwHome;
-    use crate::manifest::Manifest;
+    use crate::manifest::{Manifest, ManifestError};
     use crate::source::SourceFile;
 
     struct Fixture {
@@ -1157,6 +1157,60 @@ path = "second.wasm"
         assert_eq!(classification.class, Class::Neutral);
         assert_eq!(classification.changes[0].to_string(), "[aw.terminal] changed");
         assert!(classification.restart.is_empty());
+    }
+
+    #[test]
+    fn removing_file_and_data_schemes_narrows() {
+        // A running agent may still hold `file` or `data` from before they
+        // were refused; dropping them takes nothing a hook could use.
+        let lost = |schemes: &[&str], kept: &[&str]| {
+            let mut out = Changes::default();
+            let was = crate::Grants {
+                schemes: schemes.iter().map(ToString::to_string).collect(),
+                ..crate::Grants::default()
+            };
+            let now = crate::Grants {
+                schemes: kept.iter().map(ToString::to_string).collect(),
+                ..crate::Grants::default()
+            };
+            grants(&mut out, "fetch", &was, &now);
+            out.changes
+        };
+        for (was, now, line) in [
+            (&["file"][..], &[][..], "fetch: scheme file (removed)"),
+            (&["data"][..], &[][..], "fetch: scheme data (removed)"),
+            (
+                &["http", "file", "data"][..],
+                &["http"][..],
+                "fetch: scheme file (removed)",
+            ),
+        ] {
+            let changes = lost(was, now);
+            assert!(!changes.is_empty(), "{was:?}");
+            assert!(
+                changes.iter().all(|change| change.class == Class::Narrowing),
+                "{changes:#?}"
+            );
+            assert!(changes.iter().any(|change| change.to_string() == line), "{changes:#?}");
+        }
+    }
+
+    #[test]
+    fn file_and_data_schemes_cannot_be_added() {
+        let fixture = Fixture::new();
+        let dir = fixture.dir.path().join("aw.toml");
+        for scheme in ["file", "data"] {
+            let body = edit(
+                "http = [\"api.example.com:443\"]",
+                &format!("http = [\"api.example.com:443\"], schemes = [\"{scheme}\"]"),
+            );
+            let text = format!("[aw]\nmanifest = 1\n{body}");
+            let error = Manifest::parse(SourceFile::new(&dir, text)).unwrap_err();
+            assert!(
+                matches!(&error, ManifestError::InvalidScheme { scheme: found, .. } if found == scheme),
+                "{scheme}: {error:?}"
+            );
+        }
     }
 
     #[test]

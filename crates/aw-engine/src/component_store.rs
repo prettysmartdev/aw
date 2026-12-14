@@ -470,6 +470,13 @@ impl ComponentStore {
             }
         }
         for (name, _) in ty.imports(engine) {
+            if let Some(reason) = wit::removed_import(name) {
+                return Err(EngineError::RemovedImport {
+                    hook: HookRef::of(hook),
+                    import: name.to_string(),
+                    reason,
+                });
+            }
             if !wit::is_provided_import(name) {
                 return Err(EngineError::UnsupportedImport {
                     hook: HookRef::of(hook),
