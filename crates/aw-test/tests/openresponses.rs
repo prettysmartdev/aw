@@ -185,6 +185,7 @@ fn aw_tools_are_aw_items_and_questions_are_declined_by_default() {
         Reply::fixture("done"),
     ]);
     let lines = session(&home, &fake, "", &[create(json!("read my notes"))]);
+    assert_eq!(approvals(&lines).len(), 1, "the gate asks once per call");
     let approval = lines.iter().find(|line| line["type"] == "aw:approval_request").unwrap();
     assert_eq!(approval["auto_denied"], true);
     assert_eq!(approval["choice"], "n");
@@ -208,6 +209,7 @@ fn with_client_approvals_the_client_answers_and_the_tool_runs() {
         json!({"type": "aw:approval_response", "id": "appr_1", "choice": "y"}),
     ];
     let lines = session(&home, &fake, r#"approvals = "client""#, &stdin);
+    assert_eq!(approvals(&lines).len(), 1, "the gate asks once per call");
     let approval = lines.iter().find(|line| line["type"] == "aw:approval_request").unwrap();
     assert_eq!(approval.get("auto_denied"), None);
     let output = ends(&lines)[0]["response"]["output"].as_array().unwrap().clone();
@@ -216,6 +218,74 @@ fn with_client_approvals_the_client_answers_and_the_tool_runs() {
     assert_eq!(output[0]["name"], "read_file");
     assert_eq!(output[1]["output"], "buy milk\n");
     assert_eq!(output[1]["call_id"], output[0]["call_id"]);
+}
+
+/// The approval requests in `lines`.
+fn approvals(lines: &[Value]) -> Vec<&Value> {
+    lines
+        .iter()
+        .filter(|line| line["type"] == "aw:approval_request")
+        .collect()
+}
+
+/// The client's `n` refuses the call: the gate asks once, the call still
+/// shows as an `aw:tool_call` item, and its `aw:tool_result` is `refused`
+/// with the gate's reason; the model is told.
+#[test]
+fn with_client_approvals_no_refuses_the_call() {
+    let home = TestHome::new();
+    home.write("notes.txt", "buy milk\n");
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("read_file", json!({"path": "notes.txt"})),
+        Reply::fixture("done"),
+    ]);
+    let stdin = [
+        create(json!("read my notes")),
+        json!({"type": "aw:approval_response", "id": "appr_1", "choice": "n"}),
+    ];
+    let lines = session(&home, &fake, r#"approvals = "client""#, &stdin);
+    assert_eq!(approvals(&lines).len(), 1, "the gate asks once per call");
+    let output = ends(&lines)[0]["response"]["output"].as_array().unwrap().clone();
+    let kinds: Vec<&str> = output.iter().map(|item| item["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["aw:tool_call", "aw:tool_result", "message"]);
+    assert_eq!(output[1]["status"], "refused");
+    assert_eq!(output[1]["output"], "the user said no");
+    assert_eq!(output[1]["is_error"], true);
+    assert_eq!(output[1]["call_id"], output[0]["call_id"]);
+    assert!(
+        fake.requests()[1]
+            .transcript()
+            .contains(r#"tool_result error "the call was refused: the user said no""#)
+    );
+}
+
+/// `a` allows the tool for the rest of the session: the gate asks about
+/// the first call only, and both run.
+#[test]
+fn with_client_approvals_always_asks_once_for_the_session() {
+    let home = TestHome::new();
+    home.write("notes.txt", "buy milk\n");
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("read_file", json!({"path": "notes.txt"})),
+        Reply::fixture("summary"),
+        Reply::tool_use("read_file", json!({"path": "notes.txt"})),
+        Reply::fixture("done"),
+    ]);
+    let stdin = [
+        create(json!("read my notes")),
+        json!({"type": "aw:approval_response", "id": "appr_1", "choice": "a"}),
+        create(json!("again")),
+    ];
+    let lines = session(&home, &fake, r#"approvals = "client""#, &stdin);
+    assert_eq!(approvals(&lines).len(), 1, "asked about the first call only");
+    let ends = ends(&lines);
+    assert_eq!(ends.len(), 2);
+    for end in ends {
+        let output = end["response"]["output"].as_array().unwrap();
+        let result = output.iter().find(|item| item["type"] == "aw:tool_result").unwrap();
+        assert_eq!(result["status"], "completed", "{result}");
+        assert_eq!(result["output"], "buy milk\n");
+    }
 }
 
 #[test]

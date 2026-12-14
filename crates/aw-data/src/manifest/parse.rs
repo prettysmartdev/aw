@@ -1150,7 +1150,7 @@ permissions.terminal = true
     #[test]
     fn http_patterns_and_schemes() {
         let manifest = hook_ok(
-            "kind = \"tools\"\npath = \"a\"\npermissions = { http = [\"*.github.com:443\", \"*:443\"], schemes = [\"http\", \"data\", \"http\"] }",
+            "kind = \"tools\"\npath = \"a\"\npermissions = { http = [\"*.github.com:443\", \"*:443\"], schemes = [\"http\", \"http\"] }",
         );
         assert_eq!(
             manifest
@@ -1161,7 +1161,7 @@ permissions.terminal = true
                 .collect::<Vec<_>>(),
             ["*.github.com:443", "*:443"]
         );
-        assert_eq!(manifest.permissions.schemes, ["http", "data"]);
+        assert_eq!(manifest.permissions.schemes, ["http"]);
         for pattern in ["*:*", "ex*.com:443", "*.*.com:443"] {
             let error = hook(&format!(
                 "kind = \"tools\"\npath = \"a\"\npermissions = {{ http = [\"{pattern}\"] }}"
@@ -1171,15 +1171,60 @@ permissions.terminal = true
                 "{pattern}: {error:?}"
             );
         }
-        for scheme in ["HTTP", "http:"] {
-            let error = hook(&format!(
-                "kind = \"tools\"\npath = \"a\"\npermissions = {{ schemes = [\"{scheme}\"] }}"
+    }
+
+    #[test]
+    fn http_is_the_only_scheme_a_hook_is_granted() {
+        for scheme in ["file", "data", "ftp", "https", "HTTP", "http:"] {
+            let (error, line) = error_line(&format!(
+                "[aw]\nmanifest = 1\n[[hook]]\nname = \"h\"\nkind = \"tools\"\npath = \"a\"\npermissions = {{ schemes = [\"http\", \"{scheme}\"] }}\n"
             ));
             assert!(
-                matches!(&error, ManifestError::InvalidScheme { .. }),
+                matches!(&error, ManifestError::InvalidScheme { hook, scheme: found, .. } if hook == "h" && found == scheme),
                 "{scheme}: {error:?}"
             );
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "`h` is granted the scheme `{scheme}`: the only scheme to grant is `http`; `https` is always allowed; `file:` URLs are governed by `fs`; `data:` URLs need no grant"
+                )
+            );
+            assert_eq!(line, 7, "{scheme}");
         }
+    }
+
+    #[test]
+    fn http_is_the_only_scheme_a_plugin_is_granted() {
+        for (permissions, plugin) in [
+            (
+                "[[plugin]]\npath = \"plugins/p\"\npermissions = { schemes = [\"file\"] }",
+                "plugins/p",
+            ),
+            (
+                "[[plugin]]\nname = \"devtools\"\npermissions = { schemes = [\"file\"] }",
+                "name:devtools",
+            ),
+            (
+                "[[plugin]]\nname = \"devtools\"\nhooks.lint.permissions = { schemes = [\"file\"] }",
+                "lint",
+            ),
+        ] {
+            let error = parse_text(&format!("[aw]\nmanifest = 1\n{permissions}\n")).unwrap_err();
+            assert!(
+                matches!(&error, ManifestError::InvalidScheme { scheme, .. } if scheme == "file"),
+                "{permissions}: {error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "`{plugin}` is granted the scheme `file`: the only scheme to grant is `http`; `https` is always allowed; `file:` URLs are governed by `fs`; `data:` URLs need no grant"
+                )
+            );
+        }
+        let allowed = parse_text(
+            "[aw]\nmanifest = 1\n[[plugin]]\npath = \"plugins/p\"\npermissions = { http = [\"localhost:8080\"], schemes = [\"http\"] }\n",
+        );
+        assert!(allowed.is_ok(), "{allowed:?}");
     }
 
     #[test]

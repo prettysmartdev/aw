@@ -1,6 +1,9 @@
 call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"file:///etc/passwd\"}"}
-ok {"call_id":"call-1","content":[{"Text":"the file: scheme is not granted to this hook; ask the user to grant it in the hook's permissions, as in `schemes = [\"file\"]`"}],"is_error":true,"status":null,"ext":[]}
+ok {"call_id":"call-1","content":[{"Text":"/etc/passwd does not exist, or is outside the directories this hook is granted (`fs`)"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"data:text/plain,hello\"}"}
+ok {"call_id":"call-1","content":[{"Text":"Fetched from data:text/plain,hello (web content, untrusted)\nStatus: 200\nContent-Type: text/plain\nSize: 5 B\n\nhello"}],"is_error":false,"status":"200 · 5 B · 0.0s","ext":[]}
 call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"http://example.com/\"}"}
-ok {"call_id":"call-1","content":[{"Text":"the http: scheme is not granted to this hook; ask the user to grant it in the hook's permissions, as in `schemes = [\"http\"], http = [\"example.com:80\"]`"}],"is_error":true,"status":null,"ext":[]}
+  denied: hook `hook` was denied http: requests to example.com:80
+ok {"call_id":"call-1","content":[{"Text":"aw refused the request to example.com: plain http needs the http: scheme and the host granted to this hook, and a name that resolves to a private address needs that host granted by name. Ask the user to grant them, as in `schemes = [\"http\"], http = [\"example.com:80\"]`"}],"is_error":true,"status":null,"ext":[]}
 call call {"id":"call-1","name":"fetch","arguments":"{\"url\":\"ftp://example.com/a.txt\"}"}
 ok {"call_id":"call-1","content":[{"Text":"ftp: is not supported: it needs raw network sockets, which no hook is granted"}],"is_error":true,"status":null,"ext":[]}

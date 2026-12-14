@@ -30,20 +30,17 @@ async fn turn() -> aw::Result<()> {
     }
 }
 
-/// Runs `call` if `req` offered its tool and a gate allows it.
+/// Runs `call` if `req` offered its tool. aw asks the gates before the
+/// tool runs and answers `Denied` when they refuse it.
 async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<ToolResult> {
-    let Some(spec) = req.tools.iter().find(|tool| tool.name == call.name).cloned() else {
+    if !req.tools.iter().any(|tool| tool.name == call.name) {
         return refuse(call, "that tool was not offered".into()).await;
-    };
-    let call = match aw::gate::check(CheckRequest::new(call.clone()).with_spec(spec)).await? {
-        Decision::Allow(allowed) => allowed,
-        Decision::Deny(reason) => return refuse(call, reason).await,
-        _ => return refuse(call, "no decision this driver knows".into()).await,
-    };
+    }
     aw::output::notify(Event::Tool(ToolActivity::Started(call.clone()))).await?;
     let started = std::time::Instant::now();
     let result = match aw::tools::call(call.clone()).await {
         Ok(result) => result,
+        Err(aw::Error::Denied(reason)) => return refuse(call, reason).await,
         Err(error) => ToolResult::error(&call.id, error.to_string()),
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -53,7 +50,7 @@ async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<ToolResult> {
 }
 
 async fn refuse(call: ToolCall, reason: String) -> aw::Result<ToolResult> {
-    let result = ToolResult::error(&call.id, format!("refused: {reason}"));
+    let result = ToolResult::error(&call.id, format!("the call was refused: {reason}"));
     aw::output::notify(Event::Tool(ToolActivity::Refused(ToolRefusal::new(call, reason)))).await?;
     Ok(result)
 }
@@ -61,8 +58,8 @@ async fn refuse(call: ToolCall, reason: String) -> aw::Result<ToolResult> {
 
 Rules the loop must keep:
 
-- A call runs only after a gate returns `Allow`, and the call that runs is the one the gate returned.
-- A call to a tool that was not offered is refused without asking the gate. "Offered" means in the request the model saw, after `aw::context::prepare`, not the list from before it: a context hook may filter tools.
-- The gate gets the spec of the tool called, so it can decide on what the tool says it does.
-- A call no tools hook has fails with a `hook-error` from the end of the stack; tell the model, as above.
-- Show each run through `aw::output::notify(Event::Tool(…))` so the user sees what happened: `ToolActivity::Started`, then `Finished` with a `ToolRun`, or `Refused` with a `ToolRefusal`.
+- Never call `aw::gate::check`: aw sends every `aw::tools::call` through the gates before the tool runs, with the spec of the tool called, and runs the arguments the gates allowed. A driver that asks the gates as well makes them run twice for each call, and asks the user twice.
+- `Err(aw::Error::Denied(reason))` from `aw::tools::call` means the call did not run: the gates denied it, no gate allowed it, no tools hook lists it, or a gate's answer named another tool. Give the model a refused result with the reason, and report `ToolActivity::Refused`, not `Finished`.
+- Refuse a call to a tool that was not offered without calling the tools stack. "Offered" means in the request the model saw, after `aw::context::prepare`, not the list from before it: a context hook may filter tools. aw still gates every call; this only keeps the model to what it was shown.
+- Any other error is the tool's failure; tell the model, as above.
+- Show each run through `aw::output::notify(Event::Tool(…))` so the user sees what happened: `ToolActivity::Started`, then `Finished` with a `ToolRun`, or `Refused` with a `ToolRefusal`. A refused call may follow `Started`, since the gates decide inside `aw::tools::call`.

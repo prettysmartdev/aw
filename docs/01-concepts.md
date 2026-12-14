@@ -37,6 +37,14 @@ Hooks of one kind **stack** in manifest order. A **middleware** hook imports and
 
 A kind can have several named stacks. A hook that calls another kind uses that kind's `main` stack, or the one its `uses` names, so a compaction hook can summarise with a cheaper model than the one you chat with. `uses` covers only kinds the hook does not join itself: a middleware always passes calls of its own kind to the next hook of its own stack.
 
+## Tool calls and gates
+
+aw sends every tool call through the gates before any tool runs, whichever hook makes it. The driver calls the head of the tools stack; aw first asks the head of the gate stack (the main one, or the one the calling hook's `uses` names) and runs the call only if the gates allow it. A gate may change the call's arguments, but not the tool it calls. When the gates deny the call, or there is no gate, the hook that made it gets `denied` with the reason and no tool runs. The driver never asks the gates itself.
+
+All the policy is in the gates: aw itself refuses only a call to a tool the stack does not list, a gate's answer that names another tool, and a call from a gate, prompt or output hook that is not also a tools hook. Context, input, model, driver and tools hooks may call tools; a call from any hook but the driver reaches the gates with that hook's name as its `origin`, and when refused it is logged and shown as a refused tool call naming the hook.
+
+A tools middleware passes on the call it was given without asking the gates again, so the gates judge each call once. If it changes that call or makes another, such as a code-mode tool that runs several, aw sends that call through the gates too, with the middleware as its `origin`.
+
 ## Grants
 
 Every hook starts with nothing: no files, no network, no environment variables, no programs, no terminal. It gets exactly what its manifest entry grants in `permissions`, and nothing (settings, commands, other hooks) can widen a grant. Components can say what they need; `aw add` asks before granting it and `aw check` lists every grant. Memory and computing time are capped per hook by `limits`. See [Capabilities and limits](04-capabilities-and-limits.md).

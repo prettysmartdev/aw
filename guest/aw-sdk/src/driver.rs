@@ -8,7 +8,9 @@ use crate::{Events, Message, ModelEvent, Part, Result, Role, StopReason, Thinkin
 
 /// The agent loop. Exactly one driver runs per session; it calls the other
 /// hooks through [`crate::input`], [`crate::context`], [`crate::model`],
-/// [`crate::gate`], [`crate::tools`] and [`crate::output`].
+/// [`mod@crate::tools`] and [`crate::output`]. It does not call the gates: the
+/// host asks them about every [`crate::tools::call`], and a call they deny
+/// fails with [`Error::Denied`](crate::Error::Denied).
 ///
 /// ```
 /// use aw::prelude::*;

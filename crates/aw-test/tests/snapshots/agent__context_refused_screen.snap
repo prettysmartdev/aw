@@ -1,0 +1,8 @@
+---
+source: crates/aw-test/tests/agent.rs
+expression: screen
+---
+› hi
+? Allow write_file answer.txt?  [y] yes  [n] no  [a] always this session no
+● write_file answer.txt  ✗ refused: hook `ctx` called `write_file`: the user said no
+Done.

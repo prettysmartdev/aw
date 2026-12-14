@@ -3,9 +3,10 @@
 //! `fetch` makes an HTTP request and answers with the response as text the
 //! model can read: HTML as Markdown, JSON pretty-printed. `download` saves
 //! a response body to a file in a granted directory. The host's grants are
-//! the boundary: only the `http` hosts granted, over `https` unless other
-//! schemes are granted, and never a private address unless that host is
-//! granted by name. `allow`, `deny` and `methods` narrow that further.
+//! the boundary: only the `http` hosts granted, over `https` unless `http`
+//! is granted too, never a private address unless that host is granted by
+//! name, and `file:` URLs only inside the `fs` directories granted. `data:`
+//! URLs need no grant. `allow`, `deny` and `methods` narrow that further.
 //!
 //! ```toml
 //! [[hook]]
@@ -117,8 +118,8 @@ fn user_agent() -> String {
 
 #[derive(Deserialize, JsonSchema)]
 struct FetchArgs {
-    /// The URL to fetch: `https://…`, or `http://`, `file://` or `data:`
-    /// when the hook is granted that scheme.
+    /// The URL to fetch: `https://…`, `http://` when the hook is granted
+    /// it, `file://` inside its `fs` directories, or `data:`.
     url: String,
     /// The HTTP method; `GET` by default.
     method: Option<String>,
@@ -458,31 +459,19 @@ impl Fetch {
         Err(format!("{url} redirected too many times"))
     }
 
-    /// Refuses a URL the grants, `allow`, `deny` or `methods` do not allow.
+    /// Refuses a URL `allow`, `deny` or `methods` do not allow, or whose
+    /// scheme this hook does not support. The grants are the host's: it
+    /// refuses an `http` or `https` request it does not grant, and `fs`
+    /// bounds what a `file:` URL can read. A `data:` URL reads nothing.
     fn check(&self, url: &Url, method: &str) -> Result<(), String> {
         match url.scheme.as_str() {
-            "https" => {}
+            "https" | "http" | "file" | "data" => {}
             "ftp" => {
                 return Err(
                     "ftp: is not supported: it needs raw network sockets, which no hook is granted".to_string(),
                 );
             }
-            scheme => {
-                if !aw::grants::schemes().iter().any(|granted| granted == scheme) {
-                    let http = if scheme == "http" {
-                        format!(", http = [\"{}\"]", url.authority())
-                    } else {
-                        String::new()
-                    };
-                    return Err(format!(
-                        "the {scheme}: scheme is not granted to this hook; ask the user to grant it in the hook's \
-                         permissions, as in `schemes = [\"{scheme}\"]{http}`"
-                    ));
-                }
-                if !matches!(scheme, "http" | "file" | "data") {
-                    return Err(format!("the {scheme}: scheme is not supported"));
-                }
-            }
+            scheme => return Err(format!("the {scheme}: scheme is not supported")),
         }
         if !self.methods.iter().any(|allowed| allowed.eq_ignore_ascii_case(method)) {
             return Err(format!(
@@ -603,6 +592,12 @@ fn finish(
 /// What the model is told when a request fails.
 fn denied(url: &Url, error: &HttpError) -> String {
     match error {
+        HttpError::Denied { authority } if url.scheme == "http" => format!(
+            "aw refused the request to {authority}: plain http needs the http: scheme and the host granted to this \
+             hook, and a name that resolves to a private address needs that host granted by name. Ask the user to \
+             grant them, as in `schemes = [\"http\"], http = [\"{}\"]`",
+            url.authority()
+        ),
         HttpError::Denied { authority } => format!(
             "aw refused the request to {authority}: the host is not granted to this hook, or its name resolves to \
              a private address. Ask the user to grant it, as in `http = [\"{}\"]`",

@@ -18,7 +18,6 @@ world hook {
     import aw:host/commands@0.1.0;
     import aw:host/manifest@0.1.0;
     import aw:host/stdio@0.1.0;
-    import aw:host/grants@0.1.0;
 
     import aw:hooks/input@0.1.0;
     import aw:hooks/context@0.1.0;

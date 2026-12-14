@@ -101,10 +101,10 @@ fn terminal_defaults_answer_for_missing_hooks() {
             "input: hi",
             "system: ",
             "assistant: ",
-            "call lookup: error: denied: no gate allowed the call",
+            "call lookup: error: denied: there is no tool named `lookup`",
             "system: ",
             "assistant: ok",
-            "call anything: hook-error: invalid-input: no tools hook has a tool named `anything`",
+            "call anything: hook-error: denied: there is no tool named `anything`",
         ]
     );
 }

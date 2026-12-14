@@ -344,28 +344,18 @@ fn downloads_are_atomic_hashed_and_bounded() {
 }
 
 #[test]
-fn schemes_other_than_https_need_a_grant() {
+fn the_host_enforces_every_scheme_grant() {
     let web = web();
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().canonicalize().unwrap();
     std::fs::write(work.join("notes.txt"), "local notes").unwrap();
     block(async {
-        let mut bare = fetch("", &format!("http = [\"{}\"]", web.address()), &work).await;
-        let http = text(&call(&mut bare, "fetch", serde_json::json!({"url": web.url("/page")})).await);
-        assert!(
-            http.contains(&format!("the http: scheme is not granted to this hook; ask the user to grant it in the hook's permissions, as in `schemes = [\"http\"], http = [\"{}\"]`", web.address())),
-            "{http}"
-        );
-        let data = text(&call(&mut bare, "fetch", serde_json::json!({"url": "data:,hi"})).await);
-        assert!(data.contains("`schemes = [\"data\"]`"), "{data}");
-        let ftp = text(&call(&mut bare, "fetch", serde_json::json!({"url": "ftp://example.com/x"})).await);
-        assert!(ftp.contains("ftp: is not supported"), "{ftp}");
-
-        let permissions = "schemes = [\"data\", \"file\"]\nfs = [{ host = \"{cwd}\", mode = \"ro\" }]";
-        let mut local = fetch("", permissions, &work).await;
+        // No grants at all: `data:` reads nothing, so it needs none, and
+        // `file:` fails as any path outside `fs` does, not as a scheme.
+        let mut nothing = fetch("", "", &work).await;
         let data = text(
             &call(
-                &mut local,
+                &mut nothing,
                 "fetch",
                 serde_json::json!({"url": "data:text/plain;base64,aGkgdGhlcmU="}),
             )
@@ -373,11 +363,36 @@ fn schemes_other_than_https_need_a_grant() {
         );
         assert!(data.ends_with("hi there"), "{data}");
         let file = format!("file://{}", work.join("notes.txt").display());
+        let ungranted = text(&call(&mut nothing, "fetch", serde_json::json!({"url": file})).await);
+        assert!(
+            ungranted.contains("outside the directories this hook is granted (`fs`)"),
+            "{ungranted}"
+        );
+        assert!(!ungranted.contains("scheme"), "{ungranted}");
+        let ftp = text(&call(&mut nothing, "fetch", serde_json::json!({"url": "ftp://example.com/x"})).await);
+        assert!(ftp.contains("ftp: is not supported"), "{ftp}");
+
+        // `http` without its scheme grant is refused by the host (AW0271),
+        // and the hook says what to grant.
+        let mut bare = fetch("", &format!("http = [\"{}\"]", web.address()), &work).await;
+        let http = text(&call(&mut bare, "fetch", serde_json::json!({"url": web.url("/page")})).await);
+        assert!(
+            http.contains(&format!("`schemes = [\"http\"], http = [\"{}\"]`", web.address())),
+            "{http}"
+        );
+        let record = bare.record();
+        assert!(
+            record.contains(&format!("was denied http: requests to {}", web.address())),
+            "{record}"
+        );
+
+        // `fs` bounds what `file:` reads.
+        let mut local = fetch("", "fs = [{ host = \"{cwd}\", mode = \"ro\" }]", &work).await;
         let read = text(&call(&mut local, "fetch", serde_json::json!({"url": file})).await);
         assert!(read.ends_with("local notes"), "{read}");
         let outside = text(&call(&mut local, "fetch", serde_json::json!({"url": "file:///etc/hostname"})).await);
         assert!(
-            outside.contains("outside the directories this hook is granted"),
+            outside.contains("outside the directories this hook is granted (`fs`)"),
             "{outside}"
         );
     });

@@ -170,7 +170,7 @@ pub struct Grants {
     pub fs: Vec<Preopen>,
     /// HTTP destinations.
     pub http: Vec<HttpGrant>,
-    /// URL schemes besides `https`, which every hook has.
+    /// URL schemes besides `https`, which every hook has: only `http`.
     pub schemes: Vec<String>,
     /// Environment variables passed through, to the hook and to the
     /// processes it starts.

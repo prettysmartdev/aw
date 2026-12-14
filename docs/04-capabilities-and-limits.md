@@ -2,6 +2,8 @@
 
 Every hook runs in its own sandbox and gets exactly what its manifest entry grants, nothing more. This page lists what a component has without any grant, every grant, and the limits that always apply. The rules behind them are in [`aspec/architecture/security.md`](../aspec/architecture/security.md).
 
+aw enforces every grant itself: no component reads its grants or is trusted to keep to them, so no component can reach more by skipping a check. In the same way, aw sends every tool call through the gates before any tool runs, whichever hook makes it; see [Tool calls and gates](01-concepts.md#tool-calls-and-gates).
+
 ## Without grants
 
 | Interface | What a component gets |
@@ -30,7 +32,7 @@ Every hook runs in its own sandbox and gets exactly what its manifest entry gran
 |---|---|---|
 | `fs` | `[{ host = "<dir>", mode = "ro" }]` | the host directory, seen at its own path with symbolic links resolved, or at the absolute path in the optional `guest`; `mode` is `ro` (default) or `rw`. `{cwd}` in `host` is the directory aw was started in. Symbolic links inside it lead only to places inside it, as relative links: a link out of it, or an absolute link, is refused. |
 | `http` | `["host:port"]`, or a pattern: `["*.example.com:443"]`, `["*:443"]`, `["example.com:*"]` | outgoing HTTP requests to that host and port. `*.example.com` is any subdomain of `example.com`, not `example.com` itself; `*` is any host; a port `*` is any port. `*` stands only for the whole leftmost label or the whole host, and `*:*` is refused ([AW0180](08-error-reference.md#aw0180)). A pattern never matches an IP address or `localhost`. Each request, including a redirect, is checked. |
-| `schemes` | `["http"]` | URL schemes besides `https`, which every hook has. aw enforces `http` itself; a component that implements another scheme, such as `file` or `data`, reads its grants through `aw:host/grants` and must refuse the others. A `file:` URL still reaches only the directories `fs` grants. |
+| `schemes` | `["http"]` | plain-HTTP requests, to the hosts `http` grants. `http` is the only scheme to grant: every hook has `https`, a `file:` URL reaches only the directories `fs` grants, and decoding a `data:` URL needs no grant. Any other entry is refused ([AW0181](08-error-reference.md#aw0181)). |
 | `env` | `["NAME"]` | the named environment variables, also for the programs the hook starts. |
 | `conversation` | `"write"` | appending to and replacing the conversation, as compaction does. The driver writes it without the grant. |
 | `terminal` | `true` | reading the user's lines and keys, writing to the terminal, and running slash commands for the user. The default `input` and `ui` hooks have it; a hook that replaces one needs it in its own entry. Written text keeps colours and styling, carriage returns and erase-line; every other control character and escape sequence is removed. |

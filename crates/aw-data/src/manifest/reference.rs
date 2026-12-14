@@ -159,10 +159,10 @@ pub fn reference() -> HookReference {
             ),
             key(
                 "schemes",
-                "a list of URL schemes",
+                r#"a list holding only "http""#,
                 None,
                 r#"schemes = ["http"]"#,
-                "URL schemes besides `https`, which every hook has, such as `http` for plain-HTTP requests.",
+                "`http` for plain-HTTP requests, the only scheme to grant. `https` is always allowed, `file:` URLs are governed by `fs` and `data:` URLs need no grant.",
             ),
             key(
                 "env",

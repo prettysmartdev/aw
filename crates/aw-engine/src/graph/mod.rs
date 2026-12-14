@@ -8,9 +8,13 @@
 //! - an import of another kind goes to the head of the stack `uses` binds
 //!   that kind to, else the kind's main stack;
 //! - when there is no such hook, the session's [`StackEnds`] answer.
+//!
+//! `tools.call` is the exception: the host gates every call that enters the
+//! tools stack (see [`tools`]).
 
 mod actor;
 mod bridge;
+mod tools;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,7 +28,7 @@ use wasmtime::component::{
 };
 
 use crate::bindings::types::{Event, HookError, ModelEvent, Request};
-use crate::bindings::{commands, conversation, grants, log, manifest, process, state, status, stdio, terminal};
+use crate::bindings::{commands, conversation, log, manifest, process, state, status, stdio, terminal};
 use crate::component_store::Prepared;
 use crate::ends::StackEnds;
 use crate::error::{EngineError, HookFailure, HookRef};
@@ -33,9 +37,11 @@ use crate::session::{Activity, SessionEvent};
 use crate::wit;
 
 pub(crate) use actor::HookHandle;
-use actor::{Actor, export};
+use actor::{Actor, InFlight, export};
 pub(crate) use bridge::Bridged;
 use bridge::{bridge, into_stream};
+use tools::Caller;
+pub(crate) use tools::call_tool;
 
 /// Where each hook's imports go: by hook and kind, the hook that answers
 /// them. A missing entry goes to the stack ends. Routes are looked up at
@@ -43,34 +49,62 @@ use bridge::{bridge, into_stream};
 /// hooks it keeps.
 #[derive(Default)]
 pub(crate) struct Routes {
-    table: std::sync::RwLock<BTreeMap<(String, HookKind), HookHandle>>,
+    table: std::sync::RwLock<Table>,
+}
+
+/// Every route of one graph.
+#[derive(Default)]
+struct Table {
+    /// By hook and kind, the hook answering its import of that kind.
+    imports: BTreeMap<(String, HookKind), HookHandle>,
+    /// By hook, the head of the gate stack its `uses` binds, else of the
+    /// main one: the gates the host asks about the hook's tool calls.
+    gates: BTreeMap<String, HookHandle>,
+    /// The head of the main output stack, which the host tells about
+    /// tool calls it refused.
+    output: Option<HookHandle>,
 }
 
 impl Routes {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Table> {
+        self.table.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The hook answering `hook`'s import of `kind`, if any.
     fn get(&self, hook: &str, kind: HookKind) -> Option<HookHandle> {
-        let table = self.table.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        table.get(&(hook.to_string(), kind)).cloned()
+        self.read().imports.get(&(hook.to_string(), kind)).cloned()
+    }
+
+    /// The head of the gate stack that judges `hook`'s tool calls, if any.
+    fn gate(&self, hook: &str) -> Option<HookHandle> {
+        self.read().gates.get(hook).cloned()
+    }
+
+    /// The head of the main output stack, if any.
+    fn output(&self) -> Option<HookHandle> {
+        self.read().output.clone()
     }
 
     /// Replaces every route at once.
-    fn replace(&self, table: BTreeMap<(String, HookKind), HookHandle>) {
+    fn replace(&self, table: Table) {
         *self.table.write().unwrap_or_else(std::sync::PoisonError::into_inner) = table;
     }
 
     /// The routes of every hook of `manifest`, to the hooks in `handles`.
-    fn of(
-        manifest: &ResolvedManifest,
-        handles: &BTreeMap<String, HookHandle>,
-    ) -> BTreeMap<(String, HookKind), HookHandle> {
-        let mut table = BTreeMap::new();
+    fn of(manifest: &ResolvedManifest, handles: &BTreeMap<String, HookHandle>) -> Table {
+        let mut table = Table::default();
+        let handle = |target: Option<&ResolvedHook>| target.and_then(|target| handles.get(&target.name)).cloned();
         for hook in manifest.hooks() {
             for kind in HookKind::ALL.into_iter().filter(|kind| *kind != HookKind::Driver) {
-                if let Some(handle) = route(manifest, hook, kind).and_then(|target| handles.get(&target.name)) {
-                    table.insert((hook.name.clone(), kind), handle.clone());
+                if let Some(target) = handle(route(manifest, hook, kind)) {
+                    table.imports.insert((hook.name.clone(), kind), target);
                 }
             }
+            if let Some(gate) = handle(head(manifest, hook, HookKind::Gate)) {
+                table.gates.insert(hook.name.clone(), gate);
+            }
         }
+        table.output = handle(manifest.stack(HookKind::Output, &StackName::main()).next());
         table
     }
 }
@@ -153,6 +187,8 @@ impl Graph {
             .ok_or_else(|| link_error(wasmtime::format_err!("its component was not prepared")))?;
         let sandbox = Sandbox::new(hook, &self.env)?;
         let mut linker = base.clone();
+        let in_flight = Arc::new(InFlight::default());
+        let caller = Arc::new(Caller::of(hook, Arc::clone(&in_flight), Arc::clone(&self.services)));
         for kind in HookKind::ALL.into_iter().filter(|kind| *kind != HookKind::Driver) {
             // The driver's call to the head of `input` ends a turn: what
             // waits for the turn boundary applies when it returns.
@@ -169,11 +205,12 @@ impl Graph {
                 ends: Arc::clone(&self.ends),
                 turn,
                 activity,
+                caller: (kind == HookKind::Tools).then(|| Arc::clone(&caller)),
             };
             link_kind(&mut linker, kind, route).map_err(link_error)?;
         }
         let pre = linker.instantiate_pre(component).map_err(link_error)?;
-        let (handle, inbox) = HookHandle::new(HookRef::of(hook));
+        let (handle, inbox) = HookHandle::new(HookRef::of(hook), in_flight);
         let actor = Actor {
             engine: self.engine.clone(),
             sandbox,
@@ -299,6 +336,12 @@ fn route<'m>(manifest: &'m ResolvedManifest, hook: &ResolvedHook, kind: HookKind
             .skip_while(|entry| entry.name != hook.name)
             .nth(1);
     }
+    head(manifest, hook, kind)
+}
+
+/// The head of the stack of `kind` that `hook`'s `uses` binds, else of the
+/// kind's main stack, whether or not `hook` joins `kind`.
+fn head<'m>(manifest: &'m ResolvedManifest, hook: &ResolvedHook, kind: HookKind) -> Option<&'m ResolvedHook> {
     let stack = hook.uses.get(&kind).cloned().unwrap_or_else(StackName::main);
     manifest.stack(kind, &stack).next()
 }
@@ -317,7 +360,6 @@ fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
     process::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     status::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     commands::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
-    grants::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     manifest::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     stdio::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     linker.instance(&format!("aw:hooks/types@{}", wit::HOOKS_VERSION))?;
@@ -336,8 +378,9 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasm
             route.forward(&mut instance, "models", |ends, ()| ends.models())
         }
         HookKind::Tools => {
+            // Listing runs nothing, so it is not gated.
             route.forward(&mut instance, "list", |ends, ()| ends.list())?;
-            route.forward(&mut instance, "call", |ends, (call,)| ends.call(call))
+            route.tool_call(&mut instance)
         }
         HookKind::Gate => route.forward(&mut instance, "check", |ends, (request,)| ends.check(request)),
         HookKind::Prompt => route.forward(&mut instance, "ask", |ends, (question,)| ends.ask(question)),
@@ -374,6 +417,9 @@ struct Route {
     /// Set on the driver's `output` route: where the session's activity
     /// goes.
     activity: Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>,
+    /// Set on every `tools` route: the importing hook, as the host's
+    /// gating of its `tools.call`s needs it.
+    caller: Option<Arc<Caller>>,
 }
 
 /// The hook that answers a route, or the stack ends when there is none.
@@ -534,4 +580,33 @@ pub(crate) async fn render(
             })
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmtime::component::Component;
+
+    fn component(engine: &Engine, import: &str) -> Component {
+        let wat = format!(
+            r#"(component
+                (import "{import}" (instance
+                    (export "schemes" (func (result (list string))))))
+            )"#
+        );
+        Component::new(engine, wat::parse_str(&wat).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_base_linker_no_longer_provides_grants() {
+        let mut config = wasmtime::Config::new();
+        config.wasm_component_model_async(true);
+        let engine = Engine::new(&config).unwrap();
+        let linker = base_linker(&engine).unwrap();
+        let error = linker
+            .instantiate_pre(&component(&engine, "aw:host/grants@0.1.0"))
+            .err()
+            .expect("aw:host/grants must not be linked");
+        assert!(format!("{error:?}").contains("aw:host/grants@0.1.0"), "{error:?}");
+    }
 }

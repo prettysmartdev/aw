@@ -49,7 +49,7 @@
 //! | `context` | [`Context`] | [`context::prepare`] |
 //! | `model` | [`Model`] | [`model::complete`] |
 //! | `tools` | [`Tools`], usually through [`macro@tools`] | [`tools::list`], [`tools::call`] |
-//! | `gate` | [`Gate`] | [`gate::check`] |
+//! | `gate` | [`Gate`] | [`gate::check`], from a gate that wraps others (the host asks the gates on every [`tools::call`]) |
 //! | `prompt` | [`Prompt`] | [`prompt::ask`] |
 //! | `output` | [`Output`] | [`output::render`], [`output::notify`] |
 //!
@@ -102,7 +102,6 @@ pub mod context;
 pub mod driver;
 pub mod fs;
 pub mod gate;
-pub mod grants;
 pub mod http;
 pub mod input;
 pub mod log;

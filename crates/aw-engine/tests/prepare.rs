@@ -154,6 +154,33 @@ fn imports_aw_does_not_provide_are_rejected() {
 }
 
 #[test]
+fn components_importing_the_removed_grants_interface_are_rejected() {
+    for import in ["aw:host/grants@0.1.0", "aw:host/grants@0.1.1"] {
+        let home = TestHome::new();
+        let bytes = wat::parse_str(format!(
+            r#"(component
+                (import "{import}" (instance
+                    (export "schemes" (func (result (list string))))))
+            )"#
+        ))
+        .unwrap();
+        let manifest = driver_from(&home, &bytes);
+        match prepare(&manifest, &mut Lockfile::default(), LockPolicy::Verify) {
+            Err(error @ EngineError::RemovedImport { .. }) => {
+                let message = error.to_string();
+                let EngineError::RemovedImport { hook, import: got, .. } = error else {
+                    unreachable!()
+                };
+                assert_eq!(hook.name, "driver");
+                assert_eq!(got, import);
+                assert!(message.contains("every grant is now enforced by aw"), "{message}");
+            }
+            other => panic!("unexpected {other:?}", other = other.map(|_| ())),
+        }
+    }
+}
+
+#[test]
 fn a_component_must_export_its_kind() {
     let home = TestHome::new();
     let manifest = home.resolve(&format!("{MANIFEST_HEADER}{}", hook("driver", "driver", "input", "")));

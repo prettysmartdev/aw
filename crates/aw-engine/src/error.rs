@@ -133,6 +133,16 @@ pub enum EngineError {
     /// two, a driver with a `stack`, or `uses` naming an empty stack.
     #[error(transparent)]
     Manifest(Box<aw_data::ManifestError>),
+    /// The component imports an `aw:host` interface aw has removed.
+    #[error("component of hook {hook} imports `{import}`, which aw removed: {reason}")]
+    RemovedImport {
+        /// The hook.
+        hook: HookRef,
+        /// The import.
+        import: String,
+        /// Why it was removed.
+        reason: &'static str,
+    },
     /// The component imports something aw does not provide.
     #[error("component of hook {hook} imports `{import}`, which aw does not provide")]
     UnsupportedImport {
