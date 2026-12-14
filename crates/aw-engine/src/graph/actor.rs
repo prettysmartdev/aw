@@ -60,8 +60,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 type Reply<T> = oneshot::Receiver<Result<T, HookFailure>>;
 
 impl Job {
-    /// Wraps `body`, returning the job and where its result arrives.
-    fn new<T, F>(body: F) -> (Self, Reply<T>)
+    /// Wraps `body`, returning the job and where its result arrives. With
+    /// `cancel`, the job ends without an answer once `cancel` resolves: its
+    /// sender, held by the caller, was dropped because the caller stopped
+    /// waiting.
+    fn new<T, F>(body: F, cancel: Option<oneshot::Receiver<()>>) -> (Self, Reply<T>)
     where
         T: Send + 'static,
         F: for<'a> FnOnce(&'a Accessor<HookCtx>, Instance) -> BodyFuture<'a, T> + Send + 'static,
@@ -71,7 +74,14 @@ impl Job {
         let reply = Arc::clone(&slot);
         let run: RunJob = Box::new(move |accessor, instance| {
             Box::pin(async move {
-                let value = body(accessor, instance).await?;
+                let body = body(accessor, instance);
+                let value = match cancel {
+                    None => body.await?,
+                    Some(cancel) => tokio::select! {
+                        value = body => value?,
+                        _ = cancel => return Ok(()),
+                    },
+                };
                 if let Some(sender) = lock(&slot).take() {
                     let _ = sender.send(Ok(value));
                 }
@@ -146,7 +156,32 @@ impl HookHandle {
                 detail: "the hook is no longer running".to_string(),
             },
         };
-        let (job, reply) = Job::new(body);
+        let (job, reply) = Job::new(body, None);
+        self.inbox.send(job).map_err(|_| gone())?;
+        reply.await.unwrap_or_else(|_| Err(gone()))
+    }
+
+    /// Like [`run`](Self::run), but the call stops being served when the
+    /// caller stops waiting for it: dropping the returned future ends the
+    /// job. Wasmtime does not cancel a guest task whose call is dropped, so
+    /// the guest's task is left to finish on its own, but the hook no longer
+    /// counts the call as in flight, and a call that may never complete
+    /// (`input.waiting`) does not hold off re-creating the instance at the
+    /// turn boundary.
+    pub(crate) async fn run_cancellable<T, F>(&self, body: F) -> Result<T, HookFailure>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(&'a Accessor<HookCtx>, Instance) -> BodyFuture<'a, T> + Send + 'static,
+    {
+        let gone = || HookFailure {
+            hook: self.hook.clone(),
+            reason: FailureReason::Trap {
+                detail: "the hook is no longer running".to_string(),
+            },
+        };
+        // Dropped with this future, which ends the job.
+        let (_waiting, cancel) = oneshot::channel::<()>();
+        let (job, reply) = Job::new(body, Some(cancel));
         self.inbox.send(job).map_err(|_| gone())?;
         reply.await.unwrap_or_else(|_| Err(gone()))
     }
@@ -166,6 +201,75 @@ impl HookHandle {
         })
         .await
     }
+
+    /// Calls `function` of the exported `interface` with `params`, a
+    /// function a later version of `interface` added: `None` when the hook's
+    /// component, built against an earlier version, does not export it.
+    /// With `cancellable`, as [`run_cancellable`](Self::run_cancellable).
+    pub(crate) async fn call_if_exported<P, R>(
+        &self,
+        interface: &str,
+        function: &'static str,
+        params: P,
+        cancellable: bool,
+    ) -> Result<Option<R>, HookFailure>
+    where
+        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        R: ComponentNamedList + Lift + Send + Sync + 'static,
+    {
+        let interface = interface.to_string();
+        if cancellable {
+            self.run_cancellable(move |accessor, instance| {
+                Box::pin(call_optional(accessor, instance, interface, function, params))
+            })
+            .await
+        } else {
+            self.run(move |accessor, instance| Box::pin(call_optional(accessor, instance, interface, function, params)))
+                .await
+        }
+    }
+}
+
+/// Calls `function` of `interface` on `instance`, or returns `None` when the
+/// component does not export it.
+async fn call_optional<P, R>(
+    accessor: &Accessor<HookCtx>,
+    instance: Instance,
+    interface: String,
+    function: &'static str,
+    params: P,
+) -> wasmtime::Result<Option<R>>
+where
+    P: ComponentNamedList + Lower + Send + Sync + 'static,
+    R: ComponentNamedList + Lift + Send + Sync + 'static,
+{
+    let Some(func) = optional_export::<P, R>(accessor, instance, &interface, function)? else {
+        return Ok(None);
+    };
+    Ok(Some(func.call_concurrent(accessor, params).await?))
+}
+
+/// Looks up a typed export of `instance`, or `None` when the component does
+/// not export `function` of `interface`.
+fn optional_export<P, R>(
+    accessor: &Accessor<HookCtx>,
+    instance: Instance,
+    interface: &str,
+    function: &str,
+) -> wasmtime::Result<Option<TypedFunc<P, R>>>
+where
+    P: ComponentNamedList + Lower + Send + Sync + 'static,
+    R: ComponentNamedList + Lift + Send + Sync + 'static,
+{
+    accessor.with(|mut store| {
+        let Some(interface_index) = instance.get_export_index(&mut store, None, interface) else {
+            return Ok(None);
+        };
+        let Some(function_index) = instance.get_export_index(&mut store, Some(&interface_index), function) else {
+            return Ok(None);
+        };
+        instance.get_typed_func(&mut store, function_index).map(Some)
+    })
 }
 
 /// Looks up a typed export of `instance`.

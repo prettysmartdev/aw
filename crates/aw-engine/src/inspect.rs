@@ -129,14 +129,14 @@ impl ComponentInfo {
         })?;
         let hooks = HookKind::ALL
             .into_iter()
-            .filter(|kind| contents.exports.contains(&wit::interface(*kind)))
+            .filter(|kind| contents.exports(&wit::interface(*kind)))
             .map(|kind| ExportedHook {
                 kind,
-                middleware: contents.imports.contains(&wit::interface(kind)),
+                middleware: contents.imports(&wit::interface(kind)),
             })
             .collect();
         Ok(Self {
-            commands: contents.exports.contains(&wit::commands_interface()),
+            commands: contents.exports(&wit::commands_interface()),
             path,
             digest: Digest::of(bytes),
             size: bytes.len() as u64,
@@ -171,6 +171,16 @@ struct Contents {
 }
 
 impl Contents {
+    /// Whether the component exports `interface`, at a compatible version.
+    fn exports(&self, interface: &str) -> bool {
+        self.exports.iter().any(|name| wit::is_compatible(name, interface))
+    }
+
+    /// Whether the component imports `interface`, at a compatible version.
+    fn imports(&self, interface: &str) -> bool {
+        self.imports.iter().any(|name| wit::is_compatible(name, interface))
+    }
+
     /// Reads the outer component's instance imports and exports, and the
     /// `aw:metadata` sections of every nested module.
     fn parse(bytes: &[u8]) -> Result<Self, wasmparser::BinaryReaderError> {

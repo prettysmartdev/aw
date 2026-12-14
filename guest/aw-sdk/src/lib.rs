@@ -45,7 +45,7 @@
 //! | Kind | Trait | Call the kind's stack from another hook |
 //! |---|---|---|
 //! | `driver` | [`Driver`] | — |
-//! | `input` | [`Input`] | [`input::next`] |
+//! | `input` | [`Input`] | [`input::next`], [`input::take_waiting`], [`input::waiting`] |
 //! | `context` | [`Context`] | [`context::prepare`] |
 //! | `model` | [`Model`] | [`model::complete`] |
 //! | `tools` | [`Tools`], usually through [`macro@tools`] | [`tools::list`], [`tools::call`] |
@@ -420,6 +420,12 @@ macro_rules! __export {
             impl $crate::__private::exports::input::exports::aw::hooks::input::Guest for Export {
                 async fn next() -> $crate::Result<::core::option::Option<$crate::__private::wit::Message>> {
                     $crate::input::export::next::<$hook>().await
+                }
+                async fn take_waiting() -> $crate::Result<::std::vec::Vec<$crate::__private::wit::Message>> {
+                    $crate::input::export::take_waiting::<$hook>().await
+                }
+                async fn waiting() -> $crate::Result<()> {
+                    $crate::input::export::waiting::<$hook>().await
                 }
             }
             #[cfg(all(target_family = "wasm", not(test)))]

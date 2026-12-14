@@ -15,7 +15,10 @@ publish = false
 aw-sdk = { path = "aw-sdk", version = "=0.1.0" }
 aw-sdk-macros = { path = "aw-sdk-macros", version = "=0.1.0" }
 serde_json = { version = "1", features = ["preserve_order"] }
-wit-bindgen = { version = "0.64", features = ["async-spawn"] }
+# `inter-task-wakeup` lets a task wait on what Rust alone wakes, such as a
+# future that never completes (`Input::waiting` of a hook that doesn't
+# queue); without it such a task traps.
+wit-bindgen = { version = "0.64", features = ["async-spawn", "inter-task-wakeup"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

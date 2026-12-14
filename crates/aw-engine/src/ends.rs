@@ -22,6 +22,17 @@ pub trait StackEnds: Send + Sync + 'static {
         Box::pin(async { Ok(None) })
     }
 
+    /// `input.take-waiting`: nothing waits. Not a turn boundary.
+    fn take_waiting(self: Arc<Self>) -> BoxFuture<'static, Result<Vec<Message>, HookError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// `input.waiting`: never completes, since nothing ever waits. Not a
+    /// turn boundary.
+    fn waiting(self: Arc<Self>) -> BoxFuture<'static, Result<(), HookError>> {
+        Box::pin(std::future::pending())
+    }
+
     /// `context.prepare`: the request unchanged.
     fn prepare(self: Arc<Self>, request: Request) -> BoxFuture<'static, Result<Request, HookError>> {
         Box::pin(async { Ok(request) })

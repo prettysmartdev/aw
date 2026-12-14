@@ -92,6 +92,9 @@ fn expand_hook(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
     if kind == "Model" {
         add_models(&mut item, args);
     }
+    if kind == "Input" {
+        add_waiting(&mut item);
+    }
     if kind != "Driver" {
         for method in item.items.iter_mut().filter_map(|item| match item {
             ImplItem::Fn(method) => Some(method),
@@ -143,6 +146,38 @@ fn add_models(item: &mut ItemImpl, args: &Args) {
         }
     };
     item.items.push(ImplItem::Fn(models));
+}
+
+/// Gives input middleware, whose `next` takes `next`, the `take_waiting` and
+/// `waiting` it leaves out, passing each call on to the next input hook. An
+/// end keeps the trait's defaults: it doesn't queue.
+fn add_waiting(item: &mut ItemImpl) {
+    let methods = || {
+        item.items.iter().filter_map(|item| match item {
+            ImplItem::Fn(method) => Some(method),
+            _ => None,
+        })
+    };
+    if !methods().any(|method| method.sig.ident == "next" && takes_next(method)) {
+        return;
+    }
+    let has = |name: &str| methods().any(|method| method.sig.ident == name);
+    let mut added: Vec<ImplItemFn> = Vec::new();
+    if !has("take_waiting") {
+        added.push(parse_quote! {
+            async fn take_waiting(&self, next: &::aw::Next<Self>) -> ::aw::Result<::std::vec::Vec<::aw::Message>> {
+                next.take_waiting().await
+            }
+        });
+    }
+    if !has("waiting") {
+        added.push(parse_quote! {
+            async fn waiting(&self, next: &::aw::Next<Self>) -> ::aw::Result<()> {
+                next.waiting().await
+            }
+        });
+    }
+    item.items.extend(added.into_iter().map(ImplItem::Fn));
 }
 
 /// Declares every key of a hook's config struct in the component's
@@ -701,6 +736,37 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("next . models () . await"), "{out}");
+    }
+
+    #[test]
+    fn input_middleware_passes_waiting_messages_on() {
+        let out = expand(
+            expand_hook,
+            quote! {
+                impl Input for Rewrite {
+                    async fn next(&self, next: &Next<Self>) -> aw::Result<Option<Message>> { todo!() }
+                }
+            },
+        );
+        assert!(out.contains("next . take_waiting () . await"), "{out}");
+        assert!(out.contains("next . waiting () . await"), "{out}");
+        let end = expand(
+            expand_hook,
+            quote! { impl Input for End { async fn next(&self) -> aw::Result<Option<Message>> { todo!() } } },
+        );
+        assert!(!end.contains("fn take_waiting"), "{end}");
+        assert!(!end.contains("fn waiting"), "{end}");
+        let own = expand(
+            expand_hook,
+            quote! {
+                impl Input for Rewrite {
+                    async fn next(&self, next: &Next<Self>) -> aw::Result<Option<Message>> { todo!() }
+                    async fn take_waiting(&self, next: &Next<Self>) -> aw::Result<Vec<Message>> { todo!() }
+                }
+            },
+        );
+        assert_eq!(own.matches("fn take_waiting").count(), 1, "{own}");
+        assert!(own.contains("next . waiting () . await"), "{own}");
     }
 
     #[test]

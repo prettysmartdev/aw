@@ -41,6 +41,23 @@ impl aw::Driver for Chat {
 - Record every message with `aw::Conversation::append` and build each request from `aw::Conversation::load()`: the conversation is the session's one shared record, which other hooks read and compaction may replace between requests. Only the driver writes it without a grant.
 - Tell the output stack about the session with `aw::output::notify`: `Event::SessionStart`, `TurnStart` and `TurnEnd` around each turn, `Event::Tool` for each tool call, `Event::Error` for a failure that ended a turn, and `SessionEnd`, also when the session fails. A completion's own failure is already in the stream `aw::driver::render` showed; do not repeat it.
 - A `Completion` with `interrupted` set holds what arrived before the user pressed Ctrl-C, without tool calls.
+- `aw::input::next()` is the turn boundary: run-time setting changes and reloads apply when it returns. Call it only to start a turn.
+- In a chat the user can send messages while a turn runs; the input hook queues them. A driver that does nothing more gets each one from `aw::input::next()`, as a turn of its own after the current one. To take them into the running turn, call `aw::input::take_waiting().await?`, which returns at once with the messages already waiting (often none), and append them as user messages. It is not a turn boundary and never returns a slash command: those stay queued, with what follows them, for `next`. A good place is after a step's tool results are appended and before the next completion, as `aw-driver-default` does with `queued = "between-steps"`:
+
+```rust
+use aw::prelude::*;
+
+/// Records a step's tool results, then the messages the user sent meanwhile.
+async fn finish_step(results: Vec<ToolResult>) -> aw::Result<()> {
+    aw::Conversation::append(&Message::tool_results(results))?;
+    for message in aw::input::take_waiting().await? {
+        aw::Conversation::append(&message)?;
+    }
+    Ok(())
+}
+```
+
+- `aw::input::waiting().await` completes when `take_waiting` would return a message. It never completes when nothing can be taken (an input hook that does not queue, a slash command at the head of the queue), so never await it alone: race it against other work, such as a long tool call, and drop it when the turn ends.
 - Build requests and other values with their constructors and `with_` methods, and give a `match` a `_` arm: the SDK's types are `#[non_exhaustive]`.
 - `guest/components/aw-driver-default` is the complete reference loop.
 

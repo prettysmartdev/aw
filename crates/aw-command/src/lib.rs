@@ -62,8 +62,8 @@ pub use catalogue::{
     FlagKind, FlagSpec, FlagValue, Invocation, MOST_USED,
 };
 pub use chat::{
-    ChatTerminal, Console, ConsoleInfo, ConsoleSettings, DOUBLE_PRESS, HISTORY_SIZE, Interrupts, ONBOARDING_SUGGESTION,
-    SlashCommand, SlashCommands, Suggestion,
+    ChatTerminal, Console, ConsoleInfo, ConsoleSettings, DOUBLE_PRESS, HISTORY_SIZE, Interrupts, LineStart,
+    ONBOARDING_SUGGESTION, SlashCommand, SlashCommands, Suggestion, TurnInput, TurnSink,
 };
 pub use check::{CheckCommand, CheckCommandBuilder, CheckFrontend, CheckReport, CheckedHook};
 pub use docs::{commands_markdown, errors_markdown};

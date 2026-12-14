@@ -11,7 +11,9 @@ use aw_engine::{
 };
 use futures::future::{Either, LocalBoxFuture};
 
-use crate::chat::{ChatTerminal, Console, ConsoleSettings, HISTORY_SIZE, HangUps, Interrupts, SlashCommands};
+use crate::chat::{
+    ChatTerminal, ChatTurns, Console, ConsoleSettings, HISTORY_SIZE, HangUps, Interrupts, SlashCommands,
+};
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
@@ -164,6 +166,7 @@ impl RunCommand {
             // Shown only in a chat; the terminal drops it otherwise.
             terminal.suggest(text);
         }
+        let turns = terminal.turns();
         let session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
             .settings(settings)
             .terminal(Arc::new(terminal))
@@ -182,6 +185,7 @@ impl RunCommand {
         let writes = Arc::new(HostWrites::default());
         let mut events = Events {
             frontend,
+            turns,
             states: Rc::clone(&states),
             reloader: Reloader::new(
                 &runtime,
@@ -306,6 +310,8 @@ struct Events<'a, 'r> {
     frontend: &'a mut dyn RunFrontend,
     reloader: Reloader<'r>,
     states: SharedStates,
+    /// The chat, told of the session's activity.
+    turns: ChatTurns,
 }
 
 impl SessionFrontend for Events<'_, '_> {
@@ -334,6 +340,9 @@ impl SessionFrontend for Events<'_, '_> {
             SessionEvent::HookFailed(failure) => Notice::Error(AwError::Engine(EngineError::HookFailed(failure))),
             SessionEvent::Rejected(rejection) => Notice::Error(AwError::Rejected(rejection)),
             SessionEvent::Activity(activity) => {
+                if !self.turns.on(activity) {
+                    return;
+                }
                 return self.states.borrow_mut().on(activity, &mut *self.frontend);
             }
         };

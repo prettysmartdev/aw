@@ -521,6 +521,20 @@ impl Running {
         result
     }
 
+    /// `input.take-waiting`. Not a turn boundary, so nothing applies when it
+    /// returns.
+    pub async fn take_waiting(&mut self) -> HookCall<Vec<Message>> {
+        let hook = self.hook.clone();
+        self.traced("take-waiting", None, hook.take_waiting()).await
+    }
+
+    /// `input.waiting`. It never completes for a hook that doesn't queue:
+    /// race it against a timeout, and drop it to stop waiting.
+    pub async fn waiting(&mut self) -> HookCall<()> {
+        let hook = self.hook.clone();
+        self.traced("waiting", None, hook.waiting()).await
+    }
+
     /// `context.prepare`.
     pub async fn prepare(&mut self, request: Request) -> HookCall<Request> {
         let hook = self.hook.clone();

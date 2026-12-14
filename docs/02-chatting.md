@@ -70,7 +70,44 @@ The notes say **buy milk**.
 - Thinking is hidden and summarised as `thought for 6s`; set `show_thinking = true` in the output hook's config to see it dim.
 - Each tool call is one line with a spinner while it runs, then `✓` and its duration, `✗` with the first lines of the failure, or `✗ refused` with the reason. A tool that says how it ended shows it before the duration, as the shell does: `● shell cargo test  ✗ exit 101 · 4.2s`. MCP tools show their server: `● github/search_issues is:open  ✓ 0.8s`.
 - An error during a turn, such as the provider rejecting the key, is shown in place and the prompt returns.
-- Hooks granted `status` lines keep them under the input while you type and under the spinner and the answer during a turn, such as usage and cost after each turn. They are not part of the scrollback and go away when the chat ends.
+- Hooks granted `status` lines keep them under the input while you type and under the spinner, the answer and the input line during a turn, such as usage and cost after each turn. They are not part of the scrollback and go away when the chat ends.
+
+## Typing while the agent works
+
+The input line stays open while the agent works. You can write your next message, and send it, without waiting for the turn to end:
+
+```
+● shell cargo test  ⠼ 12s
+queued · also check the docs build
+queued · /quit  end the chat
+› and then commit█
+anthropic · claude-fable-5-2
+```
+
+- The line sits under the answer and the tool lines, and above the status lines. You edit it with the usual keys: Left, Right, Home, End, Backspace, Delete, Ctrl-A, Ctrl-E and Ctrl-U; Alt-Enter or Ctrl-J starts a new line; pasted text goes in as typed. History, Tab completion and suggestions are only at the prompt between turns.
+- Enter **queues** the message. It shows dim above the line as `queued · …`, in the order you sent it. A queued slash command shows what it does after it, as `/help` would describe it.
+- You can't edit or remove a message once it is queued. To take queued messages back, press Ctrl-C (see [Stopping](#stopping)).
+- When a gate asks to approve a tool call, the line and the queue are hidden and your keys answer the question; the line comes back as you left it.
+
+When a queued message goes to the agent, it leaves the queue and shows in the conversation as if you had just sent it (`› also check the docs build`). When that happens is up to the [driver](01-concepts.md). The default driver has two ways, set with `queued` in its config:
+
+| `queued` | Your queued messages go |
+|---|---|
+| `"between-steps"` (default) | into the running turn: after the agent's next tool calls finish, before it asks the model again, so the model sees them as soon as it can. If the model answers without calling a tool, the turn ends and the queue starts the next turn. |
+| `"next-turn"` | each as a turn of its own, in order, once the current turn ends. |
+
+```toml
+[[hook]]
+name = "driver"
+replace = true
+kind = "driver"
+source = "aw:driver-default@0.1"
+config = { queued = "next-turn" }
+```
+
+The driver's config is set for the session: there is no command to change `queued` while you chat. Another driver may take queued messages differently; one that doesn't take them mid-turn runs each as its own turn.
+
+Slash commands always wait for the turn to end, and so does everything you queued after one: a command runs between turns, as if you had typed it at the prompt, so `/model` or `/set` never change anything halfway through a turn. Any queued line that starts with `/` waits, even one that is a message, such as `/etc/hosts: what is it?`. `/quit` sent during a turn ends the chat once the turn ends. **Anything you queued after `/quit` is never sent, and is lost when the chat ends.**
 
 ## Your terminal's tab and title
 
@@ -156,7 +193,9 @@ config = { allow = ["read_file", "list_dir"] }
 
 ## Stopping
 
-Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns. A second Ctrl-C within two seconds exits aw with code 130.
+Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns. A second Ctrl-C within two seconds exits aw with code 130. If you have typed something in the input line, Ctrl-C first clears it, and the turn goes on; press it again on the empty line to stop the turn.
+
+When you stop a turn, or it fails, the messages still queued come back into the prompt, so nothing more is sent behind your back. The prompt holds what you had typed and not sent, then each queued message, oldest first, on a line of its own. Edit it as you like; Enter sends it all as one message. Messages the agent had already taken stay in the conversation and don't come back.
 
 When the chat ends, aw prints the session's id in one dim line. The session's state and log are under that id in the aw home (see [The aw home](07-command-reference.md#the-aw-home)).
 

@@ -158,7 +158,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   anthropic · claude-fable-5-2 · 41.2k in / 5.2k out · cache 2.9k · $0.06 · ctx 18%
   ```
   The provider and model of the latest completion (muted, then accent and bold) always show. The usage after them is off by default, for a cleaner line: config `show_usage = true` turns it on, and `/show-usage` switches it for the session from the next turn. The usage is the session's input and output tokens and tokens read from the cache (`k` and `M` suffixes), its cost and the last request's context fill (muted, yellow from 80%, red from 95%). The cost is the provider's when every completion reported one, else an estimate from the model's prices marked `~$0.06`, else left out; `ctx` is left out when the context window is unknown. Its config can print a dim `turn:` line after each turn and the totals per model when the session ends. `/usage` answers with the totals per model and the context fill (`context: 32.7k of 200k tokens (16%)`), whether the line shows usage or not, and `/set usage.fields [...]` picks and orders the usage fields (`tokens`, `cache`, `cost`, `context`) from the next turn.
-- While the user types, the lines sit under the input line; during a turn, under the spinner and streamed text. They are not part of the scrollback: they are erased before anything is written and drawn again after it.
+- While the user types, the lines sit under the input line; during a turn, under the spinner, the streamed text and the turn's input row. They are not part of the scrollback: they are erased before anything is written and drawn again after it.
 - Lines are styled spans: `accent` cyan, `success` green, `warning` yellow, `error` red, `muted` dim, and bold. Control characters are removed and each line is cut to the terminal width with `…` (`~` without Unicode). Redraws are coalesced to at most one every 50 ms.
 - Without a terminal, nothing is drawn, and the lines are cleared when the session ends.
 
@@ -169,7 +169,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   |---|---|---|---|
   | working | from the driver's `turn-start` until its `turn-end` or `error` | `ESC]9;4;3;0 ST` (busy) | `aw · working` |
   | waiting | a hook reads a key through `aw:host/terminal` (a gate approval, a question, a picker), or aw asks to approve a reload or a manifest edit | `9;4;4;0` (paused) | `aw · needs you` |
-  | idle | the input hook waits for the next line | `9;4;0;0` (clear) | `aw` |
+  | idle | the input hook waits for the next line, with nothing queued; a turn that starts straight from a queued line stays working | `9;4;0;0` (clear) | `aw` |
   | error | the turn failed (the driver's `error`, or the completion's own error); holds until the next turn starts | `9;4;2;0` | `aw · error` |
   | done | every way out: exit, an error, Ctrl-C twice, a panic | `9;4;0;0` | restored |
 
@@ -193,6 +193,22 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   A result's status, when the tool gives one, sits after the mark: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`).
 - Errors inside the session (provider error, component trap, timeout) are shown inline in the standard error shape, and the prompt returns.
 
+#### Typing during a turn
+- In a chat whose stdin and stderr are terminals, the input line stays open while a turn runs: a row with the prompt marker under the streamed text and tool lines and above the status lines, redrawn with them, so output never lands inside it. The row draws its own cursor (reverse video) and the terminal's cursor is hidden until the row goes. `-p`, piped stdin and `-s` have no row.
+  ```
+  ● shell      cargo test                  ⠼ 12s
+  queued · run the tests again
+  queued · /quit  end the chat
+  › and then commit█
+  anthropic · claude-fable-5-2
+  ```
+- The row edits one message: characters, Backspace, Delete, Left and Right, Home or Ctrl-A and End or Ctrl-E on the cursor's line, Ctrl-U to delete to the start of the line, Alt-Enter or Ctrl-J for a new line (each line of the message gets a row, indented under the first), and bracketed paste, which goes in as typed. A line wider than the terminal scrolls to keep the cursor in view. There is no history, completion or suggestion in the row; Up, Down, Tab, Escape and Ctrl-D do nothing.
+- Enter sends the message: it is **queued**, and the row clears. A message of only white space is dropped. Each queued message shows dim above the row as `queued · <message>` (`queued - ` without Unicode), oldest first, a new line in it shown as ` ↵ ` (` / `), control characters removed, cut to the width with `…`. A queued slash command shows the summary its command has in the session's command list after it, dim (`queued · /quit  end the chat`); a command the list does not know shows none. The frontend only looks the summary up; it never writes command text of its own.
+- The queue is append-only: no key edits, recalls or drops a queued message. Ctrl-C is the way to take them back (see Interrupts and exit).
+- The driver decides if and when queued messages enter the conversation. When one is taken, mid-turn through `input.take-waiting` or at the boundary as the next turn, it leaves the queued lines and is printed into the transcript as a normal user line (`› run the tests again`) at that point. Slash commands are never taken mid-turn: a queued slash command, and everything queued after it, wait for the boundary, where the input hook dispatches it as if typed at the prompt. A queued `/quit` therefore ends the chat after the current turn, and what was queued after it is never read. The default driver takes plain messages between tool steps (`queued = "between-steps"`), or leaves each for a turn of its own (`queued = "next-turn"`).
+- When a turn ends with messages still queued, the next turn starts from the first of them without showing the prompt; the turn input opens again with the text typed and not sent. When nothing is queued, the prompt returns with that text in the line.
+- A question during a turn (a gate approval, a picker, aw's reload or manifest approval) hides the row and the queued lines and takes every key; once it is answered, the row comes back with its text.
+
 ### Approvals
 - Asked inline when a gate asks the user:
   ```
@@ -201,7 +217,8 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Single keypress; Enter takes the highlighted default (no). "Always" applies to that tool for the rest of the session.
 
 ### Interrupts and exit
-- Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt.
+- Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt. With the turn's input row open, Ctrl-C with text in the row only clears the text and the turn goes on; Ctrl-C at an empty row, or at a question, stops the turn. A second Ctrl-C within two seconds of the one that stopped the turn exits; no `Press Ctrl-C again` hint is shown during a turn.
+- When Ctrl-C stops a turn, or the turn fails, the messages still queued come back into the input line as editable text: the next prompt starts with the text typed and not sent, then each queued message, oldest first, on lines of its own, then anything sent after the stop, the cursor at the end. From the stop on, the driver can no longer take them, and nothing more goes out until the user presses Enter, which sends the whole line as one message. Messages the driver already took are part of the conversation and do not come back. The restored text takes the place of any suggestion.
 - Ctrl-C on an empty prompt shows `Press Ctrl-C again to exit`; a second within two seconds exits. Ctrl-D exits.
 - On exit, one dim line with the session id, so the session can be found in the aw home.
 

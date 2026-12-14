@@ -22,6 +22,11 @@ const WIT_PACKAGES: &[&str] = &[
     "wit/aw-worlds",
 ];
 
+/// The `aw:*` packages as each earlier release shipped them, frozen: the
+/// host keeps loading components built against them (`wit.md` rule 2), and
+/// fixtures built against them test that it does.
+const RELEASED_WIT: &[&str] = &["wit/released/v0.1.0"];
+
 /// The crate of offline fakes and fixtures: any crate may use it from
 /// `cargo test`, none may ship it, so it is only ever a dev-dependency.
 const TEST_ONLY: &str = "aw-test";
@@ -376,7 +381,23 @@ fn wit_check(root: &Path) -> Result<()> {
             .push_path(&path)
             .with_context(|| format!("invalid WIT in {package}"))?;
     }
-    println!("WIT ok: {} packages", resolve.packages.len());
+    let mut count = resolve.packages.len();
+    for release in RELEASED_WIT {
+        let mut resolve = wit_parser::Resolve::default();
+        for package in WIT_PACKAGES.iter().filter(|package| package.starts_with("wit/deps/")) {
+            resolve
+                .push_path(root.join(package))
+                .with_context(|| format!("invalid WIT in {package}"))?;
+        }
+        for package in ["aw-hooks", "aw-host", "aw-worlds"] {
+            let path = format!("{release}/{package}");
+            resolve
+                .push_path(root.join(&path))
+                .with_context(|| format!("invalid WIT in {path}"))?;
+        }
+        count += 3;
+    }
+    println!("WIT ok: {count} packages");
     Ok(())
 }
 

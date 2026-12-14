@@ -4,10 +4,13 @@
 /// to the host's terminal, so they cannot live in a component.
 ///
 /// Which grant each function needs:
-/// - `read-line`, `read-key`, `write` and `write-status`: `terminal = true`;
+/// - `read-line`, `read-key`, `write`, `write-status`, `queued`,
+///   `take-queued` and `line-queued`: `terminal = true`;
 /// - `suggest`: `suggest = true`, and not `terminal`;
 /// - `get-info` and `interrupted`: none.
-/// Without its grant a call fails with `error.io` naming the grant. Written
+/// Without its grant a call fails with `error.io` naming the grant; the
+/// queue functions have no error, so without it `queued` and `take-queued`
+/// return nothing and `line-queued` never completes. Written
 /// text keeps only newlines, tabs, carriage returns,
 /// styling (`ESC [ ... m`) and erase-line (`ESC [ 2K`); the host removes
 /// every other control character and escape sequence.
@@ -77,7 +80,22 @@ interface terminal {
     /// lines like any other, for the hook to dispatch. Returns none at the
     /// end of input: Ctrl-D, or the end of a one-shot prompt or piped stdin.
     /// While the user types, the host shows the status lines under the input.
+    /// When lines are queued (see `queued`), returns the first of them at
+    /// once, without reading.
     read-line: async func(prompt: string) -> result<option<string>, error>;
+
+    /// The lines the user sent during the turn and nothing has read yet,
+    /// oldest first. Empty when the user does not chat (see `info.chat`).
+    queued: func() -> list<string>;
+
+    /// Removes and returns the first `count` queued lines, or every queued
+    /// line when fewer are queued. Lines queued since a call to `queued`
+    /// stay queued behind them.
+    take-queued: func(count: u32) -> list<string>;
+
+    /// Completes when a line is queued, at once if one is. Never completes
+    /// when the user does not chat.
+    line-queued: async func();
 
     /// Reads a single keypress. When nobody can answer (see
     /// `info.interactive`), the session ends with an error telling the user to

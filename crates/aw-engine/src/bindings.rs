@@ -5,17 +5,17 @@ wasmtime::component::bindgen!({
         package aw:engine;
 
         world host {
-            import aw:hooks/types@0.1.0;
-            import aw:host/state@0.1.0;
-            import aw:host/conversation@0.1.0;
-            import aw:host/log@0.1.0;
-            import aw:host/terminal@0.1.0;
-            import aw:host/process@0.1.0;
-            import aw:host/status@0.1.0;
-            import aw:host/commands@0.1.0;
-            import aw:host/manifest@0.1.0;
-            import aw:host/stdio@0.1.0;
-            import aw:host/grants@0.1.0;
+            import aw:hooks/types@0.1.1;
+            import aw:host/state@0.1.1;
+            import aw:host/conversation@0.1.1;
+            import aw:host/log@0.1.1;
+            import aw:host/terminal@0.1.1;
+            import aw:host/process@0.1.1;
+            import aw:host/status@0.1.1;
+            import aw:host/commands@0.1.1;
+            import aw:host/manifest@0.1.1;
+            import aw:host/stdio@0.1.1;
+            import aw:host/grants@0.1.1;
         }
     ",
     path: ["../../wit/deps/config.wit", "../../wit/aw-hooks", "../../wit/aw-host"],

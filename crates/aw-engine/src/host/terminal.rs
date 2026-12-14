@@ -200,6 +200,36 @@ pub trait Terminal: Send + Sync {
     /// Reads one keypress.
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>>;
 
+    /// The driver reported a failed turn. Called before it can read again,
+    /// so a chat can return queued lines to the editor without racing the
+    /// asynchronous activity notification used for presentation.
+    fn turn_failed(&self) {}
+
+    /// The driver started a turn. Opens any turn input before the driver
+    /// continues, paired with the synchronous failure notification.
+    fn turn_started(&self) {}
+
+    /// The lines the user sent during the turn that nothing has read yet,
+    /// oldest first. A chat terminal queues them and returns the first from
+    /// [`read_line`](Terminal::read_line) without reading; a terminal that
+    /// queues nothing, the default, returns none.
+    fn queued(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Removes and returns the first `count` queued lines, or every queued
+    /// line when fewer are queued. The default queues nothing.
+    fn take_queued(&self, count: usize) -> Vec<String> {
+        let _ = count;
+        Vec::new()
+    }
+
+    /// Completes when a line is queued, at once if one is. The default
+    /// queues nothing, so it never completes.
+    fn line_queued(&self) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+
     /// Writes `text` to `stream`.
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError>;
 
@@ -326,25 +356,32 @@ pub(super) type Granted = (Arc<dyn Terminal>, HookRef, Arc<Services>);
 pub(super) fn terminal_of<T>(accessor: &Accessor<T, HasSelf<HookCtx>>) -> Result<Granted, Error> {
     accessor.with(|mut access| {
         let ctx = access.get();
-        if !ctx.terminal {
-            let denial = Denial {
-                hook: ctx.hook.clone(),
-                capability: DeniedCapability::Terminal,
-            };
-            let message = denial.to_string();
-            if !std::mem::replace(&mut ctx.terminal_denied, true) {
-                let _ = ctx.services.events.send(SessionEvent::Denied(denial));
-            }
-            return Err(Error::Io(format!(
-                "{message}; grant it with `permissions = {{ terminal = true }}`"
-            )));
-        }
+        granted(ctx)?;
         Ok((
             Arc::clone(&ctx.services.terminal),
             ctx.hook.clone(),
             Arc::clone(&ctx.services),
         ))
     })
+}
+
+/// The session's terminal if the hook is granted it; otherwise the error
+/// naming the grant, the user told once per instance.
+fn granted(ctx: &mut HookCtx) -> Result<Arc<dyn Terminal>, Error> {
+    if !ctx.terminal {
+        let denial = Denial {
+            hook: ctx.hook.clone(),
+            capability: DeniedCapability::Terminal,
+        };
+        let message = denial.to_string();
+        if !std::mem::replace(&mut ctx.terminal_denied, true) {
+            let _ = ctx.services.events.send(SessionEvent::Denied(denial));
+        }
+        return Err(Error::Io(format!(
+            "{message}; grant it with `permissions = {{ terminal = true }}`"
+        )));
+    }
+    Ok(Arc::clone(&ctx.services.terminal))
 }
 
 /// The longest suggestion a hook may make, in characters; longer ones are
@@ -391,6 +428,21 @@ impl terminal::Host for HookCtx {
             self.services.terminal.suggest(text);
         }
         Ok(())
+    }
+
+    /// Needs `terminal = true`: queued lines are what the user typed. The
+    /// function has no error, so a hook without the grant gets none, and
+    /// the user is told as for any other refused terminal call.
+    fn queued(&mut self) -> Vec<String> {
+        granted(self).map(|terminal| terminal.queued()).unwrap_or_default()
+    }
+
+    /// As `queued`.
+    fn take_queued(&mut self, count: u32) -> Vec<String> {
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        granted(self)
+            .map(|terminal| terminal.take_queued(count))
+            .unwrap_or_default()
     }
 
     fn get_info(&mut self) -> Info {
@@ -444,6 +496,14 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
         terminal
             .write(TerminalStream::Status, &sanitize(&text, Keep::Styled))
             .map_err(wit_error)
+    }
+
+    /// Needs `terminal = true`, as `queued`; without it, never completes.
+    async fn line_queued(accessor: &Accessor<T, Self>) {
+        match accessor.with(|mut access| granted(access.get())) {
+            Ok(terminal) => terminal.line_queued().await,
+            Err(_) => std::future::pending().await,
+        }
     }
 
     async fn interrupted(accessor: &Accessor<T, Self>) {

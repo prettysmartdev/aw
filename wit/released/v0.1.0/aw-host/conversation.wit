@@ -1,0 +1,32 @@
+/// The session's conversation: every message of the session, oldest first.
+///
+/// It is the one shared, trusted record of the session, which every hook
+/// may read. The host enforces who writes it: the driver may, and any other
+/// hook only with a `conversation = "write"` grant. Each write is atomic.
+interface conversation {
+    use aw:hooks/types@0.1.0.{message};
+
+    /// Why a write failed.
+    variant error {
+        /// This hook may not write the conversation.
+        denied(string),
+        /// The host could not persist the change.
+        storage(string),
+    }
+
+    /// Every message, oldest first.
+    messages: func() -> list<message>;
+
+    /// How many messages there are.
+    length: func() -> u32;
+
+    /// The last `count` messages, or every message when there are fewer,
+    /// oldest first.
+    tail: func(count: u32) -> list<message>;
+
+    /// Adds `message` after the last message.
+    append: func(message: message) -> result<_, error>;
+
+    /// Replaces every message with `messages`, as compaction and undo do.
+    replace: func(messages: list<message>) -> result<_, error>;
+}

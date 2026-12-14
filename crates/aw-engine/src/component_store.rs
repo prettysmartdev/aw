@@ -481,8 +481,9 @@ impl ComponentStore {
             .into_iter()
             .filter(|kind| {
                 let interface = wit::interface(*kind);
-                ty.exports(engine)
-                    .any(|(name, item)| name == interface && matches!(item.ty, ComponentItem::ComponentInstance(_)))
+                ty.exports(engine).any(|(name, item)| {
+                    wit::is_compatible(name, &interface) && matches!(item.ty, ComponentItem::ComponentInstance(_))
+                })
             })
             .collect();
         if let Some(kind) = hook.declared_kinds.iter().find(|kind| !exported.contains(kind)) {
@@ -493,9 +494,9 @@ impl ComponentStore {
             });
         }
         let commands_interface = wit::commands_interface();
-        let commands = ty
-            .exports(engine)
-            .any(|(name, item)| name == commands_interface && matches!(item.ty, ComponentItem::ComponentInstance(_)));
+        let commands = ty.exports(engine).any(|(name, item)| {
+            wit::is_compatible(name, &commands_interface) && matches!(item.ty, ComponentItem::ComponentInstance(_))
+        });
         if exported.is_empty() && !commands {
             return Err(EngineError::NoHookExport {
                 hook: HookRef::of(hook),

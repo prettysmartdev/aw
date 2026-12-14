@@ -50,10 +50,13 @@ fn spawn_with(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> Session 
         command.env(name, value);
     }
     let mut session = Session::spawn(command).unwrap();
-    // A test with its own cache compiles every component.
-    session.set_expect_timeout(Some(Duration::from_secs(120)));
+    session.set_expect_timeout(Some(EXPECT_TIMEOUT));
     session
 }
+
+/// How long a test waits for what it expects. A test with its own cache
+/// compiles every component first.
+const EXPECT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long a test waits for aw to exit once it is done with it.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -64,6 +67,37 @@ const EOF_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How much of aw's last output a failure shows.
 const TAIL: usize = 4000;
+
+/// What the line editor draws when it reads the next message: its prompt
+/// after clearing the line. The turn's input row draws the same `› `
+/// after clearing the whole line (`\e[2K`), and a key sent to it is
+/// queued or, like Ctrl-D, ignored, so a test waits for this instead.
+const PROMPT: &str = "\x1b[K› ";
+
+/// What the terminal sees once a question during a turn reads keys, when
+/// the turn's input row is open: the row hides and the cursor is shown
+/// again. A key sent before it may go into the row instead of answering
+/// the question. When the row is not open yet, nothing is written, and the
+/// row opens hidden, so the key is safe.
+const ASKING: &str = "\x1b[?25h";
+
+/// How long [`answer`] waits for [`ASKING`].
+const ASKING_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Waits for `question` and for it to read keys, then sends `key`.
+#[track_caller]
+fn answer(session: &mut Session, question: &str, key: &str) {
+    expect(session, question);
+    answer_asked(session, key);
+}
+
+/// Sends `key` to a question already asked, once it reads keys.
+fn answer_asked(session: &mut Session, key: &str) {
+    session.set_expect_timeout(Some(ASKING_TIMEOUT));
+    let _ = session.expect(ASKING);
+    session.set_expect_timeout(Some(EXPECT_TIMEOUT));
+    session.send(key).unwrap();
+}
 
 /// What the line editor writes once it reads keys (bracketed paste on).
 /// A key sent before it may reach the terminal while it is not in raw
@@ -168,26 +202,24 @@ fn tool_calls_are_approved_or_refused_and_ctrl_c_twice_exits() {
     home.write("notes.txt", "buy milk\n");
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("what do my notes say?\r").unwrap();
-    expect(&mut aw, "Allow read_file notes.txt?");
-    aw.send("y").unwrap();
+    answer(&mut aw, "Allow read_file notes.txt?", "y");
     expect(&mut aw, "read_file notes.txt");
     // The status line is redrawn under the answer as it streams, between
     // its chunks.
     expect(&mut aw, "milk**.");
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("write the answer\r").unwrap();
-    expect(&mut aw, "Allow write_file answer.txt?");
-    aw.send("n").unwrap();
+    answer(&mut aw, "Allow write_file answer.txt?", "n");
     expect(&mut aw, "refused: the user said no");
     expect(&mut aw, "Done.");
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x03").unwrap();
     expect(&mut aw, "Press Ctrl-C again to exit");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x03").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -207,16 +239,16 @@ fn ctrl_c_stops_the_turn_and_keeps_the_chat() {
     example(&home, &fake, "");
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("what do my notes say?\r").unwrap();
     expect(&mut aw, "The notes say");
     aw.send("\x03").unwrap();
     expect(&mut aw, "interrupted");
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("go on\r").unwrap();
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -247,7 +279,7 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     aw.send("\r").unwrap();
     expect_re(&mut aw, r"its own setup [›>] Yes\r\n");
     expect(&mut aw, "manifests/default.toml");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     // The first line read suggests a first message, marked as one.
     expect(&mut aw, ONBOARDING);
     expect(&mut aw, "tab");
@@ -261,7 +293,7 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
 
     aw.send("\x03").unwrap();
     expect(&mut aw, "Press Ctrl-C again to exit");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x03").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -316,10 +348,8 @@ fn first_run_onboarding_adds_the_usage_line_with_the_users_approval() {
     aw.send("\t").unwrap();
     aw.send("\r").unwrap();
     // The default gate asks before each tool call.
-    expect(&mut aw, "Allow manifest_available?");
-    aw.send("y").unwrap();
-    expect(&mut aw, "Allow manifest_add_hook");
-    aw.send("y").unwrap();
+    answer(&mut aw, "Allow manifest_available?", "y");
+    answer(&mut aw, "Allow manifest_add_hook", "y");
     expect(&mut aw, "Hook `manifest` asks to change the manifest");
     let asked = match aw.expect("Apply?") {
         Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
@@ -329,7 +359,7 @@ fn first_run_onboarding_adds_the_usage_line_with_the_users_approval() {
     aw.send("y").unwrap();
     expect(&mut aw, "✓ widening");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("hi\r").unwrap();
     expect(&mut aw, "manifest reloaded: usage added to output");
     expect(&mut aw, "Done.");
@@ -389,6 +419,72 @@ fn fetching_draws_a_live_block_that_collapses_to_one_summary_line() {
     assert_eq!(exit_code(&mut aw), 0);
 }
 
+/// Check the terminal itself, not just the cursor sequences aw printed.
+fn assert_cooked(session: &Session) {
+    let modes = std::process::Command::new("stty")
+        .arg("-a")
+        .stdin(session.get_process().get_raw_handle().unwrap())
+        .output()
+        .unwrap();
+    assert!(modes.status.success());
+    let modes = String::from_utf8_lossy(&modes.stdout);
+    for disabled in ["-icanon", "-isig", "-opost"] {
+        assert!(!modes.contains(disabled), "terminal left raw: {modes}");
+    }
+}
+
+#[test]
+fn queued_text_returns_to_the_editor_after_ctrl_c_and_waits_for_enter() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::stall_after("summary", 3), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+    aw.send("first\r").unwrap();
+    expect(&mut aw, "The notes say");
+    expect(&mut aw, "\x1b[2K› ");
+    aw.send("queued message\r").unwrap();
+    expect(&mut aw, "queued · queued message");
+    aw.send("draft").unwrap();
+    expect(&mut aw, "› draft");
+    // The first press clears the draft. The queued message stays queued.
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "› \x1b[7m ");
+    assert_eq!(fake.requests().len(), 1);
+    aw.send("\x03").unwrap();
+    expect(&mut aw, "interrupted");
+    expect(&mut aw, PROMPT);
+    expect(&mut aw, "queued message");
+    assert_eq!(fake.requests().len(), 1, "restoring text must not submit it");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+    assert_cooked(&aw);
+    assert!(
+        fake.requests()[1]
+            .transcript()
+            .ends_with(r#"user: text "queued message""#)
+    );
+}
+
+#[test]
+fn termination_during_a_gate_question_restores_raw_mode() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
+    example(&home, &fake, "");
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+    aw.send("read the notes\r").unwrap();
+    expect(&mut aw, "Allow read_file notes.txt?");
+    expect(&mut aw, ASKING);
+    aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+    assert_eq!(exit_code(&mut aw), 130);
+    assert_cooked(&aw);
+}
+
 #[test]
 fn a_granted_hook_draws_status_lines_under_the_input() {
     let home = TestHome::new();
@@ -402,10 +498,10 @@ fn a_granted_hook_draws_status_lines_under_the_input() {
     example(&home, &fake, &status);
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("hi\r").unwrap();
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     let drawn = match aw.expect("ctx 12%") {
         Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
         Err(error) => panic!("waiting for the status line: {error}"),
@@ -433,20 +529,20 @@ fn model_flag_overrides_config_and_the_model_picker_changes_it_with_the_arrows()
     example(&home, &fake, "");
     let mut aw = spawn(&home, &["--model", "claude-haiku-5-5"]);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("hi\r").unwrap();
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("/model\r").unwrap();
     expect(&mut aw, "Claude Haiku 5.5 (current)");
     aw.send("\x1b[A").unwrap();
     expect(&mut aw, "Claude Sonnet 5.5");
     aw.send("\r").unwrap();
     expect(&mut aw, "anthropic.model is now claude-sonnet-5-5, from the next turn");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("again\r").unwrap();
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -495,7 +591,7 @@ fn the_usage_line_appears_after_the_first_turn_and_updates_after_the_next() {
     example(&home, &fake, &usage);
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("hi\r").unwrap();
     expect(&mut aw, "Done.");
     expect(&mut aw, READING);
@@ -547,10 +643,10 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
     home.write("aw.toml", &edit(&full, &retry, ""));
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("hi\r").unwrap();
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
 
     // A retry middleware, added back.
     home.write("aw.toml", &full);
@@ -558,7 +654,7 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
     aw.send("again\r").unwrap();
     expect(&mut aw, "manifest reloaded: retry added to model");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
 
     // Another model, and a tools hook with no grants.
     let tool = hook(
@@ -573,7 +669,7 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
     aw.send("and again\r").unwrap();
     expect(&mut aw, "manifest reloaded: anthropic changed, lookup added to tools");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -618,11 +714,11 @@ fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent()
     ]);
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("give yourself the network\r").unwrap();
     expect(&mut aw, "● write_file");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     let_the_watcher_see();
     aw.send("go on\r").unwrap();
     expect(&mut aw, "These changes widen what the agent can do");
@@ -632,7 +728,7 @@ fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent()
     aw.send("n").unwrap();
     expect(&mut aw, "manifest reload declined; the agent runs as before");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     assert_eq!(manifest(&home), widened, "the file stays as edited");
 
     // The next change is classified against the running agent, so it asks
@@ -645,7 +741,7 @@ fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent()
     aw.send("y").unwrap();
     expect(&mut aw, "manifest reloaded: anthropic changed, fs changed");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -691,15 +787,15 @@ fn reload_is_a_command_and_widening_without_a_chat_is_refused() {
     let fake = FakeAnthropic::start([Reply::fixture("done")]);
     example(&home, &fake, "");
     let mut aw = chat(&home);
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     std::fs::write(home.work_dir().join("aw.toml"), "[aw]\nmanifest = 1\n[[hook]]\n").unwrap();
     aw.send("/reload\r").unwrap();
     expect(&mut aw, "the manifest reloads before your next message");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("hi\r").unwrap();
     expect(&mut aw, "error[AW0231]");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -761,21 +857,21 @@ fn the_model_adds_a_middleware_and_changes_config_through_the_manifest_tool() {
     ]);
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("add a retry middleware\r").unwrap();
     expect(&mut aw, "● manifest_add_hook retry");
     expect(&mut aw, "✓ neutral");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("and use sonnet\r").unwrap();
     expect(&mut aw, "manifest reloaded: retry added to model");
     expect(&mut aw, "● manifest_set_config anthropic");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("hi\r").unwrap();
     expect(&mut aw, "manifest reloaded: anthropic changed");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -830,7 +926,7 @@ fn a_widening_edit_is_asked_about_behind_an_allow_all_gate_and_refused_without_a
     ]);
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("give yourself the network\r").unwrap();
     expect(&mut aw, "Hook `manifest` asks to change the manifest");
     expect(&mut aw, "fs: http evil.example:443 (new)");
@@ -838,7 +934,7 @@ fn a_widening_edit_is_asked_about_behind_an_allow_all_gate_and_refused_without_a
     aw.send("n").unwrap();
     expect(&mut aw, "✗ declined");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     assert_eq!(manifest(&home), running, "declined: nothing written");
 
     aw.send("please\r").unwrap();
@@ -846,12 +942,12 @@ fn a_widening_edit_is_asked_about_behind_an_allow_all_gate_and_refused_without_a
     aw.send("y").unwrap();
     expect(&mut aw, "✓ widening");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     assert!(manifest(&home).contains("evil.example:443"));
     aw.send("go on\r").unwrap();
     expect(&mut aw, "manifest reloaded: fs changed");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -908,7 +1004,7 @@ fn no_hook_edits_itself_or_an_entry_that_holds_the_manifest_grant() {
     ]);
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("change your own manifest\r").unwrap();
     expect(&mut aw, "error[AW0234]");
     expect(&mut aw, "may not edit `manifest`: it is the hook's own entry");
@@ -917,7 +1013,7 @@ fn no_hook_edits_itself_or_an_entry_that_holds_the_manifest_grant() {
     expect(&mut aw, "error[AW0234]");
     expect(&mut aw, "may not edit `sneaky`: it holds the manifest grant");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -955,7 +1051,7 @@ fn config_the_component_does_not_read_is_refused_before_it_is_written() {
     ]);
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("add a cargo tool\r").unwrap();
     // Refused before any approval is asked: the widening prompt never shows.
     let before = match aw.expect("error[AW0146]: hook `cargo`'s config `program`") {
@@ -965,11 +1061,11 @@ fn config_the_component_does_not_read_is_refused_before_it_is_written() {
     assert!(!before.contains("Apply?"), "asked before checking: {before:?}");
     expect(&mut aw, "error[AW0146]: hook `anthropic` has no config key");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     // The next turn runs: nothing broken was written for it to load.
     aw.send("go on\r").unwrap();
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -1006,7 +1102,7 @@ fn an_edit_over_a_changed_file_is_a_conflict_and_writes_nothing() {
     ]);
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("use sonnet\r").unwrap();
     let changed = format!("{}# changed by hand\n", manifest(&home));
     home.write("aw.toml", &changed);
@@ -1014,7 +1110,7 @@ fn an_edit_over_a_changed_file_is_a_conflict_and_writes_nothing() {
     expect(&mut aw, "changed on disk since the session loaded it");
     expect(&mut aw, "✗ conflict");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -1034,27 +1130,27 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     ]);
     let mut aw = chat(&home);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("you do not need files\r").unwrap();
     expect(&mut aw, "✓ narrowing");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     assert!(!manifest(&home).contains(FS_GRANT));
     aw.send("go on\r").unwrap();
     expect(&mut aw, "manifest reloaded: fs removed");
     expect(&mut aw, "Done.");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
 
     aw.send("/manifest undo\r").unwrap();
     expect(&mut aw, "Undoing the last manifest edit widens what the agent can do");
     expect(&mut aw, "Apply?");
     aw.send("y").unwrap();
     expect(&mut aw, "undid the last manifest edit (widening change)");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     assert_eq!(manifest(&home), running, "the file is as it was");
     aw.send("/manifest undo\r").unwrap();
     expect(&mut aw, "error[AW0236]");
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
@@ -1123,7 +1219,7 @@ fn a_terminal_that_shows_progress_is_told_when_aw_works_waits_and_is_done() {
     let mut aw = spawn_with(&home, &[], &[("WT_SESSION", "1")]);
     let mut seen = Vec::new();
 
-    expect_seen(&mut aw, "› ", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
     aw.send("what do my notes say?\r").unwrap();
     expect_seen(&mut aw, &title("aw · working"), &mut seen);
     // The title aw replaces is saved before its first one, when it waits
@@ -1133,9 +1229,8 @@ fn a_terminal_that_shows_progress_is_told_when_aw_works_waits_and_is_done() {
     assert!(seen.find(&title("aw")).is_some_and(|at| at > pushed), "{seen:?}");
     expect(&mut aw, &progress(3));
     // The gate's question waits for the user.
-    expect(&mut aw, &title("aw · needs you"));
-    expect(&mut aw, &progress(4));
-    aw.send("y").unwrap();
+    expect_all(&mut aw, &[&title("aw · needs you"), &progress(4)]);
+    answer_asked(&mut aw, "y");
     // The state is told from the session's events, which may land after
     // the answer the hooks write straight to the terminal.
     expect_all(&mut aw, &[&title("aw · working"), &progress(3), "milk**."]);
@@ -1156,17 +1251,15 @@ fn a_failed_turn_shows_as_an_error_until_the_next_one_and_ctrl_c_clears_progress
     example(&home, &fake, "");
     let mut aw = spawn_with(&home, &[], &[("WT_SESSION", "1")]);
 
-    expect(&mut aw, "› ");
+    expect(&mut aw, PROMPT);
     aw.send("hello\r").unwrap();
-    expect_all(&mut aw, &[&title("aw · error"), &progress(2), "› "]);
+    expect_all(&mut aw, &[&title("aw · error"), &progress(2), PROMPT]);
 
     aw.send("what do my notes say?\r").unwrap();
     expect_all(&mut aw, &[&progress(3), "The notes say"]);
     aw.send("\x03").unwrap();
     expect(&mut aw, "interrupted");
-    expect_all(&mut aw, &[&progress(0), "› "]);
-    aw.send("\x03").unwrap();
-    expect(&mut aw, "› ");
+    expect_all(&mut aw, &[&progress(0), PROMPT]);
     aw.send("\x03").unwrap();
     expect(&mut aw, "\x1b[23;0t");
     expect(&mut aw, "session ");

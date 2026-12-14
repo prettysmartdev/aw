@@ -4,7 +4,7 @@
 /// may read. The host enforces who writes it: the driver may, and any other
 /// hook only with a `conversation = "write"` grant. Each write is atomic.
 interface conversation {
-    use aw:hooks/types@0.1.0.{message};
+    use aw:hooks/types@0.1.1.{message};
 
     /// Why a write failed.
     variant error {

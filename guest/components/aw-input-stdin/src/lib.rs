@@ -78,6 +78,15 @@ enum Next {
 
 #[aw::hook(permissions(terminal), commands(help = "list these commands", quit = "end the chat"))]
 impl Input for Stdin {
+    async fn take_waiting(&self) -> aw::Result<Vec<Message>> {
+        Ok(take_messages(&terminal::queued(), terminal::take_queued))
+    }
+
+    async fn waiting(&self) -> aw::Result<()> {
+        wait_for_messages(terminal::queued, terminal::line_queued).await;
+        Ok(())
+    }
+
     async fn next(&self) -> aw::Result<Option<Message>> {
         let info = terminal::info();
         let marker = if info.unicode { "›" } else { ">" };
@@ -102,6 +111,38 @@ impl Input for Stdin {
                 },
             }
         }
+    }
+}
+
+/// Take only the plain lines in this snapshot. In particular, lines added
+/// between the peek and the take stay queued for a later call.
+fn take_messages(queued: &[String], take: impl FnOnce(usize) -> Vec<String>) -> Vec<Message> {
+    take(plain_count(queued)).into_iter().map(Message::user).collect()
+}
+
+fn plain_count(queued: &[String]) -> usize {
+    queued
+        .iter()
+        .take_while(|line| !line.trim_start().starts_with('/'))
+        .count()
+}
+
+async fn wait_for_messages<F: std::future::Future<Output = ()>>(
+    queued: impl Fn() -> Vec<String>,
+    line_queued: impl Fn() -> F,
+) {
+    loop {
+        let lines = queued();
+        if plain_count(&lines) > 0 {
+            return;
+        }
+        if !lines.is_empty() {
+            // A slash command can only leave through next at the boundary.
+            // line-queued is already ready for a nonempty queue, so awaiting
+            // it here would spin. This wait belongs to the current turn.
+            std::future::pending::<()>().await;
+        }
+        line_queued().await;
     }
 }
 
@@ -171,7 +212,78 @@ fn help(color: bool, listed: &[CommandInfo]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::future::{Future, ready};
+    use std::task::{Context, Poll, Waker};
+
     use super::*;
+
+    #[test]
+    fn waiting_messages_stop_at_a_slash_command() {
+        let mut queue = vec!["first", "second", "  /queued next-turn", "later"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let snapshot = queue.clone();
+        let messages = take_messages(&snapshot, |count| queue.drain(..count).collect());
+        assert_eq!(
+            messages.iter().map(Message::text).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(messages.iter().all(|message| message.role == Role::User));
+        assert_eq!(queue, ["  /queued next-turn", "later"]);
+        assert!(take_messages(&queue.clone(), |count| queue.drain(..count).collect()).is_empty());
+        assert_eq!(queue, ["  /queued next-turn", "later"]);
+    }
+
+    #[test]
+    fn an_empty_queue_has_no_waiting_messages() {
+        assert!(
+            take_messages(&[], |count| {
+                assert_eq!(count, 0);
+                Vec::new()
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn lines_added_after_the_snapshot_stay_queued() {
+        let mut queue = vec!["first".to_string()];
+        let snapshot = queue.clone();
+        queue.push("arrived later".to_string());
+        let messages = take_messages(&snapshot, |count| queue.drain(..count).collect());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text(), "first");
+        assert_eq!(queue, ["arrived later"]);
+    }
+
+    #[test]
+    fn waiting_only_completes_for_a_plain_head() {
+        let mut context = Context::from_waker(Waker::noop());
+        for lines in [vec![], vec!["/quit".to_string(), "later".to_string()]] {
+            let mut wait = std::pin::pin!(wait_for_messages(|| lines.clone(), std::future::pending));
+            assert_eq!(wait.as_mut().poll(&mut context), Poll::Pending);
+        }
+        let mut wait = std::pin::pin!(wait_for_messages(|| vec!["hello".to_string()], || ready(())));
+        assert_eq!(wait.as_mut().poll(&mut context), Poll::Ready(()));
+    }
+
+    #[test]
+    fn waiting_rechecks_the_head_after_a_line_arrives() {
+        let mut context = Context::from_waker(Waker::noop());
+        for (line, expected) in [("hello", Poll::Ready(())), ("/quit", Poll::Pending)] {
+            let queue = RefCell::new(Vec::new());
+            let mut wait = std::pin::pin!(wait_for_messages(
+                || queue.borrow().clone(),
+                || {
+                    queue.borrow_mut().push(line.to_string());
+                    ready(())
+                }
+            ));
+            assert_eq!(wait.as_mut().poll(&mut context), expected);
+        }
+    }
 
     #[test]
     fn slash_commands_are_dispatched() {
