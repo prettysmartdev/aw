@@ -149,7 +149,11 @@ The [documentation](docs/contents.md) is a set of guides to read in order:
 9. [Error reference](docs/08-error-reference.md)
 10. [How aw compares](docs/09-comparisons.md)
 
-For contributors:
+## Project status
+
+The project is very early, and v0.1 was 85% vibecoded (with a lot of human review). It shouldn't be used for anything you care about. Future versions will bring better and more efficient tests, security reviews from top-tier models, and a more structured "agentic engineering" approach. The main first milestone will be getting to the point where aw can reliably used to build itself. After that, stabilizing the WIT interfaces, further reducing the size of the aw host binary, measuring a baseline of performance and planning improvements therein, and determining a good approach for managing 3rd party components safely. Please feel welcome to file issues, contribute, and send any feedback you may have!
+
+## For contributors:
 
 - Design: [`aspec/`](aspec/)
 - Security rules: [`aspec/architecture/security.md`](aspec/architecture/security.md)
