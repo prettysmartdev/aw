@@ -198,7 +198,7 @@ permissions = { http = ["docs.rs:443", "*.github.com:443"], fs = [{ host = "{cwd
 ```
 
 - **Grants are the boundary.** Only the hosts in `http`, over `https`, and never an address that is not public unless the host is granted by name ([Capabilities and limits](04-capabilities-and-limits.md#grants)). `allow`, `deny` and `methods` only narrow that. Each redirect is a new request, checked again, up to `redirects`.
-- **Other schemes.** `schemes = ["http"]` allows plain HTTP; `["data"]` decodes `data:` URLs; `["file"]` reads `file:` URLs within the `fs` grants. `ftp:` is not supported: it needs raw sockets, which no hook is granted.
+- **Other schemes.** Plain HTTP needs `schemes = ["http"]` beside the host in `http`, the only scheme to grant. `file:` URLs read files only within the directories `fs` grants, and `data:` URLs are decoded with no grant at all. `ftp:` is not supported: it needs raw sockets, which no hook is granted; nor is any other scheme.
 - **Secrets.** `headers` values may be secrets, as in `{ "api.github.com" = { Authorization = { env = "GITHUB_TOKEN" } } }`. The model never sees them, and they go only to that host, never across a redirect to another.
 - **Untrusted text.** An answer starts with the URL it came from and says it is web content. Nothing else stops a page from carrying instructions: keep a gate in front of tools that act.
 

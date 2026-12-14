@@ -37,7 +37,7 @@ impl Greeter {
 
 ## Middleware
 
-Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it.
+Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it. aw gated the call before it reached you: passing it on unchanged is not gated again, but a call you change or make yourself (a code-mode tool that runs others) goes through the gates with this hook as `origin`, and returns `Err(aw::Error::Denied(reason))` when they refuse it.
 
 ```rust
 use aw::prelude::*;
@@ -93,6 +93,6 @@ aw add target/wasm32-wasip3/release/my_tools.wasm
 - Depend only on `aw-sdk` (crate `aw`) and ordinary crates; never on WIT bindings or host crates.
 - The struct is the hook's `config`: derive `serde::Deserialize` and `aw::Config`, add `#[serde(deny_unknown_fields)]`, give every field a doc comment written for whoever sets it (the model reads it in `manifest_available`), state each `#[serde(default = "f")]` default with `#[config(default = …)]` (or `default_doc = "…"`), and wrap secrets in `aw::Secret<String>` (configured as `{ env = "NAME" }`). aw then refuses a config the component cannot read before the hook starts (AW0146).
 - Request every capability in the attribute, e.g. `#[aw::hook(permissions(http = ["api.example.com:443"]))]`. A request grants nothing; the manifest grants it.
-- `http` may be a pattern (`"*.example.com:443"`, `"*:443"`), but a pattern never reaches an IP address, `localhost` or a name that resolves to a private address: those need the host granted by name. Plain HTTP needs `schemes = ["http"]`. If the tool implements another URL scheme (`file:`, `data:`), check `aw::grants::schemes()` and refuse what is not listed.
+- `http` may be a pattern (`"*.example.com:443"`, `"*:443"`), but a pattern never reaches an IP address, `localhost` or a name that resolves to a private address: those need the host granted by name. Plain HTTP needs `schemes = ["http"]`. `http` is the only scheme to grant, and aw enforces it. Read `file:` URLs with `std::fs`, so `fs` grants bound them; `data:` URLs need no grant.
 - Return `aw::Error` variants with sentence messages: `InvalidInput`, `Unavailable` (retryable), `Backend`, `Denied`, `Unsupported`. The sixth, `Failed`, is the host's: it reports a hook that trapped or ran out of time, so never return it yourself. Never panic: a panic traps the component.
 - No `unsafe`: hook crates deny `unsafe_code`.

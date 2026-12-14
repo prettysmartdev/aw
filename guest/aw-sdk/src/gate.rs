@@ -1,4 +1,10 @@
 //! Gate hooks: whether a tool call may run.
+//!
+//! The host asks the gate stack about every call that enters the tools
+//! stack, from the driver or any other hook, and runs the call only when the
+//! gates allow it. A driver therefore never calls [`check`]: it calls
+//! [`crate::tools::call`], which fails with
+//! [`Error::Denied`](crate::Error::Denied) when the gates deny the call.
 
 use crate::bindings::aw::hooks::gate as host;
 use crate::{CheckRequest, Decision, Next, Result};
@@ -26,12 +32,15 @@ use crate::{CheckRequest, Decision, Next, Result};
 /// }
 /// ```
 pub trait Gate {
-    /// Allows the request's call (possibly rewritten), denies it, or
-    /// returns what the gates below decide.
+    /// Allows the request's call (possibly with rewritten arguments),
+    /// denies it, or returns what the gates below decide. The host refuses
+    /// an allow that names another tool.
     async fn check(&self, request: CheckRequest, next: &Next<Self>) -> Result<Decision>;
 }
 
-/// Asks the gate stack about a call.
+/// Asks the gate stack about a call, as a gate that wraps others does. It
+/// does not run the call, and the host asks the gates again when the call
+/// is made: a driver or tool never needs it.
 pub async fn check(request: CheckRequest) -> Result<Decision> {
     Ok(host::check(request.into()).await?.into())
 }

@@ -161,10 +161,13 @@ pub enum ManifestError {
         /// The grant.
         location: Location,
     },
-    /// A `schemes` grant is not a lowercase URL scheme name.
-    #[error("hook `{hook}` is granted `{scheme}`, which is not a URL scheme name")]
+    /// A `schemes` grant is not `http`, the only scheme to grant; the fix
+    /// is [`super::scheme_fix`].
+    #[error(
+        "`{hook}` is granted the scheme `{scheme}`: the only scheme to grant is `http`; `https` is always allowed; `file:` URLs are governed by `fs`; `data:` URLs need no grant"
+    )]
     InvalidScheme {
-        /// The hook.
+        /// The hook, or the plugin whose `permissions` grant the scheme.
         hook: String,
         /// The scheme as written.
         scheme: String,

@@ -190,6 +190,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   ● shell      cargo test                  ✗ exit 101 · 4.2s
   ```
   The first lines of a failing result are shown dim beneath it; successful results stay collapsed.
+  A call the gates or the host refused shows as refused, with the reason. A refused call made by a hook other than the driver (`security.md` rule 9) is shown the same way, its reason naming the hook (``hook `ctx` may not call tools``), and is logged at warn.
   A result's status, when the tool gives one, sits after the mark: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`).
 - Errors inside the session (provider error, component trap, timeout) are shown inline in the standard error shape, and the prompt returns.
 

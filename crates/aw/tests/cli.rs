@@ -87,7 +87,8 @@ fn a_changed_component_fails_until_update_pins_it() {
     aw(&home).arg("run").assert().success();
 }
 
-/// A session whose driver makes `calls` directly to the one tools hook given.
+/// A session whose driver makes `calls` to the one tools hook given, behind
+/// a gate that allows every call (the host gates each one).
 fn calls(calls: &str, tools: String) -> String {
     manifest(&[
         hook(
@@ -97,6 +98,7 @@ fn calls(calls: &str, tools: String) -> String {
             &format!("config = {{ tool_calls = '{calls}' }}"),
         ),
         tools,
+        hook("gate", "gate", "gate", "config = { decision = 'allow' }"),
     ])
 }
 

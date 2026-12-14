@@ -426,6 +426,12 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
             Ok(key) => Ok(wit_key(key)),
             Err(TerminalError::Unavailable) => {
                 services.abort(EngineError::NeedsTerminal { hook });
+                if services.aborts_end_the_session() {
+                    // Nobody can answer and the session is ending: the hook
+                    // waits until it is stopped, so nothing it would do next
+                    // (such as reporting a failed tool call) races the error.
+                    std::future::pending::<()>().await;
+                }
                 Err(wit_error(TerminalError::Unavailable))
             }
             Err(error) => Err(wit_error(error)),

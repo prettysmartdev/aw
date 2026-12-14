@@ -46,6 +46,26 @@ pub async fn list() -> Result<Vec<ToolSpec>> {
 }
 
 /// Runs `call` on the tools stack.
+///
+/// The host first asks the gates; the call runs only if they allow it,
+/// possibly with rewritten arguments, and keeps its id. It fails with
+/// [`Error::Denied`](crate::Error::Denied) and the reason when a gate denies
+/// it, when it names a tool the stack does not list, when a gate rewrites it
+/// into a call to another tool, or when the calling hook may not call tools.
+/// A tool that runs and fails is still `Ok`, with an error result. A tools
+/// hook that passes the call it was given down the stack, unchanged, with
+/// [`Next::call`], is not gated again.
+///
+/// ```no_run
+/// # async fn run(call: aw::ToolCall) -> aw::Result<()> {
+/// match aw::tools::call(call).await {
+///     Ok(result) => println!("{}", result.text()),
+///     Err(aw::Error::Denied(reason)) => println!("refused: {reason}"),
+///     Err(error) => return Err(error),
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub async fn call(call: ToolCall) -> Result<ToolResult> {
     Ok(host::call(call.into()).await?.into())
 }
@@ -56,7 +76,9 @@ impl<H: Tools + ?Sized> Next<H> {
         list().await
     }
 
-    /// Offers `call` to the hooks below this one.
+    /// Offers `call` to the hooks below this one. The call this hook was
+    /// given passes ungated; any other call, or the same call with changed
+    /// arguments, goes through the gates as a call made by this hook.
     pub async fn call(&self, tool_call: ToolCall) -> Result<ToolResult> {
         call(tool_call).await
     }

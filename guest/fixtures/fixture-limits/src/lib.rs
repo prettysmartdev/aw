@@ -40,7 +40,15 @@ struct Limits;
 
 impl exports::aw::hooks::tools::Guest for Limits {
     async fn list() -> Result<Vec<ToolSpec>, HookError> {
-        Ok(Vec::new())
+        Ok(["spin", "grow", "ping"]
+            .into_iter()
+            .map(|name| ToolSpec {
+                name: name.to_string(),
+                description: format!("Fixture tool {name}."),
+                input_schema: r#"{"type":"object"}"#.to_string(),
+                ext: Vec::new(),
+            })
+            .collect())
     }
 
     async fn call(call: ToolCall) -> Result<ToolResult, HookError> {

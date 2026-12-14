@@ -781,6 +781,7 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
         EngineError::MissingExport { .. } => ("AW0305", Integrity),
         EngineError::NoHookExport { .. } => ("AW0310", Integrity),
         EngineError::Manifest(error) | EngineError::Settings(error) => manifest_code(error),
+        EngineError::RemovedImport { .. } => ("AW0326", Integrity),
         EngineError::UnsupportedImport { .. } => ("AW0306", Integrity),
         EngineError::InvalidComponent { .. } => ("AW0307", Integrity),
         EngineError::InvalidMetadata { source, .. } if source.needs_newer_aw() => ("AW0316", Integrity),
@@ -1053,6 +1054,7 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::InvalidComponent { hook, .. }
         | EngineError::MissingExport { hook, .. }
         | EngineError::NoHookExport { hook, .. }
+        | EngineError::RemovedImport { hook, .. }
         | EngineError::UnsupportedImport { hook, .. }
         | EngineError::Link { hook, .. }
         | EngineError::Preopen { hook, .. }
@@ -1120,6 +1122,9 @@ fn engine_help(error: &EngineError) -> Option<String> {
         }
         EngineError::Manifest(error) | EngineError::Settings(error) => manifest_help(error),
         EngineError::UnsupportedImport { .. } => "rebuild it against the WIT worlds in aw:hooks@0.1.0".to_string(),
+        EngineError::RemovedImport { .. } => "rebuild it against the current aw-sdk and drop any use of aw::grants; \
+             a hook that reads file: URLs needs an `fs` grant instead"
+            .to_string(),
         EngineError::InvalidMetadata { source, .. } if source.needs_newer_aw() => NEWER_AW.to_string(),
         EngineError::InvalidMetadata { .. } => {
             "rebuild the component with aw-sdk, which writes its aw:metadata section".to_string()
@@ -2101,6 +2106,16 @@ mod tests {
                 "AW0306",
                 Integrity,
                 "aw:hooks@0.1.0",
+            ),
+            (
+                e(EngineError::RemovedImport {
+                    hook: hook(),
+                    import: "aw:host/grants@0.1.0".into(),
+                    reason: "every grant is now enforced by aw, so hooks no longer read their grants",
+                }),
+                "AW0326",
+                Integrity,
+                "drop any use of aw::grants",
             ),
             (
                 e(EngineError::InvalidComponent {

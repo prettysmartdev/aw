@@ -2,6 +2,7 @@
 //! capabilities its manifest entry grants.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aw_data::manifest::{FsMode, HttpGrant};
 use aw_data::{Grants, Limits, ProcessEnv, ResolvedHook};
@@ -34,12 +35,26 @@ pub(crate) struct Services {
     pub(crate) registry: crate::commands::Registry,
     /// Where `aw:host/manifest` calls go: the session's run loop.
     pub(crate) manifest: UnboundedSender<crate::manifest::ManifestMessage>,
+    /// Whether the driver runs the session, so an abort ends it; not when
+    /// the hooks are called directly, as the test harness does.
+    pub(crate) running: AtomicBool,
 }
 
 impl Services {
     /// Ends the session with `error`.
     pub(crate) fn abort(&self, error: EngineError) {
         let _ = self.aborts.send(error);
+    }
+
+    /// Marks the session as run by its driver: from now on an abort ends it.
+    pub(crate) fn run(&self) {
+        self.running.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether an abort ends the session, so the hook that caused it need
+    /// not go on.
+    pub(crate) fn aborts_end_the_session(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 }
 
@@ -65,8 +80,6 @@ pub(crate) struct HookCtx {
     pub(crate) terminal_denied: bool,
     /// Whether the hook may read and edit the manifest.
     pub(crate) manifest: bool,
-    /// The URL schemes the hook is granted besides `https`.
-    pub(crate) schemes: Vec<String>,
     /// Whether the hook may suggest the user's next message.
     pub(crate) suggest: bool,
     /// Whether the user was told this instance may not suggest.
@@ -183,7 +196,6 @@ impl Sandbox {
             terminal: self.grants.terminal,
             terminal_denied: false,
             manifest: self.grants.manifest,
-            schemes: self.grants.schemes.clone(),
             suggest: self.grants.suggest,
             suggest_denied: false,
             stdio: self.grants.stdio,

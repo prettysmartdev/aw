@@ -1,9 +1,13 @@
-# Schemes other than `https` need a grant: `file:` and `http:` are refused
-# without theirs, and `ftp:` always.
-permissions = { schemes = ["data"] }
+# The host enforces every grant. With none: `file:` reads nothing outside
+# `fs`, so it fails as any path outside the hook's directories does; `data:`
+# reads nothing, so it needs no grant; `http:` is refused by the host; and
+# `ftp:` is never supported.
 
 [[call]]
 call = { name = "fetch", arguments = '{"url":"file:///etc/passwd"}' }
+
+[[call]]
+call = { name = "fetch", arguments = '{"url":"data:text/plain,hello"}' }
 
 [[call]]
 call = { name = "fetch", arguments = '{"url":"http://example.com/"}' }

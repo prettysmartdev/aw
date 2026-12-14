@@ -9,8 +9,10 @@ exit: 0
   driver  compiled  [TIME]
   limits  compiling
   limits  compiled  [TIME]
-Ready  2 compiled  [TIME]
-aw.lock  pinned 2 components
+  gate  compiling
+  gate  compiled  [TIME]
+Ready  3 compiled  [TIME]
+aw.lock  pinned 3 components
 error[AW0202]: hook `limits` exceeded its memory limit of 32 MiB
   --> aw.toml:11:1
    |

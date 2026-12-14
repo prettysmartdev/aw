@@ -5,7 +5,7 @@ description: "Writes aw gate hooks in Rust with aw-sdk: policies that allow, rew
 
 # aw gate hooks
 
-A gate decides on each tool call before it runs: `Decision::Allow(call)` (possibly rewritten) or `Decision::Deny(reason)`. It gets a `CheckRequest`: the `call`, the `spec` of the tool called when it was offered, the `origin` of the call when it did not come from the model directly, and `ext`. A middleware with no opinion returns what `next.check(request)` decides; the built-in end of the stack denies. The default gate, `aw-gate-ask`, asks the user.
+aw asks the gates about every tool call before it runs, whichever hook makes it; no driver or tool asks them itself. A gate decides: `Decision::Allow(call)` (possibly rewritten) or `Decision::Deny(reason)`. It gets a `CheckRequest`: the `call`, the `spec` of the tool called when it was offered, the `origin` of the call (the hook that made it, set by aw; none when the driver made it for the model), and `ext`. A rewrite may change the arguments but not the tool: an `Allow` naming another tool is refused and nothing runs. A middleware with no opinion returns what `next.check(request)` decides; the built-in end of the stack denies. The default gate, `aw-gate-ask`, asks the user.
 
 ## A gate hook
 
@@ -58,6 +58,7 @@ impl aw::Gate for NoDelete {
 - Deny by default: when unsure, return `next.check(request)` (a middleware) or `Deny` (a terminal gate), never `Allow`.
 - `request.call.arguments` is JSON text; parse it with `serde_json` and decide on the parsed values, not on substrings.
 - The deny reason is shown to the user and the model; say what was refused and why in one sentence.
+- A gate cannot call tools: aw answers `aw::tools::call` from a gate with `Err(aw::Error::Denied(..))` unless the component also implements `Tools` and joins that stack.
 - To ask the user, call `aw::prompt::ask(Question::new(..).choice("y", "yes").choice("n", "no"))` instead of reading the terminal; add `.source(origin)` when the call has an `origin`, so the user sees who asks.
 
 ## Build, test and add

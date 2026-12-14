@@ -43,12 +43,15 @@ pub trait StackEnds: Send + Sync + 'static {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    /// `tools.call`: refused, since no hook has the tool.
+    /// `tools.call`: refused, since no hook has the tool. A call reaches
+    /// here only after the host's gating (or as a middleware's in-flight
+    /// call passed down), so the end itself runs nothing.
     fn call(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, Result<ToolResult, HookError>> {
         Box::pin(async move { Err(unknown_tool(&call)) })
     }
 
-    /// `gate.check`: denied.
+    /// `gate.check`: denied. With no gate configured the host asks the end
+    /// about every tool call, so every call is refused.
     fn check(self: Arc<Self>, _request: CheckRequest) -> BoxFuture<'static, Result<Decision, HookError>> {
         Box::pin(async { Ok(Decision::Deny("no gate allowed the call".to_string())) })
     }

@@ -32,7 +32,6 @@ pub(crate) fn is_provided_import(name: &str) -> bool {
             "commands@0.1.",
             "manifest@0.1.",
             "stdio@0.1.",
-            "grants@0.1.",
         ]
         .iter()
         .any(|prefix| rest.starts_with(prefix));
@@ -47,6 +46,18 @@ pub(crate) fn is_provided_import(name: &str) -> bool {
         return (is_hook || interface == "types") && version.starts_with("0.1.");
     }
     false
+}
+
+/// Why aw removed the `aw:host` interface `name` imports, if it did. A
+/// component importing one fails with its own error rather than as an
+/// unknown import, at any version: no adapter provides it.
+pub(crate) fn removed_import(name: &str) -> Option<&'static str> {
+    let rest = name.strip_prefix("aw:host/")?;
+    let interface = rest.split_once('@').map_or(rest, |(interface, _)| interface);
+    match interface {
+        "grants" => Some("every grant is now enforced by aw, so hooks no longer read their grants"),
+        _ => None,
+    }
 }
 
 /// Whether `name` is a WASI 0.2 import.
@@ -88,7 +99,6 @@ mod tests {
             "aw:host/commands@0.1.0",
             "aw:host/manifest@0.1.0",
             "aw:host/stdio@0.1.0",
-            "aw:host/grants@0.1.0",
             "aw:hooks/types@0.1.0",
             "aw:hooks/model@0.1.0",
         ] {
@@ -99,12 +109,30 @@ mod tests {
             "wasi:io/streams@0.2.0",
             "wasi:keyvalue/store@0.2.0",
             "aw:host/process@1.0.0",
+            "aw:host/grants@0.1.0",
             "aw:hooks/driver@0.1.0",
             "aw:hooks/commands@0.1.0",
             "aw:hooks/model@1.0.0",
             "example:thing/api",
         ] {
             assert!(!is_provided_import(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn removed_imports() {
+        for name in ["aw:host/grants@0.1.0", "aw:host/grants@0.2.0", "aw:host/grants"] {
+            assert!(
+                removed_import(name).is_some_and(|reason| reason.contains("enforced by aw")),
+                "{name}"
+            );
+        }
+        for name in [
+            "aw:host/state@0.1.0",
+            "aw:hooks/grants@0.1.0",
+            "example:host/grants@0.1.0",
+        ] {
+            assert!(removed_import(name).is_none(), "{name}");
         }
     }
 

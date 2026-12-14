@@ -1,9 +1,10 @@
 //! Test fixture: a loop driver that records what happens in a trace.
 //!
-//! It runs the classic loop (input, context, model, output, gate, tools) until
-//! input ends, then makes each tool call listed in its `tool_calls` config
-//! directly. Every step is appended to the `trace` state key, one line each,
-//! so host tests can check ordering, stacking and failures.
+//! It runs the classic loop (input, context, model, output, tools) until
+//! input ends, then makes each tool call listed in its `tool_calls` config.
+//! It never asks the gates: the host does, for every tool call. Every step
+//! is appended to the `trace` state key, one line each, so host tests can
+//! check ordering, stacking and failures.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
 // imports and exports. Its invariants are wit-bindgen's and the component
@@ -35,11 +36,8 @@ mod bindings {
 
 use bindings::*;
 
-use aw::hooks::types::{
-    CheckRequest, Decision, Event, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, ToolCall,
-    ToolResult,
-};
-use aw::hooks::{context, gate, input, model, output, tools};
+use aw::hooks::types::{Event, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, ToolCall, ToolResult};
+use aw::hooks::{context, input, model, output, tools};
 use aw::host::state;
 
 struct Driver;
@@ -79,7 +77,6 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
         };
         let request = context::prepare(request).await?;
         trace.push(format!("system: {}", request.system.join(" | ")));
-        let tools = request.tools.clone();
         let events = model::complete(request).await.collect().await;
         let (message, calls) = render(events).await?;
         trace.push(format!("assistant: {}", text(&message)));
@@ -88,18 +85,10 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
             return Ok(());
         }
         for call in calls {
-            let check = CheckRequest {
-                spec: tools.iter().find(|tool| tool.name == call.name).cloned(),
-                call: call.clone(),
-                origin: None,
-                ext: Vec::new(),
-            };
-            let result = match gate::check(check).await? {
-                Decision::Allow(call) => match tools::call(call.clone()).await {
-                    Ok(result) => result,
-                    Err(error) => error_result(&call, &describe_error(&error)),
-                },
-                Decision::Deny(reason) => error_result(&call, &format!("denied: {reason}")),
+            // The host asks the gates; a denied call is `denied`.
+            let result = match tools::call(call.clone()).await {
+                Ok(result) => result,
+                Err(error) => error_result(&call, &describe_error(&error)),
             };
             trace.push(describe(&call, &result));
             messages.push(Message {
