@@ -15,6 +15,18 @@ use crate::setup::ModelSetup;
 /// published ones, for developing aw itself.
 pub const DEV_COMPONENTS_VAR: &str = crate::vars::AW_DEV_COMPONENTS;
 
+/// Where `make dev` installs the components it built, and where a dev build
+/// loads aw's own components from: `dev-components/` in the cache
+/// (`$AW_CACHE_DIR`, else the aw home's), beside the fetched components in
+/// `blobs/`. `aw cache clean` leaves it alone. `None` without a home.
+pub fn dev_components_dir(env: &ProcessEnv) -> Option<PathBuf> {
+    let cache = match env.path_var(crate::vars::AW_CACHE_DIR) {
+        Some(cache) => cache,
+        None => crate::home::AwHome::resolve(env).ok()?.cache_dir().to_path_buf(),
+    };
+    Some(cache.join("dev-components"))
+}
+
 /// Where aw's own components come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Components {
@@ -49,18 +61,26 @@ pub const STARTER_FILES: &str = "tools-fs";
 pub const STARTER_MANIFEST: &str = "tools-manifest";
 
 impl Components {
-    /// The local directory in [`DEV_COMPONENTS_VAR`] when it is set, else
-    /// the published components. A build that no release pinned has none
-    /// to fetch, so it uses the components built in its own checkout.
+    /// The local directory in [`DEV_COMPONENTS_VAR`] when it is set; else,
+    /// in a dev build, [`dev_components_dir`], where `make dev` puts them;
+    /// else the published components. A build that no release pinned has
+    /// none to fetch, so it uses the components built in its own checkout.
     pub fn from_env(env: &ProcessEnv) -> Self {
         Self::choose(env, unreleased_checkout())
     }
 
     fn choose(env: &ProcessEnv, checkout: Option<&Path>) -> Self {
-        match (env.path_var(DEV_COMPONENTS_VAR), checkout) {
-            (Some(dir), _) => Components::Local(dir),
-            (None, Some(dir)) if dir.is_dir() => Components::Local(dir.to_path_buf()),
-            (None, _) => Components::Published,
+        if let Some(dir) = env.path_var(DEV_COMPONENTS_VAR) {
+            return Components::Local(dir);
+        }
+        if env.dev_build()
+            && let Some(dir) = dev_components_dir(env)
+        {
+            return Components::Local(dir);
+        }
+        match checkout {
+            Some(dir) if dir.is_dir() => Components::Local(dir.to_path_buf()),
+            _ => Components::Published,
         }
     }
 
@@ -512,6 +532,33 @@ mod tests {
             Components::choose(&chosen, Some(checkout.path())),
             Components::Local(PathBuf::from("/elsewhere"))
         );
+    }
+
+    #[test]
+    fn a_dev_build_uses_the_components_make_dev_installed() {
+        let checkout = tempfile::tempdir().unwrap();
+        let env = ProcessEnv::new("/repo").with_var("AW_HOME", "/home/u/.aw");
+        let dev = env.clone().with_dev_build(true);
+        let installed = PathBuf::from("/home/u/.aw/cache/dev-components");
+        assert_eq!(dev_components_dir(&dev), Some(installed.clone()));
+        assert_eq!(Components::choose(&dev, None), Components::Local(installed.clone()));
+        assert_eq!(
+            Components::choose(&dev, Some(checkout.path())),
+            Components::Local(installed),
+            "the installed components beat the checkout the binary was built from"
+        );
+        let moved = dev.clone().with_var("AW_CACHE_DIR", "/c");
+        assert_eq!(
+            Components::choose(&moved, None),
+            Components::Local(PathBuf::from("/c/dev-components"))
+        );
+        let chosen = dev.with_var(DEV_COMPONENTS_VAR, "/elsewhere");
+        assert_eq!(
+            Components::choose(&chosen, None),
+            Components::Local(PathBuf::from("/elsewhere"))
+        );
+        // A release build never looks there.
+        assert_eq!(Components::choose(&env, None), Components::Published);
     }
 
     /// The table names every component in `guest/components/`, each digest

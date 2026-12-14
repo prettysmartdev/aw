@@ -20,5 +20,9 @@ insta = { version = "1", features = ["filters"] }
 serde_json = "1"
 wat = "1"
 
+[features]
+# A dev build (`make dev`): see aspec/devops/localdev.md.
+dev = ["aw-cli/dev"]
+
 [lints]
 workspace = true

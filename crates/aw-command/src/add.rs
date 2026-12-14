@@ -75,6 +75,11 @@ pub struct Added {
 }
 
 impl AddCommand {
+    /// The environment it runs in and the manifest it uses.
+    pub(crate) fn manifest_in(&self) -> (&ProcessEnv, &std::path::Path) {
+        (&self.env, &self.manifest)
+    }
+
     /// Starts building `aw add <source>` in `env`, where `source` is a
     /// component file or a registry source such as `aw:tools-fs@0.1`.
     pub fn builder(env: ProcessEnv, source: &str) -> AddCommandBuilder {

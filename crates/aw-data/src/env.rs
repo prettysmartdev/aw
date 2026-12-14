@@ -6,12 +6,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Environment variables, the user's home directory and the working directory
-/// aw was started in.
+/// aw was started in, and whether this build of aw is a dev build.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProcessEnv {
     vars: BTreeMap<String, String>,
     home_dir: Option<PathBuf>,
     cwd: PathBuf,
+    dev_build: bool,
 }
 
 impl ProcessEnv {
@@ -23,6 +24,7 @@ impl ProcessEnv {
                 .collect(),
             home_dir: std::env::home_dir(),
             cwd: std::env::current_dir()?,
+            dev_build: cfg!(feature = "dev"),
         })
     }
 
@@ -34,7 +36,23 @@ impl ProcessEnv {
             vars: BTreeMap::new(),
             home_dir: None,
             cwd: cwd.into(),
+            dev_build: false,
         }
+    }
+
+    /// Returns this environment as a dev build of aw sees it when `dev` is
+    /// true, else as a release build does.
+    pub fn with_dev_build(mut self, dev: bool) -> Self {
+        self.dev_build = dev;
+        self
+    }
+
+    /// Whether this is a dev build of aw, built with the `dev` feature
+    /// (`make dev`): it uses `manifests/dev.toml` and the components in
+    /// [`dev_components_dir`](crate::dev_components_dir) by default, and
+    /// says which manifest it uses.
+    pub fn dev_build(&self) -> bool {
+        self.dev_build
     }
 
     /// Returns this environment with `name` set to `value`.

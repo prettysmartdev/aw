@@ -43,7 +43,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ("xtask", &["aw-data"]),
 ];
 
-const USAGE: &str = "usage: cargo xtask <wit-check|layers|skills|sync [--write]|published [dir]>";
+const USAGE: &str = "usage: cargo xtask <wit-check|layers|skills|sync [--write]|published [dir]|dev-components>";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -56,12 +56,36 @@ fn main() -> Result<()> {
         ["sync", "--write"] => sync(&root, true),
         ["published"] => published(&root, &root.join(GUEST_OUTPUT)),
         ["published", dir] => published(&root, Path::new(dir)),
+        ["dev-components"] => dev_components(&root),
         _ => bail!(USAGE),
     }
 }
 
 /// Where `make guest` puts the components.
 const GUEST_OUTPUT: &str = "target/wasm32-wasip3/release";
+
+/// Copies every component `make guest` built to the directory a dev build
+/// loads aw's own components from (`aw_data::dev_components_dir`), in place
+/// of those there: `make dev` runs it after installing the dev build.
+fn dev_components(root: &Path) -> Result<()> {
+    let env = aw_data::ProcessEnv::capture().context("reading the environment")?;
+    let dir = aw_data::dev_components_dir(&env).context("cannot find the aw home: set AW_HOME")?;
+    aw_data::create_private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    for entry in std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "wasm") {
+            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        }
+    }
+    let names = guest_components(root)?;
+    for name in &names {
+        let bytes = component_bytes(&root.join(GUEST_OUTPUT), name)?;
+        let file = dir.join(format!("aw_{}.wasm", name.replace('-', "_")));
+        aw_data::write_atomic(&file, &bytes).with_context(|| format!("writing {}", file.display()))?;
+    }
+    println!("installed {} components to {}", names.len(), dir.display());
+    Ok(())
+}
 
 /// The table of published components aw pins its defaults to.
 const PUBLISHED_TABLE: &str = "crates/aw-data/src/published.rs";

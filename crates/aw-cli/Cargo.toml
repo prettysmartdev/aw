@@ -20,5 +20,9 @@ rustyline = { version = "17", default-features = false, features = ["custom-bind
 tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sync"] }
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
 
+[features]
+# A dev build (`make dev`): see aspec/devops/localdev.md.
+dev = ["aw-command/dev"]
+
 [lints]
 workspace = true

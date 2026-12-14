@@ -79,6 +79,11 @@ pub struct RunOutcome {
 }
 
 impl RunCommand {
+    /// The environment it runs in and the manifest it uses.
+    pub(crate) fn manifest_in(&self) -> (&ProcessEnv, &std::path::Path) {
+        (&self.env, self.manifest.manifest_path())
+    }
+
     /// Starts building `aw run` in `env`.
     pub fn builder(env: ProcessEnv) -> RunCommandBuilder {
         RunCommandBuilder {

@@ -23,8 +23,9 @@ use crate::frontend::{Ask, Question, Status, StatusKind};
 use crate::models::{ModelComponent, Readiness, check_key, offered_models, pick, pick_model};
 use crate::prepare::registry_auth;
 
-/// The manifest bare `aw` and `aw init` create.
-pub const DEFAULT_MANIFEST: &str = "default";
+/// The manifest bare `aw` and `aw init` create in a release build; a dev
+/// build creates [`aw_data::DEV_MANIFEST`].
+pub use aw_data::DEFAULT_MANIFEST;
 
 /// The questions `aw init` asks. A frontend that implements it can set up
 /// an agent.
@@ -102,6 +103,11 @@ struct Choices {
 }
 
 impl InitCommand {
+    /// The environment it runs in and the manifest it uses.
+    pub(crate) fn manifest_in(&self) -> (&ProcessEnv, &std::path::Path) {
+        (&self.env, &self.path)
+    }
+
     /// Starts building `aw init` in `env`.
     pub fn builder(env: ProcessEnv) -> InitCommandBuilder {
         InitCommandBuilder {
@@ -344,7 +350,9 @@ impl InitCommandBuilder {
     /// Checks the name and the model source, and finds where the manifest
     /// goes.
     pub fn build(self) -> Result<InitCommand, AwError> {
-        let name = self.name.unwrap_or_else(|| DEFAULT_MANIFEST.to_string());
+        let name = self
+            .name
+            .unwrap_or_else(|| aw_data::default_manifest_name(&self.env).to_string());
         if aw_data::manifest::validate_name(&name).is_err() {
             return Err(AwError::InvalidManifestName { name });
         }

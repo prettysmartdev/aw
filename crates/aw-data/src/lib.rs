@@ -32,13 +32,15 @@ pub use config::{ResolvedConfig, Shape};
 pub use config_keys::{ConfigKeyDecl, ConfigProblem, ConfigType, check_config};
 pub use defaults::{
     AvailableComponent, Components, DEV_COMPONENTS_VAR, DefaultHook, Defaults, STARTER_FILES, STARTER_MANIFEST,
-    STARTER_MODELS,
+    STARTER_MODELS, dev_components_dir,
 };
 pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;
 pub use fs::{create_private_dir, write_atomic};
 pub use home::{AwHome, HomeError};
-pub use locate::{LocateError, LocatedManifest, ManifestLocator};
+pub use locate::{
+    DEFAULT_MANIFEST, DEV_MANIFEST, LocateError, LocatedManifest, ManifestLocator, default_manifest_name,
+};
 pub use lock::{LockError, Lockfile, Pin, lock_path};
 pub use manifest::{
     Alias, AliasTarget, ConversationAccess, Exposure, HookKind, LogLevel, Manifest, ManifestError, OscMode,

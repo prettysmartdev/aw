@@ -5,7 +5,7 @@ NEXTEST := $(shell command -v cargo-nextest 2>/dev/null)
 # Guest crates' unit tests and doctests run natively, on the guest toolchain.
 GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
 
-.PHONY: setup build guest test lint check docs install release release-status
+.PHONY: setup build guest test lint check docs install dev release release-status
 
 setup:
 	rustup toolchain install
@@ -43,10 +43,20 @@ check: lint test
 docs:
 	AW_UPDATE_DOCS=1 cargo test --quiet -p aw-command docs
 
-# Installs aw from this checkout into ~/.local/bin. A checkout without
+# Installs a release build of aw from this checkout into ~/.local/bin,
+# replacing any aw there, including a dev build. A checkout without
 # published digests needs AW_DEV_COMPONENTS (aspec/devops/localdev.md).
 install:
-	cargo install --locked --path crates/aw --root $(HOME)/.local
+	cargo install --locked --force --path crates/aw --root $(HOME)/.local
+
+# Builds the components and installs a dev build of aw into ~/.local/bin,
+# replacing any aw there, including a release build. The components go to
+# dev-components/ in the aw cache, which the dev build loads by default; it
+# also uses manifests/dev.toml and names its manifest when it starts
+# (aspec/devops/localdev.md).
+dev: guest
+	cargo install --locked --force --features dev --path crates/aw --root $(HOME)/.local
+	cargo xtask dev-components
 
 # Releases aw from the release/vX.Y.Z branch the release-prep skill prepared
 # (.agents/skills/release-prep), through to the published, verified release:

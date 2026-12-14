@@ -353,6 +353,9 @@ impl Command {
     /// Runs the command with `frontend`, dropping what it returns: the one
     /// call a frontend makes once it has a command.
     pub async fn run_with_frontend<F: CommandFrontend>(self, frontend: &mut F) -> Result<(), AwError> {
+        if let Some(status) = self.dev_status() {
+            frontend.status(status);
+        }
         match self {
             Command::Help(command) => command.run_with_frontend(frontend),
             Command::Run(command) => command.run_with_frontend(frontend).await.map(drop),
@@ -371,6 +374,35 @@ impl Command {
     }
 }
 
+impl Command {
+    /// In a dev build, the line that names the manifest the command uses,
+    /// `aw dev: <path>`, so a dev build is never mistaken for a release.
+    /// None in a release build and for commands that use no manifest.
+    pub fn dev_status(&self) -> Option<Status> {
+        let (env, path) = match self {
+            Command::Run(command) => command.manifest_in(),
+            Command::FirstRun(command) => command.init.manifest_in(),
+            Command::Init(command) => command.manifest_in(),
+            Command::Add(command) => command.manifest_in(),
+            Command::Check(command) => command.manifest_in(),
+            Command::Update(command) => command.manifest_in(),
+            Command::Help(_)
+            | Command::Ls(_)
+            | Command::New(_)
+            | Command::Test(_)
+            | Command::Inspect(_)
+            | Command::Cache(_)
+            | Command::Explain(_) => return None,
+        };
+        env.dev_build().then(|| Status {
+            kind: StatusKind::Info,
+            subject: None,
+            text: format!("aw dev: {}", path.display()),
+            detail: None,
+        })
+    }
+}
+
 /// `value` as pretty JSON, with a final newline.
 pub(crate) fn json(value: &impl serde::Serialize) -> String {
     let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
@@ -381,6 +413,23 @@ pub(crate) fn json(value: &impl serde::Serialize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dev_build_names_its_manifest_and_sets_up_dev_toml() {
+        let home = tempfile::tempdir().unwrap();
+        let env = ProcessEnv::new(home.path()).with_var("AW_HOME", home.path().to_string_lossy().into_owned());
+        let release = Command::Init(InitCommand::builder(env.clone()).build().unwrap());
+        assert_eq!(release.dev_status(), None);
+
+        let dev = Command::Init(InitCommand::builder(env.with_dev_build(true)).build().unwrap());
+        let status = dev.dev_status().unwrap();
+        let path = home.path().join("manifests").join("dev.toml");
+        assert_eq!(status.kind, StatusKind::Info);
+        assert_eq!(status.text, format!("aw dev: {}", path.display()));
+
+        let explain = Command::Explain(ExplainCommand::builder("AW0120").build().unwrap());
+        assert_eq!(explain.dev_status(), None, "commands without a manifest say nothing");
+    }
 
     #[test]
     fn only_the_run_after_first_time_setup_suggests_a_first_message() {

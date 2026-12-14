@@ -87,6 +87,11 @@ impl CheckedHook {
 }
 
 impl CheckCommand {
+    /// The environment it runs in and the manifest it uses.
+    pub(crate) fn manifest_in(&self) -> (&ProcessEnv, &std::path::Path) {
+        (&self.env, self.manifest.manifest_path())
+    }
+
     /// Starts building `aw check` in `env`.
     pub fn builder(env: ProcessEnv) -> CheckCommandBuilder {
         CheckCommandBuilder {

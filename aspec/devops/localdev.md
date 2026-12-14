@@ -14,7 +14,8 @@
 | `make test` | Unit, component and end-to-end tests (no network) |
 | `make lint` | `cargo fmt --check`, `clippy -D warnings` (host and guest), WIT validation |
 | `make check` | `lint` and `test`: the PR gate, run before every push |
-| `make install` | Build release and install `aw` to `~/.local/bin` |
+| `make install` | Build a release build of `aw` and install it to `~/.local/bin`, replacing a dev build |
+| `make dev` | `make guest`, then install a dev build of `aw` to `~/.local/bin`, replacing a release build, and copy the components to where the dev build loads them (see below) |
 | `make docs` | Regenerate `docs/07-command-reference.md` and `docs/08-error-reference.md` from the catalogue |
 | `make release VERSION=vX.Y.Z` | Release from the prepared `release/vX.Y.Z` branch to a published, verified release; run it again to resume (see `cicd.md`) |
 | `make release-status VERSION=vX.Y.Z` | Report how far a release has got |
@@ -26,6 +27,14 @@
 - `AW_HOME=$(mktemp -d) cargo run -p aw` gives a clean first-run experience without touching the real aw home.
 - `AW_DEV_COMPONENTS` points aw at a directory of locally built components, which replace the published defaults and the components `aw init` writes into new manifests; setup reads the model presets from their metadata instead of the published table. The repository's `.cargo/config.toml` sets it to `target/wasm32-wasip3/release` for `cargo run` and `cargo test`, so `make guest` followed by `cargo run` exercises local changes on both sides. Local defaults are not pinned, so rebuilding them needs no `aw update`.
 - A build whose published-components table has no digests has nothing to fetch, so it uses the components `make guest` built in the checkout it was built from: `make build guest` followed by `target/debug/aw` works without setting anything. Without them it refuses to fetch from the registry and says to set `AW_DEV_COMPONENTS`.
+
+## The dev build
+`make dev` installs a dev build: an optimised build with the `dev` feature of the `aw` crate, which it passes down to `aw-cli`, `aw-command` and `aw-data`. The feature only sets `ProcessEnv::dev_build`; every difference below follows from that value, so tests set it on a `ProcessEnv` instead of building with the feature. A build without the feature, including `make install`, `cargo run` and every test binary, behaves exactly as a release.
+
+A dev build differs from a release build in three ways, and in nothing else:
+- **Components.** It loads aw's own components from `dev-components/` in the cache (`$AW_CACHE_DIR`, else the aw home's cache), beside the fetched components in `blobs/`. `make dev` builds them with `make guest` and copies them there with `cargo xtask dev-components`, replacing those already there. `AW_DEV_COMPONENTS` still wins when set. `aw cache clean` leaves the directory alone. As with `AW_DEV_COMPONENTS`, local components are not pinned, so rebuilding them needs no `aw update`.
+- **Manifest.** When nothing else chooses one, it uses `manifests/dev.toml` in the aw home instead of `manifests/default.toml`, and first-run setup and `aw init` write `dev.toml`. `-m`, a name, `$AW_MANIFEST` and `./aw.toml` still come first. A dev build therefore never changes the agent a release build runs.
+- **Banner.** Every command that uses or creates a manifest (`run`, first-run setup, `init`, `add`, `check`, `update`) first prints `aw dev: <manifest path>` on stderr as an info line, so a dev build is never mistaken for a release. The line goes to stderr, so `--json` output and `aw -s` stay clean.
 
 ## Conventions
 - Never read or write the developer's real aw home from tests or tools; use a temporary `AW_HOME`.

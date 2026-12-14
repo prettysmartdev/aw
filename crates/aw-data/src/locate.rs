@@ -12,7 +12,8 @@ use crate::vars;
 /// First match wins: `-m, --manifest <path>`, then a name given to the
 /// command (`aw run <name>`), then `$AW_MANIFEST` (a path if it contains `/`
 /// or ends in `.toml`, else a name), then `./aw.toml`, then
-/// `manifests/default.toml` in the aw home.
+/// `manifests/default.toml` in the aw home, which is `manifests/dev.toml`
+/// in a dev build (see [`default_manifest_name`]).
 #[derive(Debug, Clone, Default)]
 pub struct ManifestLocator {
     path: Option<PathBuf>,
@@ -55,6 +56,24 @@ pub enum LocateError {
     },
 }
 
+/// The named manifest bare `aw` and `aw init` create and use when nothing
+/// else is chosen.
+pub const DEFAULT_MANIFEST: &str = "default";
+
+/// The named manifest a dev build uses instead of [`DEFAULT_MANIFEST`], so
+/// it never changes the agent a release build runs.
+pub const DEV_MANIFEST: &str = "dev";
+
+/// The named manifest used when nothing else is chosen in `env`:
+/// [`DEV_MANIFEST`] in a dev build, else [`DEFAULT_MANIFEST`].
+pub fn default_manifest_name(env: &ProcessEnv) -> &'static str {
+    if env.dev_build() {
+        DEV_MANIFEST
+    } else {
+        DEFAULT_MANIFEST
+    }
+}
+
 impl ManifestLocator {
     /// A locator with no explicit choice.
     pub fn new() -> Self {
@@ -95,11 +114,12 @@ impl ManifestLocator {
                 name: None,
             });
         }
-        let default = home.manifests_dir().join("default.toml");
+        let name = default_manifest_name(env);
+        let default = home.manifest_path(name);
         if default.is_file() {
             return Ok(LocatedManifest {
                 path: default,
-                name: Some("default".to_string()),
+                name: Some(name.to_string()),
             });
         }
         Err(LocateError::NoManifest {
@@ -206,6 +226,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(located.path, explicit);
+    }
+
+    #[test]
+    fn a_dev_build_falls_back_to_dev_toml_not_default_toml() {
+        let f = Fixture::new();
+        f.touch(&f.home.manifests_dir().join("default.toml"));
+        let dev_env = f.env.clone().with_dev_build(true);
+        match ManifestLocator::new().locate(&dev_env, &f.home) {
+            Err(LocateError::NoManifest { searched }) => {
+                assert_eq!(searched[1], f.home.manifests_dir().join("dev.toml"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let dev = f.touch(&f.home.manifests_dir().join("dev.toml"));
+        let located = ManifestLocator::new().locate(&dev_env, &f.home).unwrap();
+        assert_eq!((located.path, located.name.as_deref()), (dev, Some("dev")));
+        // Everything chosen explicitly, and ./aw.toml, still comes first.
+        let project = f.touch(&f.env.cwd().join("aw.toml"));
+        assert_eq!(ManifestLocator::new().locate(&dev_env, &f.home).unwrap().path, project);
+        let named = ManifestLocator::new().name(Some("default".into()));
+        assert_eq!(
+            named.locate(&dev_env, &f.home).unwrap().name.as_deref(),
+            Some("default")
+        );
+        // A release build never looks at dev.toml.
+        std::fs::remove_file(&project).unwrap();
+        assert_eq!(
+            f.locate(ManifestLocator::new()).unwrap().name.as_deref(),
+            Some("default")
+        );
     }
 
     #[test]
