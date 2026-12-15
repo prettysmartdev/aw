@@ -66,7 +66,6 @@ struct StatusUsage {
     #[setting(runtime, json)]
     #[serde(default = "Field::defaults")]
     #[config(
-        json,
         doc = "The usage fields of the status line, in order: a list of `tokens`, `cache`, `cost` and `context`.",
         default = ["tokens", "cache", "cost", "context"]
     )]
@@ -97,6 +96,14 @@ struct StatusUsage {
     /// Whether appending to `jsonl` failed, so the failure is logged once.
     #[serde(skip)]
     jsonl_failed: Cell<bool>,
+}
+
+#[test]
+fn config_declaration_matches_contract() {
+    assert_eq!(
+        aw::__private::config_json::<StatusUsage>(),
+        include_str!("config.expected.json").trim_end()
+    );
 }
 
 /// What the turn under way used. A turn never outlives the instance: the

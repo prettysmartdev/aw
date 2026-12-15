@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0148]: hook `fetch`'s config `headers."api.github.com".Authorization` must be a string or a secret { env = "NAME" }, not a whole number
+  --> aw.toml:33:61
+   |
+33 | config = { headers = { "api.github.com" = { Authorization = 1 } } }
+   |
+help: write it as `headers."api.github.com".Authorization = { env = "NAME" }`. `headers`: Headers added to every request to a host, by exact host name: a table of host names to tables of header names to values, each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`.

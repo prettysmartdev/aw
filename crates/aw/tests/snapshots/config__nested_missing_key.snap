@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0148]: hook `usage`'s config `prices.my-model` needs key `output`
+  --> aw.toml:33:36
+   |
+33 | config = { prices = { "my-model" = { input = 3.0 } } }
+   |
+help: write it as `prices.my-model.output = 1.0`. `prices`: US dollars per million output tokens.

@@ -48,14 +48,15 @@ const MAX_NAME: usize = 64;
 #[derive(Deserialize, aw::Config)]
 #[serde(deny_unknown_fields)]
 struct Mcp {
-    /// Servers by name, as in `mcp.json`.
+    /// Servers by name, as in `mcp.json`; a value may be a secret such as `{ env = "MCP_TOKEN" }`.
     #[serde(rename = "mcpServers", default)]
+    #[config(secrets)]
     servers: BTreeMap<String, Value>,
     /// An `mcp.json` file in a granted directory, whose servers are added.
     file: Option<String>,
     /// The Agent Plugin the servers come from, which aw sets for a
     /// plugin's MCP hook: its root and data directories.
-    #[config(hidden, json)]
+    #[config(hidden)]
     plugin: Option<plugin::PluginDirs>,
     /// How long one request to a server may take, in milliseconds.
     #[serde(default = "default_timeout_ms")]
@@ -64,6 +65,14 @@ struct Mcp {
     /// The connected servers and their tools, once listed.
     #[serde(skip)]
     connected: Mutex<Option<Connected>>,
+}
+
+#[test]
+fn config_declaration_matches_contract() {
+    assert_eq!(
+        aw::__private::config_json::<Mcp>(),
+        include_str!("config.expected.json").trim_end()
+    );
 }
 
 fn default_timeout_ms() -> u64 {

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use aw_data::{HookKind, ProcessEnv, RolePaths};
+use aw_data::{ConfigType, HookKind, ProcessEnv, RolePaths};
 use aw_engine::ComponentInfo;
 use aw_engine::harness::Harness;
 use serde::Serialize;
@@ -141,14 +141,45 @@ pub struct InspectedConfigKey {
     pub default: Option<String>,
     /// Whether the hook cannot start without it.
     pub required: bool,
-    /// Whether it holds a secret, written as `{ env = "NAME" }`.
+    /// Whether it takes a secret reference anywhere, written as
+    /// `{ env = "NAME" }`.
     pub secret: bool,
+    /// Where it takes secret references, by path: `*` for any name of a
+    /// table, `[*]` for any item of a list, `.**` for anywhere inside, as
+    /// `headers.*.*`. Empty when it takes none.
+    pub secret_positions: Vec<String>,
+    /// The key written with a value it takes, as a manifest's `config`
+    /// writes it: `headers = { name = { name = { env = "NAME" } } }`; none
+    /// for a key that takes one plain value, which `takes` says.
+    pub example: Option<String>,
     /// What it does.
     pub doc: String,
 }
 
 impl InspectedConfigKey {
-    /// One line: `key  takes  [default]  required  secret  doc`.
+    /// The key of `decl`, as `aw inspect` and the model see it.
+    pub(crate) fn of(decl: &aw_data::ConfigKeyDecl) -> Self {
+        InspectedConfigKey {
+            key: decl.key.clone(),
+            takes: decl.ty.described(),
+            default: decl.default_text(),
+            required: decl.required,
+            secret: decl.ty.takes_secrets(),
+            secret_positions: decl.ty.secret_positions(&aw_data::ConfigPath::key(&decl.key)),
+            example: matches!(
+                decl.ty,
+                ConfigType::Secret
+                    | ConfigType::List(_)
+                    | ConfigType::Map(_)
+                    | ConfigType::Table(_)
+                    | ConfigType::Any { .. }
+            )
+            .then(|| format!("{} = {}", aw_data::ConfigPath::key(&decl.key), decl.example())),
+            doc: decl.doc.clone(),
+        }
+    }
+
+    /// One line: `key  takes  [default]  required  secrets at …  doc`.
     pub fn line(&self) -> String {
         let mut parts = vec![self.key.clone(), self.takes.clone()];
         if let Some(default) = &self.default {
@@ -157,11 +188,18 @@ impl InspectedConfigKey {
         if self.required {
             parts.push("required".to_string());
         }
-        if self.secret {
-            parts.push("secret".to_string());
+        match self.secret_positions.as_slice() {
+            [] => {}
+            [only] if *only == self.key => parts.push("secret".to_string()),
+            positions => parts.push(format!("secrets at {}", positions.join(", "))),
         }
         parts.push(self.doc.clone());
         parts.join("  ")
+    }
+
+    /// The example, labelled: `e.g. headers = { … }`.
+    pub fn example_line(&self) -> Option<String> {
+        self.example.as_ref().map(|example| format!("e.g. {example}"))
     }
 }
 
@@ -269,7 +307,12 @@ impl InspectCommand {
                 .iter()
                 .map(|decl| InspectedSetting {
                     key: decl.key.clone(),
-                    takes: decl.ty.expected(),
+                    // A JSON setting takes what its config key takes,
+                    // written as JSON.
+                    takes: match (&decl.ty, config_type(&info.metadata, &decl.key)) {
+                        (aw_data::SettingType::Json, Some(ty)) => format!("{}, as JSON", ty.described()),
+                        _ => decl.ty.expected(),
+                    },
                     default: decl.default.as_ref().map(aw_data::settings::encode),
                     flag: decl.flag.clone(),
                     command: decl.command.clone().filter(|_| decl.runtime),
@@ -281,14 +324,7 @@ impl InspectCommand {
                 decls
                     .iter()
                     .filter(|decl| !decl.hidden)
-                    .map(|decl| InspectedConfigKey {
-                        key: decl.key.clone(),
-                        takes: decl.ty.described(),
-                        default: decl.default_text(),
-                        required: decl.required,
-                        secret: decl.secret,
-                        doc: decl.doc.clone(),
-                    })
+                    .map(InspectedConfigKey::of)
                     .collect()
             }),
             commands: info.commands,
@@ -329,6 +365,16 @@ async fn tools(component: &Path, cache: Option<PathBuf>) -> Vec<InspectedTool> {
     }
 }
 
+/// The type of the config key `key`, when the component declares it.
+fn config_type<'a>(metadata: &'a aw_data::ComponentMetadata, key: &str) -> Option<&'a ConfigType> {
+    metadata
+        .config
+        .as_ref()?
+        .iter()
+        .find(|decl| decl.key == key)
+        .map(|decl| &decl.ty)
+}
+
 /// The first sentence of `text`, its lines joined.
 fn first_sentence(text: &str) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -349,5 +395,56 @@ mod tests {
             "Reads a file."
         );
         assert_eq!(first_sentence("Lists a\ndirectory"), "Lists a directory");
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    fn keys(config: &str) -> Vec<InspectedConfigKey> {
+        let json = format!(r#"{{"aw":2,"config":[{config}]}}"#);
+        aw_data::ComponentMetadata::parse([json.as_bytes()])
+            .unwrap()
+            .config
+            .unwrap()
+            .iter()
+            .map(InspectedConfigKey::of)
+            .collect()
+    }
+
+    #[test]
+    fn structured_keys_show_their_type_secret_positions_and_an_example() {
+        let keys = keys(concat!(
+            r#"{"key":"headers","doc":"Headers by host.","type":{"map":{"map":"secret"}},"default":{}},"#,
+            r#"{"key":"api_key","doc":"The key.","type":"secret","required":true},"#,
+            r#"{"key":"timeout_ms","doc":"How long.","type":"int","default":30000},"#,
+            r#"{"key":"prices","doc":"Prices.","type":{"map":{"table":["#,
+            r#"{"key":"input","doc":"In.","type":"float","required":true},"#,
+            r#"{"key":"output","doc":"Out.","type":"float","required":true}]}},"default":{}}"#,
+        ));
+        assert_eq!(
+            keys[0].line(),
+            "headers  a table of names to a table of names to a string or a secret { env = \"NAME\" }  [default: {}]  secrets at headers.*.*  Headers by host."
+        );
+        assert_eq!(
+            keys[0].example_line().as_deref(),
+            Some("e.g. headers = { name = { name = { env = \"NAME\" } } }")
+        );
+        assert_eq!(
+            keys[1].line(),
+            "api_key  a string or a secret { env = \"NAME\" }  required  secret  The key."
+        );
+        assert_eq!(
+            keys[2].line(),
+            "timeout_ms  a whole number  [default: 30000]  How long."
+        );
+        assert_eq!(keys[2].example_line(), None);
+        assert!(keys[2].secret_positions.is_empty());
+        assert_eq!(
+            keys[3].example_line().as_deref(),
+            Some("e.g. prices = { name = { input = 1.0, output = 1.0 } }")
+        );
+        assert_eq!(keys[3].takes, "a table of names to a table of `input` and `output`");
     }
 }

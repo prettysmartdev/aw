@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0149]: hook `fetch`'s config `headers."api.github.com".Authorization` is not a valid secret reference: it has the unknown key `prefix`
+  --> aw.toml:35:37
+   |
+35 | Authorization = { env = "GH_TOKEN", prefix = "Bearer " }
+   |
+help: a secret is written { env = "NAME" }, with an optional format: { env = "NAME", format = "Bearer {}" }

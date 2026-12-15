@@ -143,9 +143,8 @@ interface manifest {
         key: string,
         /// What it does.
         doc: string,
-        /// What it takes, in words: `a string`, `true or false`, `a whole
-        /// number`, `a number`, `a list of strings`, `one of "a", "b"`, or
-        /// `a table or list, as its description says`.
+        /// What it takes, in words, including nested list, map and table
+        /// types, secret positions and an example for a structured value.
         takes: string,
         /// Its value when the config leaves it out, as TOML writes it,
         /// such as `["sh", "-c"]`, or in words when it is worked out at
@@ -153,8 +152,8 @@ interface manifest {
         default: option<string>,
         /// Whether the hook cannot start without it.
         required: bool,
-        /// Whether it holds a secret, which the config writes as
-        /// `{ env = "NAME" }`.
+        /// Whether it accepts a secret reference anywhere in the value,
+        /// written `{ env = "NAME" }` with an optional string `format`.
         secret: bool,
     }
 

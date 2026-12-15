@@ -4,10 +4,19 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// The text of a file aw read, kept so errors can quote it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SourceFile {
     path: PathBuf,
     text: String,
+    omit_excerpts: bool,
+}
+
+impl std::fmt::Debug for SourceFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceFile")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SourceFile {
@@ -16,6 +25,7 @@ impl SourceFile {
         Self {
             path: path.into(),
             text: text.into(),
+            omit_excerpts: false,
         }
     }
 
@@ -29,6 +39,12 @@ impl SourceFile {
         &self.text
     }
 
+    /// Keep locations, but do not quote a file that holds secret templates.
+    pub(crate) fn without_excerpts(mut self) -> Self {
+        self.omit_excerpts = true;
+        self
+    }
+
     /// The location of a byte span, quoting the lines it covers (at most three).
     pub fn location(&self, span: Range<usize>) -> Location {
         let (line, column) = self.line_and_column(span.start);
@@ -39,7 +55,7 @@ impl SourceFile {
             .lines()
             .enumerate()
             .skip(line - 1)
-            .take(last + 1 - line)
+            .take(if self.omit_excerpts { 0 } else { last + 1 - line })
             .map(|(index, text)| (index + 1, text.to_string()))
             .collect();
         Location {
@@ -72,7 +88,7 @@ impl SourceFile {
 
 /// A place in a file: its path, the one-based line and column, and the lines
 /// to quote when showing it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Location {
     /// The file.
     pub path: PathBuf,
@@ -82,6 +98,16 @@ pub struct Location {
     pub column: usize,
     /// The quoted lines, each with its one-based line number.
     pub excerpt: Vec<(usize, String)>,
+}
+
+impl std::fmt::Debug for Location {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Location")
+            .field("path", &self.path)
+            .field("line", &self.line)
+            .field("column", &self.column)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]

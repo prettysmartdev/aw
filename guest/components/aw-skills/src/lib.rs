@@ -81,6 +81,14 @@ struct Skills {
     logged: RefCell<BTreeSet<String>>,
 }
 
+#[test]
+fn config_declaration_matches_contract() {
+    assert_eq!(
+        aw::__private::config_json::<Skills>(),
+        include_str!("config.expected.json").trim_end()
+    );
+}
+
 fn default_dirs() -> Vec<String> {
     vec![".agents/skills".to_string(), "skills".to_string()]
 }

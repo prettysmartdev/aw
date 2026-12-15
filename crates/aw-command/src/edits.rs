@@ -176,14 +176,25 @@ impl Reloader<'_> {
     }
 
     /// Checks the config of each hook of `manifest` whose component's keys
-    /// this release knows without fetching it (aw's own components), so an
-    /// edit that hook could not start with is refused before the user is
-    /// asked to approve it. Every other hook is checked once its component
-    /// is fetched, before anything is written.
-    fn check_known_config(&self, manifest: &ResolvedManifest) -> Result<(), Refused> {
+    /// are known without fetching anything, at every depth and with its
+    /// secret references: aw's own components, as this release copied
+    /// them, and any component already on disk or in the cache under its
+    /// pin in `lock`. Even without a declaration, malformed references
+    /// are checked. So an edit that hook could not
+    /// start with is refused before the user is asked to approve it. Every
+    /// other hook is checked once its component is fetched, before anything
+    /// is written ([`config_refusal`]).
+    fn check_known_config(&self, manifest: &ResolvedManifest, lock: &Lockfile) -> Result<(), Refused> {
         let components = aw_data::Components::from_env(&self.env);
+        let mut cached = None;
         for hook in manifest.hooks() {
-            if let Some(declared) = components.declared_config(&hook.source) {
+            let declared = match components.declared_config(&hook.source) {
+                Some(declared) => Some(declared),
+                None => cached
+                    .get_or_insert_with(|| aw_engine::cached_metadata(manifest, lock))
+                    .remove(&hook.name),
+            };
+            if let Some(declared) = declared {
                 aw_data::check_config(hook, &declared).map_err(|error| Refused::Invalid(error.into()))?;
             }
         }
@@ -234,8 +245,8 @@ impl Reloader<'_> {
         self.check_unchanged(&base)?;
         let edited = edit(&SourceFile::new(self.path(), base.clone()), edits, &self.below())
             .map_err(|error| Refused::Invalid(error.into()))?;
-        let (after, _) = self.resolve(edited.text)?;
-        self.check_known_config(&after)?;
+        let (after, lock) = self.resolve(edited.text)?;
+        self.check_known_config(&after, &lock)?;
         let before = self.staged_manifest();
         self.check_targets(hook, before, &after, &edited.targets)?;
         let batch = classify(before, &after);
@@ -367,7 +378,7 @@ impl Reloader<'_> {
         };
         let (after, mut lock) = self.resolve(text.clone())?;
         self.check_targets(hook, self.staged_manifest(), &after, &targets)?;
-        self.check_known_config(&after)?;
+        self.check_known_config(&after, &lock)?;
         if text == base {
             return Ok(summary(&classify(self.staged_manifest(), &after)));
         }
@@ -391,6 +402,7 @@ impl Reloader<'_> {
             Ok(Staging::Ready(reload, _)) => (reload.prepared.lock_changed(), reload.manifest),
             Ok(Staging::Declined) => return Err(Refused::Declined),
             Err(error @ AwError::ReloadRefused { .. }) => return Err(Refused::NeedsApproval(error)),
+            Err(error) if config_refusal(&error) => return Err(Refused::Invalid(error)),
             Err(error) => return Err(Refused::Failed(AwError::ReloadFailed { cause: Box::new(error) })),
         };
 
@@ -438,6 +450,21 @@ impl Reloader<'_> {
     }
 }
 
+/// Whether `error`, from staging an edit once its components are fetched,
+/// is a config its hook's component cannot read: the model's own mistake,
+/// which it is told and the user is not.
+fn config_refusal(error: &AwError) -> bool {
+    use aw_data::ManifestError;
+    matches!(
+        error,
+        AwError::Manifest(
+            ManifestError::InvalidConfig { .. }
+                | ManifestError::InvalidSecretFormat { .. }
+                | ManifestError::MissingSecret { .. }
+        )
+    )
+}
+
 /// Refuses a change the running session cannot take.
 fn restart(classification: &Classification) -> Result<(), Refused> {
     if classification.restart.is_empty() {
@@ -455,5 +482,316 @@ fn summary(classification: &Classification) -> EditSummary {
         class: classification.class,
         diff: classification.diff.clone(),
         changes: classification.changes.iter().map(ToString::to_string).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use aw_data::{Defaults, ProcessEnv};
+    use aw_engine::{Runtime, TurnBoundary};
+    use futures::future::LocalBoxFuture;
+
+    use super::*;
+    use crate::chat::{Console, ConsoleSettings};
+    use crate::frontend::{Frontend, Status};
+    use crate::reload::{ApprovalRequest, HostWrites, ReloadApproval};
+    use crate::target::ManifestTarget;
+
+    /// Records what the user would see and whether they were asked.
+    #[derive(Default)]
+    struct Watching {
+        notices: Vec<String>,
+        asked: usize,
+    }
+
+    impl Frontend for Watching {
+        fn status(&mut self, _: Status) {}
+        fn notice(&mut self, notice: Notice) {
+            self.notices.push(format!("{notice:?}"));
+        }
+        fn print(&mut self, _: &str) {}
+    }
+
+    impl ReloadApproval for Watching {
+        fn approve<'a>(&'a mut self, _: &'a ApprovalRequest) -> LocalBoxFuture<'a, bool> {
+            self.asked += 1;
+            Box::pin(async { true })
+        }
+    }
+
+    impl RunFrontend for Watching {
+        fn console(&mut self, _: ConsoleSettings) -> Arc<dyn Console> {
+            unreachable!("an edit opens no console")
+        }
+    }
+
+    /// The manifest of the work item: aw's own `aw-tools-fetch` (as a
+    /// development build names it) and a driver, the fetch hook's header
+    /// written on line 9.
+    const MANIFEST: &str = concat!(
+        "[aw]\n",
+        "manifest = 1\n",
+        "defaults = false\n",
+        "\n",
+        "[[hook]]\n",
+        "name = \"fetch\"\n",
+        "kind = \"tools\"\n",
+        "path = \"COMPONENTS/aw_tools_fetch.wasm\"\n",
+        "config = { headers = { \"api.example.com\" = { Accept = \"text/plain\" } } }\n",
+        "\n",
+        "[[hook]]\n",
+        "name = \"driver\"\n",
+        "kind = \"driver\"\n",
+        "path = \"COMPONENTS/aw_driver_default.wasm\"\n",
+    );
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        env: ProcessEnv,
+        path: std::path::PathBuf,
+        runtime: Runtime,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let components = dir.path().join("components");
+            std::fs::create_dir_all(&components).unwrap();
+            for file in ["aw_tools_fetch.wasm", "aw_driver_default.wasm"] {
+                std::fs::write(components.join(file), b"").unwrap();
+            }
+            let env = ProcessEnv::new(dir.path())
+                .with_var("AW_HOME", dir.path().join("home").to_string_lossy())
+                .with_var(aw_data::DEV_COMPONENTS_VAR, components.to_string_lossy())
+                .with_var("GH_TOKEN", "ghp_secret");
+            let path = dir.path().join("aw.toml");
+            let text = MANIFEST.replace("COMPONENTS", &components.to_string_lossy());
+            std::fs::write(&path, text).unwrap();
+            Fixture {
+                _dir: dir,
+                env,
+                path,
+                runtime: Runtime::new().unwrap(),
+            }
+        }
+
+        fn reloader(&self) -> Reloader<'_> {
+            let target = ManifestTarget {
+                path: Some(self.path.clone()),
+                ..ManifestTarget::default()
+            };
+            let defaults = Defaults::new(Vec::new());
+            let running = target.resolve_with(&self.env, defaults.clone()).unwrap();
+            Reloader::new(
+                &self.runtime,
+                self.env.clone(),
+                target,
+                defaults,
+                Default::default(),
+                true,
+                running,
+                Arc::new(TurnBoundary::default()),
+                Arc::new(HostWrites::default()),
+            )
+        }
+
+        fn text(&self) -> String {
+            std::fs::read_to_string(&self.path).unwrap()
+        }
+    }
+
+    /// Sets the fetch hook's `headers` to `value`, through preview and then
+    /// apply: each must be refused as `Invalid`, nothing written, nobody
+    /// asked, nothing shown to the user. The text the model is told.
+    fn refused(value: &str) -> String {
+        refused_for(value, true)
+    }
+
+    fn refused_for(value: &str, declares_config: bool) -> String {
+        let f = Fixture::new();
+        if !declares_config {
+            let custom = f.path.parent().unwrap().join("components/custom.wasm");
+            // An empty component with no metadata: enough for the read-only
+            // metadata check; the invalid edit must never reach instantiation.
+            std::fs::write(&custom, b"\0asm\x0d\0\x01\0").unwrap();
+            std::fs::write(&f.path, f.text().replace("aw_tools_fetch.wasm", "custom.wasm")).unwrap();
+        }
+        let before = f.text();
+        let mut reloader = f.reloader();
+        let mut frontend = Watching::default();
+        let edits = vec![Edit::SetConfig {
+            hook: "fetch".into(),
+            key: "headers".into(),
+            value: value.into(),
+        }];
+        let mut told = Vec::new();
+        for call in [ManifestCall::Preview(edits.clone()), ManifestCall::Apply(edits)] {
+            let request = ManifestRequest {
+                hook: "manifest".into(),
+                call,
+            };
+            let answer = futures::executor::block_on(reloader.manifest(request, &mut frontend));
+            let Err(ManifestRefusal::Invalid(text)) = answer else {
+                panic!("{value}: {answer:?}");
+            };
+            told.push(text);
+        }
+        assert_eq!(told[0], told[1], "preview and apply tell the same");
+        assert_eq!(f.text(), before, "nothing is written");
+        assert_eq!(frontend.asked, 0, "nobody is asked");
+        assert!(frontend.notices.is_empty(), "{:?}", frontend.notices);
+        assert!(reloader.staged.is_none());
+        told.remove(0)
+    }
+
+    #[test]
+    fn the_work_items_malformed_reference_is_refused_as_invalid() {
+        let told = refused(r#"{ "api.github.com" = { Authorization = { env = "GH_TOKEN", prefix = "Bearer " } } }"#);
+        let mut lines = told.lines();
+        assert_eq!(
+            lines.next(),
+            Some(
+                "error[AW0149]: hook `fetch`'s config `headers.\"api.github.com\".Authorization` is not a valid secret reference: it has the unknown key `prefix`"
+            )
+        );
+        assert!(
+            lines
+                .next()
+                .is_some_and(|line| line.starts_with("  --> ") && line.ends_with("aw.toml:9:81")),
+            "{told}"
+        );
+        assert!(
+            told.ends_with(
+                "help: a secret is written { env = \"NAME\" }, with an optional format: { env = \"NAME\", format = \"Bearer {}\" }"
+            ),
+            "{told}"
+        );
+        assert!(!told.contains("ghp_secret"), "{told}");
+    }
+
+    #[test]
+    fn nested_problems_are_refused_with_their_codes_and_paths() {
+        for (value, code, message) in [
+            (
+                r#"{ "api.github.com" = { Authorization = 1 } }"#,
+                "AW0148",
+                "hook `fetch`'s config `headers.\"api.github.com\".Authorization` must be a string or a secret { env = \"NAME\" }, not a whole number",
+            ),
+            (
+                r#"{ "api.github.com" = "token" }"#,
+                "AW0148",
+                "hook `fetch`'s config `headers.\"api.github.com\"` must be a table of names to a string or a secret { env = \"NAME\" }, not a string",
+            ),
+            (
+                r#"{ "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer" } } }"#,
+                "AW0151",
+                "hook `fetch`'s config `headers.\"api.github.com\".Authorization` has an invalid format: it has no {}",
+            ),
+            (
+                r#"{ "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "{} {}" } } }"#,
+                "AW0151",
+                "hook `fetch`'s config `headers.\"api.github.com\".Authorization` has an invalid format: it has more than one {}",
+            ),
+            (
+                r#"{ "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {}\n" } } }"#,
+                "AW0151",
+                "hook `fetch`'s config `headers.\"api.github.com\".Authorization` has an invalid format: it holds a control character, such as a line break",
+            ),
+            (
+                r#"{ "api.github.com" = { Authorization = { Env = "GH_TOKEN" } } }"#,
+                "AW0149",
+                "hook `fetch`'s config `headers.\"api.github.com\".Authorization` is not a valid secret reference: it is a table without `env`",
+            ),
+        ] {
+            let told = refused(value);
+            let first = told.lines().next().unwrap_or_default();
+            assert_eq!(first, format!("error[{code}]: {message}"), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_refused_edit_never_quotes_its_secret_template() {
+        for value in [
+            r#"{ h = { Authorization = { env = "GH_TOKEN", format = "private-template-marker {bad}" } } }"#,
+            r#"{ h = { Authorization = { env = "GH_TOKEN", format = "private-template-marker {}", prefix = "x" } } }"#,
+        ] {
+            let told = refused(value);
+            assert!(!told.contains("private-template-marker"), "{told}");
+            assert!(!told.contains("ghp_secret"), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_component_without_config_metadata_still_refuses_malformed_edits() {
+        let told = refused_for(
+            r#"{ h = { Authorization = { env = "GH_TOKEN", prefix = "Bearer " } } }"#,
+            false,
+        );
+        assert!(told.starts_with("error[AW0149]"), "{told}");
+    }
+
+    #[test]
+    fn a_reference_where_the_component_takes_none_is_refused() {
+        let f = Fixture::new();
+        let before = f.text();
+        let mut reloader = f.reloader();
+        let mut frontend = Watching::default();
+        let request = ManifestRequest {
+            hook: "manifest".into(),
+            call: ManifestCall::Apply(vec![Edit::SetConfig {
+                hook: "fetch".into(),
+                key: "user_agent".into(),
+                value: r#"{ env = "GH_TOKEN" }"#.into(),
+            }]),
+        };
+        let answer = futures::executor::block_on(reloader.manifest(request, &mut frontend));
+        let Err(ManifestRefusal::Invalid(told)) = answer else {
+            panic!("{answer:?}");
+        };
+        assert!(
+            told.starts_with(
+                "error[AW0150]: hook `fetch`'s config `user_agent` reads $GH_TOKEN, and `user_agent` takes no secret"
+            ),
+            "{told}"
+        );
+        assert!(
+            told.contains(
+                "help: write a literal value (a string), or put the secret where the component takes one: headers.*.*"
+            ),
+            "{told}"
+        );
+        assert_eq!(f.text(), before);
+        assert_eq!(frontend.asked, 0);
+    }
+
+    #[test]
+    fn a_valid_nested_reference_previews_with_its_path() {
+        let f = Fixture::new();
+        let mut reloader = f.reloader();
+        let mut frontend = Watching::default();
+        let request = ManifestRequest {
+            hook: "manifest".into(),
+            call: ManifestCall::Preview(vec![Edit::SetConfig {
+                hook: "fetch".into(),
+                key: "headers".into(),
+                value: r#"{ "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {}" } } }"#
+                    .into(),
+            }]),
+        };
+        let answer = futures::executor::block_on(reloader.manifest(request, &mut frontend));
+        let Ok(ManifestAnswer::Summary(summary)) = answer else {
+            panic!("{answer:?}");
+        };
+        assert!(
+            summary
+                .changes
+                .iter()
+                .any(|change| change == "fetch: config headers.\"api.github.com\".Authorization reads $GH_TOKEN (new)"),
+            "{:?}",
+            summary.changes
+        );
+        assert!(!format!("{summary:?}").contains("ghp_secret"));
     }
 }

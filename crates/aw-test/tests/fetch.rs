@@ -276,6 +276,149 @@ fn secret_headers_go_only_to_their_host() {
     );
 }
 
+/// The fetch hook with `config`, `permissions` and the variables `vars`,
+/// or the error that stopped it from starting.
+async fn try_fetch(
+    config: &str,
+    permissions: &str,
+    vars: &[(&str, &str)],
+    dir: &Path,
+) -> Result<Running, aw_test::HarnessError> {
+    let mut harness = Harness::load(component("aw-tools-fetch"))
+        .unwrap()
+        .cache_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
+        .with_config(config.parse().unwrap())
+        .with_permissions(permissions.parse().unwrap())
+        .work_dir(dir);
+    for (name, value) in vars {
+        harness = harness.with_var(*name, *value);
+    }
+    harness.start().await
+}
+
+const TOKEN: &str = "tok-7f3a9c";
+
+/// A secret reference with `format`, at a header the component declares as
+/// taking one: the host resolves it, and the formatted value reaches only
+/// the configured host, never across a redirect to another one, and
+/// neither the variable's name nor the template reaches anyone.
+#[test]
+fn a_formatted_secret_header_reaches_only_its_host() {
+    let web = FakeWeb::start([
+        ("/go", Page::redirect(302, "http://localhost:{port}/r3")),
+        ("/r3", Page::ok("text/plain", "landed")),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    block(async {
+        let config = r#"headers = { "127.0.0.1" = { Authorization = { env = "FETCH_TOKEN", format = "Bearer {}" } }, "api.example.com" = { Authorization = { env = "OTHER_TOKEN" } } }"#;
+        let permissions = format!(
+            "http = [\"{}\", \"localhost:{}\"]\nschemes = [\"http\"]",
+            web.address(),
+            web.port()
+        );
+        let mut hook = try_fetch(
+            config,
+            &permissions,
+            &[("FETCH_TOKEN", TOKEN), ("OTHER_TOKEN", "other-secret")],
+            dir.path(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+        let landed = call(&mut hook, "fetch", serde_json::json!({"url": web.url("/go")})).await;
+        let body = text(&landed);
+        assert!(body.ends_with("landed"), "{body}");
+        assert!(!body.contains(TOKEN), "{body}");
+        assert!(!format!("{:?}", hook.record()).contains(TOKEN));
+    });
+    let requests = web.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str()),
+        "the configured host gets the formatted value"
+    );
+    assert_eq!(
+        requests[1].header("authorization"),
+        None,
+        "not across the redirect to another host"
+    );
+    for request in &requests {
+        let seen = format!("{request:?}");
+        for never in ["FETCH_TOKEN", "OTHER_TOKEN", "other-secret", "{}"] {
+            assert!(!seen.contains(never), "`{never}` reached the server: {seen}");
+        }
+    }
+}
+
+/// The host inserts a variable's value into `format` verbatim; a value with
+/// a line break would split the header, and the component refuses to send
+/// it, without saying the value.
+#[test]
+fn a_secret_value_with_a_line_break_is_never_sent() {
+    let web = FakeWeb::start([("/page", Page::ok("text/plain", "page"))]);
+    let dir = tempfile::tempdir().unwrap();
+    let injected = "tok\r\nX-Injected: 1";
+    block(async {
+        let config = r#"headers = { "127.0.0.1" = { Authorization = { env = "FETCH_TOKEN", format = "Bearer {}" } } }"#;
+        let mut hook = try_fetch(config, &granted(&web), &[("FETCH_TOKEN", injected)], dir.path())
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let refused = call(&mut hook, "fetch", serde_json::json!({"url": web.url("/page")})).await;
+        let body = text(&refused);
+        assert!(refused.is_error, "{body}");
+        assert!(
+            body.contains("invalid header value: control characters other than tab are not allowed"),
+            "{body}"
+        );
+        assert!(!body.contains("tok"), "{body}");
+    });
+    assert!(web.requests().is_empty(), "nothing is sent: {:?}", web.requests());
+}
+
+/// The hook's config is checked against the component's declaration at
+/// every depth before an instance is created: a malformed reference, a
+/// reference where the component takes none, an invalid `format` and a
+/// nested wrong type each stop the hook, naming the path, and no error
+/// holds the variable's value.
+#[test]
+fn nested_config_errors_stop_the_hook_before_it_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    block(async {
+        for (config, wanted) in [
+            (
+                // The work item's manifest: `prefix` is not a key of a
+                // reference, so it is refused rather than sent as a literal.
+                r#"headers = { "api.github.com" = { Authorization = { env = "FETCH_TOKEN", prefix = "Bearer " } } }"#,
+                "hook `hook`'s config `headers.\"api.github.com\".Authorization` is not a valid secret reference: it has the unknown key `prefix`",
+            ),
+            (
+                r#"user_agent = { env = "FETCH_TOKEN" }"#,
+                "hook `hook`'s config `user_agent` reads $FETCH_TOKEN, and `user_agent` takes no secret",
+            ),
+            (
+                r#"headers = { "api.github.com" = { Authorization = { env = "FETCH_TOKEN", format = "Bearer {} {}" } } }"#,
+                "hook `hook`'s config `headers.\"api.github.com\".Authorization` has an invalid format: it has more than one {}",
+            ),
+            (
+                r#"headers = { "api.github.com" = { Authorization = 1 } }"#,
+                "hook `hook`'s config `headers.\"api.github.com\".Authorization` must be a string or a secret { env = \"NAME\" }, not a whole number",
+            ),
+            (
+                r#"headers = { "api.github.com" = { Authorization = { env = "FETCH_TOKEN" } } }
+methods = ["GET", 1]"#,
+                "hook `hook`'s config `methods[1]` must be a string, not a whole number",
+            ),
+        ] {
+            let error = match try_fetch(config, "", &[("FETCH_TOKEN", TOKEN)], dir.path()).await {
+                Ok(_) => panic!("{config}: the hook started"),
+                Err(error) => error,
+            };
+            assert_eq!(error.to_string(), wanted, "{config}");
+            assert!(!format!("{error} {error:?}").contains(TOKEN), "{error:?}");
+        }
+    });
+}
+
 #[test]
 fn downloads_are_atomic_hashed_and_bounded() {
     let web = web();

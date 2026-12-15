@@ -191,6 +191,59 @@ fn refused_commands_are_reported_and_change_nothing() {
     assert!(requests[0].body.get("output_config").is_none());
 }
 
+/// Rule 21: a value typed in the chat is literal. One that reads like a
+/// reference, a `format` table in TOML or JSON included, is refused, so no
+/// one moves a secret into a hook; a structured setting's value is checked
+/// against its config key at every depth, naming the nested path; and the
+/// secret the hook was given never shows.
+#[test]
+fn chat_values_that_read_like_references_or_break_the_schema_are_refused() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("hello")]);
+    let terminal = ScriptedTerminal::chat([
+        r#"/set llm.model { env = "ANTHROPIC_API_KEY", format = "{}" }"#,
+        r#"/set llm.model {"env": "ANTHROPIC_API_KEY", "format": "Bearer {}"}"#,
+        r#"/set usage.fields ["tokens", {"env": "ANTHROPIC_API_KEY"}]"#,
+        r#"/set usage.fields ["tokens", "bogus"]"#,
+        r#"/set usage.fields {"tokens": true}"#,
+        "hi",
+    ]);
+    let usage = format!(
+        "\n[[hook]]\nname = \"usage\"\nkind = \"output\"\npath = '{}'\npermissions = {{ status = 1 }}\n",
+        component("aw-status-usage").display()
+    );
+    let manifest = format!(
+        "{}{}{usage}",
+        MANIFEST_HEADER.replace("defaults = false\n", ""),
+        model_hook(&fake),
+    );
+    let env = home.env().with_var("ANTHROPIC_API_KEY", "sk-test-7f3a9c");
+    let manifest = home.resolve_with_builtin(&manifest, &env);
+    let run = home.run_on(&manifest, &env, &terminal);
+    run.outcome();
+    let literal =
+        |key: &str| format!("setting `{key}` takes a literal value, not a reference such as `{{ env = \"NAME\" }}`");
+    let rejected = rejections(&run);
+    assert_eq!(rejected.len(), 5, "{rejected:#?}");
+    assert_eq!(rejected[0], literal("llm.model"));
+    assert_eq!(rejected[1], literal("llm.model"));
+    assert_eq!(rejected[2], literal("usage.fields"));
+    assert!(
+        rejected[3].ends_with(r#": it takes `fields[1]` as one of "tokens", "cache", "cost", "context""#),
+        "{rejected:#?}"
+    );
+    assert_eq!(
+        rejected[4],
+        r#"setting `usage.fields` cannot be `{"tokens": true}`: it takes a list, each item one of "tokens", "cache", "cost", "context""#
+    );
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body["model"], "claude-opus-5-5", "nothing changed");
+    let screen = terminal.screen();
+    assert!(!screen.contains("sk-test-7f3a9c"), "{screen}");
+    assert!(!format!("{:?}", run.events).contains("sk-test-7f3a9c"));
+}
+
 /// Runs `test` on a fresh tokio runtime.
 fn block<F: Future>(test: F) -> F::Output {
     tokio::runtime::Builder::new_multi_thread()

@@ -1,0 +1,15 @@
+---
+source: crates/aw/tests/config.rs
+expression: "config_section(&transcript(&home,\naw(&home).args([\"inspect\", usage.to_str().unwrap()])))"
+---
+  config
+    show_usage  true or false  [default: false]  Shows the session's usage after the provider and model: tokens, cache, cost and context fill, as `fields` says.
+    fields  a list, each item one of "tokens", "cache", "cost", "context"  [default: ["tokens", "cache", "cost", "context"]]  The usage fields of the status line, in order: a list of `tokens`, `cache`, `cost` and `context`.
+      e.g. fields = ["tokens", "cache", "cost", "context"]
+    turn_summary  true or false  [default: false]  Prints a line at the end of each turn (needs the terminal).
+    session_summary  true or false  [default: false]  Prints the totals per model at the end of the session (needs the terminal).
+    prices  a table of names to a table of `input`, `output`, `cache-read` and `cache-write`  [default: {}]  Prices per model, in US dollars per million tokens, over those `models()` gives.
+      e.g. prices = { name = { input = 1.0, output = 1.0 } }
+    context_windows  a table of names to a whole number  [default: {}]  Context windows per model, in tokens, over those `models()` gives.
+      e.g. context_windows = { name = 1 }
+    jsonl  a string  A guest path to append one JSON record per completion to (needs an `fs` grant that can write it).

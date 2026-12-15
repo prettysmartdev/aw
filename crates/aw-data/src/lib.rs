@@ -28,8 +28,12 @@ mod source;
 pub mod vars;
 mod version;
 
-pub use config::{ResolvedConfig, Shape};
-pub use config_keys::{ConfigKeyDecl, ConfigProblem, ConfigType, check_config};
+pub use config::{
+    ConfigLocations, ConfigPath, ConfigRef, FormatProblem, PathSegment, ResolvedConfig, SecretFormat, Shape,
+};
+pub use config_keys::{
+    ConfigKeyDecl, ConfigProblem, ConfigType, MalformedReason, SECRET_FIX, check_config, check_value,
+};
 pub use defaults::{
     AvailableComponent, Components, DEV_COMPONENTS_VAR, DefaultHook, Defaults, STARTER_FILES, STARTER_MANIFEST,
     STARTER_MODELS, dev_components_dir,

@@ -66,6 +66,10 @@ pub struct CheckedHook {
     /// Its settings, one each: `key = value (where from)`, with the flag
     /// and command that change it.
     pub settings: Vec<String>,
+    /// Every secret reference in its config, one each, by its full path:
+    /// `config headers."api.github.com".Authorization reads $GH_TOKEN`.
+    /// The variables' values are never shown.
+    pub references: Vec<String>,
     /// The plugin it comes from, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
@@ -155,6 +159,7 @@ impl CheckCommand {
                     .filter(|setting| setting.hook == hook.name)
                     .map(|setting| setting_line(&settings, setting))
                     .collect(),
+                references: references(hook),
                 plugin: match &hook.origin {
                     HookOrigin::Plugin { plugin, .. } => Some(plugin.clone()),
                     _ => None,
@@ -194,6 +199,15 @@ fn setting_line(settings: &Settings, setting: &Setting) -> String {
         line.push_str(&format!("  /{command}"));
     }
     line
+}
+
+/// Each secret reference in `hook`'s config, by its full path, in path
+/// order.
+fn references(hook: &ResolvedHook) -> Vec<String> {
+    hook.config
+        .references()
+        .map(|reference| format!("config {} reads ${}", reference.path, reference.var))
+        .collect()
 }
 
 fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
@@ -265,5 +279,49 @@ impl CheckCommandBuilder {
             manifest,
             json: self.json,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_reference_is_listed_by_its_full_path_without_its_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = ProcessEnv::new(dir.path())
+            .with_var("AW_HOME", dir.path().join("home").to_string_lossy())
+            .with_var("GH_TOKEN", "ghp_secret")
+            .with_var("MCP", "m");
+        std::fs::write(dir.path().join("x.wasm"), b"").unwrap();
+        let path = dir.path().join("aw.toml");
+        std::fs::write(
+            &path,
+            concat!(
+                "[aw]\nmanifest = 1\ndefaults = false\n",
+                "[[hook]]\nname = \"x\"\nkind = \"driver\"\npath = \"x.wasm\"\n",
+                "[hook.config]\n",
+                "api_key = { env = \"MCP\" }\n",
+                "fields = [\"a\", { env = \"MCP\" }]\n",
+                "[hook.config.headers.\"api.github.com\"]\n",
+                "Authorization = { env = \"GH_TOKEN\", format = \"Bearer {}\" }\n",
+            ),
+        )
+        .unwrap();
+        let target = ManifestTarget {
+            path: Some(path),
+            ..ManifestTarget::default()
+        };
+        let manifest = target.resolve_with(&env, Defaults::new(Vec::new())).unwrap();
+        let lines = references(&manifest.hooks()[0]);
+        assert_eq!(
+            lines,
+            [
+                "config api_key reads $MCP",
+                "config fields[1] reads $MCP",
+                "config headers.\"api.github.com\".Authorization reads $GH_TOKEN",
+            ]
+        );
+        assert!(!lines.concat().contains("ghp_secret"));
     }
 }

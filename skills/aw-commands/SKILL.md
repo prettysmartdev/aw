@@ -47,12 +47,12 @@ impl aw::Context for Tone {
 | `command`, `command = "name"` | `/<key>` or `/name` changes it; needs `runtime` |
 | `one_of = ["a", "b"]` | takes only these words |
 | `values = ["a", "b"]`, `values = models` | what the picker offers; `models` is the hook's own `models()` |
-| `json` | any JSON value, for a field of another type |
+| `json` | a JSON value, for a list, map, nested struct or `serde_json::Value` field; checked against the field's config type at every depth (AW0138) |
 | `default = "…"` | the value when the manifest's config has none; keep it equal to the serde default |
 | `doc = "…"`, `key = "…"` | the help line (else the doc comment) and the config key (else the serde name) |
 
 - The type comes from the field: `String`, `bool`, integers, floats, or `Option` of one. Other types need `one_of` or `json`.
-- `aw::Secret<T>` fields can never be settings: the derive refuses them, and aw refuses `{ env = "NAME" }` as a flag or `/set` value.
+- A field that takes a secret anywhere can never be a setting: the derive refuses `aw::Secret<T>` fields, aw refuses a setting on a key that takes secrets (AW0320), and refuses any flag or `/set` value with an `env` key at any depth (AW0139).
 - A changed setting applies at the next turn: aw makes a new instance of the hook from the new config. Read config only through `&self`; keep what must survive in `aw::State<T>`. If the new instance cannot start, the old one keeps running.
 - The manifest may hide, rename or lock a setting (`settings.<key> = { flag = false, runtime = false, command = "e" }`) but never make it change at run time if you did not mark it `runtime`. A driver's settings never change at run time.
 

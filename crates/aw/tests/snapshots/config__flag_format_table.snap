@@ -1,0 +1,8 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0139]: setting `llm.model` takes a literal value, not a reference such as `{ env = "NAME" }`
+help: flags and /set take literal values; put a secret in the hook's config in the manifest:
+      config = { api_key = { env = "NAME" } }

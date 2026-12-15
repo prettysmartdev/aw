@@ -407,6 +407,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_published_declaration_parses() {
+        for (name, _, _, _, _) in published::COMPONENTS {
+            let metadata = Components::Published.declared_config(&aw_source(name, &release_series()));
+            assert!(metadata.is_some_and(|metadata| metadata.config.is_some()), "{name}");
+        }
+    }
+
+    #[test]
     fn the_defaults_are_one_hook_per_component() {
         let defaults = Defaults::local(Path::new("/components"));
         let names: Vec<_> = defaults.hooks().iter().map(|hook| hook.name.as_str()).collect();

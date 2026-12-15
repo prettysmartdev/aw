@@ -79,17 +79,63 @@ impl Context for Signature {
 config = { line = "Answer in French." }
 ```
 
-`#[derive(aw::Config)]` writes every field into the component's metadata as a config key, with its doc comment, its type, its default and whether it is required. aw checks each hook's `config` against them before the hook starts, at start, at a reload and before a manifest edit is written, and refuses a key the component does not read, a value of the wrong type or a missing required key with [AW0146](08-error-reference.md#aw0146). `aw inspect` lists the keys, and the model reads them in `manifest_available`, so write each doc comment for someone setting the key who cannot see your code.
+`#[derive(aw::Config)]` writes every field into the component's metadata as a config key, with its doc comment, its type, its default and whether it is required, and the type of everything inside it: list items, table values and the keys of nested structs. aw checks each hook's `config` against them, at every depth, before the hook starts: at start, at a reload and before a manifest edit is written. It refuses a key the component does not read, a value of the wrong type or a missing required key ([AW0146](08-error-reference.md#aw0146) at the top, [AW0147](08-error-reference.md#aw0147) and [AW0148](08-error-reference.md#aw0148) inside), and a secret reference anywhere the component does not take one ([AW0150](08-error-reference.md#aw0150)). `aw inspect` lists the keys, and the model reads them in `manifest_available`, so write each doc comment for someone setting the key who cannot see your code.
 
-The derive reads what serde reads:
+The derive reads what serde reads, through the `aw::ConfigShape` trait:
 
-- A field without a default is required, unless it is an `Option`. Each field needs a doc comment.
-- `String`, `bool`, the integer types and the float types are what they say, and a `Vec`, `BTreeSet` or `HashSet` of `String` is `a list of strings`.
-- `serde_json::Value`, maps and other lists are any value (`json`): say their shape in the doc comment.
-- `aw::Secret<String>` is a secret, written `{ env = "NAME" }`.
-- Any other type, such as an enum, needs `#[config(one_of = ["a", "b"])]` for the words it is read from, or `#[config(json)]`.
+| Rust type | The key takes |
+|---|---|
+| `String`, `bool` | a string; true or false |
+| `i8` … `i64`, `isize`, `u8` … `u64`, `usize`; `f32`, `f64` | a whole number; a number |
+| `aw::Secret<String>` | a string or a secret, `{ env = "NAME" }` |
+| `Vec<T>`, `BTreeSet<T>`, `HashSet<T>` | a list, each item what `T` takes |
+| `BTreeMap<String, T>`, `HashMap<String, T>` | a table of any names to what `T` takes |
+| a struct deriving `aw::ConfigShape` with `#[serde(deny_unknown_fields)]` | a table of exactly its fields |
+| a unit-only enum deriving `aw::ConfigShape` | one of its variants' names, as serde writes them |
+| `serde_json::Value`, or a struct deriving `aw::ConfigShape` with `#[config(open)]` | any value, with no secrets in it |
+| `Option<T>`, `Box<T>` | what `T` takes (an `Option` is not required) |
 
-A default that serde takes from a function, `#[serde(default = "f")]`, must also be stated: `#[config(default = …)]` with a literal or a list of literals, or `#[config(default_doc = "…")]` in words when it is worked out at run time. The derive generates a unit test that checks the stated default equals `f()`, so `cargo test` catches them drifting apart. `#[config(doc = "…")]` and `#[config(key = "…")]` override the doc comment and the key, and `#[config(hidden)]` marks a key that aw sets itself, which is checked but never offered. A component without the derive is not checked, and a config value that fails to parse fails the hook's first call with a message naming the key. Wrap API keys in `aw::Secret<String>`: its `Debug` output is redacted, it cannot be displayed or serialised, and `expose()` gives the value where it is needed. In the manifest, write the key as `{ env = "NAME" }` so it comes from the environment.
+Any other type does not compile (`` `T` has no config type ``): derive `aw::ConfigShape` on it, or mark the field `#[config(one_of = ["a", "b"])]` for the words it is read from, or `#[config(any)]` to take any value. Every closed struct, the config itself and every nested one, refuses keys it does not read, so declare each `#[serde(deny_unknown_fields)]`; a nested struct whose extra keys are meant must say `#[config(open)]` instead, and the derive refuses a struct that says neither. Field keys follow serde's `rename` and `rename_all`, and every field of a nested struct needs a doc comment too. Generic and `#[serde(flatten)]` fields are not supported.
+
+```rust
+use std::collections::BTreeMap;
+
+/// Calls an API on several hosts.
+#[derive(serde::Deserialize, aw::Config)]
+#[serde(deny_unknown_fields)]
+struct Client {
+    /// Headers sent to a host, by exact host name: header names to values,
+    /// each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`.
+    #[serde(default)]
+    headers: BTreeMap<String, BTreeMap<String, aw::Secret<String>>>,
+    /// Limits per host.
+    #[serde(default)]
+    limits: BTreeMap<String, Limit>,
+    /// How answers are written: `plain` or `markdown`; by default `plain`.
+    style: Option<Style>,
+}
+
+#[derive(serde::Deserialize, aw::ConfigShape)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Limit {
+    /// Requests per minute.
+    per_minute: u32,
+    /// The largest body read, in bytes; by default no limit.
+    max_bytes: Option<u64>,
+}
+
+#[derive(serde::Deserialize, aw::ConfigShape)]
+#[serde(rename_all = "lowercase")]
+enum Style { Plain, Markdown }
+```
+
+`style` takes one of `"plain"`, `"markdown"`.
+
+`headers` takes a table of names to a table of names to a string or a secret, so aw refuses `{ "api.example.com" = { Authorization = 1 } }` with the path `headers."api.example.com".Authorization`, and `limits` refuses a `per-minit` key, listing `per-minute` and `max-bytes`.
+
+**Secrets.** A position takes a secret reference, `{ env = "NAME" }` or `{ env = "NAME", format = "Bearer {}" }`, only when the component says so; a reference anywhere else is refused. Type the position `aw::Secret<String>`, inside any list, map or struct: its `Debug` output is redacted, it cannot be displayed or serialised, and `expose()` gives the value where it is needed. A `String` or `Option<String>` field marked `#[config(secret)]` takes one too, without the redaction. Either way the hook receives the final text, with `format` applied: never the variable or the template. A value you read whole, such as a server definition in a format you do not own, may take references anywhere inside it with `#[config(secrets)]`: every `serde_json::Value` in the field's type then takes them (`BTreeMap<String, serde_json::Value>` with `#[config(secrets)]` is `aw-mcp`'s `mcpServers`), and with `#[config(any, secrets)]` the whole field does. A plain `serde_json::Value`, an open struct or `#[config(any)]` takes none, so a reference written there is refused rather than passed on as a table. Mark as few positions as the hook needs: each one is a place a user's secret can be sent.
+
+A default that serde takes from a function, `#[serde(default = "f")]`, must also be stated: `#[config(default = …)]` with a literal or a list of literals, or `#[config(default_doc = "…")]` in words when it is worked out at run time or is a table. The derive generates a unit test that checks the stated default equals `f()`, so `cargo test` catches them drifting apart. A bare `#[serde(default)]` is read as the type's empty value (`[]`, `{}`, `""`, `false`, `0`), except for a nested struct or enum, which needs one of the two. `#[config(doc = "…")]` and `#[config(key = "…")]` override the doc comment and the key, and `#[config(hidden)]` marks a top-level key that aw sets itself, which is checked but never offered. A component without the derive is checked only for its secret references, and a config value that fails to parse fails the hook's first call with a message naming the key.
 
 ## Several kinds in one component
 
@@ -339,7 +385,7 @@ impl Context for Tone {
 }
 ```
 
-The field's doc comment is the setting's help (or `doc = "…"`). `flag` adds `--<key>` (`flag = "name"` renames it), `runtime` lets it change during a session, and `command` (which needs `runtime`) adds `/<key>` (`command = "name"`). The type comes from the field: `String`, `bool`, integers, floats, or `Option` of one; for others, say `one_of = [...]` or `json`. Typed alone, the command of a `bool` setting switches it; for other types it opens a picker. `values = ["a", "b"]` or `values = models` says what the picker offers, `models` being the hook's own `models()`. A field of type `aw::Secret<T>` can never be a setting: the derive refuses it. A changed setting takes effect at the next turn: aw starts a new instance of the hook with the new config, so read config only through `&self`; what the hook keeps in `aw::State` and the conversation carry over.
+The field's doc comment is the setting's help (or `doc = "…"`). `flag` adds `--<key>` (`flag = "name"` renames it), `runtime` lets it change during a session, and `command` (which needs `runtime`) adds `/<key>` (`command = "name"`). The type comes from the field: `String`, `bool`, integers, floats, or `Option` of one; for others, say `one_of = [...]` or `json`. A `json` setting, such as a list, a map or a nested struct, is written as JSON and checked against everything its config key takes, at every depth ([AW0138](08-error-reference.md#aw0138)). Typed alone, the command of a `bool` setting switches it; for other types it opens a picker. `values = ["a", "b"]` or `values = models` says what the picker offers, `models` being the hook's own `models()`. A field that takes a secret anywhere can never be a setting: the derive refuses an `aw::Secret<T>` field, and aw refuses a component whose setting targets a key that takes secrets ([AW0320](08-error-reference.md#aw0320)). A changed setting takes effect at the next turn: aw starts a new instance of the hook with the new config, so read config only through `&self`; what the hook keeps in `aw::State` and the conversation carry over.
 
 Commands that run code are methods of an `#[aw::commands]` impl on the hook's type. Each becomes `/<method name>`; the doc comment is its summary, and `#[command(name = "…", summary = "…", args = "<topic>")]` overrides them. A method takes `&self` and optionally `args: &str`, the rest of the line, and returns an `Outcome`:
 

@@ -84,14 +84,21 @@ struct Fetch {
     #[serde(default = "user_agent")]
     #[config(default_doc = "aw-tools-fetch/<version>")]
     user_agent: String,
-    /// Headers added to every request to a host, by exact host name: a
-    /// table of tables, `{ "<host>" = { "<name>" = <value or secret> } }`.
+    /// Headers added to every request to a host, by exact host name: a table of host names to tables of header names to values, each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`.
     #[serde(default)]
-    headers: BTreeMap<String, BTreeMap<String, String>>,
+    headers: BTreeMap<String, BTreeMap<String, aw::Secret<String>>>,
     /// Whether the model may set `Host`, `Authorization`, `Cookie` and
     /// `Proxy-*` headers.
     #[serde(default)]
     headers_from_model: bool,
+}
+
+#[test]
+fn config_declaration_matches_contract() {
+    assert_eq!(
+        aw::__private::config_json::<Fetch>(),
+        include_str!("config.expected.json").trim_end()
+    );
 }
 
 fn methods() -> Vec<String> {
@@ -412,18 +419,21 @@ impl Fetch {
         let origin = url.host.clone();
         for hop in 0..=self.redirects {
             self.check(&url, &method)?;
+            valid_header_value(&self.user_agent)?;
             let mut request =
                 Request::with_method(&method, url.to_string()).header("user-agent", self.user_agent.clone());
             // The model's headers go to the host it named only.
             if url.host == origin {
                 for (name, value) in headers {
                     self.model_header(name)?;
+                    valid_header_value(value)?;
                     request = request.header(name.clone(), value.clone());
                 }
             }
             if let Some(own) = self.headers.get(&url.host) {
                 for (name, value) in own {
-                    request = request.header(name.clone(), value.clone());
+                    valid_header_value(value.expose())?;
+                    request = request.header(name.clone(), value.expose().clone());
                 }
             }
             if !body.is_empty() {
@@ -609,4 +619,48 @@ fn denied(url: &Url, error: &HttpError) -> String {
 
 fn write_error(path: &Path, error: &std::io::Error) -> String {
     format!("could not write {}: {error}", path.display())
+}
+
+/// Reject invalid bytes before passing a header to WASI. Never include its
+/// value in the error: configured headers may contain a resolved secret.
+fn valid_header_value(value: &str) -> Result<(), String> {
+    if value.bytes().any(|byte| (byte < b' ' && byte != b'\t') || byte == 0x7f) {
+        Err("invalid header value: control characters other than tab are not allowed".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn configured_header_values_refuse_cr_and_lf_without_exposing_secrets() {
+        for value in [
+            "Bearer secret\rX-Evil: yes",
+            "Bearer secret\nX-Evil: yes",
+            "Bearer secret\r\nX-Evil: yes",
+            "secret\0",
+        ] {
+            let config: Fetch = serde_json::from_value(serde_json::json!({
+                "headers": { "api.example.com": { "Authorization": value } }
+            }))
+            .unwrap();
+            let error = futures::executor::block_on(config.send(
+                Url::parse("https://api.example.com/").unwrap(),
+                "GET",
+                &BTreeMap::new(),
+                Vec::new(),
+            ))
+            .err()
+            .expect("invalid header refused before any WASI or network call");
+            assert_eq!(
+                error,
+                "invalid header value: control characters other than tab are not allowed"
+            );
+            assert!(!error.contains("secret"));
+        }
+        assert!(valid_header_value("Bearer valid-token").is_ok());
+    }
 }

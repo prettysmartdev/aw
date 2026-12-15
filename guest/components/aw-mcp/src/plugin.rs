@@ -13,7 +13,7 @@ use crate::servers::{Http, Server, Stdio};
 
 /// The plugin's directories, as aw gives them in the hook's `plugin`
 /// config.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, aw::ConfigShape)]
 #[serde(deny_unknown_fields)]
 pub struct PluginDirs {
     /// The plugin root, read only.
