@@ -678,6 +678,19 @@ pub(crate) fn warning_text(error: &ManifestError) -> String {
     format!("{error} ({code}): {}", manifest_help(error))
 }
 
+/// The code of a config problem: AW0146 for a top-level key, AW0147 and
+/// AW0148 for a nested one, AW0149 and AW0150 for a reference at any depth.
+fn config_code(path: &aw_data::ConfigPath, problem: &aw_data::ConfigProblem) -> &'static str {
+    use aw_data::ConfigProblem;
+    match problem {
+        ConfigProblem::MalformedSecret { .. } => "AW0149",
+        ConfigProblem::SecretNotAllowed { .. } => "AW0150",
+        _ if path.depth() == 1 => "AW0146",
+        ConfigProblem::Unknown { .. } => "AW0147",
+        ConfigProblem::Type { .. } | ConfigProblem::NotOneOf { .. } | ConfigProblem::Missing { .. } => "AW0148",
+    }
+}
+
 fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
     use ExitClass::{Integrity, NotFound, Usage};
     match error {
@@ -712,7 +725,8 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::GrantGuestPath { .. } => ("AW0143", Usage),
         ManifestError::DuplicateGuestPath { .. } => ("AW0144", Usage),
         ManifestError::InvalidTerminal { .. } => ("AW0145", Usage),
-        ManifestError::InvalidConfig { .. } => ("AW0146", Usage),
+        ManifestError::InvalidConfig { path, problem, .. } => (config_code(path, problem), Usage),
+        ManifestError::InvalidSecretFormat { .. } => ("AW0151", Usage),
         ManifestError::UnknownPlaceholder { .. } => ("AW0160", Usage),
         ManifestError::InvalidHttpPattern { .. } => ("AW0180", Usage),
         ManifestError::InvalidScheme { .. } => ("AW0181", Usage),
@@ -891,7 +905,8 @@ const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a loc
 
 fn manifest_help(error: &ManifestError) -> String {
     match error {
-        ManifestError::InvalidConfig { key, problem, .. } => problem.fix(key),
+        ManifestError::InvalidConfig { path, problem, .. } => problem.fix(path),
+        ManifestError::InvalidSecretFormat { .. } => aw_data::SecretFormat::FIX.to_string(),
         ManifestError::NotInFile { hook, below: true, .. } => format!(
             "add an entry that replaces it, with `replace = true`, or remove it with remove-hook:\n[[hook]]\nname = \"{hook}\"\nreplace = true"
         ),
@@ -1317,10 +1332,10 @@ mod tests {
             (
                 m(ManifestError::InvalidConfig {
                     hook: "cargo".into(),
-                    key: "program".into(),
+                    path: aw_data::ConfigPath::key("program"),
                     problem: Box::new(aw_data::ConfigProblem::Type {
-                        takes: aw_data::ConfigType::Strings,
-                        found: aw_data::Shape::String,
+                        takes: aw_data::ConfigType::List(Box::new(aw_data::ConfigType::String)),
+                        found: "a string",
                         doc: "The program to run, and any arguments that come first.".into(),
                         example: "[\"…\"]".into(),
                     }),
@@ -1329,6 +1344,136 @@ mod tests {
                 "AW0146",
                 Usage,
                 "write it as `program = [\"…\"]`",
+            ),
+            (
+                m(ManifestError::InvalidConfig {
+                    hook: "usage".into(),
+                    path: aw_data::ConfigPath::key("prices")
+                        .child("claude-opus-5-5")
+                        .child("inptu"),
+                    problem: Box::new(aw_data::ConfigProblem::Unknown {
+                        declared: vec!["input".into(), "output".into()],
+                    }),
+                    location: Some(Box::new(location())),
+                }),
+                "AW0147",
+                Usage,
+                "use one of: input, output",
+            ),
+            (
+                m(ManifestError::InvalidConfig {
+                    hook: "usage".into(),
+                    path: aw_data::ConfigPath::key("plugin").child("x"),
+                    problem: Box::new(aw_data::ConfigProblem::Unknown { declared: Vec::new() }),
+                    location: None,
+                }),
+                "AW0147",
+                Usage,
+                "remove `x`: `plugin` takes no keys",
+            ),
+            (
+                m(ManifestError::InvalidConfig {
+                    hook: "fetch".into(),
+                    path: aw_data::ConfigPath::key("headers")
+                        .child("api.github.com")
+                        .child("Authorization"),
+                    problem: Box::new(aw_data::ConfigProblem::Type {
+                        takes: aw_data::ConfigType::Secret,
+                        found: "a whole number",
+                        doc: "Headers by host.".into(),
+                        example: "{ env = \"NAME\" }".into(),
+                    }),
+                    location: Some(Box::new(location())),
+                }),
+                "AW0148",
+                Usage,
+                "write it as `headers.\"api.github.com\".Authorization = { env = \"NAME\" }`. `headers`: Headers by host.",
+            ),
+            (
+                m(ManifestError::InvalidConfig {
+                    hook: "usage".into(),
+                    path: aw_data::ConfigPath::key("fields").item(1),
+                    problem: Box::new(aw_data::ConfigProblem::NotOneOf {
+                        takes: aw_data::ConfigType::Enum(vec!["tokens".into(), "cost".into()]),
+                        doc: "The fields.".into(),
+                        example: "\"tokens\"".into(),
+                    }),
+                    location: Some(Box::new(location())),
+                }),
+                "AW0148",
+                Usage,
+                "write each item as \"tokens\". `fields`: The fields.",
+            ),
+            (
+                m(ManifestError::InvalidConfig {
+                    hook: "usage".into(),
+                    path: aw_data::ConfigPath::key("prices").child("m").child("output"),
+                    problem: Box::new(aw_data::ConfigProblem::Missing {
+                        takes: aw_data::ConfigType::Float,
+                        doc: "Prices per model.".into(),
+                        example: "1.0".into(),
+                    }),
+                    location: Some(Box::new(location())),
+                }),
+                "AW0148",
+                Usage,
+                "write it as `prices.m.output = 1.0`",
+            ),
+            (
+                m(ManifestError::InvalidConfig {
+                    hook: "fetch".into(),
+                    path: aw_data::ConfigPath::key("headers")
+                        .child("api.github.com")
+                        .child("Authorization"),
+                    problem: Box::new(aw_data::ConfigProblem::MalformedSecret {
+                        reason: aw_data::MalformedReason::ExtraKeys(vec!["prefix".into()]),
+                    }),
+                    location: Some(Box::new(location())),
+                }),
+                "AW0149",
+                Usage,
+                aw_data::SECRET_FIX,
+            ),
+            (
+                m(ManifestError::InvalidConfig {
+                    hook: "fetch".into(),
+                    path: aw_data::ConfigPath::key("user_agent"),
+                    problem: Box::new(aw_data::ConfigProblem::SecretNotAllowed {
+                        var: "GH_TOKEN".into(),
+                        takes: aw_data::ConfigType::String,
+                        secret_positions: vec!["headers.*.*".into()],
+                    }),
+                    location: Some(Box::new(location())),
+                }),
+                "AW0150",
+                Usage,
+                "write a literal value (a string), or put the secret where the component takes one: headers.*.*",
+            ),
+            (
+                m(ManifestError::InvalidConfig {
+                    hook: "skills".into(),
+                    path: aw_data::ConfigPath::key("dirs").item(0),
+                    problem: Box::new(aw_data::ConfigProblem::SecretNotAllowed {
+                        var: "DIR".into(),
+                        takes: aw_data::ConfigType::String,
+                        secret_positions: Vec::new(),
+                    }),
+                    location: None,
+                }),
+                "AW0150",
+                Usage,
+                "the hook's component takes no secrets in its config",
+            ),
+            (
+                m(ManifestError::InvalidSecretFormat {
+                    hook: "fetch".into(),
+                    path: aw_data::ConfigPath::key("headers").child("h").child("Authorization"),
+                    problem: aw_data::FormatProblem::SeveralPlaceholders,
+                    location: Some(Box::new(location())),
+                }),
+                "AW0151",
+                Usage,
+                "write a literal brace as {{ or }}",
             ),
             (
                 m(ManifestError::NotInFile {
@@ -1508,7 +1653,8 @@ mod tests {
                 m(ManifestError::MissingSecret {
                     hook: "a".into(),
                     var: "KEY".into(),
-                    location: location(),
+                    path: aw_data::ConfigPath::key("api_key"),
+                    location: Box::new(location()),
                 }),
                 "AW0114",
                 Usage,

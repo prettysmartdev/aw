@@ -13,7 +13,8 @@ exit: 0
       "digest": "[DIGEST]",
       "grants": [],
       "ungranted": [],
-      "settings": []
+      "settings": [],
+      "references": []
     },
     {
       "name": "aw-tools-fs",
@@ -23,7 +24,8 @@ exit: 0
       "ungranted": [
         "fs a directory (read-write)"
       ],
-      "settings": []
+      "settings": [],
+      "references": []
     },
     {
       "name": "files",
@@ -33,7 +35,8 @@ exit: 0
         "fs . (read-write)"
       ],
       "ungranted": [],
-      "settings": []
+      "settings": [],
+      "references": []
     }
   ]
 }

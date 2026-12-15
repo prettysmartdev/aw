@@ -368,12 +368,23 @@ pub fn validate_name(name: &str) -> Result<(), InvalidName> {
 }
 
 /// A hook's `config` table, before secrets are resolved.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HookConfig {
     /// The table as written.
     pub table: toml::Table,
     /// Where `config` is written, or the hook entry when it has no config.
     pub location: Location,
+    /// Where each nested key and value of `config` is written; empty when
+    /// the config is not in a manifest file.
+    pub locations: crate::config::ConfigLocations,
+}
+
+impl fmt::Debug for HookConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HookConfig")
+            .field("location", &self.location)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Capabilities granted to one hook. Empty means none.

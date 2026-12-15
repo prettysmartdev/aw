@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0148]: hook `usage`'s config `fields[1]` must be one of "tokens", "cache", "cost", "context"
+  --> aw.toml:33:32
+   |
+33 | config = { fields = ["tokens", "price"] }
+   |
+help: write each item as "tokens". `fields`: The usage fields of the status line, in order: a list of `tokens`, `cache`, `cost` and `context`.

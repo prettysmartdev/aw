@@ -28,7 +28,7 @@ pub const DEFAULT_CALL_TIMEOUT_MS: u64 = 30_000;
 
 /// A manifest with defaults merged, secrets resolved, paths made absolute and
 /// every cross-reference checked.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedManifest {
     manifest_path: PathBuf,
     label: String,
@@ -47,6 +47,15 @@ pub struct ResolvedManifest {
     pins: BTreeMap<String, Digest>,
     plugins: Vec<ResolvedPlugin>,
     warnings: Vec<Arc<ManifestError>>,
+}
+
+impl std::fmt::Debug for ResolvedManifest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedManifest")
+            .field("manifest_path", &self.manifest_path)
+            .field("hooks", &self.hooks)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A plugin the manifest loads, read and checked.
@@ -112,6 +121,8 @@ pub struct WrittenAt {
     pub uses: Option<Location>,
     /// The `config` field, or the entry when it has none.
     pub config: Option<Location>,
+    /// Where each nested key and value of `config` is written.
+    pub config_locations: crate::config::ConfigLocations,
 }
 
 impl ResolvedHook {
@@ -573,6 +584,7 @@ impl ResolvedManifestBuilder<'_> {
                 stack: entry.stack_location.clone(),
                 uses: Some(entry.uses_location.clone().unwrap_or_else(|| entry.location.clone())),
                 config: Some(entry.config.location.clone()),
+                config_locations: entry.config.locations.clone(),
             },
             settings: entry.settings.clone(),
         })
@@ -701,6 +713,7 @@ impl ResolvedManifestBuilder<'_> {
             let config = HookConfig {
                 table: config,
                 location: entry.location.clone(),
+                locations: crate::config::ConfigLocations::default(),
             };
             Ok::<_, ManifestError>(ResolvedHook {
                 name: format!("{name}{NAMESPACE_SEPARATOR}{hook}"),
@@ -917,6 +930,7 @@ impl ResolvedManifestBuilder<'_> {
                             hook.config.table.insert(key.clone(), value.clone());
                         }
                         hook.config.location = config.location.clone();
+                        hook.config.locations = config.locations.clone();
                     }
                     hook.location = grants.map_or_else(|| entry.location.clone(), |grants| grants.location.clone());
                     out.push((hook.name.clone(), Some(hook)));
@@ -964,6 +978,8 @@ impl ResolvedManifestBuilder<'_> {
         hook.sha256 = Some(Digest::of(&bytes));
         // Limits, like grants, are the user's to raise.
         hook.limits = crate::manifest::LimitOverrides::default();
+        // Its config is in no file the user wrote.
+        hook.config.locations = crate::config::ConfigLocations::default();
         Ok(hook)
     }
 }

@@ -20,6 +20,27 @@ use crate::session::SessionEvent;
 
 impl wit::Host for HookCtx {}
 
+/// What `key` takes, as the model reads it in `config-key-info.takes`: the
+/// type in words and, for a secret or a structured value, where it takes
+/// secrets and the key written with a value it takes, so the model can
+/// write a nested value without guessing its shape.
+fn takes(key: &aw_data::ConfigKeyDecl) -> String {
+    use aw_data::{ConfigPath, ConfigType};
+    let mut text = key.ty.described();
+    let at = ConfigPath::key(&key.key);
+    let positions = key.ty.secret_positions(&at);
+    if !positions.is_empty() && positions != [at.to_string()] {
+        text.push_str(&format!("; secrets at {}", positions.join(", ")));
+    }
+    if matches!(
+        key.ty,
+        ConfigType::Secret | ConfigType::List(_) | ConfigType::Map(_) | ConfigType::Table(_) | ConfigType::Any { .. }
+    ) {
+        text.push_str(&format!("; such as `{at} = {}`", key.example()));
+    }
+    text
+}
+
 impl<T> wit::HostWithStore<T> for HasSelf<HookCtx> {
     async fn current(accessor: &Accessor<T, Self>) -> Result<String, Error> {
         match call(accessor, ManifestCall::Current).await? {
@@ -44,10 +65,10 @@ impl<T> wit::HostWithStore<T> for HasSelf<HookCtx> {
                         .map(|key| wit::ConfigKeyInfo {
                             key: key.key.clone(),
                             doc: key.doc.clone(),
-                            takes: key.ty.described(),
+                            takes: takes(key),
                             default: key.default_text(),
                             required: key.required,
-                            secret: key.secret,
+                            secret: key.ty.takes_secrets(),
                         })
                         .collect(),
                 })
@@ -210,5 +231,42 @@ fn edit(edit: wit::Edit) -> Edit {
             hook: table.hook,
             toml: table.toml,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(json: &str) -> aw_data::ConfigKeyDecl {
+        let json = format!(r#"{{"aw":2,"config":[{json}]}}"#);
+        let metadata = aw_data::ComponentMetadata::parse([json.as_bytes()]).unwrap();
+        metadata.config.unwrap().remove(0)
+    }
+
+    #[test]
+    fn the_model_reads_structured_types_with_secret_positions_and_an_example() {
+        assert_eq!(
+            takes(&key(
+                r#"{"key":"headers","doc":"By host.","type":{"map":{"map":"secret"}},"default":{}}"#
+            )),
+            "a table of names to a table of names to a string or a secret { env = \"NAME\" }; secrets at headers.*.*; such as `headers = { name = { name = { env = \"NAME\" } } }`"
+        );
+        assert_eq!(
+            takes(&key(r#"{"key":"api_key","doc":"The key.","type":"secret"}"#)),
+            "a string or a secret { env = \"NAME\" }; such as `api_key = { env = \"NAME\" }`"
+        );
+        assert_eq!(
+            takes(&key(
+                r#"{"key":"timeout_ms","doc":"How long.","type":"int","default":1}"#
+            )),
+            "a whole number"
+        );
+        assert_eq!(
+            takes(&key(
+                r#"{"key":"dirs","doc":"Dirs.","type":{"list":"string"},"default":["skills"]}"#
+            )),
+            "a list of strings; such as `dirs = [\"skills\"]`"
+        );
     }
 }

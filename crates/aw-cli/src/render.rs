@@ -272,6 +272,9 @@ impl Painter {
             for setting in &hook.settings {
                 let _ = writeln!(out, "{:indent$}  {}", "", self.paint(setting, Paint::Dim));
             }
+            for reference in &hook.references {
+                let _ = writeln!(out, "{:indent$}  {}", "", self.paint(reference, Paint::Dim));
+            }
         }
         out
     }
@@ -435,6 +438,9 @@ impl Painter {
             let _ = writeln!(out, "  {}", self.paint(Inspection::CONFIG, Paint::Dim));
             for key in config {
                 let _ = writeln!(out, "    {}", key.line());
+                if let Some(example) = key.example_line() {
+                    let _ = writeln!(out, "      {}", self.paint(&example, Paint::Dim));
+                }
             }
         }
         let _ = writeln!(out, "  {}", self.paint(Inspection::IMPORTS, Paint::Dim));

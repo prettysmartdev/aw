@@ -1,0 +1,20 @@
+---
+source: crates/aw/tests/config.rs
+expression: stdout_of(&text)
+---
+exit: 0
+driver  driver  sha256:[DIGEST]
+input   input   sha256:[DIGEST]
+model   model   sha256:[DIGEST]
+output  output  sha256:[DIGEST]
+fetch   tools   sha256:[DIGEST]
+                http *:443 (pattern) (asked for, not granted)
+                fs a directory (read-write) (asked for, not granted)
+                config headers."api.github.com".Authorization reads $GH_TOKEN
+                config headers."uploads.example.com".X-Key reads $UPLOAD_KEY
+mcp     tools   sha256:[DIGEST]
+                env PATH (asked for, not granted)
+                env HOME (asked for, not granted)
+                fs a directory (read-only) (asked for, not granted)
+                config mcpServers.docs.headers.Authorization reads $MCP_TOKEN
+                config mcpServers.local.args[1] reads $MCP_TOKEN

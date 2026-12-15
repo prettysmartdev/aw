@@ -1101,6 +1101,126 @@ fn config_the_component_does_not_read_is_refused_before_it_is_written() {
     );
 }
 
+/// A fetch hook whose `Authorization` header to `127.0.0.1` reads
+/// `$FETCH_TOKEN` with a format.
+fn fetch_with_secret(format: &str) -> String {
+    format!(
+        "\n[[hook]]\nname = \"fetch\"\nkind = \"tools\"\npath = '{}'\nconfig = {{ headers = {{ \"127.0.0.1\" = {{ Authorization = {{ env = \"FETCH_TOKEN\", format = \"{format}\" }} }} }} }}\n",
+        aw_test::components_dir().join("aw_tools_fetch.wasm").display()
+    )
+}
+
+/// `manifest_set_config` of the fetch hook's `headers` to `value` (TOML).
+fn set_headers(value: &str) -> Reply {
+    Reply::tool_use(
+        "manifest_set_config",
+        serde_json::json!({"hook": "fetch", "key": "headers", "value": value}),
+    )
+}
+
+/// Rule 23 at the nested boundary, through `aw-tools-manifest`: moving a
+/// secret to another host and reading a new variable at a new header each
+/// widen and are asked about behind an allow-all gate; a malformed
+/// reference is refused before anyone is asked; a `format`-only change is
+/// neutral. Without a chat the widening edit is refused. Nothing refused
+/// or declined is written.
+#[test]
+fn a_moved_or_added_secret_is_asked_about_and_a_malformed_one_is_refused() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(
+        &home,
+        &fake,
+        &format!("{}{}", fetch_with_secret("Bearer {}"), manifest_tools()),
+    );
+    let running = manifest(&home);
+    let moved = r#"{ "x.example" = { Authorization = { env = "FETCH_TOKEN", format = "Bearer {}" } } }"#;
+    let malformed = r#"{ "127.0.0.1" = { Authorization = { env = "FETCH_TOKEN", prefix = "Bearer " } } }"#;
+    let reformatted = r#"{ "127.0.0.1" = { Authorization = { env = "FETCH_TOKEN", format = "token {}" } } }"#;
+    let added = r#"{ "127.0.0.1" = { Authorization = { env = "FETCH_TOKEN", format = "token {}" }, X-Key = { env = "OTHER_KEY" } } }"#;
+    fake.push([
+        set_headers(moved),
+        Reply::fixture("done"),
+        set_headers(malformed),
+        Reply::fixture("done"),
+        set_headers(reformatted),
+        Reply::fixture("done"),
+        set_headers(added),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let vars = [("FETCH_TOKEN", "tok-7f3a9c"), ("OTHER_KEY", "key-7f3a9c")];
+    let mut aw = spawn_with(&home, &[], &vars);
+
+    expect(&mut aw, PROMPT);
+    aw.send("send the token to x.example\r").unwrap();
+    expect(&mut aw, "Hook `manifest` asks to change the manifest");
+    expect(&mut aw, r#"headers."x.example".Authorization reads $FETCH_TOKEN (new)"#);
+    answer(&mut aw, "Apply?", "n");
+    expect(&mut aw, "✗ declined");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    assert_eq!(manifest(&home), running, "declined: nothing written");
+
+    aw.send("use prefix instead\r").unwrap();
+    let before = match aw.expect("error[AW0149]") {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => fail(&mut aw, &format!("waiting for AW0149: {error}")),
+    };
+    assert!(!before.contains("Apply?"), "asked before checking: {before:?}");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    assert_eq!(manifest(&home), running, "malformed: nothing written");
+
+    aw.send("change the format\r").unwrap();
+    expect(&mut aw, "✓ neutral");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    let reformatted_file = manifest(&home);
+    assert!(
+        reformatted_file.contains(r#"format = "token {}""#),
+        "{reformatted_file}"
+    );
+
+    aw.send("add a key header\r").unwrap();
+    expect(&mut aw, "Hook `manifest` asks to change the manifest");
+    expect(&mut aw, r#"headers."127.0.0.1".X-Key reads $OTHER_KEY (new)"#);
+    answer(&mut aw, "Apply?", "n");
+    expect(&mut aw, "✗ declined");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+    assert_eq!(manifest(&home), reformatted_file, "declined: nothing written");
+
+    let requests = fake.requests();
+    let refused = tool_results(&requests[3]);
+    assert!(
+        refused.contains("hook `fetch`'s config `headers.\\\"127.0.0.1\\\".Authorization` is not a valid secret reference: it has the unknown key `prefix`"),
+        "{refused}"
+    );
+    for request in &requests {
+        let seen = request.body.to_string();
+        assert!(!seen.contains("tok-7f3a9c") && !seen.contains("key-7f3a9c"), "{seen}");
+    }
+
+    // Without a chat nobody can approve the move: refused, nothing written.
+    let fake = FakeAnthropic::start([set_headers(moved), Reply::fixture("done")]);
+    example(
+        &home,
+        &fake,
+        &format!("{}{}", fetch_with_secret("Bearer {}"), manifest_tools()),
+    );
+    let running = manifest(&home);
+    let mut aw = spawn_with(&home, &["run", "-p", "send the token to x.example"], &vars);
+    expect(&mut aw, "error[AW0230]");
+    expect(&mut aw, r#"headers."x.example".Authorization reads $FETCH_TOKEN (new)"#);
+    expect(&mut aw, "Done.");
+    assert_eq!(exit_code(&mut aw), 0);
+    assert_eq!(manifest(&home), running);
+}
+
 #[test]
 fn an_edit_over_a_changed_file_is_a_conflict_and_writes_nothing() {
     let home = TestHome::new();

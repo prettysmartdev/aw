@@ -199,18 +199,62 @@ permissions = { http = ["docs.rs:443", "*.github.com:443"], fs = [{ host = "{cwd
 
 - **Grants are the boundary.** Only the hosts in `http`, over `https`, and never an address that is not public unless the host is granted by name ([Capabilities and limits](04-capabilities-and-limits.md#grants)). `allow`, `deny` and `methods` only narrow that. Each redirect is a new request, checked again, up to `redirects`.
 - **Other schemes.** Plain HTTP needs `schemes = ["http"]` beside the host in `http`, the only scheme to grant. `file:` URLs read files only within the directories `fs` grants, and `data:` URLs are decoded with no grant at all. `ftp:` is not supported: it needs raw sockets, which no hook is granted; nor is any other scheme.
-- **Secrets.** `headers` values may be secrets, as in `{ "api.github.com" = { Authorization = { env = "GITHUB_TOKEN" } } }`. The model never sees them, and they go only to that host, never across a redirect to another.
+- **Secrets.** `headers` values may be [secrets](#secrets), as in `{ "api.github.com" = { Authorization = { env = "GITHUB_TOKEN", format = "Bearer {}" } } }`. The model never sees them, and they go only to that host, never across a redirect to another. A value with a line break or another ASCII control character other than tab is refused before anything is sent.
 - **Untrusted text.** An answer starts with the URL it came from and says it is web content. Nothing else stops a page from carrying instructions: keep a gate in front of tools that act.
 
 #### MCP servers
 
-`aw-mcp` reads server entries in the Agent Plugins `mcp.json` format: `{ type = "stdio", command, args, env, cwd }` or `{ type = "streamable-http", url, headers }`. Values may be secrets, such as `headers = { Authorization = { env = "MCP_TOKEN" } }`. A stdio server's `command` must be granted in `permissions.process` and an HTTP server's host in `permissions.http`. A stdio server runs in its `cwd`, a path inside a granted directory, or else in the hook's first granted directory, so `aw-mcp` needs an `fs` grant to start one; its `env` may not set variables that make the server load or run other code, such as `PATH` or `NODE_OPTIONS`. An entry with an unknown field or type, or a server that does not start, is skipped with a warning and the others work.
+`aw-mcp` reads server entries in the Agent Plugins `mcp.json` format: `{ type = "stdio", command, args, env, cwd }` or `{ type = "streamable-http", url, headers }`. Values anywhere in an entry may be [secrets](#secrets), such as `headers = { Authorization = { env = "MCP_TOKEN", format = "Bearer {}" } }`. A stdio server's `command` must be granted in `permissions.process` and an HTTP server's host in `permissions.http`. A stdio server runs in its `cwd`, a path inside a granted directory, or else in the hook's first granted directory, so `aw-mcp` needs an `fs` grant to start one; its `env` may not set variables that make the server load or run other code, such as `PATH` or `NODE_OPTIONS`. An entry with an unknown field or type, or a server that does not start, is skipped with a warning and the others work.
 
 ### `config`
 
-Each key becomes one `wasi:config` value. Strings are passed as they are; other values (numbers, booleans, arrays, tables) are passed as JSON. A value written `{ env = "NAME" }`, at any depth, is replaced by the environment variable `NAME` when aw starts. The hook fails to load if it is unset. Secrets are passed only to the hook whose config names them, never to its environment, the lock file or error messages.
+Each key becomes one `wasi:config` value. Strings are passed as they are; other values (numbers, booleans, arrays, tables) are passed as JSON.
 
-A component built with `aw-sdk` declares the config keys it reads, and all of aw's components do. `aw inspect <component>` lists them under `config`, with what each takes, its default and what it does. aw checks a hook's `config` against them before the hook starts. A key the component does not read, a value of the wrong type (`program = "cargo"` where a list is taken) or a missing required key is refused with [AW0146](08-error-reference.md#aw0146), whose fix shows the key written correctly. A component that declares no keys is passed its config unchecked.
+A component built with `aw-sdk` declares the config keys it reads, and all of aw's components do. `aw inspect <component>` lists them under `config`, with what each takes, its default, where it takes secrets, an example for a structured key, and what it does. aw checks a hook's `config` against them, at every depth, before the hook starts: at start, at a reload and before a manifest edit is written.
+
+| A key takes | Write | aw checks |
+|---|---|---|
+| a string; true or false; a whole number; a number | `"text"`; `true`; `3`; `0.5` | its type (a whole number is also a number) |
+| one of `"a"`, `"b"` | `"a"` | that it is one of them |
+| a list | `["a", "b"]` | each item, against the items' type |
+| a table of names to *T* | `{ "any name" = <T> }` | each value, against *T*; the names are yours |
+| a table of `k1` and `k2` | `{ k1 = …, k2 = … }` | only those keys, each against its own type, and that the required ones are there |
+| a string or a secret | `"text"` or `{ env = "NAME" }` | that it is a string or a [secret reference](#secrets) |
+| any value | anything | nothing inside it, which the component reads itself |
+
+A *table of names* is free-form: its keys are names you choose, such as the hosts of `aw-tools-fetch`'s `headers` or the models of `aw-status-usage`'s `context_windows`. A *table of keys* is closed: a key it does not list is refused. `aw-status-usage`'s `prices` is a table of model names to tables of `input`, `output`, `cache-read` and `cache-write`, so in `prices = { "claude-opus-5-5" = { input = 5, output = 25, cache_read = 0.5 } }` the misspelt `cache_read` is refused, naming the table `prices.claude-opus-5-5` and the keys it takes.
+
+At the top of `config`, a key the component does not read, a value of the wrong type (`program = "cargo"` where a list is taken) or a missing required key is refused with [AW0146](08-error-reference.md#aw0146). Inside a table or list, a key the table does not take is [AW0147](08-error-reference.md#aw0147), and a value of the wrong type, a value that is not one of those taken or a missing key is [AW0148](08-error-reference.md#aw0148). The message names the value by its path: keys joined with `.`, a list item as `[i]`, and a key with other characters than letters, digits, `-` and `_` quoted, as in `headers."api.github.com".Authorization` or `fields[2]`. The error points at the value in the manifest, and its fix shows it written right.
+
+A component with no `config` declaration is passed its config unchecked, except for its [secret references](#secrets).
+
+#### Secrets
+
+A secret is not written in the manifest. A *secret reference* in its place reads an environment variable when aw starts:
+
+```toml
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+```
+
+A reference is a table of exactly `env`, the variable's name, and optionally `format`, a text with one `{}` where the value goes:
+
+```toml
+[[hook]]
+name = "fetch"
+kind = "tools"
+source = "aw:tools-fetch@0.1"
+config = { headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {}" } } } }
+permissions = { http = ["api.github.com:443"], fs = [{ host = "{cwd}", mode = "rw" }] }
+```
+
+With `GH_TOKEN` set to `ghp_x`, the hook gets the header `Authorization: Bearer ghp_x`, sent to `api.github.com` only.
+
+- **`format`** is literal text: `{}` is the value, `{{` and `}}` are a literal `{` and `}`, and any other brace is refused. It holds exactly one `{}`, no control characters (no line break or tab, so it cannot split a header), and at most 256 bytes; `format = "{}"` is the same as none. An invalid `format` is [AW0151](08-error-reference.md#aw0151), found before the variable is read. The variable's value is put in as it is: the component checks it, as `aw-tools-fetch` refuses a header value with a line break.
+- **Malformed references are refused.** At a secret position, a table such as `{ env = "GH_TOKEN", prefix = "Bearer " }` is refused ([AW0149](08-error-reference.md#aw0149)), never passed on as plain text. Case mistakes such as `Env` and non-string variable names are refused too, including inside opaque values that accept secrets. An MCP server's `env` dictionary remains data, with each value checked recursively. A table with a string `env` (case mistakes included) and a non-string `format` is refused before either could read a variable. Ordinary maps and opaque values without secrets may otherwise contain literal `env` keys; an exact reference shape is still a reference and is refused there.
+- **Only where the component takes one.** A component declares where its config takes secrets: a key that takes *a string or a secret*, at any depth, such as the model components' `api_key` or every header value of `aw-tools-fetch` (`headers.*.*`), or a value it reads as a whole with secrets anywhere in it, such as each server of `aw-mcp` (`mcpServers.*.**`). `aw inspect` shows them, as `secrets at headers.*.*`. A reference anywhere else is refused with [AW0150](08-error-reference.md#aw0150), whose fix lists them, so a secret never goes where the component did not mean to hold one. A component with no `config` declaration takes references anywhere.
+- **Read when aw starts.** An unset variable stops the hook from loading ([AW0114](08-error-reference.md#aw0114)), pointing at the reference. The hook whose config names it gets only the final text: never the variable's name or the `format`. A secret never reaches the hook's environment, the lock file, logs or error messages. Templates are redacted from manifest diffs and Debug output; diagnostics for a manifest containing a template keep file locations but omit source excerpts. TOML syntax errors also omit excerpts because the host cannot reliably inspect malformed text for templates.
+
+`aw check` lists each hook's references by path, never their values: `config headers."api.github.com".Authorization reads $GH_TOKEN`. A reference at a new path, or one reading a new variable, is a widening change when the manifest [reloads](#reloading).
 
 ### `settings` and flags
 
@@ -221,7 +265,7 @@ Some config keys are *settings*: the component declares them (`aw inspect` lists
 | `aw-model-anthropic` | `model`; `effort` (`low` … `max`) | `--model`; `--effort` | `/model`; `/effort` |
 | `aw-model-openai` | `model`; `reasoning_effort` (`minimal` … `high`) | `--model`; `--effort` | `/model`; `/effort` |
 
-A setting's value comes from, lowest first: the component's default, the manifest's `config`, a flag, and a change made in the chat. Flags apply to `aw` and `aw run`, and `aw --help` lists those of your manifest under "From your manifest". A value from a flag or the chat is checked against the setting's type before anything starts ([AW0138](08-error-reference.md#aw0138)), and is always literal: `--model '{ env = "X" }'` is refused ([AW0139](08-error-reference.md#aw0139)). `aw check` lists each hook's settings, their values, and where each comes from.
+A setting's value comes from, lowest first: the component's default, the manifest's `config`, a flag, and a change made in the chat. Flags apply to `aw` and `aw run`, and `aw --help` lists those of your manifest under "From your manifest". A value from a flag or the chat is checked against the setting's type and against what its config key takes, at every depth, before anything starts ([AW0138](08-error-reference.md#aw0138)), and is always literal: `--model '{ env = "X" }'`, or any value with an `env` key at any depth, is refused ([AW0139](08-error-reference.md#aw0139)). A key that takes secrets is never a setting. On reload, a run-time value is retained only if it also fits the new nested schema. `aw check` lists each hook's settings, their values, and where each comes from.
 
 A hook's `settings` table changes how one of its settings is exposed:
 
@@ -379,7 +423,7 @@ Each reload is compared with what runs now, hook by hook, after the defaults and
 
 - **Narrowing or neutral** changes apply with one line, such as `↻ manifest reloaded: retry added to model`, followed by what started the reload (`changed on disk`, `/reload`, `SIGHUP` or `hook edit`): config values, removing a tools or model hook, a narrower grant, a lower limit, a new context, model, tools or gate hook with no grants from a place already in use, a different order of hooks other than gates.
 - **No change** to what the agent runs, such as a comment, or an edit a reload already applied, is still shown: `↻ manifest reloaded: no changes  changed on disk`.
-- **Widening** changes are shown with the file's diff and asked about first, `Apply? [y/N]`: a new or wider grant, a new `{ env = … }` secret, a higher limit, any change to the driver, input, prompt or output hooks, removing, reordering or changing a gate, new code for a hook that has grants, a registry or a directory outside the manifest's not used before, `defaults = false` or a new name in `[aw] remove`, `[aw.paths]`, `[aw.log] file` and `requires`. Only `y` applies the change; it is asked by aw itself, never by a hook or a gate, so an agent that edits its own `aw.toml` cannot grant itself anything. If you decline, the agent runs on as it was and the file stays as you or the agent left it; the next change is compared with what runs.
+- **Widening** changes are shown with the file's diff and asked about first, `Apply? [y/N]`: a new or wider grant, a secret reference at a new path or reading a new variable (so moving one to another host or header widens, while changing only its `format`, or removing it, does not), a higher limit, any change to the driver, input, prompt or output hooks, removing, reordering or changing a gate, new code for a hook that has grants, a registry or a directory outside the manifest's not used before, `defaults = false` or a new name in `[aw] remove`, `[aw.paths]`, `[aw.log] file` and `requires`. Only `y` applies the change; it is asked by aw itself, never by a hook or a gate, so an agent that edits its own `aw.toml` cannot grant itself anything. If you decline, the agent runs on as it was and the file stays as you or the agent left it; the next change is compared with what runs.
 
 Without a chat (`aw run -p`, piped input) nobody can answer, so widening changes are refused ([AW0230](08-error-reference.md#aw0230)); restart aw to load them. A manifest that does not parse or resolve, a component that cannot be fetched or started, and changes to the driver, `[aw.paths]` or `[aw.log]`, which need a restart, leave the agent as it was and say why ([AW0231](08-error-reference.md#aw0231)).
 
@@ -397,7 +441,7 @@ permissions = { manifest = true }
 
 Setting up an agent with `aw init` or the first run asks whether to add this hook (`Let the agent add hooks and change its own setup?`, Yes by default) and, if you say yes, writes exactly this entry into the new manifest. `aw init` without a terminal leaves it out.
 
-`manifest_available` lists aw's published components, which the model can add by name: for each, the `source` line that names it (a `path` to the file in a development build), the hook kinds it provides, what it does, the grants it asks for and the config keys it reads, with what each takes and its default. Adding one still asks you first whenever it needs a grant. An edit whose config the component cannot read (an unknown key, a value of the wrong type or a missing required key) is refused before anything is written ([AW0146](08-error-reference.md#aw0146)), for aw's own components before you are asked to approve it, and the model is told how to write it, so a bad edit never breaks the next message.
+`manifest_available` lists aw's published components, which the model can add by name: for each, the `source` line that names it (a `path` to the file in a development build), the hook kinds it provides, what it does, the grants it asks for and the config keys it reads, with what each takes and its default. Adding one still asks you first whenever it needs a grant. An edit whose config the component cannot read (an unknown key, a value of the wrong type or a missing required key, at any depth, or a secret reference that is malformed, has an invalid `format` or stands where the component takes none) is refused before anything is written ([AW0146](08-error-reference.md#aw0146) to [AW0151](08-error-reference.md#aw0151)), for aw's own components before you are asked to approve it, and the model is told how to write it, so a bad edit never breaks the next message.
 
 `manifest_reference` lists every other key a `[[hook]]` table takes, every grant `permissions` may hold and every limit, as this aw reads them, each with what it takes, its default, an example and what it does. The descriptions of `manifest_set_limits` and `manifest_set_permissions` carry the limits and an example of each grant themselves, so the model knows that `call_timeout_ms = 300000` lets a shell command run for five minutes without having to look it up.
 

@@ -18,7 +18,8 @@ use std::fmt;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use crate::config::ResolvedConfig;
+use crate::config::{ConfigPath, ResolvedConfig, Shape};
+use crate::config_keys::{ConfigProblem, ConfigType, check_value};
 use crate::manifest::{Alias, AliasTarget, Exposure, HookKind, ManifestError, StackName, validate_name};
 use crate::metadata::{ComponentMetadata, MetadataError};
 use crate::resolve::ResolvedManifest;
@@ -340,7 +341,9 @@ pub fn is_reference(text: &str) -> bool {
         }
     }
     let trimmed = text.trim();
-    if !trimmed.contains("env") || !(trimmed.contains('{') || trimmed.contains('[')) {
+    // Parse keys before testing their spelling: JSON and TOML both allow
+    // escapes, including `"\u0065nv"` for `"env"`.
+    if !(trimmed.contains('{') || trimmed.contains('[')) {
         return false;
     }
     if let Ok(json) = serde_json::from_str::<Json>(trimmed)
@@ -443,6 +446,9 @@ pub struct Setting {
     /// The models the hook's setup presets suggest for it, the picker's
     /// fallback for `values = "models"`.
     pub suggested: Vec<String>,
+    /// The type of the config key it sets, when the component declares
+    /// one: every value is checked against it.
+    takes: Option<crate::config_keys::ConfigType>,
     flag_value: Option<Json>,
     runtime_value: Option<Json>,
 }
@@ -451,6 +457,12 @@ impl Setting {
     /// Its name: `hook.key`.
     pub fn name(&self) -> String {
         format!("{}.{}", self.hook, self.decl.key)
+    }
+
+    /// The type of the config key it sets, when the component declares
+    /// one.
+    pub fn takes(&self) -> Option<&crate::config_keys::ConfigType> {
+        self.takes.as_ref()
     }
 
     /// The choices a picker offers, without asking the hook: an enum's
@@ -604,6 +616,10 @@ impl Settings {
                     command,
                     runtime,
                     suggested,
+                    takes: declared
+                        .and_then(|metadata| metadata.config.as_ref())
+                        .and_then(|config| config.iter().find(|key| key.key == decl.key))
+                        .map(|key| key.ty.clone()),
                     flag_value: None,
                     runtime_value: None,
                 });
@@ -910,7 +926,13 @@ impl Settings {
                 .iter()
                 .find(|old| old.hook == setting.hook && old.decl.key == setting.decl.key)
                 .and_then(|old| old.runtime_value.clone())
-                .filter(|value| setting.decl.ty.check(value).is_ok());
+                .filter(|value| {
+                    setting.decl.ty.check(value).is_ok()
+                        && setting
+                            .takes
+                            .as_ref()
+                            .is_none_or(|takes| check_literal(takes, &setting.decl.key, value).is_ok())
+                });
             if kept.is_some() {
                 setting.runtime_value = kept;
             }
@@ -933,15 +955,16 @@ impl Settings {
                 setting: setting.name(),
             });
         }
-        setting
-            .decl
-            .ty
-            .parse(text)
-            .map_err(|expected| SettingError::InvalidValue {
-                setting: setting.name(),
-                value: text.trim().to_string(),
-                expected,
-            })
+        let invalid = |expected: String| SettingError::InvalidValue {
+            setting: setting.name(),
+            value: text.trim().to_string(),
+            expected,
+        };
+        let value = setting.decl.ty.parse(text).map_err(invalid)?;
+        if let Some(takes) = &setting.takes {
+            check_literal(takes, &setting.decl.key, &value).map_err(invalid)?;
+        }
+        Ok(value)
     }
 
     /// The value of setting `hook.key` now, and where it comes from.
@@ -988,10 +1011,10 @@ impl Settings {
             let key = &setting.decl.key;
             let value = setting.runtime_value.as_ref().or(setting.flag_value.as_ref());
             match value {
-                Some(value) => config.set(key, encode(value)),
+                Some(value) => config.set(key, value.clone()),
                 None if config.get(key).is_none() => {
                     if let Some(default) = &setting.decl.default {
-                        config.set(key, encode(default));
+                        config.set(key, default.clone());
                     }
                 }
                 None => {}
@@ -1038,6 +1061,81 @@ pub(crate) fn parse_settings(values: Vec<Json>, known: &mut Vec<SettingDecl>) ->
             });
         }
         known.push(decl);
+    }
+    Ok(())
+}
+
+/// Checks a setting's literal `value` against the type of config key
+/// `key`, as the manifest's config is checked; else what it takes, with the
+/// path of the offending part when it is nested, read after "it takes":
+/// ```fields[1]` as one of "tokens", "cache"``.
+pub(crate) fn check_literal(takes: &ConfigType, key: &str, value: &Json) -> Result<(), String> {
+    if value.is_null() {
+        return Err(takes.described());
+    }
+    check_value(takes, &Shape::of_json(value), &ConfigPath::key(key), false).map_err(|(path, problem)| {
+        if path.depth() == 1 {
+            return takes.described();
+        }
+        let parent = path.parent().map(|parent| parent.to_string()).unwrap_or_default();
+        match problem {
+            ConfigProblem::Unknown { declared } => {
+                format!("`{parent}` with only the keys {}", declared.join(", "))
+            }
+            ConfigProblem::Missing { .. } => format!("`{parent}` with key `{}`", path.last()),
+            ConfigProblem::Type { takes, .. }
+            | ConfigProblem::NotOneOf { takes, .. }
+            | ConfigProblem::SecretNotAllowed { takes, .. } => format!("`{path}` as {}", takes.described()),
+            ConfigProblem::MalformedSecret { .. } => format!("`{path}` as {}", ConfigType::Secret.described()),
+        }
+    })
+}
+
+/// Checks that each setting agrees with the config key it sets, when the
+/// component declares both: their types agree, its default is a value of
+/// the key's type, and the key takes no secret.
+pub(crate) fn check_against_config(metadata: &ComponentMetadata) -> Result<(), MetadataError> {
+    let Some(config) = &metadata.config else {
+        return Ok(());
+    };
+    for setting in &metadata.settings {
+        let invalid = |reason: String| MetadataError::InvalidSetting {
+            key: setting.key.clone(),
+            reason,
+        };
+        let Some(key) = config.iter().find(|key| key.key == setting.key) else {
+            return Err(invalid("it names no declared config key".to_string()));
+        };
+        if key.ty.takes_secrets() {
+            return Err(invalid(format!(
+                "config key `{}` takes a secret, and a setting never holds one",
+                key.key
+            )));
+        }
+        let agrees = match (&setting.ty, &key.ty) {
+            (SettingType::String, ConfigType::String)
+            | (SettingType::Bool, ConfigType::Bool)
+            | (SettingType::Int | SettingType::Float, ConfigType::Int | ConfigType::Float)
+            | (SettingType::Enum(_), ConfigType::String)
+            | (
+                SettingType::Json,
+                ConfigType::List(_) | ConfigType::Map(_) | ConfigType::Table(_) | ConfigType::Any { .. },
+            ) => true,
+            (SettingType::Enum(values), ConfigType::Enum(known)) => values == known,
+            _ => false,
+        };
+        if !agrees {
+            return Err(invalid(format!(
+                "it is {}, and config key `{}` takes {}",
+                setting.ty.expected(),
+                key.key,
+                key.ty.described()
+            )));
+        }
+        if let Some(default) = &setting.default {
+            check_literal(&key.ty, &key.key, default)
+                .map_err(|expected| invalid(format!("its default is not {expected}")))?;
+        }
     }
     Ok(())
 }
@@ -1545,10 +1643,10 @@ mod tests {
     }
 
     fn fix(error: &ManifestError) -> String {
-        let ManifestError::InvalidConfig { problem, key, .. } = error else {
+        let ManifestError::InvalidConfig { problem, path, .. } = error else {
             panic!("{error:?}");
         };
-        problem.fix(key)
+        problem.fix(path)
     }
 
     const KEY: &str = "api_key = \"k\"";
@@ -1596,7 +1694,7 @@ mod tests {
                 "count = 1.5",
                 "`count` must be a whole number, not a number with a fraction",
             ),
-            ("program = [1]", "`program` must be a list of strings, not a list"),
+            ("program = [1]", "`program[0]` must be a string, not a whole number"),
             (
                 "program = { a = 1 }",
                 "`program` must be a list of strings, not a table",
@@ -1651,5 +1749,400 @@ mod tests {
         );
         // `model` is required too, but it is a setting, so a flag may supply it.
         assert!(!config_error("").to_string().contains("model"));
+    }
+    fn fetch_metadata() -> ComponentMetadata {
+        ComponentMetadata::parse([concat!(
+            r#"{"aw":2,"config":["#,
+            r#"{"key":"api_key","doc":"The key.","type":"secret"},"#,
+            r#"{"key":"allow","doc":"Patterns.","type":{"list":"string"},"default":[]},"#,
+            r#"{"key":"headers","doc":"Headers by host.","type":{"map":{"map":"secret"}},"default":{}},"#,
+            r#"{"key":"prices","doc":"Prices per model.","type":{"map":{"table":["#,
+            r#"{"key":"input","doc":"Per million input tokens.","type":"float","required":true},"#,
+            r#"{"key":"output","doc":"Per million output tokens.","type":"float","required":true}]}},"default":{}},"#,
+            r#"{"key":"mcpServers","doc":"Servers.","type":{"map":{"any":{"secrets":true}}},"default":{}},"#,
+            r#"{"key":"extra","doc":"Anything.","type":"json","default":{}}"#,
+            r#"]}"#
+        )
+        .as_bytes()])
+        .unwrap()
+    }
+
+    fn fetch_error(config: &str) -> ManifestError {
+        let f = Fixture::new();
+        let f = Fixture {
+            env: f.env.clone().with_var("GH_TOKEN", "ghp_x").with_var("MCP", "m"),
+            ..f
+        };
+        let text = hook("fetch", "tools", config);
+        build(&f, &text, &[("fetch", &fetch_metadata())]).unwrap_err()
+    }
+
+    fn at(error: &ManifestError) -> (String, (usize, usize)) {
+        let ManifestError::InvalidConfig { path, location, .. } = error else {
+            panic!("{error:?}");
+        };
+        let location = location.as_deref().unwrap();
+        (path.to_string(), (location.line, location.column))
+    }
+
+    #[test]
+    fn the_work_items_manifest_is_refused_at_the_offending_key() {
+        // aw.toml lines: 1-3 the [aw] header, 4-7 the hook, then the config:
+        // `prefix` is at line 9, column 37.
+        let error = fetch_error(concat!(
+            "[hook.config.headers.\"api.github.com\"]\n",
+            "Authorization = { env = \"GH_TOKEN\", prefix = \"Bearer \" }\n",
+        ));
+        assert_eq!(
+            error.to_string(),
+            "hook `fetch`'s config `headers.\"api.github.com\".Authorization` is not a valid secret reference: it has the unknown key `prefix`"
+        );
+        assert_eq!(fix(&error), crate::config_keys::SECRET_FIX);
+        assert_eq!(
+            at(&error),
+            (r#"headers."api.github.com".Authorization"#.into(), (9, 37))
+        );
+    }
+
+    #[test]
+    fn nested_values_are_checked_and_located() {
+        let f = Fixture::new();
+        let f = Fixture {
+            env: f.env.clone().with_var("GH_TOKEN", "ghp_x").with_var("MCP", "m"),
+            ..f
+        };
+        let good = hook(
+            "fetch",
+            "tools",
+            concat!(
+                "config.api_key = { env = \"GH_TOKEN\" }\n",
+                "config.allow = [\"a\"]\n",
+                "config.headers = { \"api.github.com\" = { Authorization = { env = \"GH_TOKEN\", format = \"Bearer {}\" }, Accept = \"json\" }, empty = {} }\n",
+                "config.prices = { m = { input = 1, output = 2.5 } }\n",
+                "config.mcpServers = { gh = { command = \"x\", env = { TOKEN = { env = \"MCP\" } }, headers = { a = { env = \"MCP\", format = \"t {}\" } } } }\n",
+                "config.extra = { env = \"literal\", other = 1 }\n",
+            ),
+        );
+        build(&f, &good, &[("fetch", &fetch_metadata())]).unwrap();
+
+        let error = fetch_error("config.allow = [\"a\", 2]\n");
+        assert_eq!(
+            error.to_string(),
+            "hook `fetch`'s config `allow[1]` must be a string, not a whole number"
+        );
+        assert_eq!(fix(&error), "write each item as \"…\". `allow`: Patterns.");
+        assert_eq!(at(&error), ("allow[1]".into(), (8, 22)));
+
+        let error = fetch_error("config.prices = { m = { input = 1, outptu = 2 } }\n");
+        assert_eq!(
+            error.to_string(),
+            "hook `fetch`'s config `prices.m` has an unknown key `outptu`"
+        );
+        assert_eq!(fix(&error), "use one of: input, output");
+        assert_eq!(at(&error), ("prices.m.outptu".into(), (8, 36)));
+
+        let error = fetch_error("config.prices = { m = { input = 1 } }\n");
+        assert_eq!(error.to_string(), "hook `fetch`'s config `prices.m` needs key `output`");
+        assert_eq!(
+            fix(&error),
+            "write it as `prices.m.output = 1.0`. `prices`: Per million output tokens."
+        );
+        assert_eq!(
+            at(&error),
+            ("prices.m.output".into(), (8, 23)),
+            "the table that lacks it"
+        );
+
+        let error = fetch_error("config.allow = [{ env = \"GH_TOKEN\" }]\n");
+        assert_eq!(
+            error.to_string(),
+            "hook `fetch`'s config `allow[0]` reads $GH_TOKEN, and `allow[0]` takes no secret"
+        );
+        assert_eq!(
+            fix(&error),
+            "write a literal value (a string), or put the secret where the component takes one: api_key, headers.*.*, mcpServers.*.**"
+        );
+
+        let error = fetch_error("config.extra = { a = { env = \"GH_TOKEN\" } }\n");
+        assert!(
+            matches!(&error, ManifestError::InvalidConfig { problem, .. } if matches!(**problem, crate::ConfigProblem::SecretNotAllowed { .. })),
+            "{error:?}"
+        );
+
+        let error = fetch_error("config.mcpServers = { gh = { headers = { env = \"MCP\", prefix = \"x\" } } }\n");
+        assert_eq!(at(&error).0, "mcpServers.gh.headers");
+
+        let error = fetch_error("config.api_key = { Env = \"GH_TOKEN\" }\n");
+        assert_eq!(
+            error.to_string(),
+            "hook `fetch`'s config `api_key` is not a valid secret reference: it is a table without `env`"
+        );
+    }
+
+    #[test]
+    fn a_component_without_declarations_still_refuses_near_misses() {
+        let f = Fixture::new();
+        let f = Fixture {
+            env: f.env.clone().with_var("K", "k"),
+            ..f
+        };
+        let open = ComponentMetadata::parse([br#"{"aw":1}"#.as_slice()]).unwrap();
+        let fine = hook(
+            "x",
+            "tools",
+            "config = { a = { b = [{ env = \"K\", format = \"Bearer {}\" }] }, c = 1 }",
+        );
+        build(&f, &fine, &[("x", &open)]).unwrap();
+        let typo = hook(
+            "x",
+            "tools",
+            "config = { a = { b = { env = \"K\", prefix = \"Bearer \" } } }",
+        );
+        let error = build(&f, &typo, &[("x", &open)]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "hook `x`'s config `a.b` is not a valid secret reference: it has the unknown key `prefix`"
+        );
+    }
+
+    #[test]
+    fn a_bad_format_or_name_is_located_before_the_variable_is_read() {
+        let f = Fixture::new();
+        let text = hook(
+            "fetch",
+            "tools",
+            "config.headers.h.Authorization = { env = \"UNSET\", format = \"Bearer {}\\r\\nX: 1\" }\n",
+        );
+        let error = build(&f, &text, &[("fetch", &fetch_metadata())]).unwrap_err();
+        let ManifestError::InvalidSecretFormat {
+            path,
+            problem,
+            location,
+            ..
+        } = &error
+        else {
+            panic!("{error:?}");
+        };
+        assert_eq!(path.to_string(), "headers.h.Authorization");
+        assert_eq!(*problem, crate::FormatProblem::ControlCharacter);
+        let location = location.as_deref().unwrap();
+        assert_eq!((location.line, location.column), (8, 60), "the format value");
+        // With a good format, the unset variable is the error, at the reference.
+        let text = hook(
+            "fetch",
+            "tools",
+            "config.headers.h.Authorization = { env = \"UNSET\", format = \"Bearer {}\" }\n",
+        );
+        let error = build(&f, &text, &[("fetch", &fetch_metadata())]).unwrap_err();
+        let ManifestError::MissingSecret { path, location, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(path.to_string(), "headers.h.Authorization");
+        assert_eq!((location.line, location.column), (8, 34));
+    }
+
+    fn json_setting_metadata(config_type: &str) -> ComponentMetadata {
+        ComponentMetadata::parse([format!(
+            r#"{{"settings":[{{"key":"fields","doc":"Fields.","type":"json","flag":true,"runtime":true}}],"config":[{{"key":"fields","doc":"Fields.","type":{config_type}}}]}}"#
+        )
+        .as_bytes()])
+        .unwrap()
+    }
+
+    #[test]
+    fn retained_runtime_values_must_fit_the_reloaded_nested_schema() {
+        let f = Fixture::new();
+        let old = json_setting_metadata(r#"{"list":"string"}"#);
+        let new = json_setting_metadata(r#"{"list":{"enum":["tokens"]}}"#);
+        let text = hook("usage", "tools", "");
+        for (value, kept) in [(r#"["cost"]"#, false), (r#"["tokens"]"#, true)] {
+            let (_, mut running) = build(&f, &text, &[("usage", &old)]).unwrap();
+            running.set_runtime("usage.fields", value).unwrap();
+            let (_, mut reloaded) = build(&f, &text, &[("usage", &new)]).unwrap();
+            reloaded.keep_runtime(&running);
+            assert_eq!(
+                reloaded.config_for("usage").unwrap().get("fields"),
+                kept.then_some(value)
+            );
+        }
+    }
+
+    #[test]
+    fn settings_cannot_bypass_closed_config_by_naming_undeclared_keys() {
+        let text = r#"{"aw":2,"config":[],"settings":[{"key":"hidden","doc":"D.","type":"json","runtime":true}]}"#;
+        assert!(matches!(
+            ComponentMetadata::parse([text.as_bytes()]),
+            Err(MetadataError::InvalidSetting { .. })
+        ));
+    }
+
+    #[test]
+    fn templates_stay_out_of_diagnostics_and_debug() {
+        let f = Fixture::new();
+        let f = Fixture {
+            env: f.env.clone().with_var("GH_TOKEN", "resolved-secret-marker"),
+            ..f
+        };
+        for (value, valid) in [
+            (r#"{ env = "GH_TOKEN", format = "private-template-marker {}" }"#, true),
+            (r#"{ env = "UNSET", format = "private-template-marker {}" }"#, false),
+            (
+                r#"{ env = "GH_TOKEN", format = "private-template-marker {wrong}" }"#,
+                false,
+            ),
+            (
+                r#"{ env = "GH_TOKEN", format = "private-template-marker {}", extra = 1 }"#,
+                false,
+            ),
+            (r#"{ env = "GH_TOKEN", format = "private-template-marker {}" "#, false),
+        ] {
+            let text = hook("fetch", "tools", &format!("config.headers.h.Authorization = {value}"));
+            let result = build(&f, &text, &[("fetch", &fetch_metadata())]);
+            assert_eq!(result.is_ok(), valid);
+            assert!(!format!("{result:?}").contains("private-template-marker"));
+            assert!(!format!("{result:?}").contains("resolved-secret-marker"));
+            if let Err(error) = result {
+                assert!(!error.to_string().contains("private-template-marker"));
+                assert!(error.location().unwrap().excerpt.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn escaped_reference_keys_are_refused_in_flags_and_chat() {
+        let f = Fixture::new();
+        let meta = json_setting_metadata(r#""any""#);
+        let (_, mut settings) = build(&f, &hook("usage", "tools", ""), &[("usage", &meta)]).unwrap();
+        for text in [r#"{"\u0065nv":"KEY","format":"{}"}"#, r#"[{"e\u006ev":"KEY"}]"#] {
+            assert!(matches!(
+                settings.set_flag("fields", text),
+                Err(SettingError::Reference { .. })
+            ));
+            assert!(matches!(
+                settings.set_runtime("usage.fields", text),
+                Err(SettingError::Reference { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn nested_null_is_not_a_string() {
+        let f = Fixture::new();
+        for (ty, value) in [
+            (r#"{"list":"string"}"#, "[null]"),
+            (r#"{"map":"string"}"#, r#"{"x":null}"#),
+        ] {
+            let meta = json_setting_metadata(ty);
+            let (_, mut settings) = build(&f, &hook("usage", "tools", ""), &[("usage", &meta)]).unwrap();
+            assert!(matches!(
+                settings.set_flag("fields", value),
+                Err(SettingError::InvalidValue { .. })
+            ));
+            assert!(matches!(
+                settings.set_runtime("usage.fields", value),
+                Err(SettingError::InvalidValue { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn flag_values_are_checked_against_the_nested_schema() {
+        let f = Fixture::new();
+        let list = json_setting_metadata(r#"{"list":{"enum":["tokens","cache","cost"]}}"#);
+        let (_, mut settings) = build(&f, &hook("usage", "tools", ""), &[("usage", &list)]).unwrap();
+        settings.set_flag("fields", r#"["tokens", "cost"]"#).unwrap();
+        assert_eq!(
+            settings.config_for("usage").unwrap().get("fields"),
+            Some(r#"["tokens","cost"]"#)
+        );
+        let error = settings.set_flag("fields", r#"["tokens", "price"]"#).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"setting `usage.fields` cannot be `["tokens", "price"]`: it takes `fields[1]` as one of "tokens", "cache", "cost""#
+        );
+        let error = settings.set_flag("fields", r#""tokens""#).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"setting `usage.fields` cannot be `"tokens"`: it takes a list, each item one of "tokens", "cache", "cost""#
+        );
+        assert!(settings.set_flag("fields", "null").is_err());
+
+        let table =
+            json_setting_metadata(r#"{"map":{"table":[{"key":"input","doc":"D.","type":"float","required":true}]}}"#);
+        let (_, mut settings) = build(&f, &hook("usage", "tools", ""), &[("usage", &table)]).unwrap();
+        settings.set_runtime("usage.fields", r#"{"m": {"input": 1}}"#).unwrap();
+        let error = settings
+            .set_runtime("usage.fields", r#"{"m": {"inptu": 1}}"#)
+            .unwrap_err();
+        assert!(matches!(error, SettingError::InvalidValue { .. }), "{error:?}");
+        assert!(
+            error.to_string().contains("`fields.m` with only the keys input"),
+            "{error}"
+        );
+
+        // Reference-shaped JSON is refused as a reference, format tables too.
+        let any = json_setting_metadata(r#""json""#);
+        let (_, mut settings) = build(&f, &hook("usage", "tools", ""), &[("usage", &any)]).unwrap();
+        for reference in [
+            r#"{"a": {"env": "HOME", "format": "Bearer {}"}}"#,
+            r#"{ env = "HOME", format = "Bearer {}" }"#,
+        ] {
+            assert!(
+                matches!(
+                    settings.set_flag("fields", reference),
+                    Err(SettingError::Reference { .. })
+                ),
+                "{reference}"
+            );
+        }
+        settings.set_flag("fields", r#"{"a": [1, {"b": true}]}"#).unwrap();
+        assert_eq!(settings.config_for("usage").unwrap().references().count(), 0);
+    }
+
+    #[test]
+    fn settings_agree_with_the_config_keys_they_set() {
+        let parse = |setting: &str, config: &str| {
+            ComponentMetadata::parse([format!(
+                r#"{{"settings":[{{"key":"k","doc":"D.",{setting}}}],"config":[{{"key":"k","doc":"D.",{config}}}]}}"#
+            )
+            .as_bytes()])
+        };
+        for (setting, config) in [
+            (r#""type":"string""#, r#""type":"string""#),
+            (r#""type":"int""#, r#""type":"float""#),
+            (r#""type":"float""#, r#""type":"float""#),
+            (r#""type":{"enum":["a","b"]}"#, r#""type":{"enum":["a","b"]}"#),
+            (r#""type":{"enum":["a"]}"#, r#""type":"string""#),
+            (r#""type":"json""#, r#""type":{"list":"int"}"#),
+            (r#""type":"json""#, r#""type":{"map":"int"}"#),
+            (r#""type":"json""#, r#""type":"json""#),
+            (r#""type":"json","default":[1]"#, r#""type":{"list":"int"}"#),
+        ] {
+            parse(setting, config).unwrap_or_else(|error| panic!("{setting} {config}: {error}"));
+        }
+        for (setting, config, reason) in [
+            (
+                r#""type":"string""#,
+                r#""type":"int""#,
+                "config key `k` takes a whole number",
+            ),
+            (
+                r#""type":{"enum":["a"]}"#,
+                r#""type":{"enum":["a","b"]}"#,
+                "takes one of",
+            ),
+            (r#""type":"json""#, r#""type":"string""#, "takes a string"),
+            (r#""type":"string""#, r#""type":"secret""#, "takes a secret"),
+            (r#""type":"json""#, r#""type":{"map":"secret"}"#, "takes a secret"),
+            (
+                r#""type":"json","default":["x"]"#,
+                r#""type":{"list":"int"}"#,
+                "its default is not `k[0]` as a whole number",
+            ),
+        ] {
+            let error = parse(setting, config).unwrap_err();
+            assert!(matches!(error, MetadataError::InvalidSetting { .. }), "{error:?}");
+            assert!(error.to_string().contains(reason), "{setting} {config}: {error}");
+        }
     }
 }

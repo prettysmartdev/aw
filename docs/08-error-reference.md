@@ -78,7 +78,7 @@ No hook is a driver: none has a component that exports `aw:hooks/driver@0.1.0` w
 More than one hook is a driver. A hook joins every kind its component exports, so a component that exports `driver` is a driver unless its `kind` leaves `driver` out. Remove one, or narrow its `kind` to other kinds.
 
 ## AW0114
-A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. Set it before running aw. The value is passed only to that hook.
+A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. The error points at the reference, at any depth of the config. Set it before running aw. The value is passed only to that hook.
 
 ## AW0115
 `sha256` is not a SHA-256 digest. Use 64 lowercase hex digits, as `sha256sum` prints them.
@@ -153,7 +153,7 @@ A manifest can hide, rename or lock what a component declares: `settings.<key> =
 Each setting takes one type: a string, `true` or `false`, a whole number, a number, one of a fixed set of values, or JSON. The value given is not one it takes, so nothing changed. `/set <hook>.<key>` without a value shows the values a setting takes, and `aw --help` lists each flag's values.
 
 ## AW0139
-Values given with a flag or `/set` are literal: aw never reads `{ env = "NAME" }` or any other reference from them, so a command line or chat cannot make a hook read a secret it was not given. Put secrets in the hook's `config` in the manifest, where `{ env = "NAME" }` is read when the session starts.
+Values given with a flag or `/set` are literal: aw never reads `{ env = "NAME" }`, `{ env = "NAME", format = "Bearer {}" }` or any other reference from them, at any depth, so a command line or chat cannot make a hook read a secret it was not given. Put secrets in the hook's `config` in the manifest, where `{ env = "NAME" }` is read when the session starts.
 
 ## AW0140
 `/set` takes a setting as `<hook>.<key>`, or as `<key>` when only one hook has it. Only settings that may change while the session runs can be set; `/set` without arguments lists them with their values.
@@ -185,6 +185,31 @@ A component built with aw-sdk declares every config key it reads, with its type 
 ```toml
 config = { program = ["cargo"] }   # a list of strings, not program = "cargo"
 ```
+
+A problem inside a value, such as a key of a table or an item of a list, is [AW0147](#aw0147) or [AW0148](#aw0148).
+
+## AW0147
+A hook's config holds a table the component declares with fixed keys (such as a price per model, `{ input, output }`), and one of its keys is not one of them. The message names the table by its path and the fix lists the keys it takes. `aw inspect <component>` shows every key's type.
+
+```toml
+config = { prices = { claude-opus-5-5 = { input = 5.0, output = 25.0 } } }   # not `inptu`
+```
+
+## AW0148
+A value inside a hook's config, such as an item of a list or a value of a table, is not of the type the component declares for it, is not one of the values it takes, or a key the table needs is missing. The message names the value by its path, as `headers."api.github.com".Authorization` or `fields[1]`, and the fix shows it written right. `aw inspect <component>` shows every key's type with an example.
+
+## AW0149
+A secret reference has exactly `env`, the variable, and optionally `format`, a string with one `{}` where the value goes. At a secret position, other keys (such as `prefix`), a missing or misspelt `env`, and a non-string or invalid variable name are refused rather than read as plain text. Inside opaque config that takes secrets, scalar `env` values and case mistakes are checked too; an `env` dictionary remains data, with its values checked recursively. A table of exactly `env` and a non-string `format` is refused before any variable is read.
+
+```toml
+headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {}" } } }
+```
+
+## AW0150
+A component says where its config takes secrets, such as `api_key` or the header values of `aw-tools-fetch`. A `{ env = "NAME" }` anywhere else is refused, so a secret cannot be routed to a place that was not meant to hold one. Write a literal value there, or move the reference to a position the message lists. `aw inspect <component>` lists where it takes secrets.
+
+## AW0151
+`format` puts the secret into a fixed text: `format = "Bearer {}"` sends `Bearer <value>`. It must hold exactly one `{}`, write a literal brace as `{{` or `}}`, have no control characters such as line breaks, and be at most 256 bytes. aw checks it before reading the variable.
 
 ## AW0160
 An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:

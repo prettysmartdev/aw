@@ -1,0 +1,511 @@
+//! End-to-end tests of hook config checked against the shape its component
+//! declares, at every depth: `aw check` and `aw inspect` on fixture
+//! manifests, each nested error's code, exit class, location and fix,
+//! references listed by their full paths, values from flags kept literal,
+//! and a secret's value never shown, logged or stored.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+#[macro_use]
+mod common;
+
+use std::path::Path;
+
+use aw_test::{FakeWeb, MANIFEST_HEADER, Page, TestHome, component, hook};
+use common::{aw, transcript};
+
+/// The secret every test gives its manifest's variables; it must never
+/// appear in anything aw shows, logs or writes.
+const SECRET: &str = "ghp_7f3a9c0e5b";
+
+/// A small agent of fixtures, which `aw check` accepts, and `extra`.
+fn agent(extra: &str) -> String {
+    format!(
+        "{MANIFEST_HEADER}{}{extra}",
+        [
+            hook("driver", "driver", "driver", ""),
+            hook("input", "input", "input", ""),
+            hook("model", "model", "model", ""),
+            hook("output", "output", "output", ""),
+        ]
+        .concat()
+    )
+}
+
+/// A `[[hook]]` entry for the default component `component_name`, with
+/// `extra` TOML lines inside it.
+fn entry(name: &str, kind: &str, component_name: &str, extra: &str) -> String {
+    format!(
+        "\n[[hook]]\nname = \"{name}\"\nkind = \"{kind}\"\npath = '{}'\n{extra}\n",
+        component(component_name).display()
+    )
+}
+
+/// Every file under `dir` that holds `needle`.
+fn files_holding(dir: &Path, needle: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path)
+                && bytes.windows(needle.len()).any(|window| window == needle.as_bytes())
+            {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn check_lists_every_reference_by_its_path_and_never_a_value() {
+    let home = TestHome::new();
+    let fetch = entry(
+        "fetch",
+        "tools",
+        "aw-tools-fetch",
+        r#"config = { user_agent = "aw-test", headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {}" }, Accept = "application/json" }, "uploads.example.com" = { "X-Key" = { env = "UPLOAD_KEY" } } } }"#,
+    );
+    let mcp = entry(
+        "mcp",
+        "tools",
+        "aw-mcp",
+        r#"config = { mcpServers = { docs = { url = "http://127.0.0.1:9/mcp", headers = { Authorization = { env = "MCP_TOKEN", format = "Bearer {}" } } }, local = { command = "server", args = ["--key", { env = "MCP_TOKEN" }] } } }"#,
+    );
+    home.write("aw.toml", &agent(&format!("{fetch}{mcp}")));
+    let run = |args: &[&str]| {
+        transcript(
+            &home,
+            aw(&home)
+                .args(args)
+                .env("GH_TOKEN", SECRET)
+                .env("UPLOAD_KEY", SECRET)
+                .env("MCP_TOKEN", SECRET),
+        )
+    };
+    let text = run(&["check"]);
+    assert!(!text.contains(SECRET), "{text}");
+    snapshot!("check_references", stdout_of(&text));
+
+    let json = run(&["check", "--json"]);
+    assert!(!json.contains(SECRET), "{json}");
+    let stdout = json
+        .split("--- stdout\n")
+        .nth(1)
+        .unwrap()
+        .split("--- stderr")
+        .next()
+        .unwrap();
+    let checked: serde_json::Value = serde_json::from_str(stdout).unwrap();
+    let references = |name: &str| {
+        checked["hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hook| hook["name"] == name)
+            .unwrap_or_else(|| panic!("no hook {name}: {checked}"))["references"]
+            .clone()
+    };
+    assert_eq!(
+        references("fetch"),
+        serde_json::json!([
+            "config headers.\"api.github.com\".Authorization reads $GH_TOKEN",
+            "config headers.\"uploads.example.com\".X-Key reads $UPLOAD_KEY",
+        ])
+    );
+    assert_eq!(
+        references("mcp"),
+        serde_json::json!([
+            "config mcpServers.docs.headers.Authorization reads $MCP_TOKEN",
+            "config mcpServers.local.args[1] reads $MCP_TOKEN",
+        ])
+    );
+    assert_eq!(references("driver"), serde_json::json!([]));
+}
+
+/// One `aw check` of the agent with `hook` added, the variables set.
+fn checked(name: &str, hook: &str) {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent(hook));
+    let text = transcript(
+        &home,
+        aw(&home).arg("check").env("GH_TOKEN", SECRET).env("OTHER", SECRET),
+    );
+    assert!(text.starts_with("exit: 2\n"), "{name}: usage errors exit 2:\n{text}");
+    assert!(!text.contains(SECRET), "{name}: {text}");
+    snapshot!(name, report(&text));
+}
+
+/// The work item's manifest: `prefix` reads like an option of the
+/// reference, and was once passed to the component as a literal table. It
+/// is refused, pointing at `prefix`, by `aw check` and by `aw run`, before
+/// anything starts.
+#[test]
+fn the_work_items_manifest_is_refused_at_the_unknown_key() {
+    let fetch = entry(
+        "fetch",
+        "tools",
+        "aw-tools-fetch",
+        "\n[hook.config.headers.\"api.github.com\"]\nAuthorization = { env = \"GH_TOKEN\", prefix = \"Bearer \" }",
+    );
+    checked("prefix_check", &fetch);
+
+    let home = TestHome::new();
+    home.write("aw.toml", &agent(&fetch));
+    let text = transcript(&home, aw(&home).args(["run", "-p", "hi"]).env("GH_TOKEN", SECRET));
+    assert!(text.starts_with("exit: 2\n"), "{text}");
+    assert!(text.contains("error[AW0149]: hook `fetch`'s config `headers.\"api.github.com\".Authorization` is not a valid secret reference: it has the unknown key `prefix`"), "{text}");
+    assert!(!text.contains(SECRET), "{text}");
+    assert!(!home.aw_home().join("state/sessions").exists(), "no session started");
+}
+
+#[test]
+fn nested_errors_have_their_own_codes_locations_and_fixes() {
+    let fetch = |config: &str| entry("fetch", "tools", "aw-tools-fetch", config);
+    let usage = |config: &str| {
+        entry(
+            "usage",
+            "output",
+            "aw-status-usage",
+            &format!("{config}\npermissions = {{ status = 1 }}"),
+        )
+    };
+    // AW0147: a typo in a key of a closed nested table.
+    checked(
+        "nested_unknown_key",
+        &usage(r#"config = { prices = { "my-model" = { input = 3.0, outptu = 15.0 } } }"#),
+    );
+    // AW0148: a nested required key missing, a list item not one of the
+    // values it takes, a map value of the wrong type.
+    checked(
+        "nested_missing_key",
+        &usage(r#"config = { prices = { "my-model" = { input = 3.0 } } }"#),
+    );
+    checked(
+        "nested_not_one_of",
+        &usage(r#"config = { fields = ["tokens", "price"] }"#),
+    );
+    checked(
+        "nested_wrong_type",
+        &fetch(r#"config = { headers = { "api.github.com" = { Authorization = 1 } } }"#),
+    );
+    // AW0146 stays the top-level code.
+    checked("top_level_wrong_type", &fetch(r#"config = { headers = "Bearer x" }"#));
+    // AW0150: a reference where the component takes none, at the top and
+    // nested.
+    checked(
+        "reference_not_taken",
+        &fetch(r#"config = { user_agent = { env = "GH_TOKEN" } }"#),
+    );
+    checked(
+        "nested_reference_not_taken",
+        &usage(r#"config = { prices = { "my-model" = { input = { env = "OTHER" }, output = 1.0 } } }"#),
+    );
+    // AW0151: an invalid format.
+    checked(
+        "invalid_format",
+        &fetch(
+            r#"config = { headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {token}" } } } }"#,
+        ),
+    );
+    // AW0149: `Env` is not `env`.
+    checked(
+        "not_a_reference",
+        &fetch(r#"config = { headers = { "api.github.com" = { Authorization = { Env = "GH_TOKEN" } } } }"#),
+    );
+}
+
+/// `format` is checked before the variable is read: an unset variable with
+/// a bad format reports the format.
+#[test]
+fn format_is_checked_before_the_variable_is_read() {
+    let home = TestHome::new();
+    home.write(
+        "aw.toml",
+        &agent(&entry(
+            "fetch",
+            "tools",
+            "aw-tools-fetch",
+            r#"config = { headers = { "api.github.com" = { Authorization = { env = "UNSET_TOKEN", format = "Bearer" } } } }"#,
+        )),
+    );
+    let text = transcript(&home, aw(&home).arg("check"));
+    assert!(text.starts_with("exit: 2\n"), "{text}");
+    assert!(
+        text.contains("error[AW0151]: hook `fetch`'s config `headers.\"api.github.com\".Authorization` has an invalid format: it has no {}"),
+        "{text}"
+    );
+}
+
+#[test]
+fn inspect_shows_nested_types_secret_positions_and_examples() {
+    let home = TestHome::new();
+    let fetch = component("aw-tools-fetch");
+    snapshot!(
+        "inspect_fetch",
+        config_section(&transcript(&home, aw(&home).args(["inspect", fetch.to_str().unwrap()])))
+    );
+    let usage = component("aw-status-usage");
+    snapshot!(
+        "inspect_usage",
+        config_section(&transcript(&home, aw(&home).args(["inspect", usage.to_str().unwrap()])))
+    );
+    let output = aw(&home)
+        .args(["inspect", "--json", fetch.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let info: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let headers = info["config"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|key| key["key"] == "headers")
+        .unwrap_or_else(|| panic!("{info}"));
+    assert_eq!(
+        headers["secret_positions"],
+        serde_json::json!(["headers.*.*"]),
+        "{headers}"
+    );
+    let anthropic = aw(&home)
+        .args(["inspect", "--json", component("aw-model-anthropic").to_str().unwrap()])
+        .output()
+        .unwrap();
+    let info: serde_json::Value = serde_json::from_slice(&anthropic.stdout).unwrap();
+    let api_key = info["config"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|key| key["key"] == "api_key")
+        .unwrap();
+    assert_eq!(api_key["secret_positions"], serde_json::json!(["api_key"]), "{api_key}");
+}
+
+/// A component built before config declarations were structured declares
+/// its structured keys `json`: it still loads, the key takes any value,
+/// and, since it does not say it takes secrets, a reference there is
+/// refused rather than passed on as the literal text of its name.
+#[test]
+fn an_older_json_key_takes_any_value_but_no_reference() {
+    let home = TestHome::new();
+    let legacy = home.work_dir().join("legacy.wasm");
+    std::fs::write(
+        &legacy,
+        with_metadata(
+            &aw_test::fixture("tools"),
+            r#"{"aw":1,"config":[{"key":"layout","doc":"How to lay out, as JSON.","type":"json"}]}"#,
+        ),
+    )
+    .unwrap();
+    let legacy_hook =
+        |config: &str| format!("\n[[hook]]\nname = \"legacy\"\nkind = \"tools\"\npath = 'legacy.wasm'\n{config}\n");
+    home.write(
+        "aw.toml",
+        &agent(&legacy_hook(
+            r#"config = { layout = { rows = [1, { span = "two" }], names = { a = true } } }"#,
+        )),
+    );
+    let text = transcript(&home, aw(&home).arg("check"));
+    assert!(text.starts_with("exit: 0\n"), "{text}");
+    let inspected = transcript(&home, aw(&home).args(["inspect", "legacy.wasm"]));
+    assert!(inspected.contains("layout"), "{inspected}");
+    assert!(inspected.contains("any value"), "{inspected}");
+
+    home.write(
+        "aw.toml",
+        &agent(&legacy_hook(
+            r#"config = { layout = { token = { env = "GH_TOKEN" } } }"#,
+        )),
+    );
+    let text = transcript(&home, aw(&home).arg("check").env("GH_TOKEN", SECRET));
+    assert!(text.starts_with("exit: 2\n"), "{text}");
+    assert!(
+        text.contains(
+            "error[AW0150]: hook `legacy`'s config `layout.token` reads $GH_TOKEN, and `layout.token` takes no secret"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("the hook's component takes no secrets in its config"),
+        "{text}"
+    );
+    assert!(!text.contains(SECRET), "{text}");
+}
+
+/// `fixture` with one more `aw:metadata` custom section, as an older SDK
+/// wrote it.
+fn with_metadata(fixture: &Path, metadata: &str) -> Vec<u8> {
+    let leb128 = |mut n: usize| {
+        let mut out = Vec::new();
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    };
+    let mut bytes = std::fs::read(fixture).unwrap();
+    let name = b"aw:metadata";
+    let mut body = leb128(name.len());
+    body.extend_from_slice(name);
+    body.extend_from_slice(metadata.as_bytes());
+    bytes.push(0);
+    bytes.extend(leb128(body.len()));
+    bytes.extend(body);
+    bytes
+}
+
+/// Rule 21: a flag's value is a literal. One that reads like a reference,
+/// a `format` table included, in TOML or JSON, is refused before anything
+/// starts, so a flag never moves a secret into a hook.
+#[test]
+fn a_flag_value_that_reads_like_a_reference_is_refused() {
+    let home = TestHome::new();
+    let model = entry(
+        "llm",
+        "model",
+        "aw-model-anthropic",
+        r#"config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" }, base_url = "http://127.0.0.1:9" }
+permissions = { http = ["127.0.0.1:9"], schemes = ["http"] }"#,
+    );
+    home.write(
+        "aw.toml",
+        &format!(
+            "{MANIFEST_HEADER}{}{}{}{model}",
+            hook("driver", "driver", "driver", ""),
+            hook("input", "input", "input", ""),
+            hook("output", "output", "output", ""),
+        ),
+    );
+    for value in [
+        r#"{ env = "ANTHROPIC_API_KEY", format = "Bearer {}" }"#,
+        r#"{"env": "ANTHROPIC_API_KEY", "format": "{}"}"#,
+        r#"{ env = "ANTHROPIC_API_KEY" }"#,
+    ] {
+        let text = transcript(
+            &home,
+            aw(&home)
+                .args(["run", "--model", value, "-p", "hi"])
+                .env("ANTHROPIC_API_KEY", SECRET),
+        );
+        assert!(text.starts_with("exit: 2\n"), "{value}: {text}");
+        assert!(
+            text.contains(
+                "error[AW0139]: setting `llm.model` takes a literal value, not a reference such as `{ env = \"NAME\" }`"
+            ),
+            "{value}: {text}"
+        );
+        assert!(!text.contains(SECRET), "{value}: {text}");
+    }
+    let text = transcript(
+        &home,
+        aw(&home)
+            .args([
+                "run",
+                "--model",
+                r#"{ env = "ANTHROPIC_API_KEY", format = "{}" }"#,
+                "-p",
+                "hi",
+            ])
+            .env("ANTHROPIC_API_KEY", SECRET),
+    );
+    snapshot!("flag_format_table", report(&text));
+}
+
+/// Rule 4: a secret's value goes only to the component, formatted, and to
+/// the host it is configured for; it never shows in what aw prints, its
+/// logs, its session state or any file it writes, even at the most
+/// detailed log level.
+#[test]
+fn a_secret_value_never_reaches_output_logs_or_files() {
+    let home = TestHome::new();
+    let web = FakeWeb::start([("/page", Page::ok("text/plain", "fetched"))]);
+    let calls = format!(
+        r#"[{{"name": "fetch", "arguments": {{"url": "{}"}}}}]"#,
+        web.url("/page")
+    );
+    let manifest = format!(
+        "{}{}{}",
+        MANIFEST_HEADER.replace(
+            "defaults = false\n",
+            "defaults = false\nlog = { level = \"trace\", stderr = \"trace\" }\n"
+        ),
+        hook(
+            "driver",
+            "driver",
+            "driver",
+            &format!("config = {{ tool_calls = '{calls}' }}")
+        ),
+        hook("gate", "gate", "gate", "config = { decision = 'allow' }"),
+    ) + &entry(
+        "fetch",
+        "tools",
+        "aw-tools-fetch",
+        &format!(
+            r#"config = {{ headers = {{ "127.0.0.1" = {{ Authorization = {{ env = "FETCH_TOKEN", format = "Bearer {{}}" }} }} }} }}
+permissions = {{ http = ["{}"], schemes = ["http"] }}"#,
+            web.address()
+        ),
+    );
+    home.write("aw.toml", &manifest);
+    let text = transcript(&home, aw(&home).args(["run", "-p", "go"]).env("FETCH_TOKEN", SECRET));
+    assert!(text.starts_with("exit: 0\n"), "{text}");
+    let requests = web.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some(format!("Bearer {SECRET}").as_str())
+    );
+    assert!(!text.contains(SECRET), "printed: {text}");
+    // The session was logged at the most detailed level, the fetch
+    // included, so the search below looks where a leak would be.
+    let logged = files_holding(&home.aw_home(), &web.url("/page"));
+    assert!(!logged.is_empty(), "no log names the fetched URL");
+    assert_eq!(
+        files_holding(home.root(), SECRET),
+        Vec::<String>::new(),
+        "written to a file"
+    );
+}
+
+/// The exit line and the error report of a transcript, without the
+/// progress lines before it, whose order depends on compiling.
+fn report(text: &str) -> String {
+    let exit = text.lines().next().unwrap_or_default();
+    let at = text.find("error[").unwrap_or_else(|| panic!("no error in:\n{text}"));
+    format!("{exit}\n{}", &text[at..])
+}
+
+/// The stdout of a transcript.
+fn stdout_of(text: &str) -> String {
+    let exit = text.lines().next().unwrap_or_default();
+    let stdout = text
+        .split("--- stdout\n")
+        .nth(1)
+        .unwrap()
+        .split("--- stderr")
+        .next()
+        .unwrap();
+    format!("{exit}\n{stdout}")
+}
+
+/// The `config` section of `aw inspect`'s text, up to `imports`.
+fn config_section(text: &str) -> String {
+    assert!(text.starts_with("exit: 0\n"), "{text}");
+    let start = text
+        .find("\n  config\n")
+        .unwrap_or_else(|| panic!("no config in:\n{text}"));
+    let end = text[start..]
+        .find("\n  imports\n")
+        .map_or(text.len(), |end| start + end);
+    text[start + 1..end].to_string()
+}

@@ -96,7 +96,7 @@ An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook se
     ErrorDoc {
         code: "AW0114",
         summary: "a config secret names an unset variable",
-        explanation: r#"A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. Set it before running aw. The value is passed only to that hook."#,
+        explanation: r#"A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. The error points at the reference, at any depth of the config. Set it before running aw. The value is passed only to that hook."#,
     },
     ErrorDoc {
         code: "AW0115",
@@ -221,7 +221,7 @@ An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook se
     ErrorDoc {
         code: "AW0139",
         summary: "a flag or `/set` value is a reference",
-        explanation: r#"Values given with a flag or `/set` are literal: aw never reads `{ env = "NAME" }` or any other reference from them, so a command line or chat cannot make a hook read a secret it was not given. Put secrets in the hook's `config` in the manifest, where `{ env = "NAME" }` is read when the session starts."#,
+        explanation: r#"Values given with a flag or `/set` are literal: aw never reads `{ env = "NAME" }`, `{ env = "NAME", format = "Bearer {}" }` or any other reference from them, at any depth, so a command line or chat cannot make a hook read a secret it was not given. Put secrets in the hook's `config` in the manifest, where `{ env = "NAME" }` is read when the session starts."#,
     },
     ErrorDoc {
         code: "AW0140",
@@ -266,7 +266,42 @@ The hook then reports paths under `/work`, which programs it starts do not see."
 
 ```toml
 config = { program = ["cargo"] }   # a list of strings, not program = "cargo"
+```
+
+A problem inside a value, such as a key of a table or an item of a list, is [AW0147](#aw0147) or [AW0148](#aw0148)."#,
+    },
+    ErrorDoc {
+        code: "AW0147",
+        summary: "a table in a hook's config has a key its component does not read",
+        explanation: r#"A hook's config holds a table the component declares with fixed keys (such as a price per model, `{ input, output }`), and one of its keys is not one of them. The message names the table by its path and the fix lists the keys it takes. `aw inspect <component>` shows every key's type.
+
+```toml
+config = { prices = { claude-opus-5-5 = { input = 5.0, output = 25.0 } } }   # not `inptu`
 ```"#,
+    },
+    ErrorDoc {
+        code: "AW0148",
+        summary: "a value inside a hook's config is not of its type",
+        explanation: r#"A value inside a hook's config, such as an item of a list or a value of a table, is not of the type the component declares for it, is not one of the values it takes, or a key the table needs is missing. The message names the value by its path, as `headers."api.github.com".Authorization` or `fields[1]`, and the fix shows it written right. `aw inspect <component>` shows every key's type with an example."#,
+    },
+    ErrorDoc {
+        code: "AW0149",
+        summary: "a secret reference in a hook's config is malformed",
+        explanation: r#"A secret reference has exactly `env`, the variable, and optionally `format`, a string with one `{}` where the value goes. At a secret position, other keys (such as `prefix`), a missing or misspelt `env`, and a non-string or invalid variable name are refused rather than read as plain text. Inside opaque config that takes secrets, scalar `env` values and case mistakes are checked too; an `env` dictionary remains data, with its values checked recursively. A table of exactly `env` and a non-string `format` is refused before any variable is read.
+
+```toml
+headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {}" } } }
+```"#,
+    },
+    ErrorDoc {
+        code: "AW0150",
+        summary: "a secret reference is where the hook's component takes no secret",
+        explanation: r#"A component says where its config takes secrets, such as `api_key` or the header values of `aw-tools-fetch`. A `{ env = "NAME" }` anywhere else is refused, so a secret cannot be routed to a place that was not meant to hold one. Write a literal value there, or move the reference to a position the message lists. `aw inspect <component>` lists where it takes secrets."#,
+    },
+    ErrorDoc {
+        code: "AW0151",
+        summary: "a secret reference's `format` is invalid",
+        explanation: r#"`format` puts the secret into a fixed text: `format = "Bearer {}"` sends `Bearer <value>`. It must hold exactly one `{}`, write a literal brace as `{{` or `}}`, have no control characters such as line breaks, and be at most 256 bytes. aw checks it before reading the variable."#,
     },
     ErrorDoc {
         code: "AW0160",

@@ -12,7 +12,7 @@ exit: 2
 Ready  2 compiled  [TIME]
 aw.lock  pinned 2 components
 error[AW0146]: hook `cargo`'s config `program` must be a list of strings, not a string
-  --> aw.toml:14:10
+  --> aw.toml:14:22
    |
 14 | config = { program = "cargo" }
    |

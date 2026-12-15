@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0147]: hook `usage`'s config `prices.my-model` has an unknown key `outptu`
+  --> aw.toml:33:51
+   |
+33 | config = { prices = { "my-model" = { input = 3.0, outptu = 15.0 } } }
+   |
+help: use one of: input, output, cache-read, cache-write

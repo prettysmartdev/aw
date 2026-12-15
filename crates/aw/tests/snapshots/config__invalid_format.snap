@@ -1,0 +1,8 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0151]: hook `fetch`'s config `headers."api.github.com".Authorization` has an invalid format: it has a stray brace at character 8
+ --> aw.toml:33:90
+help: write format with exactly one {} where the value goes, such as format = "Bearer {}"; write a literal brace as {{ or }}

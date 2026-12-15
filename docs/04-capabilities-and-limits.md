@@ -52,6 +52,19 @@ A granted program runs natively, outside the sandbox, with your rights: grant on
 
 An `fs` grant confines the component, not the programs it starts: a granted program follows symbolic links and reaches any file you can. No grant lets a component follow a link out of a granted directory, since following one would grant the directory it points to; to let a hook reach that directory, grant it too.
 
+## Secrets
+
+A component never reads aw's environment: without an `env` grant it sees no variables. The one other way a variable reaches a hook is a secret reference in its `config`, `{ env = "NAME" }` or `{ env = "NAME", format = "Bearer {}" }` ([Secrets](03-manifests.md#secrets)), and it is bounded on every side:
+
+- **It reads one variable.** A reference is a table of exactly `env` and optionally `format`. `format` is literal text with exactly one `{}`, no control characters and at most 256 bytes; it can hold no other reference. At a secret position, a malformed reference is refused ([AW0149](08-error-reference.md#aw0149)), never passed on as text.
+- **It goes to one place.** aw reads the variable, puts it into `format`, and passes the final text, through `wasi:config`, to the hook whose config holds the reference, at that one position. The hook never sees the variable's name or the `format`, and aw never puts the value in the hook's environment, the lock file, logs or error messages.
+- **Only where the component takes one.** The component declares the positions that take a secret, such as `api_key`, every header value of `aw-tools-fetch` (`headers.*.*`) or anywhere in a server of `aw-mcp` (`mcpServers.*.**`); `aw inspect` lists them. A reference anywhere else, at any depth, is refused before the hook starts ([AW0150](08-error-reference.md#aw0150)), so a manifest cannot route a secret into a value the component logs, shows the model or sends elsewhere. A component with no `config` declaration takes references anywhere, as it says nothing about where they go.
+- **New destinations are asked about.** A reference at a new path, such as the same variable moved to another host's headers, or one reading a new variable, widens the agent: a reload or an edit from the agent asks you first, as a new grant does ([Reloading](03-manifests.md#reloading)). Changing only `format`, or removing a reference, does not.
+- **Never from a flag or the chat.** A setting's value is always literal: a value with an `env` key at any depth, `format` tables included, is refused ([AW0139](08-error-reference.md#aw0139)), and a key that takes secrets is never a setting.
+- **Plugins cannot read one.** A hook whose config in a plugin's own `plugin.json` holds a reference is left out with a warning ([AW0322](08-error-reference.md#aw0322)); only your manifest's `hooks.<name>.config` can give a plugin's hook a secret.
+
+What the hook does with the value is then up to the hook, such as passing it to a program it starts: a component given a secret is trusted with it, as with any grant.
+
 ## Limits
 
 | Limit | Default | Range |

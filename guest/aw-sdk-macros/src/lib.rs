@@ -186,16 +186,27 @@ fn add_waiting(item: &mut ItemImpl) {
 /// manifest's config against it and tells the model how to write it.
 /// `#[config(…)]` on a field takes `default = <literal or list of
 /// literals>`, `default_doc = "…"` for a default worked out at run time,
-/// `one_of = ["a", "b"]` or `json` when the field's type does not say,
+/// `one_of = ["a", "b"]` or `any` (legacy `json`) when the field's type does not say,
+/// `secret` for a string, `secrets` for references inside opaque values,
 /// `hidden` for a key aw sets itself, `doc = "…"` and `key = "…"`. A field
 /// with `#[serde(default = "…")]` must say its default; `#[serde(skip)]`
-/// fields are not keys.
+/// fields are not keys. The struct must use `#[serde(deny_unknown_fields)]`;
+/// nested types derive `ConfigShape`.
 ///
 /// The examples are on `aw::Config`, where they compile against the SDK.
-#[proc_macro_derive(Config, attributes(config))]
+#[proc_macro_derive(Config, attributes(config, serde))]
 pub fn derive_config(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
     config::expand(&input).unwrap_or_else(Error::into_compile_error).into()
+}
+
+/// Describes a nested closed struct, deliberately open struct, or unit enum.
+#[proc_macro_derive(ConfigShape, attributes(config, serde))]
+pub fn derive_config_shape(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    config::expand_shape(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
 }
 
 /// Declares the fields of a hook's config struct marked `#[setting(…)]` as

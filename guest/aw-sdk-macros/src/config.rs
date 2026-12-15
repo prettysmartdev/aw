@@ -8,9 +8,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Error, Expr, Fields, Ident, LitStr, Token, Type};
 
-use crate::metadata::section;
 use crate::permissions::quote_json;
-use crate::settings::{default, doc_line, is_secret, last_segment, serde_key, strings};
+use crate::settings::{default, doc_line, last_segment, serde_key, strings};
 
 /// What `#[config(…)]` says about one field.
 #[derive(Default)]
@@ -22,11 +21,12 @@ struct Marks {
     default_doc: Option<String>,
     one_of: Option<Vec<String>>,
     json: bool,
+    secret: bool,
+    secrets: bool,
     hidden: bool,
 }
 
-const EXPECTED: &str =
-    "expected `default`, `default_doc`, `one_of`, `json`, `hidden`, `doc` or `key`, as in `#[config(default = 30000)]`";
+const EXPECTED: &str = "expected `default`, `default_doc`, `one_of`, `any`, `json`, `secret`, `secrets`, `hidden`, `doc` or `key`, as in `#[config(default = 30000)]`";
 
 impl Parse for Marks {
     fn parse(input: ParseStream) -> syn::Result<Self> {
@@ -38,7 +38,9 @@ impl Parse for Marks {
                 input.parse::<Token![=]>()?;
             }
             match (name.to_string().as_str(), has_value) {
-                ("json", false) => marks.json = true,
+                ("json" | "any", false) => marks.json = true,
+                ("secret", false) => marks.secret = true,
+                ("secrets", false) => marks.secrets = true,
                 ("hidden", false) => marks.hidden = true,
                 ("doc", true) => marks.doc = Some(input.parse::<LitStr>()?.value()),
                 ("key", true) => marks.key = Some(input.parse::<LitStr>()?.value()),
@@ -73,6 +75,9 @@ struct Serde {
     default: Option<SerdeDefault>,
     skip: bool,
     flatten: bool,
+    closed: bool,
+    rename: Option<String>,
+    rename_all: Option<String>,
 }
 
 enum SerdeDefault {
@@ -96,6 +101,19 @@ fn serde_marks(attrs: &[syn::Attribute]) -> syn::Result<Serde> {
                 });
                 return Ok(());
             }
+            if is("rename") || is("rename_all") {
+                let value = meta.value()?.parse::<LitStr>()?.value();
+                if is("rename") {
+                    marks.rename = Some(value);
+                } else {
+                    rename(&value, "example", false)?;
+                    marks.rename_all = Some(value);
+                }
+                return Ok(());
+            }
+            if is("deny_unknown_fields") {
+                marks.closed = true;
+            }
             if is("skip") || is("skip_deserializing") {
                 marks.skip = true;
             } else if is("flatten") {
@@ -114,22 +132,17 @@ fn serde_marks(attrs: &[syn::Attribute]) -> syn::Result<Serde> {
     Ok(marks)
 }
 
-/// The type of a field's Rust type, as JSON, and the default its
-/// `Default` gives, when the type says.
-fn type_of(ty: &Type) -> Option<(&'static str, Option<&'static str>)> {
+/// Defaults that can be inferred syntactically from #[serde(default)].
+fn inferred_default(ty: &Type) -> Option<&'static str> {
     let (name, argument) = last_segment(ty)?;
     Some(match name.as_str() {
-        "String" | "str" => ("\"string\"", Some("\"\"")),
-        "bool" => ("\"bool\"", Some("false")),
-        "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => ("\"int\"", Some("0")),
-        "f32" | "f64" => ("\"float\"", Some("0.0")),
-        "Value" => ("\"json\"", None),
-        "Vec" | "BTreeSet" | "HashSet" => match last_segment(argument?) {
-            Some((item, _)) if item == "String" => ("\"strings\"", Some("[]")),
-            _ => ("\"json\"", Some("[]")),
-        },
-        "BTreeMap" | "HashMap" => ("\"json\"", Some("{}")),
-        "Option" | "Secret" | "Box" => return type_of(argument?),
+        "String" => "\"\"",
+        "bool" => "false",
+        "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => "0",
+        "f32" | "f64" => "0.0",
+        "Vec" | "BTreeSet" | "HashSet" => "[]",
+        "BTreeMap" | "HashMap" => "{}",
+        "Option" | "Secret" | "Box" => return inferred_default(argument?),
         _ => return None,
     })
 }
@@ -145,7 +158,9 @@ fn config_key(
     owner: &Ident,
     field: &syn::Field,
     container_default: bool,
-) -> syn::Result<Option<(String, Option<TokenStream2>)>> {
+    rename_all: Option<&str>,
+    nested: bool,
+) -> syn::Result<Option<(String, TokenStream2, Option<TokenStream2>)>> {
     let ident = field
         .ident
         .as_ref()
@@ -168,37 +183,35 @@ fn config_key(
         ));
     }
     let name = ident.to_string();
-    let key = match marks.key {
+    let key = match marks.key.take() {
         Some(key) => key,
-        None => serde_key(field)?.unwrap_or_else(|| name.strip_prefix("r#").unwrap_or(&name).to_string()),
+        None => match serde_key(field)? {
+            Some(key) => key,
+            None => rename(
+                rename_all.unwrap_or("snake_case"),
+                name.strip_prefix("r#").unwrap_or(&name),
+                false,
+            )?,
+        },
     };
-    let doc = marks.doc.unwrap_or_else(|| doc_line(&field.attrs));
-    if doc.is_empty() {
+    let doc = marks.doc.take().unwrap_or_else(|| doc_line(&field.attrs));
+    if doc.trim().is_empty() {
         return Err(Error::new(
             ident.span(),
             "a config key needs a doc comment, or `#[config(doc = \"…\")]`: it is what the model and `aw inspect` are told of it",
         ));
     }
-    let inferred = type_of(&field.ty);
-    let ty = match (&marks.one_of, marks.json) {
-        (Some(_), true) => return Err(Error::new(ident.span(), "a config key is `one_of` or `json`, not both")),
-        (Some(values), false) => {
-            if values.is_empty() {
-                return Err(Error::new(ident.span(), "`one_of` lists the values the key takes"));
-            }
-            let items: Vec<String> = values.iter().map(|value| quote_json(value)).collect();
-            format!("{{\"enum\":[{}]}}", items.join(","))
-        }
-        (None, true) => "\"json\"".to_string(),
-        (None, false) => inferred
-            .map(|(ty, _)| ty.to_string())
-            .ok_or_else(|| {
-                Error::new(
-                    field.ty.span(),
-                    "say what this config key takes: `#[config(one_of = [\"a\", \"b\"])]` for a fixed set of words, or `#[config(json)]`",
-                )
-            })?,
-    };
+    let inferred = inferred_default(&field.ty);
+    if key.is_empty() || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+        return Err(Error::new(
+            ident.span(),
+            "a config key uses only ASCII letters, digits, '-' and '_'",
+        ));
+    }
+    if nested && marks.hidden {
+        return Err(Error::new(ident.span(), "only a top-level config key may be hidden"));
+    }
+    let ty = field_type(&field.ty, &marks)?;
     if marks.default.is_some() && marks.default_doc.is_some() {
         return Err(Error::new(ident.span(), "give `default` or `default_doc`, not both"));
     }
@@ -229,7 +242,7 @@ fn config_key(
             let known = if marks.json || marks.one_of.is_some() {
                 None
             } else {
-                inferred.and_then(|(_, default)| default)
+                inferred
             };
             Some(known.map(str::to_string).ok_or_else(|| {
                 Error::new(
@@ -253,125 +266,412 @@ fn config_key(
             "a key with a default is not required: add `#[serde(default = \"…\")]` so serde uses it",
         ));
     }
-    let mut json = format!(
-        "{{\"key\":{},\"doc\":{},\"type\":{ty}",
-        quote_json(&key),
-        quote_json(&doc)
-    );
+    let before = format!("{{\"key\":{},\"doc\":{},\"type\":", quote_json(&key), quote_json(&doc));
+    let mut after = String::new();
     if let Some(default) = default {
-        json.push_str(&format!(",\"default\":{default}"));
+        after.push_str(&format!(",\"default\":{default}"));
     }
     if let Some(text) = &marks.default_doc {
-        json.push_str(&format!(",\"default_doc\":{}", quote_json(text)));
+        after.push_str(&format!(",\"default_doc\":{}", quote_json(text)));
     }
     if required {
-        json.push_str(",\"required\":true");
-    }
-    if is_secret(&field.ty) {
-        json.push_str(",\"secret\":true");
+        after.push_str(",\"required\":true");
     }
     if marks.hidden {
-        json.push_str(",\"hidden\":true");
+        after.push_str(",\"hidden\":true");
     }
-    json.push('}');
-    Ok(Some((json, check)))
+    after.push('}');
+    let entry = quote::quote! { ::aw::__private::Entry { before: #before, ty: &#ty, after: #after } };
+    Ok(Some((key, entry, check)))
 }
 
-/// The config section of `input`'s fields.
-pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
-    let Data::Struct(data) = &input.data else {
-        return Err(Error::new(
-            input.ident.span(),
-            "#[derive(aw::Config)] goes on a hook's config struct",
-        ));
+fn arguments(ty: &Type) -> Vec<&Type> {
+    let Type::Path(path) = ty else { return Vec::new() };
+    let Some(segment) = path.path.segments.last() else {
+        return Vec::new();
     };
-    let container_default = serde_marks(&input.attrs)?.default.is_some();
-    let mut keys = Vec::new();
-    let mut checks = Vec::new();
-    match &data.fields {
-        Fields::Named(fields) => {
-            for field in &fields.named {
-                if let Some((key, check)) = config_key(&input.ident, field, container_default)? {
-                    keys.push(key);
-                    checks.extend(check);
-                }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return Vec::new();
+    };
+    args.args
+        .iter()
+        .filter_map(|arg| match arg {
+            syn::GenericArgument::Type(ty) => Some(ty),
+            _ => None,
+        })
+        .collect()
+}
+
+fn validate_secrets(ty: &Type) -> syn::Result<()> {
+    if let Some((name, inner)) = last_segment(ty)
+        && name == "Secret"
+        && !matches!(inner.and_then(last_segment), Some((name, _)) if name == "String")
+    {
+        return Err(Error::new(ty.span(), "a secret is a string: use aw::Secret<String>"));
+    }
+    for arg in arguments(ty) {
+        validate_secrets(arg)?;
+    }
+    Ok(())
+}
+
+/// Propagates secrets only to Value positions; everything still needs ConfigShape.
+fn secret_values(ty: &Type) -> (TokenStream2, bool) {
+    let plain = quote::quote! { <#ty as ::aw::ConfigShape>::SHAPE };
+    let Some((name, _)) = last_segment(ty) else {
+        return (plain, false);
+    };
+    if name == "Value" {
+        return (quote::quote! { ::aw::__private::ConfigTy::Any { secrets: true } }, true);
+    }
+    let args = arguments(ty);
+    let (index, wrapper) = match name.as_str() {
+        "Option" | "Box" => (0, None),
+        "Vec" | "BTreeSet" | "HashSet" => (0, Some(quote::quote! { List })),
+        "BTreeMap" | "HashMap" => (1, Some(quote::quote! { Map })),
+        _ => return (plain, false),
+    };
+    let Some(inner) = args.get(index) else {
+        return (plain, false);
+    };
+    let (item, found) = secret_values(inner);
+    let expr = match wrapper {
+        Some(wrapper) => quote::quote! { ::aw::__private::ConfigTy::#wrapper(&#item) },
+        None => item,
+    };
+    // Retain the trait check, notably the String-only map key requirement.
+    (quote::quote! { { let _ = #plain; #expr } }, found)
+}
+
+fn field_type(ty: &Type, marks: &Marks) -> syn::Result<TokenStream2> {
+    validate_secrets(ty)?;
+    if marks.one_of.is_some() && (marks.json || marks.secret || marks.secrets)
+        || marks.secret && (marks.json || marks.secrets)
+    {
+        return Err(Error::new(
+            ty.span(),
+            "choose one of `one_of`, `any` or `secret`; `secrets` only accompanies `any` or Value",
+        ));
+    }
+    if marks.secret {
+        let string = match last_segment(ty) {
+            Some((name, _)) if name == "String" => true,
+            Some((name, Some(inner))) if name == "Option" => {
+                matches!(last_segment(inner), Some((name, _)) if name == "String")
             }
-        }
-        Fields::Unit => {}
-        Fields::Unnamed(_) => {
+            _ => false,
+        };
+        if !string {
             return Err(Error::new(
-                input.ident.span(),
-                "config keys are named fields: give the struct named fields, or none",
+                ty.span(),
+                "`#[config(secret)]` needs String or Option<String>; use aw::Secret<String> inside the type",
             ));
         }
+        return Ok(quote::quote! { ::aw::__private::ConfigTy::Secret });
     }
-    let section = section(format!("{{\"aw\":1,\"config\":[{}]}}", keys.join(",")));
-    Ok(quote::quote! { #section #(#checks)* })
+    if let Some(values) = &marks.one_of {
+        let mut scalar = ty;
+        while let Some((name, Some(inner))) = last_segment(scalar) {
+            if name != "Option" && name != "Box" {
+                break;
+            }
+            scalar = inner;
+        }
+        if matches!(last_segment(scalar), Some((name, _)) if matches!(name.as_str(), "Vec" | "BTreeSet" | "HashSet" | "BTreeMap" | "HashMap" | "Secret" | "Value" | "bool" | "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize" | "f32" | "f64"))
+        {
+            return Err(Error::new(
+                ty.span(),
+                "`one_of` describes a string or scalar enum field",
+            ));
+        }
+        return enum_type(values, ty.span());
+    }
+    if marks.json {
+        let secrets = marks.secrets;
+        return Ok(quote::quote! { ::aw::__private::ConfigTy::Any { secrets: #secrets } });
+    }
+    if marks.secrets {
+        let (expr, found) = secret_values(ty);
+        if !found {
+            return Err(Error::new(
+                ty.span(),
+                "`secrets` needs serde_json::Value in the field's type, or `#[config(any)]`",
+            ));
+        }
+        return Ok(expr);
+    }
+    Ok(quote::quote! { <#ty as ::aw::ConfigShape>::SHAPE })
+}
+
+fn enum_type(values: &[String], span: proc_macro2::Span) -> syn::Result<TokenStream2> {
+    let unique: std::collections::BTreeSet<_> = values.iter().collect();
+    if values.is_empty() || unique.len() != values.len() {
+        return Err(Error::new(span, "an enum needs a non-empty list of distinct values"));
+    }
+    let values = values.iter().map(|value| quote_json(value));
+    Ok(quote::quote! { ::aw::__private::ConfigTy::Enum(&[#(#values),*]) })
+}
+
+/// Serde's field and variant rename rules differ (snake_case is already
+/// the field spelling, PascalCase is already the variant spelling).
+fn rename(rule: &str, name: &str, variant: bool) -> syn::Result<String> {
+    let snake = || {
+        let mut out = String::new();
+        for (i, c) in name.chars().enumerate() {
+            if i > 0 && c.is_uppercase() {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        }
+        out
+    };
+    let pascal = || {
+        let mut out = String::new();
+        let mut upper = true;
+        for c in name.chars() {
+            if c == '_' {
+                upper = true;
+            } else {
+                out.push(if upper { c.to_ascii_uppercase() } else { c });
+                upper = false;
+            }
+        }
+        out
+    };
+    let lower_first = |text: String| {
+        let mut chars = text.chars();
+        match chars.next() {
+            Some(first) => format!("{}{}", first.to_ascii_lowercase(), chars.as_str()),
+            None => text,
+        }
+    };
+    Ok(match rule {
+        "lowercase" => {
+            if variant {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_string()
+            }
+        }
+        "UPPERCASE" => name.to_ascii_uppercase(),
+        "PascalCase" => {
+            if variant {
+                name.to_string()
+            } else {
+                pascal()
+            }
+        }
+        "camelCase" => lower_first(if variant { name.to_string() } else { pascal() }),
+        "snake_case" => {
+            if variant {
+                snake()
+            } else {
+                name.to_string()
+            }
+        }
+        "SCREAMING_SNAKE_CASE" => if variant { snake() } else { name.to_string() }.to_ascii_uppercase(),
+        "kebab-case" => if variant { snake() } else { name.to_string() }.replace('_', "-"),
+        "SCREAMING-KEBAB-CASE" => if variant { snake() } else { name.to_string() }
+            .to_ascii_uppercase()
+            .replace('_', "-"),
+        _ => {
+            return Err(Error::new(
+                proc_macro2::Span::call_site(),
+                "unknown serde rename_all rule",
+            ));
+        }
+    })
+}
+
+fn open(input: &DeriveInput) -> syn::Result<bool> {
+    let mut open = false;
+    for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("config")) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("open") {
+                return Err(meta.error("only `#[config(open)]` goes on a struct"));
+            }
+            open = true;
+            Ok(())
+        })?;
+    }
+    Ok(open)
+}
+
+fn expand_type(input: &DeriveInput, nested: bool) -> syn::Result<TokenStream2> {
+    if !input.generics.params.is_empty() {
+        return Err(Error::new(
+            input.generics.span(),
+            "config declarations do not support generic types",
+        ));
+    }
+    let name = &input.ident;
+    let serde = serde_marks(&input.attrs)?;
+    let open = open(input)?;
+    let mut checks = Vec::new();
+    let shape = match &input.data {
+        Data::Struct(data) => {
+            if open && (!nested || serde.closed) {
+                return Err(Error::new(
+                    name.span(),
+                    if nested {
+                        "choose exactly one of #[serde(deny_unknown_fields)] and #[config(open)]"
+                    } else {
+                        "aw refuses unknown config keys; add #[serde(deny_unknown_fields)]"
+                    },
+                ));
+            }
+            if !serde.closed && !open && (nested || !data.fields.is_empty()) {
+                return Err(Error::new(
+                    name.span(),
+                    if nested {
+                        format!(
+                            "say whether `{name}` takes other keys: add #[serde(deny_unknown_fields)], or #[config(open)] for a free-form table"
+                        )
+                    } else {
+                        "aw refuses unknown config keys; add #[serde(deny_unknown_fields)]".into()
+                    },
+                ));
+            }
+            let mut entries = Vec::new();
+            let mut names = std::collections::BTreeSet::new();
+            match &data.fields {
+                Fields::Named(fields) => {
+                    for field in &fields.named {
+                        // An explicitly open struct is opaque, but its fields
+                        // still obey the documentation and visibility rules.
+                        if open {
+                            let serde = serde_marks(&field.attrs)?;
+                            if serde.flatten {
+                                return Err(Error::new(field.span(), "flattened config fields are not supported"));
+                            }
+                            if serde.skip {
+                                continue;
+                            }
+                            let mut marks = Marks::default();
+                            for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("config")) {
+                                marks = attr.parse_args()?;
+                            }
+                            if marks.hidden {
+                                return Err(Error::new(field.span(), "only a top-level config key may be hidden"));
+                            }
+                            if marks.doc.unwrap_or_else(|| doc_line(&field.attrs)).trim().is_empty() {
+                                return Err(Error::new(field.span(), "a config key needs a doc comment"));
+                            }
+                            continue;
+                        }
+                        if let Some((key, entry, check)) = config_key(
+                            name,
+                            field,
+                            serde.default.is_some(),
+                            serde.rename_all.as_deref(),
+                            nested,
+                        )? {
+                            if !names.insert(key) {
+                                return Err(Error::new(field.span(), "duplicate config key"));
+                            }
+                            entries.push(entry);
+                            checks.extend(check);
+                        }
+                    }
+                }
+                Fields::Unit => {}
+                Fields::Unnamed(_) => {
+                    return Err(Error::new(
+                        name.span(),
+                        "config keys are named fields: give the struct named fields, or none",
+                    ));
+                }
+            }
+            if open {
+                quote::quote! { ::aw::__private::ConfigTy::Any { secrets: false } }
+            } else {
+                quote::quote! { ::aw::__private::ConfigTy::Table(&[#(#entries),*]) }
+            }
+        }
+        Data::Enum(data) if nested => {
+            if open {
+                return Err(Error::new(name.span(), "#[config(open)] goes on a struct"));
+            }
+            let mut values = Vec::new();
+            for variant in &data.variants {
+                if !matches!(variant.fields, Fields::Unit) {
+                    return Err(Error::new(
+                        variant.span(),
+                        "ConfigShape supports only unit enum variants",
+                    ));
+                }
+                let marks = serde_marks(&variant.attrs)?;
+                if marks.skip {
+                    continue;
+                }
+                let spelling = variant.ident.to_string();
+                values.push(match marks.rename {
+                    Some(name) => name,
+                    None => match &serde.rename_all {
+                        Some(rule) => rename(rule, spelling.strip_prefix("r#").unwrap_or(&spelling), true)?,
+                        None => spelling.strip_prefix("r#").unwrap_or(&spelling).to_string(),
+                    },
+                });
+            }
+            enum_type(&values, name.span())?
+        }
+        _ => {
+            return Err(Error::new(
+                name.span(),
+                "#[derive(aw::Config)] goes on a hook's config struct; ConfigShape also supports unit enums",
+            ));
+        }
+    };
+    let section = if nested {
+        TokenStream2::new()
+    } else {
+        quote::quote! {
+            const _: () = {
+                const ENTRIES: &[::aw::__private::Entry] = match <#name as ::aw::ConfigShape>::SHAPE {
+                    ::aw::__private::ConfigTy::Table(entries) => entries,
+                    _ => &[],
+                };
+                // SAFETY: these are plain metadata bytes, read from the
+                // file by the host. The fixed aw:metadata name has no linker
+                // semantics; the macro author owns that invariant. A separate
+                // file was rejected because it could be lost on distribution.
+                #[cfg(target_family = "wasm")]
+                #[allow(unsafe_code)]
+                #[unsafe(link_section = "aw:metadata")]
+                #[used]
+                static METADATA: [u8; ::aw::__private::config_len(ENTRIES)] =
+                    ::aw::__private::config_section(ENTRIES);
+                // Evaluate the same const tree natively, including all bounds.
+                const _: usize = ::aw::__private::config_len(ENTRIES);
+            };
+        }
+    };
+    Ok(quote::quote! {
+        impl ::aw::ConfigShape for #name {
+            const SHAPE: ::aw::__private::ConfigTy = #shape;
+        }
+        #section
+        #(#checks)*
+    })
+}
+
+pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    expand_type(input, false)
+}
+
+pub(crate) fn expand_shape(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    expand_type(input, true)
 }
 
 #[cfg(test)]
 mod tests {
-    use quote::quote;
-
     use super::*;
-
-    fn json(input: TokenStream2) -> Result<String, String> {
-        let input: DeriveInput = syn::parse2(input).expect("test input parses");
-        let tokens = expand(&input).map_err(|error| error.to_string())?.to_string();
-        let start = tokens.find("b\"").ok_or("no section")? + 2;
-        let end = start + tokens[start..].find("\" ;").ok_or("no section")?;
-        Ok(tokens[start..end].replace("\\\"", "\""))
-    }
-
-    #[test]
-    fn every_field_becomes_a_config_key() {
-        let out = json(quote! {
-            #[serde(deny_unknown_fields)]
-            struct Shell {
-                /// The model to use.
-                ///
-                /// Any id the provider knows.
-                model: String,
-                /// The API key.
-                api_key: aw::Secret<String>,
-                /// The program and its arguments.
-                #[config(default = ["sh", "-c"])]
-                shell: Option<Vec<String>>,
-                /// Most tokens.
-                #[serde(default = "most")]
-                #[config(default = 1024)]
-                max_tokens: u32,
-                /// Tools that run without asking.
-                #[serde(default)]
-                allow: BTreeSet<String>,
-                /// Headers by host.
-                #[serde(default)]
-                headers: BTreeMap<String, BTreeMap<String, String>>,
-                /// Who answers.
-                #[serde(default, rename = "who")]
-                #[config(one_of = ["deny", "client"], default = "deny")]
-                approvals: Approvals,
-                /// The agent.
-                #[serde(default = "agent")]
-                #[config(default_doc = "aw/<version>")]
-                user_agent: String,
-                /// Set by aw.
-                #[config(hidden)]
-                plugin: Option<Value>,
-                #[serde(skip)]
-                cache: RefCell<u32>,
-            }
-        })
-        .unwrap();
-        assert_eq!(
-            out,
-            r#"{"aw":1,"config":[{"key":"model","doc":"The model to use.","type":"string","required":true},{"key":"api_key","doc":"The API key.","type":"string","required":true,"secret":true},{"key":"shell","doc":"The program and its arguments.","type":"strings","default":["sh","-c"]},{"key":"max_tokens","doc":"Most tokens.","type":"int","default":1024},{"key":"allow","doc":"Tools that run without asking.","type":"strings","default":[]},{"key":"headers","doc":"Headers by host.","type":"json","default":{}},{"key":"who","doc":"Who answers.","type":{"enum":["deny","client"]},"default":"deny"},{"key":"user_agent","doc":"The agent.","type":"string","default_doc":"aw/<version>"},{"key":"plugin","doc":"Set by aw.","type":"json","hidden":true}]}"#
-        );
-    }
+    use quote::quote;
 
     #[test]
     fn defaults_from_functions_are_tested() {
-        let input: DeriveInput = syn::parse2(quote! {
+        let input = syn::parse2(quote! {
+            #[serde(deny_unknown_fields)]
             struct Retry {
                 /// Tries.
                 #[serde(default = "attempts")]
@@ -383,57 +683,137 @@ mod tests {
         let tokens = expand(&input).unwrap().to_string();
         assert!(tokens.contains("fn __aw_config_default_Retry_attempts"), "{tokens}");
         assert!(
-            tokens.contains(":: aw :: __private :: check_config_default (\"attempts\" , & attempts () , \"3\")"),
+            tokens.contains("check_config_default (\"attempts\" , & attempts () , \"3\")"),
             "{tokens}"
         );
     }
 
     #[test]
-    fn structs_without_keys_say_so() {
-        assert_eq!(json(quote! { struct S; }).unwrap(), r#"{"aw":1,"config":[]}"#);
-        assert_eq!(json(quote! { struct S {} }).unwrap(), r#"{"aw":1,"config":[]}"#);
-    }
-
-    #[test]
     fn mistakes_are_explained() {
         let cases = [
-            (quote! { struct S { model: String } }, "needs a doc comment"),
+            (quote! { struct S { model: String } }, false, "deny_unknown_fields"),
+            (quote! { struct S { model: String } }, true, "say whether"),
             (
-                quote! { struct S { /// E.
-                effort: Effort } },
-                "say what this config key takes",
+                quote! { #[config(open)] struct S { model: String } },
+                false,
+                "aw refuses unknown",
             ),
             (
-                quote! { struct S { /// T.
+                quote! { #[serde(deny_unknown_fields)] #[config(open)] struct S; },
+                true,
+                "exactly one",
+            ),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S<T> { model: T } },
+                false,
+                "generic",
+            ),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S { model: String } },
+                false,
+                "doc comment",
+            ),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
                 #[serde(default = "t")] timeout: u64 } },
+                false,
                 "hides the default",
             ),
             (
-                quote! { struct S { /// E.
+                quote! { #[serde(deny_unknown_fields)] struct S { /// E.
                 #[serde(default)] #[config(one_of = ["a"])] effort: Effort } },
+                false,
                 "say what `#[serde(default)]` gives",
             ),
             (
-                quote! { struct S { /// T.
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
                 #[config(default = 3)] timeout: u64 } },
+                false,
                 "is not required",
             ),
             (
-                quote! { struct S { /// T.
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
                 #[config(fast)] timeout: u64 } },
+                false,
                 "expected `default`",
             ),
             (
-                quote! { struct S { /// T.
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
                 #[serde(flatten)] rest: Rest } },
+                false,
                 "flattened",
             ),
-            (quote! { struct S(u32); }, "named fields"),
-            (quote! { enum S { A } }, "config struct"),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S(u32); },
+                false,
+                "named fields",
+            ),
+            (quote! { enum S { A } }, false, "config struct"),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
+                token: aw::Secret<u64> } },
+                false,
+                "a secret is a string",
+            ),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
+                #[config(secret)] token: Vec<String> } },
+                false,
+                "use aw::Secret<String> inside",
+            ),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
+                #[config(secrets)] token: Vec<String> } },
+                false,
+                "needs serde_json::Value",
+            ),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
+                #[config(hidden)] token: String } },
+                true,
+                "only a top-level",
+            ),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
+                #[config(any, one_of = ["a"])] token: String } },
+                false,
+                "choose one",
+            ),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
+                #[config(one_of = ["a"])] token: Vec<String> } },
+                false,
+                "scalar enum",
+            ),
+            (
+                quote! { #[serde(deny_unknown_fields)] struct S { /// T.
+                #[config(one_of = ["a", "a"])] token: String } },
+                false,
+                "distinct values",
+            ),
+            (quote! { enum S { A(String) } }, true, "unit enum"),
         ];
-        for (input, message) in cases {
-            let out = json(input).unwrap_err();
-            assert!(out.contains(message), "{out}");
+        for (input, nested, message) in cases {
+            let input = syn::parse2(input).unwrap();
+            let error = expand_type(&input, nested).unwrap_err().to_string();
+            assert!(error.contains(message), "{error} (wanted {message})");
+        }
+    }
+
+    #[test]
+    fn serde_rename_rules_match_fields_and_variants() {
+        for (rule, field, variant) in [
+            ("lowercase", "cache_read", "cacheread"),
+            ("UPPERCASE", "CACHE_READ", "CACHEREAD"),
+            ("PascalCase", "CacheRead", "CacheRead"),
+            ("camelCase", "cacheRead", "cacheRead"),
+            ("snake_case", "cache_read", "cache_read"),
+            ("SCREAMING_SNAKE_CASE", "CACHE_READ", "CACHE_READ"),
+            ("kebab-case", "cache-read", "cache-read"),
+            ("SCREAMING-KEBAB-CASE", "CACHE-READ", "CACHE-READ"),
+        ] {
+            assert_eq!(rename(rule, "cache_read", false).unwrap(), field);
+            assert_eq!(rename(rule, "CacheRead", true).unwrap(), variant);
         }
     }
 }

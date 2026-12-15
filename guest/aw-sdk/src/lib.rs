@@ -87,6 +87,7 @@ extern crate self as aw;
 
 mod bindings;
 mod config;
+mod config_shape;
 mod conversation;
 mod convert;
 mod error;
@@ -152,6 +153,7 @@ pub mod tools;
 ///
 /// ```compile_fail
 /// #[derive(serde::Deserialize, aw::Config)]
+/// #[serde(deny_unknown_fields)]
 /// struct Quiet {
 ///     /// How long one request may take.
 ///     #[serde(default = "timeout_ms")]
@@ -159,7 +161,18 @@ pub mod tools;
 /// }
 /// # fn timeout_ms() -> u64 { 1 }
 /// ```
+/// Top-level config must refuse unknown keys:
+///
+/// ```compile_fail
+/// #[derive(serde::Deserialize, aw::Config)]
+/// struct Open {
+///     /// A name.
+///     name: String,
+/// }
+/// ```
 pub use aw_sdk_macros::Config;
+/// Describes a nested config struct or a unit enum. See [trait@ConfigShape].
+pub use aw_sdk_macros::ConfigShape;
 /// `#[derive(aw::Settings)]` on a hook's config struct declares the fields
 /// marked `#[setting(…)]` as settings, which flags and slash commands can
 /// set:
@@ -264,8 +277,10 @@ pub use aw_sdk_macros::hook;
 /// }
 /// ```
 pub use aw_sdk_macros::tools;
+
 pub use commands::Commands;
 pub use config::{Secret, config};
+pub use config_shape::ConfigShape;
 pub use context::Context;
 pub use conversation::Conversation;
 pub use driver::{Completion, Driver};
@@ -311,6 +326,7 @@ struct ReadmeExample;
 /// What the macros expand to. Not public API.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::config_shape::{ConfigTy, Entry, config_json, config_len, config_section};
     pub use serde_json::json;
     pub use wit_bindgen::StreamReader;
 

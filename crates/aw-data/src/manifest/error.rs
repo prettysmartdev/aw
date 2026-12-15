@@ -338,16 +338,32 @@ pub enum ManifestError {
         /// The `uses` or `stack` field.
         location: Location,
     },
-    /// A hook's config does not match the keys its component declares.
-    #[error("{}", problem.sentence(hook, key))]
+    /// A hook's config does not match the keys its component declares, or
+    /// holds a secret reference that is malformed or where the component
+    /// takes none.
+    #[error("{}", problem.sentence(hook, path))]
     InvalidConfig {
         /// The hook.
         hook: String,
-        /// The config key.
-        key: String,
+        /// Where the value is in the config; depth 1 for a top-level key.
+        path: crate::config::ConfigPath,
         /// What is wrong with it.
         problem: Box<crate::config_keys::ConfigProblem>,
-        /// The hook's `config`, when it is in the manifest.
+        /// The offending key or value, else the hook's `config`, when it
+        /// is in the manifest.
+        location: Option<Box<Location>>,
+    },
+    /// A secret reference's `format` is invalid. Checked before the
+    /// variable is read.
+    #[error("hook `{hook}`'s config `{path}` has an invalid format: {}", problem.reason())]
+    InvalidSecretFormat {
+        /// The hook.
+        hook: String,
+        /// Where the reference is in the config.
+        path: crate::config::ConfigPath,
+        /// What is wrong with it.
+        problem: crate::config::FormatProblem,
+        /// The `format` value, when it is in the manifest.
         location: Option<Box<Location>>,
     },
     /// No hook is a driver.
@@ -438,15 +454,17 @@ pub enum ManifestError {
         /// The value.
         location: Location,
     },
-    /// A `{ env = "NAME" }` config value names an unset variable.
+    /// A secret reference in a hook's config names an unset variable.
     #[error("hook `{hook}` reads its config from {var}, which is not set")]
     MissingSecret {
         /// The hook.
         hook: String,
         /// The environment variable.
         var: String,
-        /// The `config` field.
-        location: Location,
+        /// Where the reference is in the config.
+        path: crate::config::ConfigPath,
+        /// The reference, else the `config` field.
+        location: Box<Location>,
     },
     /// A manifest edit names a hook the manifest file has no entry for.
     #[error("{edit} names hook `{hook}`, {}", if *below { "which comes from aw's defaults, not the manifest file" } else { "which the manifest file does not have" })]
@@ -471,13 +489,15 @@ impl ManifestError {
                 location.as_ref()
             }
             ManifestError::NotBelow { location, .. } => location.as_deref(),
-            ManifestError::InvalidConfig { location, .. } => location.as_deref(),
+            ManifestError::InvalidConfig { location, .. } | ManifestError::InvalidSecretFormat { location, .. } => {
+                location.as_deref()
+            }
             ManifestError::SettingCollision { location, .. } | ManifestError::ShadowsBuiltin { location, .. } => {
                 location.as_deref()
             }
-            ManifestError::UnknownSetting { location, .. } | ManifestError::SettingWidened { location, .. } => {
-                Some(location)
-            }
+            ManifestError::UnknownSetting { location, .. }
+            | ManifestError::SettingWidened { location, .. }
+            | ManifestError::MissingSecret { location, .. } => Some(location),
             ManifestError::Syntax { location, .. }
             | ManifestError::Invalid { location, .. }
             | ManifestError::UnsupportedVersion { location, .. }
@@ -502,7 +522,6 @@ impl ManifestError {
             | ManifestError::DriverStack { location, .. }
             | ManifestError::InvalidAlias { location, .. }
             | ManifestError::InvalidTerminal { location, .. }
-            | ManifestError::MissingSecret { location, .. }
             | ManifestError::PluginProgramOutside { location, .. }
             | ManifestError::PluginSource { location }
             | ManifestError::UnknownPluginHook { location, .. }

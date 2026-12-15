@@ -521,7 +521,7 @@ impl Registry {
     /// The picker for a setting: its values, the current one marked and
     /// taken on Enter, then `/<command> <answer>`.
     async fn pick(&self, setting: &str, command: &str) -> Result<Outcome, Rejection> {
-        let (hook, doc, values, mut choices, current) = {
+        let (hook, doc, values, mut choices, current, takes) = {
             let settings = lock(&self.settings);
             let Some(known) = settings.named(setting) else {
                 return Err(Rejection::Setting(SettingError::Unknown {
@@ -537,6 +537,10 @@ impl Registry {
                 known.decl.values.clone(),
                 static_choices,
                 settings.current(known).map(|current| current.text),
+                known
+                    .takes()
+                    .filter(|ty| structured(ty))
+                    .map(|ty| (ty.described(), json_example(ty))),
             )
         };
         if values == Some(SettingValues::Models) && lock(&self.hooks).models.contains(&hook) {
@@ -557,10 +561,15 @@ impl Registry {
             }
         }
         if choices.is_empty() {
-            return Ok(Outcome::Done(Some(format!(
-                "{setting} is {}",
-                current.unwrap_or_else(|| "unset".to_string())
-            ))));
+            let current = current.unwrap_or_else(|| "unset".to_string());
+            return Ok(Outcome::Done(Some(match takes {
+                // A structured value: what it takes, written out.
+                Some((described, Some(example))) => {
+                    format!("{setting} is {current}; it takes {described}, written as JSON, such as {example}")
+                }
+                Some((described, None)) => format!("{setting} is {current}; it takes {described}, written as JSON"),
+                None => format!("{setting} is {current}"),
+            })));
         }
         if let Some(current) = &current
             && !choices.iter().any(|(value, _)| value == current)
@@ -639,6 +648,24 @@ impl Registry {
 
 /// `/name rest`: the name, which may be qualified as `hook:name`, and the
 /// rest, trimmed. None for a line that is not a command, such as a path.
+/// Whether a setting's config key takes a list or a table, which `/set`
+/// shows written out.
+fn structured(ty: &aw_data::ConfigType) -> bool {
+    use aw_data::ConfigType;
+    matches!(
+        ty,
+        ConfigType::List(_) | ConfigType::Map(_) | ConfigType::Table(_) | ConfigType::Any { .. }
+    )
+}
+
+/// A value `ty` takes, as JSON, as `/set` reads it: the type's TOML
+/// example, converted; none when it has no literal example.
+fn json_example(ty: &aw_data::ConfigType) -> Option<String> {
+    let table: toml::Table = toml::from_str(&format!("v = {}", ty.example())).ok()?;
+    let value = serde_json::to_value(table.get("v")?).ok()?;
+    serde_json::to_string(&value).ok()
+}
+
 fn parse_line(line: &str) -> Option<(&str, &str)> {
     let rest = line.trim().strip_prefix('/')?;
     let (name, args) = split_word(rest);
@@ -661,6 +688,19 @@ fn split_word(text: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_settings_show_a_json_example() {
+        use aw_data::ConfigType;
+        let fields = ConfigType::List(Box::new(ConfigType::Enum(vec!["tokens".into(), "cost".into()])));
+        assert!(structured(&fields));
+        assert_eq!(json_example(&fields).as_deref(), Some(r#"["tokens"]"#));
+        let windows = ConfigType::Map(Box::new(ConfigType::Int));
+        assert_eq!(json_example(&windows).as_deref(), Some(r#"{"name":1}"#));
+        // `{ … }` is no literal: no example rather than a wrong one.
+        assert_eq!(json_example(&ConfigType::Any { secrets: false }), None);
+        assert!(!structured(&ConfigType::String));
+    }
 
     #[test]
     fn lines_that_name_commands() {

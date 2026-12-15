@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0150]: hook `usage`'s config `prices.my-model.input` reads $OTHER, and `prices.my-model.input` takes no secret
+  --> aw.toml:33:46
+   |
+33 | config = { prices = { "my-model" = { input = { env = "OTHER" }, output = 1.0 } } }
+   |
+help: write a literal value (a number): the hook's component takes no secrets in its config

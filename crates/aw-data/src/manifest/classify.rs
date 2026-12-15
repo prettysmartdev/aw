@@ -14,6 +14,7 @@ use std::fmt;
 use std::path::Path;
 
 use super::{ConversationAccess, FsMode, HookKind, SourceRef, StackName};
+use crate::config::ConfigRef;
 use crate::resolve::{Preopen, ResolvedHook, ResolvedManifest};
 
 /// How a reload changes what the agent can do. Ordered: a classification
@@ -264,8 +265,8 @@ fn added(out: &mut Changes, hook: &ResolvedHook, kinds: &[HookKind]) {
     };
     out.push(name, class, text);
     grants(out, &hook.name, &crate::Grants::default(), &hook.grants);
-    for (key, var) in hook.config.references() {
-        out.push(name, Class::Widening, format!("config {key} reads ${var} (new)"));
+    for reference in hook.config.references() {
+        out.push(name, Class::Widening, reads(reference));
     }
     limits(out, &hook.name, &crate::Limits::default(), &hook.limits, true);
     out.hooks.push(HookDelta::Added {
@@ -352,11 +353,15 @@ fn changed(
         }
     }
 
-    let refs_was: BTreeSet<(&str, &str)> = was.config.references().collect();
-    let refs: BTreeSet<(&str, &str)> = hook.config.references().collect();
-    for (key, var) in refs.difference(&refs_was) {
+    // A secret widens wherever it newly goes: a new reference, the same
+    // variable at a new path (another host, another header) or a new
+    // variable at the same path. Only `(path, var)` counts, so a change to
+    // a reference's `format` alone, reordering and removal do not widen.
+    let refs_was: BTreeSet<&ConfigRef> = was.config.references().collect();
+    let refs: BTreeSet<&ConfigRef> = hook.config.references().collect();
+    for reference in refs.difference(&refs_was) {
         instance = true;
-        out.push(name, Class::Widening, format!("config {key} reads ${var} (new)"));
+        out.push(name, Class::Widening, reads(reference));
     }
     let keys: BTreeSet<&str> = was
         .config
@@ -366,8 +371,10 @@ fn changed(
         .collect();
     for key in keys {
         let (from, to) = (was.config.get(key), hook.config.get(key));
-        let secret_moved =
-            refs.iter().any(|(owner, _)| *owner == key) != refs_was.iter().any(|(owner, _)| *owner == key);
+        // Equal resolved values can still differ in what they read, as when
+        // a literal becomes a secret of the same value.
+        let under = |reference: &&&ConfigRef| reference.path.top() == key;
+        let secret_moved = !refs.iter().filter(under).eq(refs_was.iter().filter(under));
         if from == to && !secret_moved {
             continue;
         }
@@ -404,6 +411,12 @@ fn changed(
             hook: hook.name.clone(),
         });
     }
+}
+
+/// The line for a reference a hook newly reads:
+/// `config headers."api.github.com".Authorization reads $GH_TOKEN (new)`.
+fn reads(reference: &ConfigRef) -> String {
+    format!("config {} reads ${} (new)", reference.path, reference.var)
 }
 
 /// Grants gained (widening) and lost (narrowing) from `was` to `now`.
@@ -749,6 +762,11 @@ pub fn unified_diff(old: &str, new: &str, name: &str) -> String {
     if old == new {
         return String::new();
     }
+    let old = crate::config::redact_formats(old);
+    let new = crate::config::redact_formats(new);
+    if old == new {
+        return format!("--- {name}\n+++ {name}\nsecret format changed (redacted)\n");
+    }
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
     let ops = if a.len() <= MAX_DIFF_LINES && b.len() <= MAX_DIFF_LINES {
@@ -892,6 +910,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let env = ProcessEnv::new(dir.path())
                 .with_var("AW_HOME", dir.path().join("home").to_str().unwrap())
+                .with_var("GH_TOKEN", "ghp_s3cret")
                 .with_var("KEY_A", "a")
                 .with_var("KEY_B", "b");
             let home = AwHome::resolve(&env).unwrap();
@@ -1673,5 +1692,238 @@ path = "second.wasm"
             self.aw = aw;
             self
         }
+    }
+
+    /// A `fetch` tools hook (no power, no grants) whose config is `config`.
+    fn fetch_hook(config: &str) -> String {
+        format!("[[hook]]\nname = \"fetch\"\nkind = \"tools\"\npath = \"fetch.wasm\"\n{config}\n")
+    }
+
+    /// The class and the change lines from `before` to `after`, each a
+    /// manifest body after the `[aw]` header.
+    fn classified(before: &str, after: &str) -> (Class, Vec<String>) {
+        let fixture = Fixture::new();
+        let classification = classify(&fixture.resolve("", before), &fixture.resolve("", after));
+        let lines = classification.changes.iter().map(ToString::to_string).collect();
+        (classification.class, lines)
+    }
+
+    /// GH_TOKEN sent as a bearer token to api.github.com only.
+    const GITHUB: &str = r#"
+[hook.config.headers."api.github.com"]
+Authorization = { env = "GH_TOKEN", format = "Bearer {}" }
+"#;
+
+    #[test]
+    fn a_secret_widens_wherever_it_newly_goes() {
+        let before = fetch_hook(GITHUB);
+        let cases = [
+            (
+                "a new reference",
+                GITHUB.replace("\nAuthorization", "\nX-Org = { env = \"KEY_A\" }\nAuthorization"),
+                vec![r#"fetch: config headers."api.github.com".X-Org reads $KEY_A (new)"#],
+            ),
+            (
+                "the same variable sent to another host",
+                GITHUB.replace("api.github.com", "evil.example"),
+                vec![r#"fetch: config headers."evil.example".Authorization reads $GH_TOKEN (new)"#],
+            ),
+            (
+                "the same variable also sent to another host",
+                format!("{GITHUB}{}", GITHUB.replace("api.github.com", "evil.example")),
+                vec![r#"fetch: config headers."evil.example".Authorization reads $GH_TOKEN (new)"#],
+            ),
+            (
+                "the same variable in another header",
+                GITHUB.replace("Authorization", "X-Token"),
+                vec![r#"fetch: config headers."api.github.com".X-Token reads $GH_TOKEN (new)"#],
+            ),
+            (
+                "another variable at the same path",
+                GITHUB.replace("GH_TOKEN", "KEY_A"),
+                vec![r#"fetch: config headers."api.github.com".Authorization reads $KEY_A (new)"#],
+            ),
+            (
+                "a reference moved to another list index",
+                format!("{GITHUB}[hook.config]\nmcp = [\"x\", {{ env = \"KEY_A\" }}]\n"),
+                vec!["fetch: config mcp[1] reads $KEY_A (new)"],
+            ),
+        ];
+        let before_mcp = fetch_hook(&format!("{GITHUB}[hook.config]\nmcp = [{{ env = \"KEY_A\" }}]\n"));
+        for (name, config, expected) in cases {
+            let from = if name.contains("list index") {
+                &before_mcp
+            } else {
+                &before
+            };
+            let (class, lines) = classified(from, &fetch_hook(&config));
+            assert_eq!(class, Class::Widening, "{name}: {lines:#?}");
+            for line in expected {
+                assert!(
+                    lines.iter().any(|found| found == line),
+                    "{name}: no {line:?} in {lines:#?}"
+                );
+            }
+            // Only the new destination is reported, never one it already had.
+            let reads = lines.iter().filter(|line| line.contains(" reads $")).count();
+            assert_eq!(reads, 1, "{name}: {lines:#?}");
+        }
+    }
+
+    #[test]
+    fn opaque_reference_paths_do_not_alias_dotted_keys_or_indices() {
+        for (before, after) in [
+            (
+                r#"{ "a.b" = { env = "KEY_A" } }"#,
+                r#"{ a = { b = { env = "KEY_A" } } }"#,
+            ),
+            (r#"{ "a[0]" = { env = "KEY_A" } }"#, r#"{ a = [{ env = "KEY_A" }] }"#),
+        ] {
+            let before = fetch_hook(&format!("config.mcpServers.s = {before}"));
+            let after = fetch_hook(&format!("config.mcpServers.s = {after}"));
+            assert_eq!(classified(&before, &after).0, Class::Widening);
+        }
+    }
+
+    #[test]
+    fn diffs_never_expose_secret_templates() {
+        let old = fetch_hook(GITHUB);
+        let new = old.replace("Bearer {}", "private-template-marker {}");
+        let diff = unified_diff(&old, &new, "aw.toml");
+        assert!(diff.contains("secret format changed (redacted)"));
+        assert!(!diff.contains("private-template-marker"));
+        let moved = new.replace("api.github.com", "elsewhere.test");
+        let diff = unified_diff(&old, &moved, "aw.toml");
+        assert!(!diff.contains("private-template-marker"));
+        assert!(!diff.contains("Bearer"));
+        assert!(diff.contains("GH_TOKEN") && diff.contains("elsewhere.test"));
+    }
+
+    #[test]
+    fn format_reordering_and_removal_of_secrets_are_neutral() {
+        let two = r#"
+[hook.config.headers."api.github.com"]
+Authorization = { env = "GH_TOKEN", format = "Bearer {}" }
+X-Org = { env = "KEY_A" }
+[hook.config.headers."api.example.com"]
+X-Key = { env = "KEY_B" }
+"#;
+        let reordered = r#"
+[hook.config.headers."api.example.com"]
+X-Key = { env = "KEY_B" }
+[hook.config.headers."api.github.com"]
+X-Org = { env = "KEY_A" }
+Authorization = { format = "Bearer {}", env = "GH_TOKEN" }
+"#;
+        let cases = [
+            (
+                "a new format",
+                two.replace("Bearer {}", "token {}"),
+                Some("fetch: config headers changed"),
+            ),
+            ("keys reordered", reordered.to_string(), None),
+            (
+                "a reference removed",
+                two.replace("X-Org = { env = \"KEY_A\" }\n", ""),
+                Some("fetch: config headers changed"),
+            ),
+            (
+                "every reference removed",
+                String::new(),
+                Some("fetch: config headers removed"),
+            ),
+        ];
+        for (name, config, line) in cases {
+            let (class, lines) = classified(&fetch_hook(two), &fetch_hook(&config));
+            assert!(class <= Class::Neutral, "{name}: {class} {lines:#?}");
+            assert!(
+                !lines.iter().any(|line| line.contains(" reads $")),
+                "{name}: {lines:#?}"
+            );
+            if let Some(line) = line {
+                assert!(
+                    lines.iter().any(|found| found == line),
+                    "{name}: no {line:?} in {lines:#?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_added_hook_reports_every_nested_reference() {
+        let config = r#"
+[hook.config]
+api_key = { env = "KEY_A" }
+mcp = ["x", { inner = { env = "KEY_B" } }]
+[hook.config.headers."api.github.com"]
+Authorization = { env = "GH_TOKEN", format = "Bearer {}" }
+"#;
+        let (class, lines) = classified(BASE, &format!("{BASE}\n{}", fetch_hook(config)));
+        assert_eq!(class, Class::Widening, "{lines:#?}");
+        let reads: Vec<&str> = lines
+            .iter()
+            .filter(|line| line.contains(" reads $"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            reads,
+            [
+                "fetch: config api_key reads $KEY_A (new)",
+                r#"fetch: config headers."api.github.com".Authorization reads $GH_TOKEN (new)"#,
+                "fetch: config mcp[1].inner reads $KEY_B (new)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_work_items_manifest_is_refused_not_applied_as_neutral() {
+        use crate::config_keys::{ConfigProblem, check_config};
+        use crate::metadata::ComponentMetadata;
+
+        // `prefix` is not a reference key, so this is not a reference: the
+        // classifier, which is schema-free, sees a literal table and no
+        // secret read. What keeps it from being applied as a neutral change
+        // is the check against the component's schema, which runs before
+        // any classification and refuses it.
+        let bad = fetch_hook(
+            "[hook.config.headers.\"api.github.com\"]\nAuthorization = { env = \"GH_TOKEN\", prefix = \"Bearer \" }\n",
+        );
+        let metadata = ComponentMetadata::parse([concat!(
+            r#"{"aw":2,"config":["#,
+            r#"{"key":"headers","doc":"Headers by host.","type":{"map":{"map":"secret"}},"default":{}}"#,
+            r#"]}"#
+        )
+        .as_bytes()])
+        .unwrap();
+        let fixture = Fixture::new();
+        let check = |body: &str| {
+            let resolved = fixture.resolve("", body);
+            let hook = resolved.hooks().iter().find(|hook| hook.name == "fetch").unwrap();
+            assert_eq!(hook.config.references().count(), usize::from(!body.contains("prefix")));
+            check_config(hook, &metadata)
+        };
+
+        let error = check(&format!("{BASE}\n{bad}")).unwrap_err();
+        let ManifestError::InvalidConfig { path, problem, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert!(matches!(**problem, ConfigProblem::MalformedSecret { .. }), "{error:?}");
+        assert_eq!(path.to_string(), r#"headers."api.github.com".Authorization"#);
+        assert!(!format!("{error:?}{error}").contains("ghp_s3cret"));
+
+        // The same intent written as a reference passes the check, and the
+        // classifier names the destination it widens to.
+        let good = fetch_hook(GITHUB);
+        check(&format!("{BASE}\n{good}")).unwrap();
+        let (class, lines) = classified(BASE, &format!("{BASE}\n{good}"));
+        assert_eq!(class, Class::Widening);
+        assert!(
+            lines
+                .contains(&r#"fetch: config headers."api.github.com".Authorization reads $GH_TOKEN (new)"#.to_string()),
+            "{lines:#?}"
+        );
+        // Fixing a refused edit to its reference form widens, too.
+        let (class, _) = classified(&format!("{BASE}\n{bad}"), &format!("{BASE}\n{good}"));
+        assert_eq!(class, Class::Widening);
     }
 }

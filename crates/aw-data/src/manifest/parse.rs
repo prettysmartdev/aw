@@ -13,6 +13,7 @@ use super::{
     PluginEntry, PluginHookGrants, PluginSource, Removal, SettingOverride, SourceRef, StackName, TerminalSettings,
     validate_env_name, validate_name, validate_namespaced_name, validate_program, validate_scheme,
 };
+use crate::config::ConfigLocations;
 use crate::oci::InvalidReference;
 use crate::settings::{validate_command_name, validate_flag_name};
 use crate::source::SourceFile;
@@ -192,18 +193,42 @@ pub(super) const MAX_MEMORY_MB: i64 = 4096;
 pub(super) const MAX_CALL_TIMEOUT_MS: i64 = 3_600_000;
 
 pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
-    let located = |error: toml::de::Error| (error.message().to_string(), file.location(error.span().unwrap_or(0..0)));
     // Parse once as plain TOML so syntax errors are told apart from shape errors.
-    toml::from_str::<toml::Table>(file.text()).map_err(|error| {
-        let (message, location) = located(error);
+    let table = toml::from_str::<toml::Table>(file.text()).map_err(|error| {
+        // Invalid TOML cannot be inspected reliably for secret templates.
+        let message = error.message().to_string();
+        let location = file.clone().without_excerpts().location(error.span().unwrap_or(0..0));
         ManifestError::Syntax { message, location }
     })?;
+    // Templates can contain sensitive literal text. Keep the exact location,
+    // but never echo them through an error's source excerpt, even when the
+    // error concerns a neighbouring value on the same line.
+    fn holds_format(value: &toml::Value) -> bool {
+        match value {
+            toml::Value::Table(table) => {
+                (table.contains_key("format") && table.keys().any(|key| key.eq_ignore_ascii_case("env")))
+                    || table.values().any(holds_format)
+            }
+            toml::Value::Array(items) => items.iter().any(holds_format),
+            _ => false,
+        }
+    }
+    let file = if table.values().any(holds_format) {
+        file.without_excerpts()
+    } else {
+        file
+    };
+    let located = |error: toml::de::Error| (error.message().to_string(), file.location(error.span().unwrap_or(0..0)));
     let requires = check_versions(&file)?;
     let raw: RawManifest = toml::from_str(file.text()).map_err(|error| {
         let (message, location) = located(error);
         ManifestError::Invalid { message, location }
     })?;
-    let parser = Parser { file: &file };
+    let doc = toml_edit::Document::parse(file.text()).ok();
+    let parser = Parser {
+        file: &file,
+        doc: doc.as_ref(),
+    };
     let log = parser.log(raw.aw.log)?;
     let paths = raw.aw.paths.map(|paths| parser.paths(paths)).unwrap_or_default();
     let terminal = parser.terminal(raw.aw.terminal)?;
@@ -221,8 +246,8 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         .collect::<Result<_, _>>()?;
     let mut names = BTreeSet::new();
     let mut hooks = Vec::with_capacity(raw.hook.len());
-    for raw_hook in raw.hook {
-        let hook = parser.hook(raw_hook)?;
+    for (index, raw_hook) in raw.hook.into_iter().enumerate() {
+        let hook = parser.hook(index, raw_hook)?;
         if !names.insert(hook.name.clone()) {
             return Err(ManifestError::DuplicateName {
                 name: hook.name,
@@ -234,7 +259,8 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
     let plugins = raw
         .plugin
         .into_iter()
-        .map(|raw_plugin| parser.plugin(raw_plugin))
+        .enumerate()
+        .map(|(index, raw_plugin)| parser.plugin(index, raw_plugin))
         .collect::<Result<_, _>>()?;
     Ok(Manifest {
         plugins,
@@ -296,11 +322,33 @@ fn check_versions(file: &SourceFile) -> Result<Option<String>, ManifestError> {
     Ok(requires)
 }
 
+/// One step to an item of the `toml_edit` document.
+enum Step<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
 struct Parser<'a> {
     file: &'a SourceFile,
+    /// The same text with spans kept, for where nested config values are.
+    doc: Option<&'a toml_edit::Document<&'a str>>,
 }
 
 impl Parser<'_> {
+    /// Where each nested key and value of the `config` item at `steps` is
+    /// written.
+    fn config_locations(&self, steps: &[Step<'_>]) -> ConfigLocations {
+        let mut item = self.doc.map(toml_edit::Document::as_item);
+        for step in steps {
+            item = item.and_then(|item| match step {
+                Step::Key(key) => item.get(*key),
+                Step::Index(index) => item.get(*index),
+            });
+        }
+        item.map(|item| ConfigLocations::index(self.file, item))
+            .unwrap_or_default()
+    }
+
     fn dir(&self) -> &Path {
         self.file.path().parent().unwrap_or(Path::new("."))
     }
@@ -350,7 +398,7 @@ impl Parser<'_> {
         }
     }
 
-    fn hook(&self, raw: Spanned<RawHook>) -> Result<HookEntry, ManifestError> {
+    fn hook(&self, index: usize, raw: Spanned<RawHook>) -> Result<HookEntry, ManifestError> {
         let header = raw.span();
         let raw = raw.into_inner();
         let location = self.file.location_between(header, raw.name.span());
@@ -408,10 +456,12 @@ impl Parser<'_> {
             Some(config) => HookConfig {
                 location: self.file.location(config.span()),
                 table: config.into_inner(),
+                locations: self.config_locations(&[Step::Key("hook"), Step::Index(index), Step::Key("config")]),
             },
             None => HookConfig {
                 table: toml::Table::new(),
                 location: location.clone(),
+                locations: ConfigLocations::default(),
             },
         };
         let permissions = raw
@@ -448,7 +498,7 @@ impl Parser<'_> {
     }
 
     /// One `[[plugin]]` entry.
-    fn plugin(&self, raw: Spanned<RawPlugin>) -> Result<PluginEntry, ManifestError> {
+    fn plugin(&self, index: usize, raw: Spanned<RawPlugin>) -> Result<PluginEntry, ManifestError> {
         let header = raw.span();
         let raw = raw.into_inner();
         let location = self.file.location(header.start..header.start + "[[plugin]]".len());
@@ -534,6 +584,13 @@ impl Parser<'_> {
                 let config = hook.config.map(|config| HookConfig {
                     location: self.file.location(config.span()),
                     table: config.into_inner(),
+                    locations: self.config_locations(&[
+                        Step::Key("plugin"),
+                        Step::Index(index),
+                        Step::Key("hooks"),
+                        Step::Key(&name),
+                        Step::Key("config"),
+                    ]),
                 });
                 Ok((
                     name,
@@ -1463,5 +1520,81 @@ permissions.terminal = true
             name.example
         ))
         .unwrap();
+    }
+    /// Every raw manifest struct is closed (`deny_unknown_fields`), and every
+    /// free-form map in one is on this list, with who validates its keys
+    /// and values. A new struct or map fails here until it is closed or
+    /// listed. `security.md` rule 5: free-form only on purpose.
+    #[test]
+    fn raw_manifest_structs_are_closed_by_default() {
+        // Read before the shape, so a newer manifest gets a clear message
+        // rather than an unknown-field error; `RawAw` reads the same table
+        // closed.
+        const OPEN_STRUCTS: &[&str] = &["RawVersions", "RawAwVersions"];
+        const FREE_FORM: &[(&str, &str)] = &[
+            // Keys are the hooks the plugin ships (AW0172), values closed.
+            ("RawPlugin", "hooks: BTreeMap<String, Spanned<RawPluginHook>>"),
+            // Checked against the component's declared config schema
+            // (`check_config`), references ban included (AW0322).
+            ("RawPluginHook", "config: Option<Spanned<toml::Table>>"),
+            ("RawHook", "config: Option<Spanned<toml::Table>>"),
+            // Validated as a version requirement and a format version.
+            ("RawAwVersions", "requires: Option<Spanned<toml::Value>>"),
+            ("RawAwVersions", "manifest: Option<Spanned<toml::Value>>"),
+            // Free-form alias names; each value is validated (AW0135).
+            ("RawAw", "aliases: BTreeMap<String, Spanned<String>>"),
+            // Keys must be hook kinds, values stack names (`Parser::uses`).
+            ("RawHook", "uses: Option<Spanned<BTreeMap<String, String>>>"),
+            // Keys must be settings the component declares (AW0133).
+            ("RawHook", "settings: BTreeMap<String, Spanned<RawSettingOverride>>"),
+        ];
+        let source = include_str!("parse.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        let lines: Vec<&str> = code.lines().collect();
+        let mut structs = 0;
+        let mut listed = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            let Some(name) = line
+                .strip_prefix("struct ")
+                .and_then(|rest| rest.split([' ', '{']).next())
+            else {
+                continue;
+            };
+            let attributes: Vec<&str> = lines[..index]
+                .iter()
+                .rev()
+                .take_while(|line| line.starts_with("#[") || line.starts_with("///"))
+                .copied()
+                .collect();
+            if !attributes.iter().any(|line| line.contains("Deserialize")) {
+                continue;
+            }
+            structs += 1;
+            let closed = attributes.iter().any(|line| line.contains("deny_unknown_fields"));
+            assert!(
+                closed || OPEN_STRUCTS.contains(&name),
+                "`{name}` is not `#[serde(deny_unknown_fields)]`"
+            );
+            for field in lines[index + 1..].iter().take_while(|line| !line.starts_with('}')) {
+                let field = field.trim().trim_end_matches(',');
+                let free_form = ["BTreeMap<", "HashMap<", "toml::Table", "toml::Value"]
+                    .iter()
+                    .any(|map| field.contains(map));
+                if free_form {
+                    assert!(
+                        FREE_FORM.contains(&(name, field)),
+                        "`{name}.{field}` is a free-form map that is not on the allowlist"
+                    );
+                    listed.push((name, field));
+                }
+            }
+        }
+        assert!(structs >= 14, "found only {structs} raw structs: the scan is broken");
+        for entry in FREE_FORM {
+            assert!(
+                listed.contains(entry),
+                "{entry:?} is listed but no longer in the raw structs"
+            );
+        }
     }
 }

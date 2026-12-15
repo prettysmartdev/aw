@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0146]: hook `fetch`'s config `headers` must be a table of names to a table of names to a string or a secret { env = "NAME" }, not a string
+  --> aw.toml:33:22
+   |
+33 | config = { headers = "Bearer x" }
+   |
+help: write it as `headers = { name = { name = { env = "NAME" } } }`. `headers`: Headers added to every request to a host, by exact host name: a table of host names to tables of header names to values, each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`.

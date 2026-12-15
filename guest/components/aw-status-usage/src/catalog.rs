@@ -42,12 +42,16 @@ impl Catalog {
 }
 
 /// Prices from the hook's config, in US dollars per million tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, aw::ConfigShape)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Price {
+    /// US dollars per million input tokens.
     input: f64,
+    /// US dollars per million output tokens.
     output: f64,
+    /// US dollars per million input tokens read from the cache.
     cache_read: Option<f64>,
+    /// US dollars per million input tokens written to the cache.
     cache_write: Option<f64>,
 }
 

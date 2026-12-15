@@ -15,9 +15,11 @@ use crate::version::{RequiresError, check_requires};
 /// The custom section components carry their metadata in.
 pub const METADATA_SECTION: &str = "aw:metadata";
 
-/// The format version of `aw:metadata` this aw reads: the `"aw"` key. A
-/// section without the key is version 1.
-pub const METADATA_VERSION: u64 = 1;
+/// The newest format version of `aw:metadata` this aw reads: the `"aw"`
+/// key. A section without the key is version 1. Version 2 adds nested config
+/// types (`list`, `map`, `table`, `any`, `secret`); this aw reads the whole
+/// grammar in versions 1 and 2, and an older aw refuses version 2.
+pub const METADATA_VERSION: u64 = 2;
 
 /// A component's metadata, merged from all of its `aw:metadata` sections.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -84,7 +86,7 @@ pub enum MetadataError {
     #[error("its `aw:metadata` section is invalid: {0}")]
     Invalid(String),
     /// The section is in a format version this aw does not know.
-    #[error("its `aw:metadata` section is format version {found}, and this aw reads version {METADATA_VERSION}")]
+    #[error("its `aw:metadata` section is format version {found}, and this aw reads versions 1 and 2")]
     Version {
         /// The `"aw"` value found.
         found: u64,
@@ -137,11 +139,19 @@ impl MetadataError {
 }
 
 #[derive(Deserialize)]
-struct RawMetadata {
+struct RawVersion {
     #[serde(default)]
     aw: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct RawRequirements {
     #[serde(default)]
     requires: Option<RawRequires>,
+}
+
+#[derive(Deserialize)]
+struct RawMetadata {
     #[serde(default)]
     permissions: RawPermissions,
     #[serde(default)]
@@ -214,19 +224,33 @@ impl ComponentMetadata {
     pub fn parse<'a>(sections: impl IntoIterator<Item = &'a [u8]>) -> Result<Self, MetadataError> {
         let mut metadata = Self::default();
         for section in sections {
-            for raw in serde_json::Deserializer::from_slice(section).into_iter::<RawMetadata>() {
-                let raw = raw.map_err(|error| MetadataError::Invalid(error.to_string()))?;
-                if let Some(found) = raw.aw
-                    && found != METADATA_VERSION
+            let mut values = serde_json::Deserializer::from_slice(section).into_iter::<serde::de::IgnoredAny>();
+            let mut start = 0;
+            while let Some(value) = values.next() {
+                value.map_err(|error| MetadataError::Invalid(error.to_string()))?;
+                let end = values.byte_offset();
+                let bytes = &section[start..end];
+                start = end;
+                // Check the envelope before decoding any version-specific
+                // fields: a newer format may change their JSON shapes. Parse
+                // the original bytes so duplicate fields are still rejected.
+                let version: RawVersion =
+                    serde_json::from_slice(bytes).map_err(|error| MetadataError::Invalid(error.to_string()))?;
+                if let Some(found) = version.aw
+                    && !(1..=METADATA_VERSION).contains(&found)
                 {
                     return Err(MetadataError::Version { found });
                 }
-                for requires in raw.requires.map(RawRequires::into_vec).unwrap_or_default() {
+                let requirements: RawRequirements =
+                    serde_json::from_slice(bytes).map_err(|error| MetadataError::Invalid(error.to_string()))?;
+                for requires in requirements.requires.map(RawRequires::into_vec).unwrap_or_default() {
                     check_requires(&requires).map_err(MetadataError::Requires)?;
                     if !metadata.requires.contains(&requires) {
                         metadata.requires.push(requires);
                     }
                 }
+                let raw: RawMetadata =
+                    serde_json::from_slice(bytes).map_err(|error| MetadataError::Invalid(error.to_string()))?;
                 metadata.merge(raw.permissions)?;
                 for setup in raw.setup {
                     let setup = setup_preset(setup)?;
@@ -254,6 +278,7 @@ impl ComponentMetadata {
                 }
             }
         }
+        crate::settings::check_against_config(&metadata)?;
         Ok(metadata)
     }
 
@@ -591,10 +616,30 @@ mod tests {
     fn versions_and_requirements_are_checked() {
         let parse = |text: &str| ComponentMetadata::parse([text.as_bytes()]);
         assert_eq!(parse(r#"{"aw":1,"requires":">=0.1"}"#).unwrap().requires, [">=0.1"]);
-        let newer = parse(r#"{"aw":2,"permissions":{"http":["x"]}}"#).unwrap_err();
-        assert_eq!(newer, MetadataError::Version { found: 2 });
+        assert!(
+            parse(r#"{"aw":2,"config":[]}"#).is_ok(),
+            "version 2 adds nested config types"
+        );
+        let newer = parse(r#"{"aw":3,"permissions":{"http":["x"]}}"#).unwrap_err();
+        assert_eq!(newer, MetadataError::Version { found: 3 });
         assert!(newer.needs_newer_aw());
-        assert!(newer.to_string().contains("format version 2"), "{newer}");
+        assert_eq!(
+            newer.to_string(),
+            "its `aw:metadata` section is format version 3, and this aw reads versions 1 and 2"
+        );
+        assert_eq!(parse(r#"{"aw":0}"#).unwrap_err(), MetadataError::Version { found: 0 });
+        for text in [r#"{"aw":3,"aw":2}"#, r#"{"aw":2,"config":[],"config":[]}"#] {
+            assert!(matches!(parse(text), Err(MetadataError::Invalid(_))));
+        }
+        assert_eq!(
+            parse(r#"{"aw":3,"requires":{},"permissions":"new shape","config":{}}"#).unwrap_err(),
+            MetadataError::Version { found: 3 }
+        );
+        assert!(
+            parse(r#"{"requires":">=999.0.0","permissions":"new shape"}"#)
+                .unwrap_err()
+                .needs_newer_aw()
+        );
         let requires = parse(r#"{"aw":1,"requires":">=99"}"#).unwrap_err();
         assert!(requires.needs_newer_aw());
         assert!(requires.to_string().contains("needs aw >=99"), "{requires}");

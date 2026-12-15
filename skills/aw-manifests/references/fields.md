@@ -24,7 +24,7 @@
 | `sha256` | A digest the component must match; wins over the lock file. |
 | `stack` | A named stack within the kind; default `main`. Drivers have no stacks. |
 | `uses` | Named stacks this hook's calls of other kinds go to: `uses = { model = "cheap" }`. |
-| `config` | Values passed to the component through `wasi:config`; `{ env = "NAME" }` reads a variable when aw starts. |
+| `config` | Values passed to the component through `wasi:config`, checked at every depth against the keys the component declares (`aw inspect`). `{ env = "NAME" }`, or `{ env = "NAME", format = "Bearer {}" }`, reads a variable when aw starts, only where the component takes a secret. |
 | `settings` | `settings.<key> = { flag, runtime, command }` for a setting the component declares: `flag`/`command` `false` hides, `true` keeps, a string renames; `runtime = false` locks it for the session. An undeclared key is AW0133. |
 | `permissions` | `fs = [{ host, guest, mode }]` (`guest` optional: left out, the hook sees the directory at its host path, symbolic links resolved), `http = ["host:port"]`, `env = ["NAME"]`, `process = ["program"]` (exact names or absolute paths the hook may start, outside the sandbox), `conversation = "write"` (append to and replace the conversation, which every hook reads and only the driver writes otherwise), `status = N` (1 to 8 status lines kept on screen under the input; more than granted is refused whole, AW0222), `terminal = true` (read the user's lines and keys and write to the terminal; the default `input` and `ui` hooks have it, AW0223 without it). |
 | `limits` | `{ memory_mb, call_timeout_ms }`; defaults 256 MB and 30 s. |

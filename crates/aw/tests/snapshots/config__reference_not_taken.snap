@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/config.rs
+expression: report(&text)
+---
+exit: 2
+error[AW0150]: hook `fetch`'s config `user_agent` reads $GH_TOKEN, and `user_agent` takes no secret
+  --> aw.toml:33:25
+   |
+33 | config = { user_agent = { env = "GH_TOKEN" } }
+   |
+help: write a literal value (a string), or put the secret where the component takes one: headers.*.*
