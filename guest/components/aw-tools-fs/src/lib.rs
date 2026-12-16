@@ -1,5 +1,5 @@
-//! Tools that read, write, list and edit files in the directories the hook
-//! is granted. Relative paths are in the first granted directory, and
+//! Tools that read, write, list, edit and delete files in the directories
+//! the hook is granted. Relative paths are in the first granted directory, and
 //! results name files by absolute path. A directory granted without a
 //! `guest` path is seen at its host path, so those are the paths the shell
 //! and the user see too.
@@ -69,6 +69,13 @@ struct EditFile {
     old_text: String,
     /// The text to put in its place.
     new_text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DeleteFile {
+    /// The file: an absolute path, as the shell names it, or one relative
+    /// to the working directory.
+    path: String,
 }
 
 #[aw::tools(permissions(fs = [{ mode = "rw" }]))]
@@ -151,17 +158,45 @@ impl Files {
             )),
         }
     }
+
+    /// Deletes one file. A symbolic link is removed itself; what it points
+    /// to is left alone. Directories are not deleted, and a file that does
+    /// not exist is an error.
+    fn delete_file(&self, args: DeleteFile) -> Result<String, String> {
+        // Preserve `..` so the sandbox checks every step before we unlink anything.
+        let path = self.absolute_path(&args.path)?;
+        let meta = fs::symlink_metadata(&path).map_err(|error| failed_at("delete", &path, &error))?;
+        if meta.is_dir() {
+            return Err(format!(
+                "could not delete {}: it is a directory; `delete_file` deletes only files",
+                path.display()
+            ));
+        }
+        fs::remove_file(&path).map_err(|error| failed_at("delete", &path, &error))?;
+        if meta.is_symlink() {
+            Ok(format!(
+                "deleted the symbolic link {}; what it pointed to is unchanged",
+                path.display()
+            ))
+        } else {
+            Ok(format!("deleted {}", path.display()))
+        }
+    }
 }
 
 impl Files {
     /// The absolute path `path` names: as it is, or in the root.
     fn resolve(&self, path: &str) -> Result<PathBuf, String> {
+        Ok(normalize(&self.absolute_path(path)?))
+    }
+
+    fn absolute_path(&self, path: &str) -> Result<PathBuf, String> {
         let root = self
             .root
             .clone()
             .or_else(|| aw::fs::granted_dirs().into_iter().next())
             .ok_or_else(|| "this hook was granted no directory; grant one with `permissions.fs`".to_string())?;
-        Ok(normalize(&Path::new(&root).join(path)))
+        Ok(Path::new(&root).join(path))
     }
 }
 
@@ -179,6 +214,24 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     normal
+}
+
+/// [`failed`], except that a path outside every granted directory says so
+/// rather than that it does not exist. The sandbox refuses such a path
+/// either way; this only names the reason.
+fn failed_at(action: &str, path: &Path, error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound && !inside(path, &aw::fs::granted_dirs()) {
+        return format!(
+            "could not {action} {}: it is outside the directories this hook may use",
+            path.display()
+        );
+    }
+    failed(action, path, error)
+}
+
+/// Whether `path` is in one of the directories `granted`.
+fn inside(path: &Path, granted: &[String]) -> bool {
+    granted.iter().any(|dir| path.starts_with(normalize(Path::new(dir))))
 }
 
 /// What went wrong, in words the model can act on.
@@ -216,6 +269,17 @@ mod tests {
             PathBuf::from("/work/a.txt")
         );
         assert_eq!(normalize(Path::new("/work/../../etc")), PathBuf::from("/etc"));
+    }
+
+    #[test]
+    fn paths_are_inside_a_grant_only_below_it() {
+        let granted = ["/work".to_string(), "/data/".to_string()];
+        assert!(inside(Path::new("/work/a.txt"), &granted));
+        assert!(inside(Path::new("/work"), &granted));
+        assert!(inside(Path::new("/data/x/y"), &granted));
+        assert!(!inside(Path::new("/workshop/a.txt"), &granted));
+        assert!(!inside(Path::new("/etc/passwd"), &granted));
+        assert!(!inside(Path::new("/"), &granted));
     }
 
     #[test]
