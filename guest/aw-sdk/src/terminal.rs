@@ -33,7 +33,7 @@ pub struct StreamInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Info {
-    /// Standard output, where [`write`] goes.
+    /// Standard output, where [`write()`] goes.
     pub output: StreamInfo,
     /// Standard error, where [`write_status`] goes.
     pub status: StreamInfo,

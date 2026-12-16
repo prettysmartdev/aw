@@ -7,6 +7,10 @@
 //! - `pass = "changed"`: it passes calls down with other arguments.
 //! - `invent = "<tool>"`: its tool also calls `<tool>` itself, with id
 //!   `invented`, and appends the outcome to its answer.
+//! - `step = "true"`: its tool also calls `aw:host/turn.step`, as only a
+//!   driver should, and appends ` | step: <outcome>` to its answer.
+//! - `sleep_ms = "<ms>"`: its tool waits this long before it answers, so
+//!   the call stays in flight meanwhile.
 //!
 //! Every call it receives is appended to its `calls` state key, one line
 //! each. It also exports a gate that passes every check on, so one entry
@@ -52,7 +56,7 @@ use bindings::*;
 
 use aw::hooks::types::{CheckRequest, Decision, HookError, ResultPart, ToolCall, ToolResult, ToolSpec};
 use aw::hooks::{gate, tools};
-use aw::host::state;
+use aw::host::{state, turn};
 
 struct Tools;
 
@@ -82,6 +86,9 @@ impl exports::aw::hooks::tools::Guest for Tools {
             }
             return tools::call(down).await;
         }
+        if let Some(ms) = config("sleep_ms").and_then(|ms| ms.parse::<u64>().ok()) {
+            wasi::clocks::monotonic_clock::wait_for(ms.saturating_mul(1_000_000)).await;
+        }
         let mut content = if config("echo").as_deref() == Some("true") {
             format!("{} {}", call.id, call.arguments)
         } else {
@@ -94,6 +101,14 @@ impl exports::aw::hooks::tools::Guest for Tools {
                 arguments: "{}".to_string(),
             };
             content.push_str(&format!(" | {}", outcome(tools::call(invented).await)));
+        }
+        if config("step").as_deref() == Some("true") {
+            let outcome = match turn::step().await {
+                turn::StepOutcome::Unchanged => "unchanged",
+                turn::StepOutcome::Reloaded => "reloaded",
+                turn::StepOutcome::Deferred => "deferred",
+            };
+            content.push_str(&format!(" | step: {outcome}"));
         }
         Ok(ToolResult {
             call_id: call.id,

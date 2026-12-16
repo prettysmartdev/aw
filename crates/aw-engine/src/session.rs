@@ -10,8 +10,9 @@ use futures::future::LocalBoxFuture;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use crate::bindings::turn::StepOutcome;
 use crate::bindings::types::{HookError, Message};
-use crate::commands::{Builtin, CommandHooks, Registry, ReloadRequest, ReloadTrigger, TurnBoundary};
+use crate::commands::{Boundary, Builtin, CommandHooks, Registry, ReloadRequest, ReloadTrigger, TurnBoundary};
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
 use crate::error::{Denial, EngineError, FailureReason, HookFailure, HookRef};
@@ -125,13 +126,19 @@ pub trait SessionFrontend {
     /// Called for each event, in order, while the session runs.
     fn event(&mut self, event: SessionEvent);
 
-    /// A reload was asked for (`trigger`) and the session reached a turn
-    /// boundary: the manifest to run from now on, or none to keep running
-    /// as it is. Nothing else happens in the session until it answers, so
-    /// it may ask the user. By default, reloads are ignored.
-    fn reload(&mut self, trigger: ReloadTrigger) -> LocalBoxFuture<'_, Option<Reload>> {
-        let _ = trigger;
-        Box::pin(async { None })
+    /// A reload was asked for (`trigger`) and the session reached
+    /// `boundary`: the manifest to run from now on, or that the session
+    /// keeps running as it is. Nothing else happens in the session until it
+    /// answers, so it may ask the user.
+    ///
+    /// At [`Boundary::Step`] the driver is mid-turn, so the answer is
+    /// [`ReloadAnswer::Apply`] only for a manifest that changes nothing but
+    /// model, context, tools and gate hooks; any other change is
+    /// [`ReloadAnswer::Deferred`], and is offered again at the turn
+    /// boundary. By default, reloads are ignored.
+    fn reload(&mut self, trigger: ReloadTrigger, boundary: Boundary) -> LocalBoxFuture<'_, ReloadAnswer> {
+        let _ = (trigger, boundary);
+        Box::pin(async { ReloadAnswer::Unchanged })
     }
 
     /// What came of the reload [`reload`](Self::reload) returned: what it
@@ -157,6 +164,18 @@ pub trait SessionFrontend {
 /// Ignores every event.
 impl SessionFrontend for () {
     fn event(&mut self, _event: SessionEvent) {}
+}
+
+/// What a frontend answers a reload that reached a boundary.
+pub enum ReloadAnswer {
+    /// Swap to this manifest now.
+    Apply(Box<Reload>),
+    /// Run on as it is: nothing changed, or the reload was declined,
+    /// refused or failed. The reload is no longer queued.
+    Unchanged,
+    /// The change may not apply at this boundary. It stays queued for the
+    /// turn boundary. Only an answer at [`Boundary::Step`].
+    Deferred,
 }
 
 /// A manifest to reload a running session to.
@@ -193,10 +212,14 @@ impl Core {
         prepared: &Prepared,
         mut settings: Settings,
     ) -> Result<Reconfigured, EngineError> {
-        settings.keep_runtime(&self.services.registry.settings());
+        let running = self.services.registry.active_settings();
+        settings.keep_runtime(&running);
         let mut manifest = new;
         manifest.apply_settings(&settings);
-        let reconfigured = self.graph.reconfigure(&manifest, prepared, &mut self.tasks).await?;
+        let reconfigured = self
+            .graph
+            .reconfigure(&manifest, prepared, &running, &mut self.tasks)
+            .await?;
         self.services.registry.reconfigure(
             settings,
             command_hooks(&manifest, prepared),
@@ -281,9 +304,10 @@ impl Session {
         &self.id
     }
 
-    /// Where reloads wait for the next turn boundary. Ask for one with
+    /// Where reloads wait for the next boundary: a step boundary the
+    /// driver offers, or the turn boundary. Ask for one with
     /// [`TurnBoundary::reload`]; the session asks its frontend for the
-    /// manifest when the boundary comes.
+    /// manifest when a boundary comes.
     pub fn reloads(&self) -> Arc<TurnBoundary> {
         self.boundary()
     }
@@ -300,9 +324,9 @@ impl Session {
     /// a new hook cannot be linked or started, or the driver would change,
     /// the session is left as it was and the error says why.
     ///
-    /// A running session calls this at its turn boundary when its frontend
-    /// answers [`SessionFrontend::reload`]; call it directly only on a
-    /// session that is not running.
+    /// A running session calls this at a turn or step boundary when its
+    /// frontend answers [`SessionFrontend::reload`] with a manifest; call
+    /// it directly only on a session that is not running.
     pub async fn reconfigure(
         &mut self,
         new: ResolvedManifest,
@@ -333,7 +357,7 @@ impl Session {
     }
 
     /// Runs the driver to completion, passing events to `frontend` as they
-    /// happen, and reloading at turn boundaries as it answers.
+    /// happen, and reloading at turn and step boundaries as it answers.
     pub async fn run_with_frontend(self, frontend: &mut dyn SessionFrontend) -> Result<SessionOutcome, EngineError> {
         let Session {
             id,
@@ -369,11 +393,21 @@ impl Session {
                     while let Ok(event) = events.try_recv() {
                         dispatch(frontend, &driver, event);
                     }
-                    if let Some(reload) = frontend.reload(request.trigger).await {
-                        let result = core.reconfigure(reload.manifest, &reload.prepared, reload.settings).await;
-                        frontend.reloaded(result);
-                    }
-                    let _ = request.done.send(());
+                    let outcome = match frontend.reload(request.trigger, request.boundary).await {
+                        ReloadAnswer::Apply(reload) => {
+                            let reload = *reload;
+                            let result = core.reconfigure(reload.manifest, &reload.prepared, reload.settings).await;
+                            let outcome = match &result {
+                                Ok(_) => StepOutcome::Reloaded,
+                                Err(_) => StepOutcome::Unchanged,
+                            };
+                            frontend.reloaded(result);
+                            outcome
+                        }
+                        ReloadAnswer::Unchanged => StepOutcome::Unchanged,
+                        ReloadAnswer::Deferred => StepOutcome::Deferred,
+                    };
+                    request.finish(outcome);
                 }
                 Some(message) = manifest.recv() => {
                     while let Ok(event) = events.try_recv() {
@@ -498,7 +532,11 @@ impl SessionBuilder<'_> {
         let mut manifest = self.manifest.clone();
         manifest.apply_settings(&settings);
         let manifest = &manifest;
-        let registry = Registry::new(settings, command_hooks(manifest, self.prepared));
+        let registry = Registry::new(
+            settings,
+            command_hooks(manifest, self.prepared),
+            manifest.driver().map(|driver| driver.name.clone()),
+        );
         let id = uuid::Uuid::now_v7().to_string();
         let paths = manifest.paths();
         let log = manifest.log();

@@ -73,6 +73,7 @@ const TAIL: usize = 4000;
 /// after clearing the whole line (`\e[2K`), and a key sent to it is
 /// queued or, like Ctrl-D, ignored, so a test waits for this instead.
 const PROMPT: &str = "\x1b[K› ";
+const COLOR_PROMPT: &str = "\x1b[K\x1b[1m›\x1b[0m ";
 
 /// What the terminal sees once a question during a turn reads keys, when
 /// the turn's input row is open: the row hides and the cursor is shown
@@ -730,6 +731,9 @@ fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent()
     let mut aw = chat(&home);
 
     expect(&mut aw, PROMPT);
+    aw.send("/set reload next-turn\r").unwrap();
+    expect(&mut aw, "driver.reload is now next-turn, from the next turn");
+    expect(&mut aw, PROMPT);
     aw.send("give yourself the network\r").unwrap();
     expect(&mut aw, "● write_file");
     expect(&mut aw, "Done.");
@@ -805,7 +809,10 @@ fn reload_is_a_command_and_widening_without_a_chat_is_refused() {
     expect(&mut aw, PROMPT);
     std::fs::write(home.work_dir().join("aw.toml"), "[aw]\nmanifest = 1\n[[hook]]\n").unwrap();
     aw.send("/reload\r").unwrap();
-    expect(&mut aw, "the manifest reloads before your next message");
+    expect(
+        &mut aw,
+        "the manifest reloads when the current driver allows, or next turn",
+    );
     expect(&mut aw, PROMPT);
     aw.send("hi\r").unwrap();
     expect(&mut aw, "error[AW0231]");
@@ -843,6 +850,290 @@ fn tool_results(request: &aw_test::Request) -> String {
 
 const FS_GRANT: &str = "permissions = { fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"rw\" }] }";
 
+fn set_manifest_model(model: &str) -> Reply {
+    Reply::tool_use(
+        "manifest_set_config",
+        serde_json::json!({"hook": "anthropic", "key": "model", "value": model}),
+    )
+}
+
+#[test]
+fn the_agent_adds_and_uses_an_approved_tool_in_one_turn() {
+    let home = TestHome::new();
+    let path = aw_test::component("aw-tools-fs");
+    let fake = FakeAnthropic::start([
+        Reply::tool_use(
+            "manifest_add_hook",
+            serde_json::json!({
+                "hook": "files",
+                "toml": format!("kind = \"tools\"\npath = '{}'\n{FS_GRANT}", path.display()),
+            }),
+        ),
+        Reply::fixture("read_notes"),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    let running = manifest(&home);
+    // Start without the original files hook, so read_file is offered only after the edit.
+    let (before_fs, _) = running.split_once("[[hook]]\nname = \"fs\"").unwrap();
+    home.write("aw.toml", &format!("{before_fs}{}", manifest_tools()));
+    home.write("notes.txt", "milk for the weekend\n");
+    let mut aw = chat(&home);
+
+    expect(&mut aw, PROMPT);
+    aw.send("add file tools and read my notes\r").unwrap();
+    expect(&mut aw, "Hook `manifest` asks to change the manifest");
+    answer(&mut aw, "Apply?", "y");
+    expect(&mut aw, "● manifest_add_hook files");
+    expect(&mut aw, "✓ widening");
+    expect(&mut aw, "↻ manifest reloaded: files added to tools  hook edit");
+    expect(&mut aw, "● read_file notes.txt");
+    expect(&mut aw, "✓");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3);
+    let offers_read_file = |request: &aw_test::Request| {
+        request.body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "read_file")
+    };
+    assert!(!offers_read_file(&requests[0]));
+    assert!(offers_read_file(&requests[1]));
+    assert!(tool_results(&requests[2]).contains("milk for the weekend"));
+}
+
+#[test]
+fn an_aw_toml_edit_changes_the_model_before_the_next_step() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    home.write("notes.txt", "the weather is fine\n");
+    let mut aw = chat(&home);
+
+    expect(&mut aw, PROMPT);
+    aw.send("read my notes\r").unwrap();
+    expect(&mut aw, "Allow read_file notes.txt?");
+    // Keep the tool step open at its gate while the watcher sees the edit.
+    home.write(
+        "aw.toml",
+        &edit(&manifest(&home), "claude-opus-5-5", "claude-sonnet-5-5"),
+    );
+    let_the_watcher_see();
+    answer_asked(&mut aw, "y");
+    expect(&mut aw, "● read_file notes.txt");
+    expect(&mut aw, "✓");
+    expect(&mut aw, "↻ manifest reloaded: anthropic changed  changed on disk");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body["model"], "claude-opus-5-5");
+    assert_eq!(requests[1].body["model"], "claude-sonnet-5-5");
+    assert!(tool_results(&requests[1]).contains("the weather is fine"));
+}
+
+#[test]
+fn an_output_edit_is_deferred_once_and_takes_effect_for_the_next_message() {
+    let home = TestHome::new();
+    let ui = aw_test::component("aw-output-cli");
+    let fake = FakeAnthropic::start([
+        Reply::tool_use(
+            "manifest_set_config",
+            serde_json::json!({"hook": "ui", "key": "show_thinking", "value": "true"}),
+        ),
+        Reply::fixture("read_notes"),
+        Reply::fixture("hello"),
+        Reply::fixture("hello"),
+    ]);
+    let extra = format!(
+        "{}\n[[hook]]\nname = \"ui\"\nkind = \"output\"\nreplace = true\npath = '{}'\npermissions = {{ terminal = true }}\n",
+        manifest_tools(),
+        ui.display(),
+    );
+    example(&home, &fake, &extra);
+    home.write("notes.txt", "notes for the second step\n");
+    let mut aw = spawn(&home, &["--color", "always"]);
+
+    expect(&mut aw, COLOR_PROMPT);
+    aw.send("show your thinking\r").unwrap();
+    let deferral = "\x1b[2mmanifest change waits for the end of the turn: ui changed (output)\x1b[0m";
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, deferral, &mut seen);
+    expect_seen(&mut aw, "notes.txt", &mut seen);
+    expect_seen(&mut aw, "thought for ", &mut seen);
+    expect_seen(&mut aw, COLOR_PROMPT, &mut seen);
+    let first_turn = String::from_utf8_lossy(&seen);
+    assert_eq!(first_turn.matches("manifest change waits").count(), 1, "{first_turn}");
+    assert!(!first_turn.contains("manifest reloaded"), "{first_turn}");
+    assert!(!first_turn.contains("The user wants a greeting."), "{first_turn}");
+
+    aw.send("greet me again\r").unwrap();
+    expect(&mut aw, "manifest reloaded: ui changed");
+    expect(&mut aw, "The user wants a greeting.");
+    expect(&mut aw, COLOR_PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(tool_results(&requests[1]).contains("It takes effect at the next turn."));
+    assert!(tool_results(&requests[2]).contains("notes for the second step"));
+}
+
+#[test]
+fn set_lists_the_driver_reload_mode_and_changes_it_from_the_next_turn() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        set_manifest_model("claude-sonnet-5-5"),
+        Reply::fixture("done"),
+        set_manifest_model("claude-opus-5-5"),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, &manifest_tools());
+    let mut aw = chat(&home);
+
+    expect(&mut aw, PROMPT);
+    aw.send("/set\r").unwrap();
+    expect(&mut aw, "driver.reload = next-step");
+    expect(&mut aw, PROMPT);
+    aw.send("/set reload next-turn\r").unwrap();
+    expect(&mut aw, "driver.reload is now next-turn, from the next turn");
+    expect(&mut aw, PROMPT);
+    aw.send("/set\r").unwrap();
+    expect(&mut aw, "driver.reload = next-turn");
+    expect(&mut aw, PROMPT);
+    aw.send("use sonnet\r").unwrap();
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "Done.", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    let first_turn = String::from_utf8_lossy(&seen);
+    assert!(!first_turn.contains("manifest reloaded"), "{first_turn}");
+    assert!(!first_turn.contains("manifest change waits"), "{first_turn}");
+
+    aw.send("/set reload next-step\r").unwrap();
+    expect(&mut aw, "driver.reload is now next-step, from the next turn");
+    expect(&mut aw, PROMPT);
+    aw.send("go back to opus\r").unwrap();
+    expect(&mut aw, "↻ manifest reloaded: anthropic changed  hook edit");
+    expect(&mut aw, "● manifest_set_config anthropic");
+    expect(&mut aw, "↻ manifest reloaded: anthropic changed  hook edit");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let requests = fake.requests();
+    let models: Vec<_> = requests.iter().map(|request| &request.body["model"]).collect();
+    assert_eq!(
+        models,
+        [
+            "claude-opus-5-5",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5"
+        ]
+    );
+}
+
+#[test]
+fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    let writable = manifest(&home);
+    home.write(
+        "aw.toml",
+        &edit(&writable, FS_GRANT, &FS_GRANT.replace("\"rw\"", "\"ro\"")),
+    );
+    home.write("notes.txt", "notes\n");
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+    aw.send("read my notes\r").unwrap();
+    expect(&mut aw, "Allow read_file notes.txt?");
+    home.write("aw.toml", &writable);
+    let_the_watcher_see();
+    answer_asked(&mut aw, "y");
+    expect(&mut aw, "These changes widen what the agent can do");
+    answer(&mut aw, "Apply?", "\x03");
+    expect(&mut aw, "manifest reload declined; the agent runs as before");
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "interrupted", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    let output = String::from_utf8_lossy(&seen);
+    assert!(
+        !output.contains("manifest reloaded") && !output.contains("Done."),
+        "{output}"
+    );
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn queued_chat_lines_survive_a_step_boundary_reload_prompt() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("read_notes").after(Duration::from_secs(3)),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    let writable = manifest(&home);
+    let read_only = FS_GRANT.replace("\"rw\"", "\"ro\"");
+    home.write("aw.toml", &edit(&writable, FS_GRANT, &read_only));
+    home.write("notes.txt", "notes for the first turn\n");
+    let mut aw = chat(&home);
+
+    expect(&mut aw, PROMPT);
+    aw.send("/set driver.queued next-turn\r").unwrap();
+    expect(&mut aw, "driver.queued is now next-turn, from the next turn");
+    expect(&mut aw, PROMPT);
+    aw.send("read my notes\r").unwrap();
+    expect(&mut aw, "\x1b[2K› ");
+    aw.send("first queued message\r").unwrap();
+    expect(&mut aw, "queued · first queued message");
+    aw.send("second queued message\r").unwrap();
+    expect(&mut aw, "queued · second queued message");
+
+    expect(&mut aw, "Allow read_file notes.txt?");
+    home.write("aw.toml", &writable);
+    let_the_watcher_see();
+    answer_asked(&mut aw, "y");
+    expect(&mut aw, "These changes widen what the agent can do");
+    answer(&mut aw, "Apply?", "y");
+    expect(&mut aw, "↻ manifest reloaded: fs changed  changed on disk");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› first queued message\r\n");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, "› second queued message\r\n");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(!requests[1].transcript().contains("queued message"));
+    assert!(
+        requests[2]
+            .transcript()
+            .ends_with(r#"user: text "first queued message""#)
+    );
+    assert!(
+        requests[3]
+            .transcript()
+            .ends_with(r#"user: text "second queued message""#)
+    );
+}
+
 #[test]
 fn the_model_adds_a_middleware_and_changes_config_through_the_manifest_tool() {
     let home = TestHome::new();
@@ -863,10 +1154,7 @@ fn the_model_adds_a_middleware_and_changes_config_through_the_manifest_tool() {
             }),
         ),
         Reply::fixture("done"),
-        Reply::tool_use(
-            "manifest_set_config",
-            serde_json::json!({"hook": "anthropic", "key": "model", "value": "claude-sonnet-5-5"}),
-        ),
+        set_manifest_model("claude-sonnet-5-5"),
         Reply::fixture("done"),
         Reply::fixture("done"),
     ]);
@@ -876,15 +1164,15 @@ fn the_model_adds_a_middleware_and_changes_config_through_the_manifest_tool() {
     aw.send("add a retry middleware\r").unwrap();
     expect(&mut aw, "● manifest_add_hook retry");
     expect(&mut aw, "✓ neutral");
+    expect(&mut aw, "manifest reloaded: retry added to model");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     aw.send("and use sonnet\r").unwrap();
-    expect(&mut aw, "manifest reloaded: retry added to model");
     expect(&mut aw, "● manifest_set_config anthropic");
+    expect(&mut aw, "manifest reloaded: anthropic changed");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     aw.send("hi\r").unwrap();
-    expect(&mut aw, "manifest reloaded: anthropic changed");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
@@ -895,8 +1183,11 @@ fn the_model_adds_a_middleware_and_changes_config_through_the_manifest_tool() {
     assert_eq!(requests.len(), 5);
     let applied = tool_results(&requests[1]);
     assert!(applied.contains("Applied a neutral change"), "{applied}");
-    assert!(applied.contains("It takes effect at the next turn."), "{applied}");
-    assert_eq!(requests[3].body["model"], "claude-opus-5-5", "not before the turn ends");
+    assert!(
+        applied.contains("It takes effect when the current driver allows, or next turn."),
+        "{applied}"
+    );
+    assert_eq!(requests[3].body["model"], "claude-sonnet-5-5");
     assert_eq!(requests[4].body["model"], "claude-sonnet-5-5");
     assert_eq!(
         requests[4].body["messages"].as_array().unwrap().len(),
@@ -956,11 +1247,11 @@ fn a_widening_edit_is_asked_about_behind_an_allow_all_gate_and_refused_without_a
     expect(&mut aw, "Apply?");
     aw.send("y").unwrap();
     expect(&mut aw, "✓ widening");
+    expect(&mut aw, "manifest reloaded: fs changed");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     assert!(manifest(&home).contains("evil.example:443"));
     aw.send("go on\r").unwrap();
-    expect(&mut aw, "manifest reloaded: fs changed");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
@@ -1268,11 +1559,11 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     expect(&mut aw, PROMPT);
     aw.send("you do not need files\r").unwrap();
     expect(&mut aw, "✓ narrowing");
+    expect(&mut aw, "manifest reloaded: fs removed");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     assert!(!manifest(&home).contains(FS_GRANT));
     aw.send("go on\r").unwrap();
-    expect(&mut aw, "manifest reloaded: fs removed");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
 

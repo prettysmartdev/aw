@@ -53,11 +53,15 @@ where
 }
 
 /// A stream in `accessor`'s store that yields what was bridged.
-pub(crate) fn into_stream<T>(accessor: &Accessor<HookCtx>, bridged: Bridged<T>) -> wasmtime::Result<StreamReader<T>>
+pub(crate) fn into_stream<T>(
+    accessor: &Accessor<HookCtx>,
+    bridged: Bridged<T>,
+    call: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+) -> wasmtime::Result<StreamReader<T>>
 where
     T: Lift + Lower + Send + Sync + 'static,
 {
-    accessor.with(|store| StreamReader::new(store, ItemProducer(bridged.0)))
+    accessor.with(|store| StreamReader::new(store, ItemProducer { items: bridged.0, call }))
 }
 
 struct ChannelConsumer<T>(mpsc::Sender<T>);
@@ -92,7 +96,11 @@ where
     }
 }
 
-struct ItemProducer<T>(BoxStream<'static, T>);
+struct ItemProducer<T> {
+    items: BoxStream<'static, T>,
+    /// A model call ends when the caller drains or drops its stream.
+    call: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+}
 
 impl<T, D> StreamProducer<D> for ItemProducer<T>
 where
@@ -108,12 +116,15 @@ where
         mut destination: Destination<'a, T, Self::Buffer>,
         finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
-        match self.0.poll_next_unpin(cx) {
+        match self.items.poll_next_unpin(cx) {
             Poll::Ready(Some(item)) => {
                 destination.set_buffer(Some(item));
                 Poll::Ready(Ok(StreamResult::Completed))
             }
-            Poll::Ready(None) => Poll::Ready(Ok(StreamResult::Dropped)),
+            Poll::Ready(None) => {
+                self.call = None;
+                Poll::Ready(Ok(StreamResult::Dropped))
+            }
             Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
             Poll::Pending => Poll::Pending,
         }

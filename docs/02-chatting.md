@@ -31,8 +31,9 @@ Slash commands are never sent to the model. The input hook answers its own and s
 |---|---|---|
 | `/help` | the input hook | Lists every command, with its arguments and where it comes from. |
 | `/quit` | the input hook | Ends the chat. |
-| `/set [<hook>.<key> [<value>]]` | aw | Alone, lists the settings that may change now, their values and where each comes from. With a setting, changes it from the next turn; without a value, offers its values. |
-| `/reload` | aw | Reloads the manifest before your next message; see [Reloading](03-manifests.md#reloading). |
+| `/set [<hook>.<key> [<value>]]` | aw | Alone, lists the settings that may change now, their values and where each comes from. With a setting, changes it from the next turn. Without a value, it offers the setting's values. The default driver's settings include `queued` for message timing and `reload` for manifest reload timing. |
+| `/queued [<value>]` | driver | Sets when waiting messages enter the conversation, either `between-steps` or `next-turn`. |
+| `/reload` | aw | Queues a reload. aw answers `the manifest reloads when the current driver allows, or next turn`. See [Reloading](03-manifests.md#reloading). |
 | `/model [<id>]` | the model hook | Changes the model from the next turn. Alone, lists the models the provider offers, the current one marked, to pick with the arrow keys and Enter. |
 | `/effort [<level>]` | the model hook | Changes how much the model thinks, from the next turn. |
 | `/compact` | `aw-context-compact`, when you add it | Summarises older turns now. |
@@ -41,7 +42,7 @@ Slash commands are never sent to the model. The input hook answers its own and s
 | `/manifest [undo]` | `aw-tools-manifest`, which setup offers to add | Alone, shows the manifest file and the default hooks below it. `undo` restores the file as it was before the last edit the agent made, asking first when that widens; see [Edits from the agent](03-manifests.md#edits-from-the-agent). |
 | `/usage`, `/show-usage` | `aw-status-usage`, when you add it | Shows the session's usage; switches the usage on the status line on or off (see [The status line](#the-status-line)). |
 
-Other hooks add their own: a setting a component lets change during a session gets a command, and the command of an on-or-off setting typed alone switches it on, and typed again, off; and a component can offer commands of its own (see [Writing a hook](05-writing-hooks.md#settings-and-slash-commands)). `/help` lists what your manifest has. A change takes effect when the turn ends: the hook starts again with its new settings, keeping the conversation and what it remembers. If it cannot start again, it keeps running as it was and you are told why ([AW0227](08-error-reference.md#aw0227)).
+A component may give a runtime setting its own command or offer other [commands](05-writing-hooks.md#settings-and-slash-commands). Typing the command of an on-or-off setting alone switches it on, and typing it again switches it off. `/help` lists what your manifest has. A setting change takes effect from the next turn. The driver reads its updated settings when the turn starts. Other hooks start again with their new settings and keep the conversation and what they remember. If a hook cannot start again, it keeps running as it was and you are told why ([AW0227](08-error-reference.md#aw0227)).
 
 ```
 › /model claude-sonnet-5-5
@@ -87,7 +88,7 @@ anthropic · claude-fable-5-2
 - The line sits under the answer and the tool lines, and above the status lines. You edit it with the usual keys: Left, Right, Home, End, Backspace, Delete, Ctrl-A, Ctrl-E and Ctrl-U; Alt-Enter or Ctrl-J starts a new line; pasted text goes in as typed. History, Tab completion and suggestions are only at the prompt between turns.
 - Enter **queues** the message. It shows dim above the line as `queued · …`, in the order you sent it. A queued slash command shows what it does after it, as `/help` would describe it.
 - You can't edit or remove a message once it is queued. To take queued messages back, press Ctrl-C (see [Stopping](#stopping)).
-- When a gate asks to approve a tool call, the line and the queue are hidden and your keys answer the question; the line comes back as you left it.
+- When a gate asks to approve a tool call or aw asks to approve a manifest change, the line and queue are hidden while your keys answer the question. They come back as you left them.
 
 When a queued message goes to the agent, it leaves the queue and shows in the conversation as if you had just sent it (`› also check the docs build`). When that happens is up to the [driver](01-concepts.md). The default driver has two ways, set with `queued` in its config:
 
@@ -105,7 +106,7 @@ source = "aw:driver-default@0.1"
 config = { queued = "next-turn" }
 ```
 
-The driver's config is set for the session: there is no command to change `queued` while you chat. Another driver may take queued messages differently; one that doesn't take them mid-turn runs each as its own turn.
+During a chat, `/set driver.queued next-turn` gives each queued message its own turn, and `/set driver.queued between-steps` lets plain messages enter a running turn. `/set driver.reload next-turn` or `/set driver.reload next-step` changes when the driver allows [manifest reloads](03-manifests.md#reloading). Each setting change applies from the next turn. Other drivers define their own rules for queued messages.
 
 Slash commands always wait for the turn to end, and so does everything you queued after one: a command runs between turns, as if you had typed it at the prompt, so `/model` or `/set` never change anything halfway through a turn. Any queued line that starts with `/` waits, even one that is a message, such as `/etc/hosts: what is it?`. `/quit` sent during a turn ends the chat once the turn ends. **Anything you queued after `/quit` is never sent, and is lost when the chat ends.**
 

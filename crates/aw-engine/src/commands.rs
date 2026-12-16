@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use aw_data::{CommandDecl, ResolvedConfig, SettingError, SettingValues, Settings};
 
+use crate::bindings::turn::StepOutcome;
 use crate::bindings::types::{Choice, CommandChoice, CommandSpec, HookError, ModelInfo, Outcome, Question};
 use crate::error::{FailureReason, HookRef};
 use crate::graph::HookHandle;
@@ -25,7 +26,8 @@ use crate::wit;
 pub enum Builtin {
     /// `/set [<hook>.<key> [<value>]]`: lists or changes run-time settings.
     Set,
-    /// `/reload`: reloads the manifest at the next turn boundary.
+    /// `/reload`: reloads the manifest at the next boundary that may take
+    /// the change.
     Reload,
 }
 
@@ -45,7 +47,7 @@ impl Builtin {
     pub fn summary(self) -> &'static str {
         match self {
             Builtin::Set => "list the settings, or change one for the rest of the session",
-            Builtin::Reload => "reload the manifest before your next message",
+            Builtin::Reload => "queue a manifest reload",
         }
     }
 
@@ -62,6 +64,10 @@ impl Builtin {
         Builtin::ALL.into_iter().find(|builtin| builtin.name() == name)
     }
 }
+
+/// What `/reload` answers. The host promises no reload mid-turn: whether
+/// there is a step boundary is the driver's choice.
+const RELOAD_ANSWER: &str = "the manifest reloads when the current driver allows, or next turn";
 
 /// What `source` says of a command the host answers.
 pub const BUILTIN_SOURCE: &str = "aw";
@@ -107,27 +113,69 @@ pub enum ReloadTrigger {
     Manifest,
 }
 
-/// A reload that reached the turn boundary, for the session to carry out.
-pub(crate) struct ReloadRequest {
-    pub(crate) trigger: ReloadTrigger,
-    /// Answered once the reload is done or refused.
-    pub(crate) done: tokio::sync::oneshot::Sender<()>,
+/// What a hook reads from `wasi:config`: keys and their encoded values.
+pub(crate) type WasiConfig = Vec<(String, String)>;
+
+/// Where in the driver's loop a reload is offered (`wit.md` rule 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Boundary {
+    /// Between two steps of a turn: the driver called `aw:host/turn.step`.
+    /// Only a reload that changes nothing but model, context, tools and
+    /// gate hooks may apply here.
+    Step,
+    /// Between turns: the driver's call to the head of the `input` stack
+    /// returned. Any reload a running session can take applies here.
+    Turn,
 }
 
-/// Changes that wait for the next turn boundary: the hooks to re-create,
-/// with the config each runs with next, and a reload of the manifest.
+/// A reload that reached a boundary, for the session to carry out.
+pub(crate) struct ReloadRequest {
+    pub(crate) trigger: ReloadTrigger,
+    /// The boundary it reached.
+    pub(crate) boundary: Boundary,
+    /// Answered once the reload is done, refused or deferred, with what
+    /// came of it.
+    done: tokio::sync::oneshot::Sender<StepOutcome>,
+    queue: Arc<Mutex<Option<Queued>>>,
+    /// A step owns the routes through approval and the swap, even if
+    /// the caller stops waiting for its answer.
+    step: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
+}
+
+/// A reload that waits for a boundary.
+struct Queued {
+    /// What asked for it first.
+    trigger: ReloadTrigger,
+    /// Whether a step boundary already found that it waits for the turn
+    /// boundary, so later steps need not ask again. A new request clears
+    /// it: the manifest may have changed again.
+    deferred: bool,
+}
+
+/// Changes that wait for the next boundary: the hooks to re-create, with
+/// the config each runs with next, and a reload of the manifest.
 ///
-/// The boundary is the moment the driver's call to the head of the `input`
-/// stack returns (`wit.md` rule 10): no other call is in flight, so no hook
-/// is torn down mid-call. Each hook is re-created on its own; one that
-/// fails keeps its old instance and config, and the failure is reported.
-/// A reload applies after the re-creations, through the running session,
-/// which swaps the whole graph or keeps it.
+/// The turn boundary is the moment the driver's call to the head of the
+/// `input` stack returns (`wit.md` rule 10): no other call is in flight, so
+/// no hook is torn down mid-call. Each hook is re-created on its own; one
+/// that fails keeps its old instance and config, and the failure is
+/// reported. The driver is the exception: its `run` is the session, so its
+/// changed settings go into the config store it reads. A reload applies after
+/// the re-creations, through the session, which swaps the whole graph or keeps it.
+///
+/// A step boundary is the moment the driver calls `aw:host/turn.step`
+/// while no other hook serves a call. Only a reload is offered there, and
+/// the session's frontend decides whether it may apply mid-turn; one it
+/// defers stays queued for the turn boundary. Re-creations always wait
+/// for the turn boundary.
 #[derive(Default)]
 pub struct TurnBoundary {
+    /// A read guard spans a whole routed operation, including the gaps
+    /// between listing, gating and forwarding, or a returned model stream.
+    pub(crate) calls: Arc<tokio::sync::RwLock<()>>,
     pending: Mutex<BTreeMap<String, ResolvedConfig>>,
     handles: Mutex<BTreeMap<String, HookHandle>>,
-    reload: Mutex<Option<ReloadTrigger>>,
+    reload: Arc<Mutex<Option<Queued>>>,
     reloads: Mutex<Option<tokio::sync::mpsc::UnboundedSender<ReloadRequest>>>,
 }
 
@@ -142,10 +190,16 @@ impl TurnBoundary {
         *lock(&self.reloads) = Some(reloads);
     }
 
-    /// Reloads the manifest at the next turn boundary. Several requests
-    /// before it make one reload.
+    /// Reloads the manifest at the next boundary that may take the change:
+    /// a step boundary the driver offers, else the turn boundary. Several
+    /// requests before it make one reload, named after the first.
     pub fn reload(&self, trigger: ReloadTrigger) {
-        lock(&self.reload).get_or_insert(trigger);
+        lock(&self.reload)
+            .get_or_insert(Queued {
+                trigger,
+                deferred: false,
+            })
+            .deferred = false;
     }
 
     /// Re-creates `hook` with `config` at the next turn boundary. A later
@@ -163,49 +217,139 @@ impl TurnBoundary {
     /// Applies what waits: re-creates each hook, in name order. Returns the
     /// hooks that could not be re-created, with why; they keep their old
     /// instance.
-    pub(crate) async fn apply(&self) -> Vec<(HookRef, FailureReason)> {
+    ///
+    /// The `driver` is never re-created: its `run` is the session. Its
+    /// new config is returned instead, for the caller to put in the config
+    /// store the running driver reads.
+    pub(crate) async fn apply(&self, driver: Option<&str>) -> (Vec<(HookRef, FailureReason)>, Option<WasiConfig>) {
         let pending = std::mem::take(&mut *lock(&self.pending));
         let mut failed = Vec::new();
+        let mut driver_config = None;
         for (hook, config) in pending {
             let Some(handle) = lock(&self.handles).get(&hook).cloned() else {
                 continue;
             };
-            let config = config
+            let config: WasiConfig = config
                 .iter()
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect();
+            if driver == Some(hook.as_str()) {
+                driver_config = Some(config);
+                continue;
+            }
             if let Err(reason) = handle.recreate(config).await {
                 failed.push((handle.hook().clone(), reason));
             }
         }
-        failed
+        (failed, driver_config)
     }
 
-    /// Carries out a reload that waits, through the session, and returns
-    /// once it is done or refused.
-    async fn apply_reload(&self) {
-        let Some(trigger) = lock(&self.reload).take() else {
-            return;
+    /// Offers a reload that waits to the session at `boundary`, and returns
+    /// once it is done, refused or deferred, with what came of it. One the
+    /// session defers at a step stays queued for the turn boundary, and
+    /// later steps answer `deferred` without asking again until another
+    /// reload is asked for.
+    async fn apply_reload(&self, boundary: Boundary) -> StepOutcome {
+        // Never wait for a call to finish. A driver offering a step
+        // concurrently with a call must see unchanged and can try again.
+        let step = if boundary == Boundary::Step {
+            let Ok(guard) = Arc::clone(&self.calls).try_write_owned() else {
+                return StepOutcome::Unchanged;
+            };
+            Some(guard)
+        } else {
+            None
+        };
+        let trigger = {
+            let mut queued = lock(&self.reload);
+            match queued.as_ref() {
+                None => return StepOutcome::Unchanged,
+                Some(queued) if queued.deferred && boundary == Boundary::Step => return StepOutcome::Deferred,
+                Some(_) => queued.take().map(|queued| queued.trigger),
+            }
+        };
+        let Some(trigger) = trigger else {
+            return StepOutcome::Unchanged;
         };
         let Some(reloads) = lock(&self.reloads).clone() else {
-            return;
+            return StepOutcome::Unchanged;
         };
         let (done, receiver) = tokio::sync::oneshot::channel();
-        if reloads.send(ReloadRequest { trigger, done }).is_ok() {
-            let _ = receiver.await;
+        let request = ReloadRequest {
+            queue: Arc::clone(&self.reload),
+            step,
+            trigger,
+            boundary,
+            done,
+        };
+        if reloads.send(request).is_err() {
+            return StepOutcome::Unchanged;
         }
+        receiver.await.unwrap_or(StepOutcome::Unchanged)
+    }
+}
+
+impl ReloadRequest {
+    /// Requeue before releasing the routes, even if the guest cancelled
+    /// its step while the frontend was asking for approval.
+    pub(crate) fn finish(self, outcome: StepOutcome) {
+        if outcome == StepOutcome::Deferred && self.boundary == Boundary::Step {
+            // Still the first request's reload. One asked for meanwhile
+            // makes the next step look again.
+            let trigger = self.trigger;
+            let mut queued = lock(&self.queue);
+            match queued.as_mut() {
+                Some(queued) => queued.trigger = trigger,
+                None => {
+                    *queued = Some(Queued {
+                        trigger,
+                        deferred: true,
+                    });
+                }
+            }
+        }
+        drop(self.step);
+        let _ = self.done.send(outcome);
     }
 }
 
 /// Applies what waits for the turn boundary, reporting each hook that
-/// could not be re-created, then a reload.
-pub(crate) async fn end_turn(services: &Services) {
-    for (hook, reason) in services.registry.boundary.apply().await {
+/// could not be re-created, then a reload. Returns the config the running
+/// driver reads from now on, when its settings changed: the caller, which
+/// holds the driver's instance, puts it in its config store.
+pub(crate) async fn end_turn(services: &Services) -> Option<WasiConfig> {
+    let registry = &services.registry;
+    let (failed, driver_config) = registry.boundary.apply(registry.driver.as_deref()).await;
+    {
+        let mut requested = lock(&registry.settings);
+        let mut active = lock(&registry.active);
+        for (hook, _) in &failed {
+            requested.restore_runtime(&hook.name, &active);
+        }
+        active.clone_from(&requested);
+    }
+    for (hook, reason) in failed {
         let _ = services
             .events
             .send(SessionEvent::Rejected(Rejection::Recreate { hook, reason }));
     }
-    services.registry.boundary.apply_reload().await;
+    services.registry.boundary.apply_reload(Boundary::Turn).await;
+    driver_config
+}
+
+/// Offers a queued reload at a step boundary, and says what came of it.
+/// Hooks waiting to be re-created with changed settings are left for the
+/// turn boundary. The caller has checked that this is a step boundary
+/// ([`Registry::between_steps`]).
+pub(crate) async fn end_step(services: &Services) -> StepOutcome {
+    services.registry.boundary.apply_reload(Boundary::Step).await
+}
+
+/// Whether `caller` is at a step boundary: it is the session's `driver`,
+/// and of the calls each hook serves (`serving`, by hook name) there is
+/// only the driver's own `run`.
+fn between_steps<'a>(driver: Option<&str>, caller: &str, mut serving: impl Iterator<Item = (&'a str, usize)>) -> bool {
+    driver == Some(caller) && serving.all(|(hook, calls)| if hook == caller { calls <= 1 } else { calls == 0 })
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -225,21 +369,29 @@ pub(crate) struct CommandHooks {
 
 /// The session's slash commands.
 pub(crate) struct Registry {
+    /// Includes changes acknowledged by /set, even before they apply.
     settings: Mutex<Settings>,
+    /// Values the running instances actually read. Only these may carry
+    /// over into the graph at a step boundary.
+    active: Mutex<Settings>,
     hooks: Mutex<CommandHooks>,
     /// What each command hook listed last.
     listed: Mutex<Vec<(String, CommandSpec)>>,
     handles: Mutex<BTreeMap<String, HookHandle>>,
+    /// The session's driver, which a reload never changes.
+    driver: Option<String>,
     pub(crate) boundary: Arc<TurnBoundary>,
 }
 
 impl Registry {
-    pub(crate) fn new(settings: Settings, hooks: CommandHooks) -> Self {
+    pub(crate) fn new(settings: Settings, hooks: CommandHooks, driver: Option<String>) -> Self {
         Self {
+            active: Mutex::new(settings.clone()),
             settings: Mutex::new(settings),
             hooks: Mutex::new(hooks),
             listed: Mutex::new(Vec::new()),
             handles: Mutex::new(BTreeMap::new()),
+            driver,
             boundary: Arc::new(TurnBoundary::default()),
         }
     }
@@ -252,10 +404,40 @@ impl Registry {
     /// Routes to the hooks of a reloaded manifest from now on, with its
     /// settings.
     pub(crate) fn reconfigure(&self, settings: Settings, hooks: CommandHooks, handles: BTreeMap<String, HookHandle>) {
-        *lock(&self.settings) = settings;
+        let mut requested = lock(&self.settings);
+        let mut next = settings.clone();
+        next.keep_runtime(&requested);
+        // Rebase outstanding changes on the new manifest, dropping ones
+        // whose hook or runtime setting disappeared. Never send a saved
+        // config (which may include secrets) into a replacement hook.
+        lock(&self.boundary.pending).retain(|hook, config| {
+            let Some(updated) = next.config_for(hook) else {
+                return false;
+            };
+            if Some(&updated) == settings.config_for(hook).as_ref() {
+                return false;
+            }
+            *config = updated;
+            true
+        });
+        *lock(&self.active) = settings;
+        *requested = next;
         *lock(&self.hooks) = hooks;
         lock(&self.listed).clear();
         self.attach(handles);
+    }
+
+    /// Whether `caller` is at a step boundary: it is the session's driver
+    /// and no hook serves a call but the driver its own `run`. The host
+    /// counts the calls itself, so a hook cannot have the graph swapped
+    /// under a call another hook has in flight.
+    pub(crate) fn between_steps(&self, caller: &str) -> bool {
+        let handles = lock(&self.handles);
+        between_steps(
+            self.driver.as_deref(),
+            caller,
+            handles.iter().map(|(hook, handle)| (hook.as_str(), handle.serving())),
+        )
     }
 
     fn handle(&self, hook: &str) -> Option<HookHandle> {
@@ -377,9 +559,7 @@ impl Registry {
                 Builtin::Set => self.set(args).await.map(Some).map_err(reject),
                 Builtin::Reload => {
                     self.boundary.reload(ReloadTrigger::Command);
-                    Ok(Some(Outcome::Done(Some(
-                        "the manifest reloads before your next message".to_string(),
-                    ))))
+                    Ok(Some(Outcome::Done(Some(RELOAD_ANSWER.to_string()))))
                 }
             };
         }
@@ -640,6 +820,10 @@ impl Registry {
         }
     }
 
+    pub(crate) fn active_settings(&self) -> Settings {
+        lock(&self.active).clone()
+    }
+
     /// The settings, for the session's frontend and tests.
     pub(crate) fn settings(&self) -> Settings {
         lock(&self.settings).clone()
@@ -722,5 +906,174 @@ mod tests {
         assert_eq!(Builtin::named("reload"), Some(Builtin::Reload));
         assert_eq!(Builtin::named("model"), None);
         assert!(Builtin::ALL.iter().all(|builtin| !builtin.summary().is_empty()));
+    }
+
+    #[tokio::test]
+    async fn reload_says_when_the_manifest_reloads() {
+        let registry = Registry::new(Settings::default(), CommandHooks::default(), None);
+        let (events, _shown) = tokio::sync::mpsc::unbounded_channel();
+        let outcome = registry.run("/reload", "input", &events).await.unwrap();
+        assert_eq!(
+            outcome,
+            Some(Outcome::Done(Some(
+                "the manifest reloads when the current driver allows, or next turn".to_string()
+            )))
+        );
+        assert!(registry.boundary.is_pending());
+    }
+
+    #[test]
+    fn only_the_driver_is_between_steps() {
+        let serving = [("driver", 1), ("llm", 0), ("tools", 0)];
+        assert!(between_steps(Some("driver"), "driver", serving.into_iter()));
+        // Any other hook, whatever is in flight, is never at a step boundary.
+        assert!(!between_steps(Some("driver"), "tools", serving.into_iter()));
+        assert!(!between_steps(
+            Some("driver"),
+            "tools",
+            [("driver", 0), ("tools", 1)].into_iter()
+        ));
+        // Nor is anyone in a session without a driver.
+        assert!(!between_steps(None, "driver", serving.into_iter()));
+    }
+
+    #[test]
+    fn a_call_in_flight_is_not_between_steps() {
+        // Another hook serves a call: a tool still running, say.
+        assert!(!between_steps(
+            Some("driver"),
+            "driver",
+            [("driver", 1), ("llm", 0), ("tools", 1)].into_iter()
+        ));
+        // The driver serves a call besides its own `run`.
+        assert!(!between_steps(
+            Some("driver"),
+            "driver",
+            [("driver", 2), ("tools", 0)].into_iter()
+        ));
+    }
+
+    /// Answers each reload the boundary offers with the next of `answers`,
+    /// and returns the boundaries it was offered at.
+    fn session(
+        boundary: &TurnBoundary,
+        answers: Vec<StepOutcome>,
+    ) -> tokio::task::JoinHandle<Vec<(ReloadTrigger, Boundary)>> {
+        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel::<ReloadRequest>();
+        boundary.serve_reloads(sender);
+        tokio::spawn(async move {
+            let mut offered = Vec::new();
+            for answer in answers {
+                let Some(request) = requests.recv().await else { break };
+                offered.push((request.trigger, request.boundary));
+                request.finish(answer);
+            }
+            offered
+        })
+    }
+
+    #[tokio::test]
+    async fn a_step_with_nothing_queued_is_unchanged_and_asks_nobody() {
+        let boundary = TurnBoundary::default();
+        let session = session(&boundary, Vec::new());
+        assert_eq!(boundary.apply_reload(Boundary::Step).await, StepOutcome::Unchanged);
+        assert_eq!(session.await.unwrap(), []);
+    }
+
+    #[tokio::test]
+    async fn a_reload_applied_at_a_step_is_no_longer_queued() {
+        let boundary = TurnBoundary::default();
+        let session = session(&boundary, vec![StepOutcome::Reloaded]);
+        boundary.reload(ReloadTrigger::Manifest);
+        // The watcher sees the same change: still one reload, the first's.
+        boundary.reload(ReloadTrigger::Watcher);
+        assert_eq!(boundary.apply_reload(Boundary::Step).await, StepOutcome::Reloaded);
+        assert!(!boundary.is_pending());
+        assert_eq!(boundary.apply_reload(Boundary::Turn).await, StepOutcome::Unchanged);
+        assert_eq!(session.await.unwrap(), [(ReloadTrigger::Manifest, Boundary::Step)]);
+    }
+
+    #[tokio::test]
+    async fn a_reload_deferred_at_a_step_waits_for_the_turn() {
+        let boundary = TurnBoundary::default();
+        let session = session(
+            &boundary,
+            vec![StepOutcome::Deferred, StepOutcome::Deferred, StepOutcome::Reloaded],
+        );
+        boundary.reload(ReloadTrigger::Watcher);
+        assert_eq!(boundary.apply_reload(Boundary::Step).await, StepOutcome::Deferred);
+        assert!(boundary.is_pending(), "it stays queued");
+        // Later steps answer without asking the session again.
+        assert_eq!(boundary.apply_reload(Boundary::Step).await, StepOutcome::Deferred);
+        // Until another reload is asked for: the manifest may differ now.
+        boundary.reload(ReloadTrigger::Command);
+        assert_eq!(boundary.apply_reload(Boundary::Step).await, StepOutcome::Deferred);
+        // The turn boundary takes it, named after the first request.
+        assert_eq!(boundary.apply_reload(Boundary::Turn).await, StepOutcome::Reloaded);
+        assert!(!boundary.is_pending());
+        assert_eq!(
+            session.await.unwrap(),
+            [
+                (ReloadTrigger::Watcher, Boundary::Step),
+                (ReloadTrigger::Watcher, Boundary::Step),
+                (ReloadTrigger::Watcher, Boundary::Turn),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_step_keeps_routes_locked_and_does_not_lose_a_deferral() {
+        let boundary = Arc::new(TurnBoundary::default());
+        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        boundary.serve_reloads(sender);
+        boundary.reload(ReloadTrigger::Watcher);
+        let driver = Arc::clone(&boundary);
+        let step = tokio::spawn(async move { driver.apply_reload(Boundary::Step).await });
+        let request = requests.recv().await.unwrap();
+        step.abort();
+        assert!(step.await.is_err());
+        assert!(boundary.calls.try_read().is_err());
+        request.finish(StepOutcome::Deferred);
+        assert!(boundary.calls.try_read().is_ok());
+        assert_eq!(boundary.apply_reload(Boundary::Step).await, StepOutcome::Deferred);
+        let session = session(&boundary, vec![StepOutcome::Reloaded]);
+        assert_eq!(boundary.apply_reload(Boundary::Turn).await, StepOutcome::Reloaded);
+        assert_eq!(session.await.unwrap(), [(ReloadTrigger::Watcher, Boundary::Turn)]);
+    }
+
+    #[tokio::test]
+    async fn a_step_leaves_changed_settings_for_the_turn() {
+        let boundary = TurnBoundary::default();
+        let session = session(&boundary, vec![StepOutcome::Reloaded]);
+        boundary.recreate("driver", ResolvedConfig::default());
+        boundary.reload(ReloadTrigger::Command);
+        assert_eq!(boundary.apply_reload(Boundary::Step).await, StepOutcome::Reloaded);
+        assert!(boundary.is_pending(), "the re-creation still waits");
+        assert_eq!(lock(&boundary.pending).len(), 1);
+        session.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_turn_boundary_hands_the_driver_its_changed_config() {
+        let boundary = TurnBoundary::default();
+        let hook = HookRef {
+            name: "driver".to_string(),
+            location: None,
+        };
+        let (handle, _inbox) = HookHandle::new(hook, Arc::default());
+        boundary.attach(BTreeMap::from([("driver".to_string(), handle)]));
+        let mut config = ResolvedConfig::default();
+        config.set("reload", "next-turn".into());
+        boundary.recreate("driver", config);
+
+        // Nothing serves the handle: a re-creation would fail. The driver
+        // is not re-created; its config comes back for its config store.
+        let (failed, driver_config) = boundary.apply(Some("driver")).await;
+        assert!(failed.is_empty());
+        assert_eq!(
+            driver_config,
+            Some(vec![("reload".to_string(), "next-turn".to_string())])
+        );
+        assert!(!boundary.is_pending());
     }
 }

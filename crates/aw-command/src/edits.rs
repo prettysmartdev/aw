@@ -8,7 +8,7 @@
 //! widens (refused without a chat), and its new components fetched and
 //! pinned. Only then are the file and its lock written, under the file's
 //! edit lock and only over the file the session runs, with a numbered
-//! backup; the reload waits for the turn boundary, where the watcher and
+//! backup. The reload waits for an eligible boundary, where the watcher and
 //! the reload see the same file and ask nothing again. A failure at any
 //! step changes nothing, and a staged edit whose reload cannot apply is
 //! undone.
@@ -18,7 +18,9 @@ use std::path::PathBuf;
 
 use aw_data::manifest::{Classification, Edit, ManifestHistory, ManifestLock, classify, edit};
 use aw_data::{Digest, HookOrigin, Lockfile, ResolvedManifest, SourceFile};
-use aw_engine::{EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest, ReloadTrigger};
+use aw_engine::{
+    AppliesAt, EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest, ReloadTrigger,
+};
 
 use crate::error::AwError;
 use crate::frontend::Notice;
@@ -250,8 +252,8 @@ impl Reloader<'_> {
         let before = self.staged_manifest();
         self.check_targets(hook, before, &after, &edited.targets)?;
         let batch = classify(before, &after);
-        restart(&classify(&self.running, &after))?;
-        Ok(summary(&batch))
+        let reload = classify(&self.running, &after);
+        Ok(summary(&batch, &reload))
     }
 
     /// Refuses edits to `hook`'s own entry and to any entry that holds the
@@ -380,13 +382,23 @@ impl Reloader<'_> {
         self.check_targets(hook, self.staged_manifest(), &after, &targets)?;
         self.check_known_config(&after, &lock)?;
         if text == base {
-            return Ok(summary(&classify(self.staged_manifest(), &after)));
+            return Ok(summary(
+                &classify(self.staged_manifest(), &after),
+                &classify(&self.running, &after),
+            ));
         }
 
         // Approve and fetch against what runs, as at the turn boundary.
         let mut approved = self
             .staged
             .as_ref()
+            .filter(|staged| {
+                // Two different changes can have the same description,
+                // for example successive edits to a gate's config.
+                staged.lock == lock
+                    && staged.manifest.plugins() == after.plugins()
+                    && !classify(&staged.manifest, &after).is_widening()
+            })
             .map(|staged| staged.approved.clone())
             .unwrap_or_default();
         let ask = Ask {
@@ -408,6 +420,7 @@ impl Reloader<'_> {
 
         // The batch, as it changes what the last edit made.
         let batch = classify(self.staged_manifest(), &after);
+        let reload = classify(&self.running, &after);
 
         // Nothing is written over a file someone changed meanwhile.
         self.check_unchanged(&base)?;
@@ -431,7 +444,12 @@ impl Reloader<'_> {
         if let Some(number) = undone {
             let _ = history.remove(number);
         }
-        self.writes.record(&[path.clone(), lock_path]);
+        let written_lock = if lock_changed {
+            Some(lock.to_toml().into_bytes())
+        } else {
+            lock_before.clone()
+        };
+        self.writes.record(&text, written_lock);
         let staged = self.staged.take();
         let mut backups = staged.as_ref().map(|staged| staged.backups.clone()).unwrap_or_default();
         backups.extend(backup);
@@ -440,13 +458,14 @@ impl Reloader<'_> {
         }
         self.staged = Some(Staged {
             text,
+            lock,
             approved,
             before: staged.map_or_else(|| (base, lock_before), |staged| staged.before),
             backups,
             manifest: after,
         });
         self.boundary.reload(ReloadTrigger::Manifest);
-        Ok(summary(&batch))
+        Ok(summary(&batch, &reload))
     }
 }
 
@@ -465,23 +484,26 @@ fn config_refusal(error: &AwError) -> bool {
     )
 }
 
-/// Refuses a change the running session cannot take.
-fn restart(classification: &Classification) -> Result<(), Refused> {
-    if classification.restart.is_empty() {
-        return Ok(());
-    }
-    Err(Refused::Failed(AwError::ReloadFailed {
-        cause: Box::new(AwError::from(aw_engine::EngineError::NeedsRestart {
-            reasons: classification.restart.clone(),
-        })),
-    }))
-}
-
-fn summary(classification: &Classification) -> EditSummary {
+/// What `batch` changes, and when the `reload` it is part of applies:
+/// every edit not yet running reloads at once, so the batch takes effect
+/// when all of them, against what runs, may.
+fn summary(classification: &Classification, reload: &Classification) -> EditSummary {
     EditSummary {
         class: classification.class,
+        applies: applies_at(reload),
         diff: classification.diff.clone(),
         changes: classification.changes.iter().map(ToString::to_string).collect(),
+    }
+}
+
+/// When `reload`, classified against what runs, takes effect.
+fn applies_at(reload: &Classification) -> AppliesAt {
+    if !reload.restart.is_empty() {
+        AppliesAt::Restart
+    } else if reload.applies_mid_turn() {
+        AppliesAt::NextStep
+    } else {
+        AppliesAt::NextTurn
     }
 }
 
@@ -515,9 +537,12 @@ mod tests {
     }
 
     impl ReloadApproval for Watching {
-        fn approve<'a>(&'a mut self, _: &'a ApprovalRequest) -> LocalBoxFuture<'a, bool> {
+        fn approve<'a>(
+            &'a mut self,
+            _: &'a ApprovalRequest,
+        ) -> LocalBoxFuture<'a, Result<bool, aw_engine::TerminalError>> {
             self.asked += 1;
-            Box::pin(async { true })
+            Box::pin(async { Ok(true) })
         }
     }
 

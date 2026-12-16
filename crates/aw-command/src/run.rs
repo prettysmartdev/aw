@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{
-    EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest, Reconfigured, Reload, ReloadTrigger,
-    Runtime, Session, SessionEvent, SessionFrontend, Terminal, TurnBoundary,
+    Boundary, EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest, Reconfigured, ReloadAnswer,
+    ReloadTrigger, Runtime, Session, SessionEvent, SessionFrontend, Terminal, TurnBoundary,
 };
 use futures::future::{Either, LocalBoxFuture};
 
@@ -190,7 +190,7 @@ impl RunCommand {
         let writes = Arc::new(HostWrites::default());
         let mut events = Events {
             frontend,
-            turns,
+            turns: turns.clone(),
             states: Rc::clone(&states),
             reloader: Reloader::new(
                 &runtime,
@@ -203,7 +203,7 @@ impl RunCommand {
                 Arc::clone(&boundary),
                 Arc::clone(&writes),
             )
-            .reporting(states),
+            .reporting(states, turns),
         };
         let triggers = futures::future::join(watch(files, Arc::clone(&boundary), writes), signals(hang_ups, boundary));
         let run = session.run_with_frontend(&mut events);
@@ -320,9 +320,9 @@ struct Events<'a, 'r> {
 }
 
 impl SessionFrontend for Events<'_, '_> {
-    fn reload(&mut self, trigger: ReloadTrigger) -> LocalBoxFuture<'_, Option<Reload>> {
+    fn reload(&mut self, trigger: ReloadTrigger, boundary: Boundary) -> LocalBoxFuture<'_, ReloadAnswer> {
         let Events { frontend, reloader, .. } = self;
-        Box::pin(reloader.reload(trigger, &mut **frontend))
+        Box::pin(reloader.reload(trigger, boundary, &mut **frontend))
     }
 
     fn reloaded(&mut self, result: Result<Reconfigured, EngineError>) {

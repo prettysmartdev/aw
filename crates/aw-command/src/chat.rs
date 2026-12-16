@@ -635,6 +635,13 @@ impl Drop for Reading {
 pub(crate) struct ChatTurns(Arc<Shared>);
 
 impl ChatTurns {
+    /// Ctrl-C at the host's approval prompt stops the turn just like
+    /// Ctrl-C at a hook's question.
+    pub(crate) fn interrupt(&self) {
+        self.0.stop_turn();
+        self.0.interrupts.press();
+    }
+
     /// Follows `activity`. False for the end of a turn followed by a
     /// queued line, and for a read answered at once from the queue: aw does
     /// not wait for the user, so the terminal is not told it is idle.

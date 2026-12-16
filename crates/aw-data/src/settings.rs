@@ -559,7 +559,6 @@ impl Settings {
                     return Err(widens("be a flag or command, because it holds a secret"));
                 }
             }
-            let is_driver = hook.joins(HookKind::Driver);
             // A hook in a named stack, such as a summariser's model, serves
             // other hooks, not the user: its settings claim no flag or
             // command name unless the manifest gives it one, so it never
@@ -579,7 +578,7 @@ impl Settings {
                     &decl.flag,
                     decl.key.replace('_', "-"),
                 );
-                let runtime = decl.runtime && change.and_then(|change| change.runtime) != Some(false) && !is_driver;
+                let runtime = decl.runtime && change.and_then(|change| change.runtime) != Some(false);
                 let command = pick(
                     change.and_then(|change| change.command.as_ref()),
                     &decl.command,
@@ -898,7 +897,7 @@ impl Settings {
         let setting = &self.entries[index];
         if !setting.runtime {
             let reason = if setting.decl.runtime {
-                "the manifest locks it with `runtime = false`, or its hook is the driver, which runs the whole session"
+                "the manifest locks it with `runtime = false`"
             } else {
                 "its component does not allow it"
             };
@@ -936,6 +935,14 @@ impl Settings {
             if kept.is_some() {
                 setting.runtime_value = kept;
             }
+        }
+    }
+
+    /// Restores the runtime values of a hook whose new instance could
+    /// not start. Both snapshots belong to the same manifest.
+    pub fn restore_runtime(&mut self, hook: &str, from: &Settings) {
+        for setting in self.entries.iter_mut().filter(|s| s.hook == hook && s.runtime) {
+            setting.runtime_value = from.named(&setting.name()).and_then(|old| old.runtime_value.clone());
         }
     }
 
@@ -1523,13 +1530,23 @@ mod tests {
     }
 
     #[test]
-    fn the_driver_settings_never_change_at_run_time() {
+    fn the_driver_settings_change_through_set_and_declared_commands() {
         let f = Fixture::new();
         let meta = model_metadata();
         let (_, mut settings) = build(&f, &hook("loop", "driver", ""), &[("loop", &meta)]).unwrap();
-        assert!(settings.by_command("model").is_none());
+        assert!(settings.by_command("model").is_some());
+        assert_eq!(
+            settings.set_runtime("loop.model", "m2").unwrap(),
+            Some("loop".to_string())
+        );
+        // The manifest can rename the command or lock the setting.
+        let named = hook("loop", "driver", "settings.model = { command = \"m\" }\n");
+        let (_, settings_named) = build(&f, &named, &[("loop", &meta)]).unwrap();
+        assert!(settings_named.by_command("m").is_some());
+        let locked = hook("loop", "driver", "settings.model = { runtime = false }\n");
+        let (_, mut settings_locked) = build(&f, &locked, &[("loop", &meta)]).unwrap();
         assert!(matches!(
-            settings.set_runtime("loop.model", "m2"),
+            settings_locked.set_runtime("loop.model", "m2"),
             Err(SettingError::Locked { .. })
         ));
         assert!(
