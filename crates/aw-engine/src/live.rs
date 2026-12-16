@@ -104,7 +104,8 @@ impl LiveHooks {
     /// Ends a turn, as the driver's call to the input stack returning
     /// does: hooks whose settings changed are re-created.
     pub async fn end_turn(&self) {
-        crate::commands::end_turn(&self.services).await;
+        // No driver runs here, so no config is left to hand to one.
+        let _ = crate::commands::end_turn(&self.services).await;
     }
 
     /// The session's settings, with every value set so far.

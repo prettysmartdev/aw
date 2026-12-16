@@ -6,8 +6,9 @@
 /// of the file kept, under a lock, checks that the file is the one the
 /// session runs, and hands the result to the same reload any other change
 /// takes: classified, approved by the user at the terminal when it widens
-/// what the agent can do, and applied at the next turn boundary. This
-/// interface adds no way around that classification.
+/// what the agent can do, and applied at the next boundary that may take it
+/// (`summary.applies`). This interface adds no way around that
+/// classification.
 ///
 /// Every function needs the hook's `manifest = true` grant. No hook can
 /// edit its own entry, or any entry that holds `manifest`.
@@ -87,9 +88,24 @@ interface manifest {
         widening,
     }
 
+    /// When a batch's change takes effect in the running session.
+    enum applies-at {
+        /// It may apply mid-turn: at the driver's next step boundary, if
+        /// the driver offers one (it calls `turn.step`), otherwise at the
+        /// next turn. The host does not know in advance whether the driver
+        /// will offer one, so this promises nothing more.
+        next-step,
+        /// At the next turn boundary.
+        next-turn,
+        /// Only when aw restarts: the running session cannot take it.
+        restart,
+    }
+
     /// What a batch of edits changes.
     record summary {
         class: class,
+        /// When the change takes effect.
+        applies: applies-at,
         /// The manifest file's unified diff, without colour.
         diff: string,
         /// One line per capability gained or lost, and per other change.
@@ -205,7 +221,7 @@ interface manifest {
 
     /// Applies a batch, all or nothing. A batch that widens asks the user
     /// first. Then the file and its lock are written, and the reload waits
-    /// for the next turn boundary: it takes effect next turn.
+    /// for the next boundary that may take it, as `summary.applies` says.
     apply: async func(edits: list<edit>) -> result<summary, error>;
 
     /// Restores the manifest file as it was before the last batch applied,

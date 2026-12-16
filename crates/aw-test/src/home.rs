@@ -9,12 +9,16 @@ use std::sync::Arc;
 
 use aw_data::{AwHome, Defaults, Lockfile, Manifest, ProcessEnv, ResolvedManifest};
 use aw_engine::{
-    Activity, ComponentStore, EngineError, LockPolicy, Prepared, Runtime, Session, SessionEvent, SessionFrontend,
+    Activity, Boundary, ComponentStore, EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest,
+    Prepared, Reconfigured, ReloadAnswer, ReloadTrigger, Runtime, Session, SessionEvent, SessionFrontend,
     SessionOutcome,
 };
+use futures::future::LocalBoxFuture;
 use tempfile::TempDir;
 
 use aw_engine::harness::ScriptedTerminal;
+
+use crate::reloads::{Editor, Offer};
 
 /// Where `make guest` builds components and fixtures.
 pub fn components_dir() -> PathBuf {
@@ -176,23 +180,36 @@ impl TestHome {
     /// Prepares the components of `manifest` against its lock, saving the
     /// lock when it changes, and binds its kinds, as `aw run` does.
     pub async fn prepare(&self, runtime: &Runtime, manifest: &mut ResolvedManifest) -> Result<Prepared, EngineError> {
-        let mut lock = Lockfile::load(&manifest.lock_path()).unwrap();
-        let store = ComponentStore::new(runtime, manifest.paths());
-        let prepared = store.prepare(manifest, &mut lock, LockPolicy::Verify, &mut ()).await?;
-        if prepared.lock_changed() {
-            lock.save(&manifest.lock_path()).unwrap();
-        }
-        Ok(prepared)
+        prepare(runtime, manifest).await
     }
 
     /// Prepares and runs a session of `manifest` in `env`.
     pub fn run_in(&self, manifest: &ResolvedManifest, env: &ProcessEnv) -> Run {
-        self.run_session(manifest, env, None)
+        self.run_session(manifest, env, None, None)
     }
 
     /// Prepares and runs a session of `manifest` in `env` on `terminal`.
     pub fn run_on(&self, manifest: &ResolvedManifest, env: &ProcessEnv, terminal: &ScriptedTerminal) -> Run {
-        self.run_session(manifest, env, Some(Arc::new(terminal.clone())))
+        self.run_session(manifest, env, Some(Arc::new(terminal.clone())), None)
+    }
+
+    /// Prepares and runs a session of `manifest` in `env`, on `terminal`
+    /// if there is one, answering its hooks' manifest edits and reloading
+    /// it as `aw run` would: each edit is written to the file and queues a
+    /// reload, and a reload re-resolves the file with `defaults` (those
+    /// `manifest` was resolved with). At a step boundary only a change
+    /// [`Classification::applies_mid_turn`](aw_data::manifest::Classification::applies_mid_turn)
+    /// allows applies; the rest waits for the turn. Nobody is asked to
+    /// approve anything. [`Run::offers`] lists every reload offered.
+    pub fn run_reloading(
+        &self,
+        manifest: &ResolvedManifest,
+        defaults: Defaults,
+        env: &ProcessEnv,
+        terminal: Option<&ScriptedTerminal>,
+    ) -> Run {
+        let terminal = terminal.map(|terminal| Arc::new(terminal.clone()));
+        self.run_session(manifest, env, terminal, Some(defaults))
     }
 
     fn run_session(
@@ -200,6 +217,7 @@ impl TestHome {
         manifest: &ResolvedManifest,
         env: &ProcessEnv,
         terminal: Option<Arc<ScriptedTerminal>>,
+        reloading: Option<Defaults>,
     ) -> Run {
         let runtime = Runtime::new().unwrap();
         let mut recorder = Recorder::default();
@@ -214,12 +232,23 @@ impl TestHome {
                 if let Some(terminal) = terminal {
                     builder = builder.terminal(terminal);
                 }
-                builder.build()?.run_with_frontend(&mut recorder).await
+                let session = builder.build()?;
+                if let Some(defaults) = reloading {
+                    recorder.editor = Some(Editor::new(
+                        runtime.clone(),
+                        env.clone(),
+                        defaults,
+                        manifest.clone(),
+                        session.reloads(),
+                    ));
+                }
+                session.run_with_frontend(&mut recorder).await
             });
         Run {
             result,
             events: recorder.events,
             activity: recorder.activity,
+            offers: recorder.editor.map(|editor| editor.offers).unwrap_or_default(),
         }
     }
 
@@ -239,6 +268,9 @@ pub struct Run {
     /// The session's activity, in order: what the terminal's state is made
     /// of.
     pub activity: Vec<Activity>,
+    /// Every reload the session offered, in order, and what came of it:
+    /// only for [`TestHome::run_reloading`].
+    pub offers: Vec<Offer>,
 }
 
 impl Run {
@@ -254,14 +286,30 @@ impl Run {
     /// state key.
     pub fn trace(&self) -> Vec<String> {
         let trace = self.outcome().state("driver", "trace").unwrap_or_default();
-        String::from_utf8(trace).unwrap().lines().map(str::to_string).collect()
+        // The SDK driver stores a JSON list. The WIT fixture writes lines.
+        serde_json::from_slice(&trace)
+            .unwrap_or_else(|_| String::from_utf8(trace).unwrap().lines().map(str::to_string).collect())
     }
+}
+
+/// Prepares the components of `manifest` against its lock, saving the lock
+/// when it changes, and binds its kinds, as `aw run` does.
+pub(crate) async fn prepare(runtime: &Runtime, manifest: &mut ResolvedManifest) -> Result<Prepared, EngineError> {
+    let mut lock = Lockfile::load(&manifest.lock_path()).unwrap();
+    let store = ComponentStore::new(runtime, manifest.paths());
+    let prepared = store.prepare(manifest, &mut lock, LockPolicy::Verify, &mut ()).await?;
+    if prepared.lock_changed() {
+        lock.save(&manifest.lock_path()).unwrap();
+    }
+    Ok(prepared)
 }
 
 #[derive(Default)]
 struct Recorder {
     events: Vec<SessionEvent>,
     activity: Vec<Activity>,
+    /// Answers manifest edits and reloads, when the run reloads.
+    editor: Option<Editor>,
 }
 
 impl SessionFrontend for Recorder {
@@ -270,5 +318,28 @@ impl SessionFrontend for Recorder {
             SessionEvent::Activity(activity) => self.activity.push(activity),
             event => self.events.push(event),
         }
+    }
+
+    fn reload(&mut self, trigger: ReloadTrigger, boundary: Boundary) -> LocalBoxFuture<'_, ReloadAnswer> {
+        match &mut self.editor {
+            Some(editor) => Box::pin(editor.reload(trigger, boundary)),
+            None => Box::pin(async { ReloadAnswer::Unchanged }),
+        }
+    }
+
+    fn reloaded(&mut self, result: Result<Reconfigured, EngineError>) {
+        if let Some(editor) = &mut self.editor {
+            editor.reloaded(result);
+        }
+    }
+
+    fn manifest(&mut self, request: ManifestRequest) -> LocalBoxFuture<'_, Result<ManifestAnswer, ManifestRefusal>> {
+        let answer = match &mut self.editor {
+            Some(editor) => editor.manifest(request),
+            None => Err(ManifestRefusal::Failed(
+                "this session cannot read or change its manifest".to_string(),
+            )),
+        };
+        Box::pin(async move { answer })
     }
 }

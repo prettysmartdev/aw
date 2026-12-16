@@ -11,13 +11,13 @@
 //!
 //! Every change goes through the host's `aw:host/manifest`: it is written
 //! with the file's comments and order kept, classified, approved by the
-//! user at the terminal when it widens what the agent can do, and takes
-//! effect at the next turn. The hook cannot change its own entry, or any
-//! entry that holds `manifest`.
+//! user at the terminal when it widens what the agent can do, and queued
+//! for reload. The host reports when it can take effect. The hook cannot
+//! change its own entry, or any entry that holds `manifest`.
 
 use aw::commands::Outcome;
 use aw::manifest::{
-    self, Class, Component, ConfigKey, Edit, HookReference, ManifestError, ManifestKey, Position, Preview,
+    self, AppliesAt, Class, Component, ConfigKey, Edit, HookReference, ManifestError, ManifestKey, Position, Summary,
 };
 use aw::prelude::*;
 use schemars::JsonSchema;
@@ -122,7 +122,14 @@ struct Op {
     uses: Option<String>,
 }
 
-const TAKES_EFFECT: &str = "It takes effect at the next turn.";
+fn takes_effect(applies: AppliesAt) -> &'static str {
+    match applies {
+        AppliesAt::NextStep => "It takes effect when the current driver allows, or next turn.",
+        AppliesAt::NextTurn => "It takes effect at the next turn.",
+        AppliesAt::Restart => "aw must restart to load it.",
+        _ => "The manifest change is pending.",
+    }
+}
 
 #[aw::hook(permissions(manifest))]
 impl Tools for ManifestTools {
@@ -266,7 +273,7 @@ impl ManifestTools {
                         text.push_str(undone.diff.trim_end());
                     }
                     text.push('\n');
-                    text.push_str(TAKES_EFFECT);
+                    text.push_str(takes_effect(undone.applies));
                     text
                 }
                 Err(ManifestError::Declined) => "undo declined; nothing changed".to_string(),
@@ -502,7 +509,7 @@ fn config_key(key: &ConfigKey) -> String {
     format!("{}{marks}: {}{default}. {}", key.key, key.takes, key.doc)
 }
 
-fn describe(preview: &Preview) -> String {
+fn describe(preview: &Summary) -> String {
     let mut text = String::new();
     for change in &preview.changes {
         text.push_str(&format!("- {change}\n"));
@@ -518,21 +525,23 @@ fn class(class: Class) -> String {
     class.to_string()
 }
 
-fn done(call: &ToolCall, applied: &Preview) -> ToolResult {
+fn done(call: &ToolCall, applied: &Summary) -> ToolResult {
     let text = if applied.diff.is_empty() {
         "The manifest already says this; nothing changed.".to_string()
     } else {
         format!(
-            "Applied a {} change to the manifest.\n{}{TAKES_EFFECT}",
+            "Applied a {} change to the manifest.\n{}{}",
             applied.class,
-            describe(applied)
+            describe(applied),
+            takes_effect(applied.applies)
         )
     };
     ToolResult::ok(&call.id, text).with_status(class(applied.class))
 }
 
-fn previewed(call: &ToolCall, preview: &Preview) -> ToolResult {
+fn previewed(call: &ToolCall, preview: &Summary) -> ToolResult {
     let approval = match preview.class {
+        _ if matches!(preview.applies, AppliesAt::Restart) => " aw must restart to load it.",
         Class::Widening => " The user would be asked to approve it.",
         _ => "",
     };
@@ -579,6 +588,28 @@ fn invalid(call: &ToolCall, error: &str) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applied_edits_say_when_they_can_take_effect() {
+        let call = ToolCall::new("call", "manifest_add_hook", "{}");
+        for (applies, expected) in [
+            (
+                AppliesAt::NextStep,
+                "It takes effect when the current driver allows, or next turn.",
+            ),
+            (AppliesAt::NextTurn, "It takes effect at the next turn."),
+            (AppliesAt::Restart, "aw must restart to load it."),
+        ] {
+            let summary = serde_json::from_value(serde_json::json!({
+                "class": "neutral", "applies": applies, "diff": "+ hook", "changes": []
+            }))
+            .unwrap();
+            assert_eq!(
+                done(&call, &summary).text(),
+                format!("Applied a neutral change to the manifest.\n+ hook\n{expected}")
+            );
+        }
+    }
 
     #[test]
     fn available_components_list_their_config() {

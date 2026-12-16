@@ -11,7 +11,9 @@
 //! home, a working directory and a user home, so no test touches the real
 //! ones. [`fixture`] finds the fixture components `make guest` builds, and
 //! [`TestHome::run`] runs a manifest's session in-process, recording what
-//! the frontend would see. [`ScriptedTerminal`] stands in for the person at
+//! the frontend would see; [`TestHome::run_reloading`] also writes its
+//! hooks' manifest edits and reloads it as `aw run` would, listing each
+//! reload the session offered ([`Offer`]). [`ScriptedTerminal`] stands in for the person at
 //! the terminal, and [`FakeAnthropic`] and [`FakeOpenAi`] for the model
 //! APIs, so aw's default components run offline. [`FakeMcp`] and the
 //! `fake-mcp-stdio` program are MCP servers for `aw-mcp`, and
@@ -23,6 +25,7 @@ pub mod mcp;
 mod models;
 pub mod openresponses;
 mod registry;
+mod reloads;
 mod web;
 
 pub use aw_engine::harness::{
@@ -35,4 +38,5 @@ pub use loopback::{Reply, Request};
 pub use mcp::FakeMcp;
 pub use models::{FakeAnthropic, FakeOpenAi};
 pub use registry::{FakeRegistry, Fault};
+pub use reloads::{Offer, Offered};
 pub use web::{FakeWeb, Page};

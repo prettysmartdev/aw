@@ -108,7 +108,10 @@ impl Route {
         let route = self.clone();
         instance.func_wrap_concurrent("call", move |_, (call,): (ToolCall,)| {
             let route = route.clone();
-            Box::pin(async move { Ok((route.call_tool(call).await,)) })
+            Box::pin(async move {
+                let _call = route.calls.read().await;
+                Ok((route.call_tool(call).await,))
+            })
         })
     }
 

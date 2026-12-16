@@ -22,6 +22,7 @@ impl<T> commands::HostWithStore<T> for HasSelf<HookCtx> {
             let ctx = access.get();
             (ctx.hook.name.clone(), std::sync::Arc::clone(&ctx.services))
         });
+        let _call = services.registry.boundary.calls.read().await;
         services
             .registry
             .list(&hook)
@@ -41,6 +42,7 @@ impl<T> commands::HostWithStore<T> for HasSelf<HookCtx> {
             TerminalError::Io(message) => Error::Denied(message),
             other => Error::Denied(format!("{other:?}")),
         })?;
+        let _call = services.registry.boundary.calls.read().await;
         match services.registry.run(&line, &hook.name, &services.events).await {
             Ok(outcome) => Ok(outcome),
             Err(CommandError::Unknown(name)) => Err(Error::Unknown(name)),

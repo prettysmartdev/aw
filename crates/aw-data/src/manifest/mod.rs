@@ -15,7 +15,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-pub use classify::{Change, Class, Classification, HookDelta, classify, unified_diff};
+pub use classify::{Change, Class, Classification, HookDelta, HookKinds, classify, unified_diff};
 pub use edit::{Edit, Edited, Position, edit};
 pub use error::ManifestError;
 pub use history::{Backup, HISTORY_DIR, ManifestHistory, ManifestLock};

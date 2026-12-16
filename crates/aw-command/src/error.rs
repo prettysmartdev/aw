@@ -585,7 +585,7 @@ impl AwError {
             }
             AwError::ManifestConflict { held: true, .. } => "wait for the other edit to finish, then try again".to_string(),
             AwError::ManifestConflict { .. } => {
-                "send your next message so the changed file reloads, then make the edit again".to_string()
+                "wait for the changed file to reload, then make the edit again".to_string()
             }
             AwError::NothingToUndo { .. } => "edit the manifest file to change it back".to_string(),
             AwError::Usage(error) => error.help(),
@@ -2687,7 +2687,7 @@ mod tests {
             (
                 AwError::Setting(SettingError::Locked {
                     setting: "agent.max_turns".into(),
-                    reason: "it belongs to the driver".into(),
+                    reason: "its component does not allow it".into(),
                 }),
                 "AW0141",
                 Usage,

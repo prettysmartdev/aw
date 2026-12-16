@@ -552,8 +552,8 @@ type Allowed = fn(&str) -> bool;
 /// The guest workspace's crates by place: the workspace crates each may
 /// depend on, and whether it may use `wit-bindgen` itself. Components and
 /// providers reach WIT only through the SDK; fixtures leave the SDK out on
-/// purpose, to test the contract alone, but for `fixture-settings`, which
-/// tests what the SDK's settings and commands macros declare, end to end.
+/// purpose, to test the contract alone, except for the fixtures testing the SDK's
+/// settings and commands macros and step outcomes end to end.
 fn guest_allowed(package: &Package) -> Option<(Allowed, bool)> {
     fn sdk_or_provider(dep: &str) -> bool {
         dep == "aw-sdk" || dep.starts_with("aw-provider-")
@@ -572,7 +572,7 @@ fn guest_allowed(package: &Package) -> Option<(Allowed, bool)> {
         ("aw-sdk", _) => Some((macros, true)),
         (name, _) if name.starts_with("aw-provider-") => Some((sdk, false)),
         (_, dir) if dir.starts_with("guest/components/") => Some((sdk_or_provider, false)),
-        ("fixture-settings", _) => Some((sdk, false)),
+        ("fixture-settings" | "fixture-step-driver", _) => Some((sdk, false)),
         (_, dir) if dir.starts_with("guest/fixtures/") => Some((nothing, true)),
         _ => None,
     }

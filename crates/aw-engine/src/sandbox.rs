@@ -95,6 +95,12 @@ impl HookCtx {
     pub(crate) fn config(&mut self) -> wasmtime_wasi_config::WasiConfig<'_> {
         wasmtime_wasi_config::WasiConfig::from(&self.config)
     }
+
+    /// Replaces what the instance reads from `wasi:config`, in place: for
+    /// the driver, whose instance runs the whole session.
+    pub(crate) fn set_config(&mut self, config: Vec<(String, String)>) {
+        self.config = config.into_iter().collect();
+    }
 }
 
 impl WasiView for HookCtx {

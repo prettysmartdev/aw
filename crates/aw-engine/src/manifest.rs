@@ -46,11 +46,25 @@ pub struct ManifestRequest {
     pub call: ManifestCall,
 }
 
+/// When a batch of edits takes effect in the running session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppliesAt {
+    /// It may apply mid-turn: at the driver's next step boundary if the
+    /// driver offers one, otherwise at the next turn.
+    NextStep,
+    /// At the next turn boundary.
+    NextTurn,
+    /// Only when aw restarts.
+    Restart,
+}
+
 /// What a batch of edits changes, as the hook is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditSummary {
     /// How it changes what the agent can do.
     pub class: Class,
+    /// When it takes effect, with every edit still waiting to apply.
+    pub applies: AppliesAt,
     /// The manifest file's unified diff.
     pub diff: String,
     /// One line per capability gained or lost, and per other change.

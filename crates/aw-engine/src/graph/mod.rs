@@ -28,7 +28,7 @@ use wasmtime::component::{
 };
 
 use crate::bindings::types::{Event, HookError, ModelEvent, Request};
-use crate::bindings::{commands, conversation, log, manifest, process, state, status, stdio, terminal};
+use crate::bindings::{commands, conversation, log, manifest, process, state, status, stdio, terminal, turn};
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
 use crate::error::{EngineError, HookFailure, HookRef};
@@ -198,6 +198,7 @@ impl Graph {
             let activity =
                 (kind == HookKind::Output && hook.joins(HookKind::Driver)).then(|| Arc::clone(&self.services));
             let route = Route {
+                calls: Arc::clone(&self.services.registry.boundary.calls),
                 interface: wit::interface(kind),
                 hook: hook.name.clone(),
                 kind,
@@ -241,12 +242,19 @@ impl Graph {
     /// component; only where their imports go changes. If anything fails
     /// before the swap, the graph is untouched.
     ///
-    /// Call it at the turn boundary, when no call is in flight. The driver
-    /// runs the whole session, so a manifest that changes it is refused.
+    /// Call it at the turn boundary, or at a step boundary the driver
+    /// offers (`aw:host/turn.step`) for a change that may apply mid-turn:
+    /// either way, when no call but the driver's own is in flight. The
+    /// driver runs the whole session, so a manifest that changes it is
+    /// refused.
+    ///
+    /// `running` accounts for settings already applied at a turn boundary.
+    /// The graph's manifest predates any such changes.
     pub(crate) async fn reconfigure(
         &mut self,
         manifest: &ResolvedManifest,
         prepared: &Prepared,
+        running: &aw_data::Settings,
         tasks: &mut JoinSet<()>,
     ) -> Result<Reconfigured, EngineError> {
         let digests = digests(manifest, prepared);
@@ -254,7 +262,7 @@ impl Graph {
             self.manifest.hook(&hook.name).is_some_and(|was| {
                 was.source == hook.source
                     && self.digests.get(&hook.name) == digests.get(&hook.name)
-                    && was.config == hook.config
+                    && running.config_for(&was.name).as_ref().unwrap_or(&was.config) == &hook.config
                     && was.grants == hook.grants
                     && was.limits == hook.limits
                     && was.kinds == hook.kinds
@@ -362,6 +370,7 @@ fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
     commands::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     manifest::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     stdio::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
+    turn::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     linker.instance(&format!("aw:hooks/types@{}", wit::HOOKS_VERSION))?;
     Ok(linker)
 }
@@ -409,6 +418,7 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasm
 /// routes at each call.
 #[derive(Clone)]
 struct Route {
+    calls: Arc<tokio::sync::RwLock<()>>,
     interface: String,
     /// The importing hook.
     hook: String,
@@ -482,7 +492,7 @@ impl Route {
         T: ComponentType + Lift + Lower + Send + Sync + 'static,
     {
         let route = self.clone();
-        instance.func_wrap_concurrent(function, move |_, params: P| {
+        instance.func_wrap_concurrent(function, move |accessor, params: P| {
             let route = route.clone();
             if let Some(services) = &route.activity
                 && let Some(activity) = observe(&params)
@@ -495,6 +505,7 @@ impl Route {
                 let _ = services.events.send(SessionEvent::Activity(activity));
             }
             Box::pin(async move {
+                let _call = route.calls.read().await;
                 let result = match &route.target() {
                     Target::End(ends) => end(Arc::clone(ends), params).await,
                     Target::Hook(target) => target
@@ -502,8 +513,12 @@ impl Route {
                         .await
                         .map_or_else(|failure| Err(failed(&failure)), |(result,)| result),
                 };
-                if let Some(services) = &route.turn {
-                    crate::commands::end_turn(services).await;
+                if let Some(services) = &route.turn
+                    && let Some(config) = crate::commands::end_turn(services).await
+                {
+                    // The caller is the driver, which runs on: its changed
+                    // settings go into the config store it reads.
+                    accessor.with(|mut access| access.get().set_config(config));
                 }
                 Ok((result,))
             })
@@ -533,6 +548,7 @@ impl Route {
         instance.func_wrap_concurrent(function, move |_, (): ()| {
             let route = route.clone();
             Box::pin(async move {
+                let _call = route.calls.read().await;
                 let result = match route.target() {
                     Target::End(ends) => end(ends).await,
                     Target::Hook(target) => match target
@@ -556,13 +572,14 @@ impl Route {
         instance.func_wrap_concurrent("complete", move |accessor, (request,): (Request,)| {
             let route = route.clone();
             Box::pin(async move {
+                let call = Arc::clone(&route.calls).read_owned().await;
                 let events = match route.target() {
                     Target::End(ends) => Bridged::from_items(ends.complete(request).await),
                     Target::Hook(target) => complete(&target, route.interface, request)
                         .await
                         .unwrap_or_else(|failure| Bridged::from_items(vec![ModelEvent::Error(failed(&failure))])),
                 };
-                Ok((into_stream(accessor, events)?,))
+                Ok((into_stream(accessor, events, Some(call))?,))
             })
         })
     }
@@ -574,6 +591,7 @@ impl Route {
         instance.func_wrap_concurrent("render", move |accessor, (events,): (StreamReader<ModelEvent>,)| {
             let route = route.clone();
             Box::pin(async move {
+                let _call = route.calls.read().await;
                 let mut events = bridge(accessor, events)?;
                 if let Some(activity) = route.activity.clone() {
                     // A completion's failure ends the turn without a
@@ -626,7 +644,7 @@ pub(crate) async fn render(
     target
         .run(move |accessor, instance| {
             Box::pin(async move {
-                let events = into_stream(accessor, events)?;
+                let events = into_stream(accessor, events, None)?;
                 let render: Render = export(accessor, instance, &interface, "render")?;
                 Ok(render.call_concurrent(accessor, (events,)).await?.0)
             })

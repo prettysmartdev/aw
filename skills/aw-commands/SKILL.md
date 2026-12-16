@@ -53,8 +53,8 @@ impl aw::Context for Tone {
 
 - The type comes from the field: `String`, `bool`, integers, floats, or `Option` of one. Other types need `one_of` or `json`.
 - A field that takes a secret anywhere can never be a setting: the derive refuses `aw::Secret<T>` fields, aw refuses a setting on a key that takes secrets (AW0320), and refuses any flag or `/set` value with an `env` key at any depth (AW0139).
-- A changed setting applies at the next turn: aw makes a new instance of the hook from the new config. Read config only through `&self`; keep what must survive in `aw::State<T>`. If the new instance cannot start, the old one keeps running.
-- The manifest may hide, rename or lock a setting (`settings.<key> = { flag = false, runtime = false, command = "e" }`) but never make it change at run time if you did not mark it `runtime`. A driver's settings never change at run time.
+- A changed setting applies at the next turn. Drivers read their run-time settings with `aw::config::<Self>()` at the start of each turn. For other hooks, aw makes a new instance from the new config. Read that config through `&self` and keep what must survive in `aw::State<T>`. If the new instance cannot start, the old one keeps running.
+- The manifest may hide, rename or lock a setting (`settings.<key> = { flag = false, runtime = false, command = "e" }`) but never make it change at run time if you did not mark it `runtime`.
 
 ## Commands
 
