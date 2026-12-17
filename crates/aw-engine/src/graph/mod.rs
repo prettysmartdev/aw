@@ -40,8 +40,8 @@ pub(crate) use actor::HookHandle;
 use actor::{Actor, InFlight, export};
 pub(crate) use bridge::Bridged;
 use bridge::{bridge, into_stream};
-use tools::Caller;
 pub(crate) use tools::call_tool;
+use tools::{Caller, Lifecycle, Reporter};
 
 /// Where each hook's imports go: by hook and kind, the hook that answers
 /// them. A missing entry goes to the stack ends. Routes are looked up at
@@ -188,7 +188,16 @@ impl Graph {
         let sandbox = Sandbox::new(hook, &self.env)?;
         let mut linker = base.clone();
         let in_flight = Arc::new(InFlight::default());
-        let caller = Arc::new(Caller::of(hook, Arc::clone(&in_flight), Arc::clone(&self.services)));
+        // The host reports the driver's tool calls as they run; its
+        // `tools` route runs them and its `output` route orders the
+        // reports among the driver's own events.
+        let lifecycle = hook.joins(HookKind::Driver).then(|| Arc::new(Lifecycle::default()));
+        let caller = Arc::new(Caller::of(
+            hook,
+            Arc::clone(&in_flight),
+            Arc::clone(&self.services),
+            lifecycle.clone(),
+        ));
         for kind in HookKind::ALL.into_iter().filter(|kind| *kind != HookKind::Driver) {
             // The driver's call to the head of `input` ends a turn: what
             // waits for the turn boundary applies when it returns.
@@ -204,6 +213,7 @@ impl Graph {
                 routes: Arc::clone(&self.routes),
                 ends: Arc::clone(&self.ends),
                 turn,
+                lifecycle: lifecycle.clone().filter(|_| kind == HookKind::Output),
                 activity,
                 caller: (kind == HookKind::Tools).then(|| Arc::clone(&caller)),
             };
@@ -390,18 +400,19 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasm
         HookKind::Prompt => route.forward(&mut instance, "ask", |ends, (question,)| ends.ask(question)),
         HookKind::Output => {
             route.render(&mut instance)?;
-            route.forward_observed(
-                &mut instance,
-                "notify",
-                |ends, (event,)| ends.notify(event),
-                |(event,): &(Event,)| match event {
-                    Event::TurnStart => Some(Activity::TurnStarted),
-                    Event::TurnEnd => Some(Activity::TurnEnded),
-                    Event::Error(_) => Some(Activity::TurnFailed),
-                    _ => None,
-                },
-            )
+            route.notify(&mut instance)
         }
+    }
+}
+
+/// The session's activity an event the driver tells the output stack
+/// about reports.
+fn activity_of(event: &Event) -> Option<Activity> {
+    match event {
+        Event::TurnStart => Some(Activity::TurnStarted),
+        Event::TurnEnd => Some(Activity::TurnEnded),
+        Event::Error(_) => Some(Activity::TurnFailed),
+        _ => None,
     }
 }
 
@@ -421,6 +432,9 @@ struct Route {
     /// Set on the driver's `output` route: where the session's activity
     /// goes.
     activity: Option<Arc<Services>>,
+    /// Set on the driver's `output` route: the host's reports of the
+    /// driver's tool calls, which its events are ordered with.
+    lifecycle: Option<Arc<Lifecycle>>,
     /// Set on every `tools` route: the importing hook, as the host's
     /// gating of its `tools.call`s needs it.
     caller: Option<Arc<Caller>>,
@@ -465,35 +479,9 @@ impl Route {
         P: ComponentNamedList + Lift + Lower + Send + Sync + 'static,
         T: ComponentType + Lift + Lower + Send + Sync + 'static,
     {
-        self.forward_observed(instance, function, end, |_| None)
-    }
-
-    /// Like [`forward`](Self::forward), and reports the activity `observe`
-    /// sees in each call's parameters when the route reports activity.
-    fn forward_observed<P, T>(
-        &self,
-        instance: &mut LinkerInstance<'_, HookCtx>,
-        function: &'static str,
-        end: EndCall<P, T>,
-        observe: fn(&P) -> Option<Activity>,
-    ) -> wasmtime::Result<()>
-    where
-        P: ComponentNamedList + Lift + Lower + Send + Sync + 'static,
-        T: ComponentType + Lift + Lower + Send + Sync + 'static,
-    {
         let route = self.clone();
         instance.func_wrap_concurrent(function, move |_, params: P| {
             let route = route.clone();
-            if let Some(services) = &route.activity
-                && let Some(activity) = observe(&params)
-            {
-                if activity == Activity::TurnFailed {
-                    services.terminal.turn_failed();
-                } else if activity == Activity::TurnStarted {
-                    services.terminal.turn_started();
-                }
-                let _ = services.events.send(SessionEvent::Activity(activity));
-            }
             Box::pin(async move {
                 let result = match &route.target() {
                     Target::End(ends) => end(Arc::clone(ends), params).await,
@@ -504,6 +492,53 @@ impl Route {
                 };
                 if let Some(services) = &route.turn {
                     crate::commands::end_turn(services).await;
+                }
+                Ok((result,))
+            })
+        })
+    }
+
+    /// Defines `output.notify`, forwarding as [`forward`](Self::forward)
+    /// does. On the driver's route it also reports the session's activity
+    /// each event shows, at once, and delivers the host's reports of the
+    /// driver's tool calls that must come before the event
+    /// ([`Lifecycle::settle`]).
+    fn notify(&self, instance: &mut LinkerInstance<'_, HookCtx>) -> wasmtime::Result<()> {
+        let route = self.clone();
+        instance.func_wrap_concurrent("notify", move |_, (event,): (Event,)| {
+            let route = route.clone();
+            if let Some(services) = &route.activity
+                && let Some(activity) = activity_of(&event)
+            {
+                if activity == Activity::TurnFailed {
+                    services.terminal.turn_failed();
+                } else if activity == Activity::TurnStarted {
+                    services.terminal.turn_started();
+                }
+                let _ = services.events.send(SessionEvent::Activity(activity));
+            }
+            if let Some(lifecycle) = &route.lifecycle {
+                lifecycle.observe(&event);
+            }
+            Box::pin(async move {
+                if let Some(lifecycle) = &route.lifecycle {
+                    let reporter = Reporter::new(
+                        Arc::clone(&route.routes),
+                        Arc::clone(&route.ends),
+                        Some(route.hook.clone()),
+                    );
+                    lifecycle.settle(&event, &reporter).await;
+                }
+                let ending = matches!(event, Event::TurnEnd | Event::Error(_) | Event::SessionEnd);
+                let result = match route.target() {
+                    Target::End(ends) => ends.notify(event).await,
+                    Target::Hook(target) => target
+                        .call::<(Event,), (Result<(), HookError>,)>(&route.interface, "notify", (event,))
+                        .await
+                        .map_or_else(|failure| Err(failed(&failure)), |(result,)| result),
+                };
+                if ending && let Some(services) = &route.activity {
+                    services.terminal.clear_live();
                 }
                 Ok((result,))
             })

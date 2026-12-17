@@ -11,12 +11,19 @@
 //! happens while the block's lock is held, so writes from the redraw thread,
 //! the turn input's key reader and the session never interleave.
 //!
-//! Below the cursor, in order: the lines sent during the turn and not taken
-//! yet (`queued · …`, dim), the turn's input row ([`crate::turninput`]), then
+//! Below the cursor, in order: hooks' live lines (such as a spinner per
+//! running tool call), the lines sent during the turn and not taken yet
+//! (`queued · …`, dim), the turn's input row ([`crate::turninput`]), then
 //! the status lines. The terminal's cursor stays where the next write goes,
 //! hidden while the input row shows; the row draws its own cursor. While aw
-//! or a hook asks a question, the queued lines and the input row are hidden
-//! and come back, with their text, once it is answered.
+//! or a hook asks a question, the live lines, the queued lines and the
+//! input row are hidden and come back, with their text, once it is
+//! answered.
+//!
+//! Live lines wrap to the width instead of being cut, so nothing in them is
+//! hidden; when the rows below the cursor would not fit the screen, only
+//! the last live rows that fit are drawn, so the cursor can always be moved
+//! back over them.
 
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -82,6 +89,8 @@ struct State {
     /// Whether aw asks the user something, so hooks' progress on stderr
     /// waits.
     held: bool,
+    /// Permanent hook output on stderr that arrived during a host approval.
+    deferred: String,
     /// The turn's input row, while it is open.
     input: Option<InputRow>,
     /// The lines sent during the turn and not taken yet.
@@ -95,18 +104,27 @@ struct State {
     raw: bool,
     /// Whether the block hid the terminal's cursor.
     cursor_hidden: bool,
+    /// Each hook's live lines, in the order the hooks first showed some.
+    live: Vec<(String, Vec<String>)>,
 }
 
 impl State {
+    /// Whether the live lines are shown: not while the line editor reads or
+    /// a question is asked, which they would draw over.
+    fn live_shown(&self) -> bool {
+        !self.reading && !self.held && self.asking == 0
+    }
+
     /// Whether the queued lines and the input row are shown: not while the
     /// line editor reads or a question is asked.
     fn input_shown(&self) -> bool {
         !self.reading && !self.held && self.asking == 0 && self.quiet_until.is_none_or(|until| Instant::now() >= until)
     }
 
-    /// Whether there is anything above the status lines to draw.
+    /// Whether there is anything above the status lines to draw: what a
+    /// question hides.
     fn has_input(&self) -> bool {
-        self.input.is_some() || !self.queued.is_empty()
+        self.input.is_some() || !self.queued.is_empty() || !self.live.is_empty()
     }
 }
 
@@ -127,19 +145,24 @@ impl StatusBlock {
     /// lets them through again and shows it.
     pub(crate) fn hold(&self, held: bool) {
         let mut state = self.lock();
-        if state.held == held {
-            return;
-        }
-        state.held = held;
-        if state.has_input() {
-            let text = self.refresh(&mut state);
-            write_stderr(&text);
-        }
+        let text = self.set_held(&mut state, held);
+        write_stderr(&text);
     }
 
-    /// Whether hooks' writes to stderr are held.
-    pub(crate) fn held(&self) -> bool {
-        self.lock().held
+    fn set_held(&self, state: &mut State, held: bool) -> String {
+        if state.held == held {
+            return String::new();
+        }
+        state.held = held;
+        if !held && !state.deferred.is_empty() {
+            let deferred = std::mem::take(&mut state.deferred);
+            let (erase, text, draw) = self.compose(state, &deferred, false, Self::columns());
+            return format!("{erase}{text}{draw}");
+        }
+        if state.has_input() {
+            return self.refresh(state);
+        }
+        String::new()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -150,6 +173,10 @@ impl StatusBlock {
         crossterm::terminal::size().map_or(80, |(columns, _)| usize::from(columns))
     }
 
+    fn screen_rows() -> usize {
+        crossterm::terminal::size().map_or(24, |(_, rows)| usize::from(rows))
+    }
+
     /// Shows `lines` in place of the lines shown before.
     pub(crate) fn set(self: &Arc<Self>, lines: Vec<StatusLine>) {
         if !self.style.terminal {
@@ -157,6 +184,41 @@ impl StatusBlock {
         }
         let mut state = self.lock();
         state.lines = lines;
+        self.draw_soon(state);
+    }
+
+    /// Shows `lines` as `hook`'s live lines, in place of those it showed
+    /// before; none removes them. Each line keeps only styling.
+    pub(crate) fn set_live(self: &Arc<Self>, hook: &str, lines: Vec<String>) {
+        if !self.style.terminal {
+            return;
+        }
+        let mut state = self.lock();
+        match state.live.iter().position(|(shown, _)| shown == hook) {
+            Some(at) if lines.is_empty() => {
+                state.live.remove(at);
+            }
+            Some(at) => state.live[at].1 = lines,
+            None if lines.is_empty() => return,
+            None => state.live.push((hook.to_string(), lines)),
+        }
+        self.draw_soon(state);
+    }
+
+    /// Removes every hook's live lines at once.
+    pub(crate) fn clear_live(&self) {
+        let mut state = self.lock();
+        if state.live.is_empty() {
+            return;
+        }
+        state.live.clear();
+        let text = self.refresh(&mut state);
+        write_stderr(&text);
+    }
+
+    /// Draws what is below the cursor now, or, when it was drawn less than
+    /// [`REDRAW_INTERVAL`] ago, once that has passed.
+    fn draw_soon(self: &Arc<Self>, mut state: MutexGuard<'_, State>) {
         if state.reading || state.pending {
             return;
         }
@@ -189,16 +251,21 @@ impl StatusBlock {
 
     /// Writes `text` to `stream`, keeping the lines under it.
     pub(crate) fn write(&self, stream: TerminalStream, text: &str) -> io::Result<()> {
-        self.write_from(stream, text, false)
+        self.write_from(stream, text, false, false)
+    }
+
+    /// A hook's final lines must wait for the host's question to end.
+    pub(crate) fn write_hook(&self, stream: TerminalStream, text: &str) -> io::Result<()> {
+        self.write_from(stream, text, false, true)
     }
 
     /// Writes `text` to `stream` from the start of a line: after a newline
     /// when the cursor is not at the start of one.
     pub(crate) fn write_line(&self, stream: TerminalStream, text: &str) -> io::Result<()> {
-        self.write_from(stream, text, true)
+        self.write_from(stream, text, true, false)
     }
 
-    fn write_from(&self, stream: TerminalStream, text: &str, line_start: bool) -> io::Result<()> {
+    fn write_from(&self, stream: TerminalStream, text: &str, line_start: bool, hook: bool) -> io::Result<()> {
         let on_screen = match stream {
             TerminalStream::Output => self.output_terminal,
             TerminalStream::Status => true,
@@ -208,6 +275,14 @@ impl StatusBlock {
         }
         let columns = Self::columns();
         let mut state = self.lock();
+        if hook && stream == TerminalStream::Status && state.held {
+            // Bound what a hook can accumulate while the user is away.
+            if state.deferred.len().saturating_add(text.len()) > 1024 * 1024 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            state.deferred.push_str(text);
+            return Ok(());
+        }
         let (erase, text, draw) = self.compose(&mut state, text, line_start, columns);
         match stream {
             TerminalStream::Status => write_to(stream, &format!("{erase}{text}{draw}")),
@@ -239,6 +314,13 @@ impl StatusBlock {
             text = Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"));
         }
         state.column = advance(state.column, &text, columns);
+        if columns > 0 && state.column == columns {
+            // At the right margin the terminal defers wrapping until the
+            // next character. Cursor movement cancels that wrap. Make it
+            // explicit before a redraw can erase the end of the prompt.
+            text.to_mut().push_str("\r\n");
+            state.column = 0;
+        }
         let draw = if state.reading {
             String::new()
         } else {
@@ -436,6 +518,11 @@ impl StatusBlock {
     /// The text that draws the rows below the cursor and puts the cursor
     /// back, and the state after it.
     fn redraw(&self, state: &mut State, columns: usize) -> String {
+        self.redraw_in(state, columns, Self::screen_rows())
+    }
+
+    /// As [`redraw`](Self::redraw), on a screen `height` rows high.
+    fn redraw_in(&self, state: &mut State, columns: usize, height: usize) -> String {
         state.last_draw = Some(Instant::now());
         let width = columns.saturating_sub(1);
         let mut rows = Vec::new();
@@ -449,6 +536,25 @@ impl StatusBlock {
             }
         }
         rows.extend(state.lines.iter().map(|line| render(line, self.style, width)));
+        let mut on_cursor = false;
+        if state.live_shown() && !state.live.is_empty() && width > 0 {
+            // A final write starts here too. Use the same row whenever
+            // there is no partial line of output to preserve.
+            on_cursor = state.column == 0 && rows.len() < height;
+            // The cursor's row and every row below it must fit the screen,
+            // or moving back up over them would stop at its top.
+            let room = height.saturating_sub(usize::from(!on_cursor) + rows.len());
+            let mut live: Vec<String> = state
+                .live
+                .iter()
+                .flat_map(|(_, lines)| lines.iter())
+                .flat_map(|line| wrap(line, width))
+                .collect();
+            let hidden = live.len().saturating_sub(room);
+            live.drain(..hidden);
+            live.append(&mut rows);
+            rows = live;
+        }
         let mut text = String::new();
         // The input row draws its own cursor; the terminal's stays where
         // the next write goes.
@@ -457,7 +563,7 @@ impl StatusBlock {
             state.cursor_hidden = hide;
             text.push_str(if hide { HIDE_CURSOR } else { SHOW_CURSOR });
         }
-        text.push_str(&place(&rows, state.column));
+        text.push_str(&place(&rows, state.column, on_cursor));
         state.drawn = rows.len();
         text
     }
@@ -596,21 +702,28 @@ fn write_stderr(text: &str) {
 fn draw(lines: &[StatusLine], style: OutputStyle, columns: usize, column: usize) -> String {
     let width = columns.saturating_sub(1);
     let rows: Vec<String> = lines.iter().map(|line| render(line, style, width)).collect();
-    place(&rows, column)
+    place(&rows, column, false)
 }
 
-/// Draws `rows`, which must not wrap, below the cursor's row, then moves the
+/// Draws `rows`, which must not wrap, at or below the cursor, then moves the
 /// cursor back to `column` of its row.
-fn place(rows: &[String], column: usize) -> String {
+fn place(rows: &[String], column: usize, on_cursor: bool) -> String {
     if rows.is_empty() {
         return String::new();
     }
     let mut out = String::new();
-    for row in rows {
-        out.push_str("\n\r\x1b[2K");
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 || !on_cursor {
+            out.push('\n');
+        }
+        out.push_str("\r\x1b[2K");
         out.push_str(row);
     }
-    out.push_str(&format!("\x1b[{}A\r", rows.len()));
+    let down = rows.len() - usize::from(on_cursor);
+    if down > 0 {
+        out.push_str(&format!("\x1b[{down}A"));
+    }
+    out.push('\r');
     if column > 0 {
         out.push_str(&format!("\x1b[{column}C"));
     }
@@ -643,6 +756,65 @@ pub(crate) fn render(line: &StatusLine, style: OutputStyle, width: usize) -> Str
         out.push_str(if style.unicode { "…" } else { "~" });
     }
     out
+}
+
+/// A live line as rows at most `width` columns wide: wrapped, not cut, so
+/// nothing in it is hidden. Its styling carries over each break: a row
+/// that ends styled is reset, and the next starts with the styling again.
+/// The engine left only SGR sequences in the line, which take no room.
+fn wrap(line: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    let mut used = 0;
+    // The SGR sequences in effect, to start the next row with.
+    let mut styling = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            let mut sequence = String::from(c);
+            if let Some(open) = chars.next_if_eq(&'[') {
+                sequence.push(open);
+                for c in chars.by_ref() {
+                    sequence.push(c);
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            if sequence == "\x1b[0m" || sequence == "\x1b[m" {
+                styling.clear();
+            } else if styling.len() + sequence.len() <= 128 {
+                styling.push_str(&sequence);
+            } else {
+                // A hook can send arbitrarily many SGRs. Replaying all of
+                // them on each row would expand a single line quadratically.
+                styling.clear();
+                styling.push_str("\x1b[0m");
+            }
+            row.push_str(&sequence);
+            continue;
+        }
+        let c_width = c.width().unwrap_or(0);
+        if used + c_width > width && used > 0 {
+            if !styling.is_empty() {
+                row.push_str("\x1b[0m");
+            }
+            rows.push(std::mem::take(&mut row));
+            row.push_str(&styling);
+            used = 0;
+        }
+        row.push(c);
+        used += c_width;
+    }
+    if !styling.is_empty() {
+        // Styling left on would spill into the rows drawn after.
+        row.push_str("\x1b[0m");
+    }
+    rows.push(row);
+    rows
 }
 
 fn paint(text: &str, color: StatusColor, bold: bool, style: OutputStyle) -> String {
@@ -691,14 +863,16 @@ pub(crate) fn advance(mut column: usize, text: &str, columns: usize) -> usize {
             }
             '\x08' => column = column.saturating_sub(1),
             c if c.is_control() => {}
-            c => column += c.width().unwrap_or(0),
+            c => {
+                let width = c.width().unwrap_or(0);
+                if columns > 0 && column + width > columns {
+                    column = 0;
+                }
+                column += width;
+            }
         }
     }
-    if columns > 0 && column >= columns {
-        column % columns
-    } else {
-        column
-    }
+    column
 }
 
 #[cfg(test)]
@@ -914,6 +1088,17 @@ mod tests {
     }
 
     #[test]
+    fn a_host_approval_defers_final_lines_until_the_answer() {
+        let block = StatusBlock::new(style(false, true), true);
+        block.lock().held = true;
+        assert!(block.write_hook(TerminalStream::Status, "one\n").is_ok());
+        assert!(block.write_hook(TerminalStream::Status, "two\n").is_ok());
+        let mut state = block.lock();
+        assert_eq!(block.set_held(&mut state, false), "one\ntwo\n");
+        assert_eq!(block.set_held(&mut state, false), "");
+    }
+
+    #[test]
     fn a_held_block_hides_the_input_row_and_restores_its_text() {
         let block = StatusBlock::new(style(false, true), true);
         let mut state = block.lock();
@@ -964,6 +1149,125 @@ mod tests {
         block.lock().asking = 0;
         block.lock().reading = true;
         assert!(!block.takes_keys(), "the line editor reads them");
+    }
+
+    #[test]
+    fn live_lines_wrap_instead_of_being_cut() {
+        assert_eq!(wrap("gh issue list", 80), ["gh issue list"]);
+        assert_eq!(wrap("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrap("", 3), [""]);
+        assert_eq!(wrap("日本語", 3), ["日", "本", "語"], "a wide character is not split");
+        assert_eq!(
+            wrap("\x1b[36mabcd\x1b[0m ef", 3),
+            ["\x1b[36mabc\x1b[0m", "\x1b[36md\x1b[0m e", "f"],
+            "styling carries over each break and ends with its row"
+        );
+        assert_eq!(wrap("\x1b[2mdim", 80), ["\x1b[2mdim\x1b[0m"], "never left on");
+        let hostile = "\x1b[2m".repeat(1000) + &"a".repeat(1000);
+        let wrapped = wrap(&hostile, 1);
+        assert!(wrapped.iter().skip(1).all(|row| row.len() <= 128 + 1 + 4));
+        assert!(wrapped.last().is_some_and(|row| row.ends_with("\x1b[0m")));
+        assert!(wrap(&hostile, 0).is_empty());
+    }
+
+    #[test]
+    fn a_wrapped_live_line_starts_where_its_final_line_will_be_written() {
+        let block = StatusBlock::new(style(false, true), true);
+        let mut state = block.lock();
+        state.live = vec![("ui".into(), vec!["⠋ probe".into()])];
+        assert_eq!(
+            block.redraw_in(&mut state, 5, 2),
+            "\r\x1b[2K⠋ pr\n\r\x1b[2Kobe\x1b[1A\r"
+        );
+        state.live.clear();
+        let (erase, text, _) = block.compose(&mut state, "✓ probe\n", false, 5);
+        assert_eq!(erase, ERASE_BELOW);
+        assert_eq!(text, "✓ probe\n");
+
+        state.live = vec![("ui".into(), vec!["spin".into()])];
+        let (_, text, draw) = block.compose(&mut state, "12345", false, 5);
+        assert_eq!(text, "12345\r\n", "preserve the last column");
+        assert_eq!(draw, "\r\x1b[2Kspin\r", "no cursor-up for a single row");
+    }
+
+    #[test]
+    fn live_lines_are_drawn_above_the_input_and_hidden_while_asking() {
+        let block = StatusBlock::new(style(false, true), true);
+        let mut state = block.lock();
+        state.column = 3; // Preserve a partial line above the block.
+        state.lines = vec![usage()];
+        state.input = input("› ", "");
+        state.live = vec![
+            ("ui".to_string(), vec!["⠋ gh issue list".to_string()]),
+            ("other".to_string(), vec!["working".to_string()]),
+        ];
+        let drawn = block.redraw_in(&mut state, 80, 24);
+        let shown = rows(&drawn);
+        assert_eq!(shown[..2], ["⠋ gh issue list", "working"], "{drawn:?}");
+        assert!(shown[2].starts_with("› "), "{drawn:?}");
+        assert!(shown[3].starts_with("fable-5-2"), "{drawn:?}");
+
+        state.asking = 1;
+        let asking = block.redraw_in(&mut state, 80, 24);
+        assert!(!asking.contains("gh issue list"), "a question hides them: {asking:?}");
+        state.asking = 0;
+        state.held = true;
+        assert!(!block.redraw_in(&mut state, 80, 24).contains("gh issue list"));
+    }
+
+    #[test]
+    fn live_lines_taller_than_the_screen_show_their_last_rows() {
+        let block = StatusBlock::new(style(false, true), true);
+        let mut state = block.lock();
+        state.column = 1;
+        state.lines = vec![usage()];
+        state.live = vec![("ui".to_string(), vec!["a".repeat(20), "last".to_string()])];
+        // 6 rows: the cursor's row, the status line, and 4 for live rows;
+        // the long line wraps to 3 rows at width 9.
+        let drawn = block.redraw_in(&mut state, 10, 6);
+        let shown = rows(&drawn);
+        assert_eq!(shown.len(), 5, "{drawn:?}");
+        assert_eq!(shown[..4], ["aaaaaaaaa", "aaaaaaaaa", "aa", "last"]);
+        let drawn = block.redraw_in(&mut state, 10, 4);
+        assert_eq!(
+            rows(&drawn),
+            ["aa", "last", "fable-5-~"].map(|row| row.replace('~', "…"))
+        );
+        assert!(
+            drawn.ends_with("\x1b[3A\r\x1b[1C"),
+            "the cursor goes back up: {drawn:?}"
+        );
+    }
+
+    #[test]
+    fn live_lines_are_set_per_hook_and_removed() {
+        let block = StatusBlock::new(style(false, true), true);
+        block.lock().reading = true;
+        block.set_live("ui", vec!["one".into()]);
+        block.set_live("other", vec!["two".into()]);
+        block.set_live("ui", vec!["three".into()]);
+        assert_eq!(
+            block.lock().live,
+            [
+                ("ui".to_string(), vec!["three".to_string()]),
+                ("other".to_string(), vec!["two".to_string()])
+            ]
+        );
+        block.set_live("ui", Vec::new());
+        assert_eq!(block.lock().live.len(), 1);
+        block.clear_live();
+        assert!(block.lock().live.is_empty());
+
+        let plain = StatusBlock::new(
+            OutputStyle {
+                color: false,
+                terminal: false,
+                unicode: false,
+            },
+            false,
+        );
+        plain.set_live("ui", vec!["x".into()]);
+        assert!(plain.lock().live.is_empty(), "nothing is drawn without a terminal");
     }
 
     #[test]

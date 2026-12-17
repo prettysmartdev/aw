@@ -15,8 +15,8 @@ ok null
 --- screen
 ⎋[1mNotes⎋[0m
 Buy ⎋[0m⎋[1mmilk⎋[0m.
-● ⎋[36mread_file⎋[0m notes.txt  ⎋[32m✓⎋[0m ⎋[2m0.0s⎋[0m
-● ⎋[36mshell⎋[0m cargo test  ⎋[31m✗⎋[0m ⎋[2mexit 101 · 0.0s⎋[0m
+⎋[32m✓⎋[0m ⎋[36mread_file⎋[0m path = "notes.txt"  ⎋[2m0.0s⎋[0m
+⎋[31m✗⎋[0m ⎋[36mshell⎋[0m cargo test  ⎋[2mexit 101 · 0.0s⎋[0m
   ⎋[2merror[E0308]: mismatched types⎋[0m
   ⎋[2m  --> src/lib.rs:4:5⎋[0m
-● ⎋[36mgithub/search_issues⎋[0m is:open label:bug  ⎋[32m✓⎋[0m ⎋[2m0.0s⎋[0m
+⎋[32m✓⎋[0m ⎋[36mgithub/search_issues⎋[0m query = "is:open label:bug"  ⎋[2m0.0s⎋[0m

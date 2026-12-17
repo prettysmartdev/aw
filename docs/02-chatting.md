@@ -60,15 +60,18 @@ Any other `/word` is answered with `unknown command /word; /help lists the comma
 › what do my notes say?
 ⠋ thinking 2s
 Let me look.
-? Allow read_file notes.txt?  [y] yes  [n] no  [a] always this session yes
-● read_file notes.txt  ✓ 0.1s
+? Allow read_file?
+    path = "notes.txt"
+  [y] yes  [n] no  [a] always this session yes
+✓ read_file path = "notes.txt"  0.1s
 The notes say **buy milk**.
 ```
 
 - A dim spinner shows while the model has not answered yet.
 - Answers stream as they arrive, with light Markdown: headings and **bold** emphasised, `code` highlighted, code blocks set off with a dim rule.
 - Thinking is hidden and summarised as `thought for 6s`; set `show_thinking = true` in the output hook's config to see it dim.
-- Each tool call is one line with a spinner while it runs, then `✓` and its duration, `✗` with the first lines of the failure, or `✗ refused` with the reason. A tool that says how it ended shows it before the duration, as the shell does: `● shell cargo test  ✗ exit 101 · 4.2s`. MCP tools show their server: `● github/search_issues is:open  ✓ 0.8s`.
+- After approval, a tool call shows its name and argument summary with a spinner while running; a call finishing within 80 ms goes straight to its final line. `✓` marks success; `✗` marks failure, refusal or interruption. A failure can show up to three nonblank detail lines; a refusal shows its reason. A result's status precedes its duration, as in `✗ shell cargo test  exit 101 · 4.2s`. Duration excludes approval time. MCP names include the server. Live lines wrap above the input row, hide during questions and update independently for concurrent calls.
+- Without Unicode, the spinner and marks use ASCII (`|`, `+`, `x`); `NO_COLOR` removes colour while retaining the marks. In one-shot runs or without a terminal, tool activity is plain stderr: `shell cargo test: started`, then `shell cargo test: ok (1.3s)` or `failed (...)` / `interrupted (...)`. A refusal has only a `refused: reason` line.
 - An error during a turn, such as the provider rejecting the key, is shown in place and the prompt returns.
 - Hooks granted `status` lines keep them under the input while you type and under the spinner, the answer and the input line during a turn, such as usage and cost after each turn. They are not part of the scrollback and go away when the chat ends.
 
@@ -77,7 +80,7 @@ The notes say **buy milk**.
 The input line stays open while the agent works. You can write your next message, and send it, without waiting for the turn to end:
 
 ```
-● shell cargo test  ⠼ 12s
+⠼ shell cargo test
 queued · also check the docs build
 queued · /quit  end the chat
 › and then commit█
@@ -172,7 +175,11 @@ context: 32.7k of 200k tokens (16%)
 
 ## Approving tool calls
 
-The default gate asks before every tool call. Answer with one key:
+The default gate asks before every tool call. The prompt names the tool, shows its arguments and identifies the calling hook when applicable. A single `args` list of strings appears as shell-quoted program arguments. A single `command` string appears as a shell command. Other arguments appear as named values. The display escapes control and invisible characters.
+
+The preview shortens long values and nested structures. Press `e` when offered to expand them before choosing. Binary-like values may still appear as a size. Only arguments supplied in the call appear. Fixed program prefixes from configuration, environment variables and secrets resolved by the host are excluded. Arguments themselves can contain sensitive data.
+
+Answer with one key.
 
 | Key | Does |
 |---|---|
@@ -193,7 +200,7 @@ config = { allow = ["read_file", "list_dir"] }
 
 ## Stopping
 
-Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns. A second Ctrl-C within two seconds exits aw with code 130. If you have typed something in the input line, Ctrl-C first clears it, and the turn goes on; press it again on the empty line to stop the turn.
+Ctrl-C while the agent works stops the turn, keeps what was written and returns to the prompt. The driver stops waiting for a running tool and marks it and any remaining calls in the same reply as interrupted. A program already launched may continue until it exits or times out. A second Ctrl-C within two seconds exits aw with code 130. If you have typed something in the input line, Ctrl-C first clears it, and the turn goes on; press it again on the empty line to stop the turn.
 
 When you stop a turn, or it fails, the messages still queued come back into the prompt, so nothing more is sent behind your back. The prompt holds what you had typed and not sent, then each queued message, oldest first, on a line of its own. Edit it as you like; Enter sends it all as one message. Messages the agent had already taken stay in the conversation and don't come back.
 
@@ -287,7 +294,7 @@ aw's tools run inside aw, so they are not `function_call` items, which the clien
 | `aw:tool_call` | `id`, `status`, `call_id`, `name`, `arguments` (JSON text) |
 | `aw:tool_result` | `id`, `status` (`completed`, or `refused` when a gate or the model's tool list refused the call), `call_id`, `output`, `is_error`, `duration_ms` |
 
-A question from a gate or another hook is an `aw:approval_request` event: `id`, `response_id`, `text`, `choices` (`key` and `label`), `default` and `source`. `approvals` in the hook's config says who answers:
+A question from a gate or another hook is an `aw:approval_request` event: `id`, `response_id`, `text`, `choices` (`key` and `label`), `default` and `source`. For a tool approval it also carries `tool_call` with `id`, `name` and the full `arguments` (a JSON object, or the original string if it is not an object). Clients rendering these unescaped arguments must escape them for their display. `approvals` in the hook's config says who answers:
 
 - `"deny"` (default): aw answers with the choice that declines (keyed `n`, `no` or `deny`, or labelled no or deny) and adds `"auto_denied": true` and the `choice` to the event. A question with no such choice fails the call that asked it.
 - `"client"`: the client answers with `{"type": "aw:approval_response", "id": "appr_1", "choice": "y"}`. Lines that come before the answer wait and run after it. Changing `approvals` widens the agent, since it hands the client the approval of tool calls.

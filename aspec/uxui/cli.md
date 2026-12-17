@@ -182,22 +182,23 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - While waiting for the first token: a dim spinner with elapsed time, `⠼ thinking 3s`. It disappears when text arrives.
 - Assistant text streams as it arrives, wrapped to the terminal. Light, streaming-safe Markdown: headings and **bold** emphasised, inline code highlighted, fenced code blocks set off with a dim rule and language label. No full-screen redraws.
 - Thinking text is hidden by default and summarised as `thought for 6s`; the `ui` hook's `show_thinking` config shows it dim.
-- Tool calls are one line each with a live spinner, then a result mark and duration:
+- After gates allow a driver call, its name and argument summary appear with a live spinner; calls finishing within 80 ms go straight to their final line. Duration runs from after approval to the tool's return, excluding the wait for approval:
   ```
-  ● read_file  src/main.rs                 ✓ 0.1s
-  ● write_file src/lib.rs (+12 −3)         ✓ 0.2s
-  ● manifest_add_hook retry                ✓ neutral · 0.1s
-  ● shell      cargo test                  ✗ exit 101 · 4.2s
+  ⠼ shell cargo test
+  ✓ read_file path = "src/main.rs"  0.1s
+  ✓ manifest_add_hook name = "retry"  neutral · 0.1s
+  ✗ shell cargo test  exit 101 · 4.2s
+  ✗ shell sleep 60  interrupted · 2.1s
   ```
-  The first lines of a failing result are shown dim beneath it; successful results stay collapsed.
+  Up to three nonblank lines of a failing result are shown dim beneath it; successful results stay collapsed. Live lines wrap above the input row, hide during questions and update independently for concurrent calls. ASCII terminals use an ASCII spinner, `+` and `x`; `NO_COLOR` removes colour without removing marks.
   A call the gates or the host refused shows as refused, with the reason. A refused call made by a hook other than the driver (`security.md` rule 9) is shown the same way, its reason naming the hook (``hook `ctx` may not call tools``), and is logged at warn.
-  A result's status, when the tool gives one, sits after the mark: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`).
+  A result's status, when the tool gives one, sits before the duration: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`). In one-shot or non-terminal output, stderr instead gets plain `name arguments: started` and `name arguments: ok (1.3s)`, `failed (status, duration)` or `interrupted (duration)` lines; an unstarted refusal gets only `name arguments: refused: reason`.
 - Errors inside the session (provider error, component trap, timeout) are shown inline in the standard error shape, and the prompt returns.
 
 #### Typing during a turn
 - In a chat whose stdin and stderr are terminals, the input line stays open while a turn runs: a row with the prompt marker under the streamed text and tool lines and above the status lines, redrawn with them, so output never lands inside it. The row draws its own cursor (reverse video) and the terminal's cursor is hidden until the row goes. `-p`, piped stdin and `-s` have no row.
   ```
-  ● shell      cargo test                  ⠼ 12s
+  ⠼ shell cargo test
   queued · run the tests again
   queued · /quit  end the chat
   › and then commit█
@@ -213,12 +214,15 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Approvals
 - Asked inline when a gate asks the user:
   ```
-  ? Allow write_file to /home/me/proj/src/lib.rs?  [y] yes  [n] no  [a] always this session
+  ? Allow write_file?
+      path = "src/lib.rs"
+    [y] yes  [n] no  [a] always this session
   ```
 - Single keypress; Enter takes the highlighted default (no). "Always" applies to that tool for the rest of the session.
+- The default gate includes the call's arguments and, for a hook call, its source. Program arguments are shell-quoted, shell commands shown as commands, other arguments as named values; controls and invisible characters are escaped. Long values and nested structures are truncated. An interactive truncated preview offers `e` to expand unless that key is already a choice; binary-like values remain summarized in the full view. Only call name and arguments are displayed, not configuration, environment or host-resolved secrets; arguments may themselves contain sensitive data.
 
 ### Interrupts and exit
-- Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt. With the turn's input row open, Ctrl-C with text in the row only clears the text and the turn goes on; Ctrl-C at an empty row, or at a question, stops the turn. A second Ctrl-C within two seconds of the one that stopped the turn exits; no `Press Ctrl-C again` hint is shown during a turn.
+- Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt. The driver stops waiting for a running call and records interrupted results for it and any remaining calls from the same reply. A program already launched may continue until it exits or times out. With the turn's input row open, Ctrl-C with text in the row only clears the text and the turn goes on; Ctrl-C at an empty row, or at a question, stops the turn. A second Ctrl-C within two seconds of the one that stopped the turn exits; no `Press Ctrl-C again` hint is shown during a turn.
 - When Ctrl-C stops a turn, or the turn fails, the messages still queued come back into the input line as editable text: the next prompt starts with the text typed and not sent, then each queued message, oldest first, on lines of its own, then anything sent after the stop, the cursor at the end. From the stop on, the driver can no longer take them, and nothing more goes out until the user presses Enter, which sends the whole line as one message. Messages the driver already took are part of the conversation and do not come back. The restored text takes the place of any suggestion.
 - Ctrl-C on an empty prompt shows `Press Ctrl-C again to exit`; a second within two seconds exits. Ctrl-D exits.
 - On exit, one dim line with the session id, so the session can be found in the aw home.

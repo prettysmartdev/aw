@@ -255,6 +255,29 @@ impl HookHandle {
         .await
     }
 
+    /// Like [`call`](Self::call), but the call stops being served when the
+    /// caller stops waiting for it, as with
+    /// [`run_cancellable`](Self::run_cancellable).
+    pub(crate) async fn call_cancellable<P, R>(
+        &self,
+        interface: &str,
+        function: &'static str,
+        params: P,
+    ) -> Result<R, HookFailure>
+    where
+        P: ComponentNamedList + Lower + Send + Sync + 'static,
+        R: ComponentNamedList + Lift + Send + Sync + 'static,
+    {
+        let interface = interface.to_string();
+        self.run_cancellable(move |accessor, instance| {
+            Box::pin(async move {
+                let func: TypedFunc<P, R> = export(accessor, instance, &interface, function)?;
+                func.call_concurrent(accessor, params).await
+            })
+        })
+        .await
+    }
+
     /// Calls `function` of the exported `interface` with `params`, a
     /// function a later version of `interface` added: `None` when the hook's
     /// component, built against an earlier version, does not export it.
@@ -410,6 +433,9 @@ impl Actor {
                     live = Some(self.recreate(recreate).await.unwrap_or((store, instance)));
                 }
                 Err(error) => {
+                    if store.data().terminal {
+                        self.services.terminal.live(&self.sandbox.hook().name, Vec::new());
+                    }
                     let reason = failure_reason(&error, self.sandbox.limits());
                     self.fail(&pending, reason);
                 }

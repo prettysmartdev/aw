@@ -41,7 +41,7 @@ struct Response {
     reasoning: Option<Open>,
     /// How the last completion stopped.
     stop: Option<StopReason>,
-    /// Whether the last completion ended without a stop or an error.
+    /// Whether the last completion or the following tool run was interrupted.
     interrupted: bool,
     /// The failure that ended the turn.
     error: Option<Error>,
@@ -335,12 +335,33 @@ impl Responder {
     }
 
     /// What happened to a tool call, as an `aw:tool_call` or
-    /// `aw:tool_result` item, added and done at once.
+    /// `aw:tool_result` item, added and done at once. A call refused before
+    /// it started (the host reports `started` only once the gates allow a
+    /// call) gets its `aw:tool_call` item first, so every result follows
+    /// the call it answers.
     pub(crate) fn tool(&mut self, activity: ToolActivity) -> Vec<Value> {
-        let Some(response) = &self.current else {
+        let Some(response) = &mut self.current else {
             return Vec::new();
         };
-        let index = response.output.len();
+        let mut lines = Vec::new();
+        if let ToolActivity::Finished(run) = &activity {
+            response.interrupted |= run.result.is_interrupted();
+        }
+        if let ToolActivity::Refused(refusal) = &activity {
+            let shown = response
+                .output
+                .iter()
+                .rev()
+                .find(|item| item["call_id"] == refusal.call.id.as_str())
+                .is_some_and(|item| {
+                    item["type"] == "aw:tool_call"
+                        && item["name"] == refusal.call.name.as_str()
+                        && item["arguments"] == refusal.call.arguments.as_str()
+                });
+            if !shown {
+                lines = self.tool(ToolActivity::Started(refusal.call.clone()));
+            }
+        }
         let item = match activity {
             ToolActivity::Started(call) => json!({
                 "type": "aw:tool_call",
@@ -368,18 +389,17 @@ impl Responder {
                 "output": refusal.reason,
                 "is_error": true,
             }),
-            _ => return Vec::new(),
+            _ => return lines,
         };
-        let lines = vec![
-            self.event(
-                "response.output_item.added",
-                json!({"output_index": index, "item": item}),
-            ),
-            self.event(
-                "response.output_item.done",
-                json!({"output_index": index, "item": item}),
-            ),
-        ];
+        let index = self.current.as_ref().map_or(0, |response| response.output.len());
+        lines.push(self.event(
+            "response.output_item.added",
+            json!({"output_index": index, "item": item}),
+        ));
+        lines.push(self.event(
+            "response.output_item.done",
+            json!({"output_index": index, "item": item}),
+        ));
         self.push(item);
         lines
     }
@@ -484,8 +504,9 @@ impl Responder {
         })
     }
 
-    /// An `aw:approval_request` for `question`, with its id. `answer` is
-    /// set when aw answered it without the client.
+    /// An `aw:approval_request` for `question`, with its id and any tool
+    /// call the gate attached. `answer` is set when aw answered it without
+    /// the client.
     pub(crate) fn approval(&mut self, question: &Question, answer: Option<&str>) -> (String, Value) {
         self.approvals += 1;
         let id = format!("appr_{}", self.approvals);
@@ -502,6 +523,13 @@ impl Responder {
             "default": question.default_key,
             "source": question.source,
         });
+        if let Some(call) = question.tool_call() {
+            let arguments = match serde_json::from_str(&call.arguments) {
+                Ok(object @ Value::Object(_)) => object,
+                _ => Value::String(call.arguments),
+            };
+            fields["tool_call"] = json!({"id": call.id, "name": call.name, "arguments": arguments});
+        }
         if let Some(answer) = answer {
             fields["auto_denied"] = true.into();
             fields["choice"] = answer.into();
@@ -654,8 +682,46 @@ mod tests {
         assert_eq!(items[2]["type"], "aw:tool_result");
         assert_eq!(items[2]["output"], "a\nb");
         assert_eq!(items[2]["duration_ms"], 7);
-        assert_eq!(items[4]["status"], "refused");
+        // The earlier call with this id already ended.
+        assert_eq!(items[4]["type"], "aw:tool_call");
+        assert_eq!(items[6]["status"], "refused");
         assert_eq!(lines[4]["output_index"], 2);
+        assert_eq!(lines[6]["output_index"], 3);
+    }
+
+    #[test]
+    fn interrupting_a_tool_leaves_the_response_incomplete() {
+        let mut responder = Responder::new("n");
+        responder.start(request(r#"{"type":"response.create","input":"ls"}"#), 1);
+        responder.model_event(ModelEvent::Stop(StopReason::ToolUse));
+        responder.completion_ended();
+        let call = ToolCall::new("c1", "list", "{}");
+        responder.tool(ToolActivity::Started(call.clone()));
+        responder.tool(ToolActivity::Finished(ToolRun::new(
+            call,
+            ToolResult::interrupted("c1"),
+            350,
+        )));
+        let lines = responder.finish(2);
+        assert_eq!(lines[0]["type"], "response.incomplete");
+        assert_eq!(lines[0]["response"]["incomplete_details"]["reason"], "interrupted");
+    }
+
+    #[test]
+    fn a_call_refused_before_it_started_still_gets_its_call_item() {
+        let mut responder = Responder::new("n");
+        responder.start(request(r#"{"type":"response.create","input":"ls"}"#), 1);
+        let call = ToolCall::new("c1", "list", r#"{"dir":"."}"#);
+        let lines = responder.tool(ToolActivity::Refused(aw::ToolRefusal::new(call, "the user said no")));
+        let items: Vec<&Value> = lines.iter().map(|line| &line["item"]).collect();
+        assert_eq!(items.len(), 4, "{lines:?}");
+        assert_eq!(items[0]["type"], "aw:tool_call");
+        assert_eq!(items[0]["call_id"], "c1");
+        assert_eq!(items[0]["arguments"], r#"{"dir":"."}"#);
+        assert_eq!(lines[0]["output_index"], 0);
+        assert_eq!(items[2]["type"], "aw:tool_result");
+        assert_eq!(items[2]["status"], "refused");
+        assert_eq!(lines[2]["output_index"], 1);
     }
 
     #[test]
@@ -716,5 +782,35 @@ mod tests {
         let (id, line) = responder.approval(&question, None);
         assert_eq!(id, "appr_2");
         assert_eq!(line.get("auto_denied"), None);
+        assert_eq!(line.get("tool_call"), None);
+    }
+
+    #[test]
+    fn approval_requests_include_the_full_tool_call() {
+        let content = "full content\nwith \u{1b}[31m".repeat(300);
+        let arguments = json!({"path": "notes.txt", "content": content});
+        let call = ToolCall::new("c1", "write_file", arguments.to_string());
+        let question = Question::new("Allow write_file?\n  content = \"…\" (6.7 KB, truncated)").with_tool_call(&call);
+        let mut responder = Responder::new("n");
+        for answer in [None, Some("n")] {
+            let (_, line) = responder.approval(&question, answer);
+            assert_eq!(line["text"], question.text);
+            assert_eq!(
+                line["tool_call"],
+                json!({"id": "c1", "name": "write_file", "arguments": arguments})
+            );
+            assert!(!line.to_string().contains('\u{1b}'));
+        }
+    }
+
+    #[test]
+    fn approval_requests_keep_non_object_arguments_as_text() {
+        let mut responder = Responder::new("n");
+        for arguments in ["[1, 2]", "not JSON"] {
+            let call = ToolCall::new("c1", "test", arguments);
+            let question = Question::new("Allow test?").with_tool_call(&call);
+            let (_, line) = responder.approval(&question, None);
+            assert_eq!(line["tool_call"]["arguments"], arguments);
+        }
     }
 }

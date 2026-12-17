@@ -9,10 +9,17 @@
 //! it ends the run with the error.
 //!
 //! The output stack sees each completion as it streams and hears
-//! `session-start`, `turn-start` and `turn-end` around each turn, each tool
-//! call's activity, `error` for a failure that ended a turn other than the
-//! completion's own (which it saw in the stream), and `session-end`, also
-//! when the session ends with an error.
+//! `session-start`, `turn-start` and `turn-end` around each turn, `refused`
+//! for each call that did not run, `error` for a failure that ended a turn
+//! other than the completion's own (which it saw in the stream), and
+//! `session-end`, also when the session ends with an error. The host, not
+//! the driver, reports a call `started` once the gates allow it and
+//! `finished` when it returns, timing it.
+//!
+//! Ctrl-C while a call runs stops waiting for it: that call and the step's
+//! calls not yet run get an interrupted result, the results are recorded
+//! and the turn ends without another completion. The host reports the
+//! running call as interrupted.
 //!
 //! `queued = "between-steps"` (the default) takes waiting user messages
 //! after tool results, before the next completion. `queued = "next-turn"`
@@ -20,10 +27,11 @@
 //! keeps driver settings fixed for the session. Slash commands are never
 //! taken into a running turn.
 
-use std::time::Instant;
+use std::pin::pin;
+use std::task::Poll;
 
 use aw::prelude::*;
-use aw::{Conversation, ToolRefusal, ToolRun, context, driver, input, model, output, terminal, tools};
+use aw::{Conversation, ToolRefusal, context, driver, input, model, output, terminal, tools};
 use serde::Deserialize;
 
 /// The driver's config.
@@ -158,8 +166,19 @@ impl Loop {
                 return Ok(());
             }
             let mut results = Vec::with_capacity(completion.calls.len());
-            for call in completion.calls {
-                results.push(run_tool(call, &req).await?);
+            let mut calls = completion.calls.into_iter();
+            while let Some(call) = calls.next() {
+                match run_tool(call, &req).await? {
+                    Ran::Done(result) => results.push(result),
+                    Ran::Interrupted(result) => {
+                        // Every call the model made needs a result; the
+                        // ones not run were interrupted too.
+                        results.push(result);
+                        results.extend(calls.map(|call| ToolResult::interrupted(&call.id)));
+                        Conversation::append(&Message::tool_results(results))?;
+                        return Ok(());
+                    }
+                }
             }
             queued
                 .finish_step(results, Conversation::append, input::take_waiting)
@@ -194,25 +213,48 @@ fn complete(req: Request) -> Events {
     events
 }
 
+/// What running one call gave the model.
+#[derive(Debug, PartialEq)]
+enum Ran {
+    /// The call ran, failed or was refused: its result.
+    Done(ToolResult),
+    /// The user interrupted the turn while the call ran.
+    Interrupted(ToolResult),
+}
+
 /// Runs `call` if it was offered, and returns what the model is told. The
-/// host consults the gates on `tools::call`; a call they deny comes back as
-/// `denied` and is reported as refused.
-async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<ToolResult> {
+/// host consults the gates on `tools::call` and tells the output stack when
+/// an allowed call starts and finishes; a call they deny comes back as
+/// `denied` and is reported here as refused. Ctrl-C stops waiting for the
+/// call.
+async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<Ran> {
     if let Some(reason) = unoffered(&call, req) {
-        return refuse(call, reason).await;
+        return refuse(call, reason).await.map(Ran::Done);
     }
-    output::notify(Event::Tool(ToolActivity::Started(call.clone()))).await?;
-    let started = Instant::now();
-    let outcome = outcome(&call, tools::call(call.clone()).await);
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    match outcome {
-        Outcome::Ran(result) => {
-            let run = ToolRun::new(call, result.clone(), duration_ms);
-            output::notify(Event::Tool(ToolActivity::Finished(run))).await?;
-            Ok(result)
+    let Some(returned) = unless_interrupted(tools::call(call.clone()), terminal::interrupted()).await else {
+        return Ok(Ran::Interrupted(ToolResult::interrupted(&call.id)));
+    };
+    match outcome(&call, returned) {
+        Outcome::Ran(result) => Ok(Ran::Done(result)),
+        Outcome::Refused(reason) => refuse(call, reason).await.map(Ran::Done),
+    }
+}
+
+/// What `work` returns, or `None` when `interrupt` completes first, which
+/// drops `work`. Checks `interrupt` first each time.
+async fn unless_interrupted<T>(
+    work: impl std::future::Future<Output = T>,
+    interrupt: impl std::future::Future<Output = ()>,
+) -> Option<T> {
+    let mut work = pin!(work);
+    let mut interrupt = pin!(interrupt);
+    std::future::poll_fn(move |cx| {
+        if interrupt.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
         }
-        Outcome::Refused(reason) => refuse(call, reason).await,
-    }
+        work.as_mut().poll(cx).map(Some)
+    })
+    .await
 }
 
 /// Why `call` is refused before it reaches the host: it names a tool that
@@ -418,6 +460,42 @@ mod tests {
             activity,
             ToolActivity::Refused(ToolRefusal::new(call("read_file"), "the user said no"))
         );
+    }
+
+    #[test]
+    fn the_driver_leaves_reporting_and_timing_runs_to_the_host() {
+        let source = include_str!("lib.rs");
+        for reported in [
+            concat!("ToolActivity::", "Started"),
+            concat!("ToolActivity::", "Finished"),
+            concat!("Inst", "ant::now"),
+        ] {
+            assert!(
+                !source.contains(reported),
+                "the host reports and times runs, not the driver: {reported}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_that_returns_first_gives_its_result() {
+        let returned = finish(unless_interrupted(ready(7), std::future::pending::<()>()));
+        assert_eq!(returned, Some(7));
+    }
+
+    #[test]
+    fn an_interrupt_stops_waiting_for_the_call() {
+        let returned = finish(unless_interrupted(std::future::pending::<u32>(), ready(())));
+        assert_eq!(returned, None);
+        // The interrupt wins when both are ready: the user asked to stop.
+        assert_eq!(finish(unless_interrupted(ready(7), ready(()))), None);
+    }
+
+    #[test]
+    fn an_interrupted_call_gets_an_interrupted_result() {
+        let result = ToolResult::interrupted("call_1");
+        assert!(result.is_error && result.is_interrupted());
+        assert_eq!(result.call_id, "call_1");
     }
 
     #[test]

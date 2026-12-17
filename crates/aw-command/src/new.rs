@@ -390,8 +390,11 @@ impl aw::Output for __TYPE__ {
     }
 
     async fn notify(&self, event: Event) -> aw::Result<()> {
+        // The host reports a call `started` once the gates allow it. Show
+        // calls through `aw::display`, which escapes what the model wrote.
         if let Event::Tool(ToolActivity::Started(call)) = &event {
-            aw::terminal::write_status(&format!("running {}\n", call.name)).await?;
+            let shown = aw::display::CallView::new(call).headline(&aw::display::Limits::LINE);
+            aw::terminal::write_status(&format!("running {shown}\n")).await?;
         }
         Ok(())
     }

@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -36,27 +37,51 @@ pub(crate) const HIDE_CURSOR: &str = "\x1b[?25l";
 const PASTE_ON: &str = "\x1b[?2004h";
 const PASTE_OFF: &str = "\x1b[?2004l";
 
-/// Whether a turn row put the terminal in raw mode and has not restored it.
-static RAW: AtomicBool = AtomicBool::new(false);
+/// Whether a turn row or a question put the terminal in raw mode and has
+/// not restored it, and whether aw restored the terminal for good, on its
+/// way out. One lock for both, so a key reader that turns raw mode on
+/// cannot do so after the restore (a question asked as aw is terminated).
+static RAW: Mutex<RawState> = Mutex::new(RawState {
+    raw: false,
+    closed: false,
+});
+
+struct RawState {
+    raw: bool,
+    closed: bool,
+}
+
+fn raw_state() -> MutexGuard<'static, RawState> {
+    RAW.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Tracks raw mode for both the turn row and questions, including a
-/// question that outlives the row on a forced exit.
+/// question that outlives the row on a forced exit. Once the terminal is
+/// restored for exit ([`restore`]) raw mode stays off.
 pub(crate) fn enable_raw() -> std::io::Result<()> {
+    let mut state = raw_state();
+    if state.closed {
+        return Err(std::io::Error::other("the terminal was restored as aw exits"));
+    }
     crossterm::terminal::enable_raw_mode()?;
-    RAW.store(true, Ordering::SeqCst);
+    state.raw = true;
     Ok(())
 }
 
 pub(crate) fn disable_raw() -> std::io::Result<()> {
+    let mut state = raw_state();
     crossterm::terminal::disable_raw_mode()?;
-    RAW.store(false, Ordering::SeqCst);
+    state.raw = false;
     Ok(())
 }
 
 /// Leaves the raw mode a turn row entered and shows the cursor, if a row is
-/// open: on every way out of aw, including a forced exit or a panic.
+/// open: on every way out of aw, including a forced exit or a panic. Raw
+/// mode cannot be turned on again after.
 pub(crate) fn restore() {
-    if RAW.swap(false, Ordering::SeqCst) {
+    let mut state = raw_state();
+    state.closed = true;
+    if std::mem::replace(&mut state.raw, false) {
         let _ = crossterm::terminal::disable_raw_mode();
         let mut stderr = std::io::stderr();
         let _ = std::io::Write::write_all(&mut stderr, format!("{PASTE_OFF}{SHOW_CURSOR}").as_bytes());

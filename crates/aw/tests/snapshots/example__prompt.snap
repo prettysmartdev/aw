@@ -1,6 +1,5 @@
 ---
 source: crates/aw/tests/example.rs
-assertion_line: 34
 expression: "transcript(&home, run(&home).args([\"-p\", \"what do my notes say?\"]))"
 ---
 exit: 0
@@ -25,5 +24,6 @@ The notes say **buy milk**.
   ui  compiled  [TIME]
 Ready  8 compiled  [TIME]
 aw.lock  pinned 4 components
-read_file notes.txt: ok ([TIME])
+read_file path = "notes.txt": started
+read_file path = "notes.txt": ok ([TIME])
 session [SESSION]

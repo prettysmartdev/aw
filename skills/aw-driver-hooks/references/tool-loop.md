@@ -4,7 +4,7 @@ After rendering a reply, run the tool calls it made and ask the model again unti
 
 ```rust
 use aw::prelude::*;
-use aw::{Conversation, ToolRefusal, ToolRun};
+use aw::{Conversation, ToolRefusal};
 
 /// One turn: completes and runs the tool calls the model makes until it
 /// answers without any.
@@ -36,16 +36,11 @@ async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<ToolResult> {
     if !req.tools.iter().any(|tool| tool.name == call.name) {
         return refuse(call, "that tool was not offered".into()).await;
     }
-    aw::output::notify(Event::Tool(ToolActivity::Started(call.clone()))).await?;
-    let started = std::time::Instant::now();
     let result = match aw::tools::call(call.clone()).await {
         Ok(result) => result,
         Err(aw::Error::Denied(reason)) => return refuse(call, reason).await,
         Err(error) => ToolResult::error(&call.id, error.to_string()),
     };
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let run = ToolRun::new(call, result.clone(), duration_ms);
-    aw::output::notify(Event::Tool(ToolActivity::Finished(run))).await?;
     Ok(result)
 }
 
@@ -62,4 +57,4 @@ Rules the loop must keep:
 - `Err(aw::Error::Denied(reason))` from `aw::tools::call` means the call did not run: the gates denied it, no gate allowed it, no tools hook lists it, or a gate's answer named another tool. Give the model a refused result with the reason, and report `ToolActivity::Refused`, not `Finished`.
 - Refuse a call to a tool that was not offered without calling the tools stack. "Offered" means in the request the model saw, after `aw::context::prepare`, not the list from before it: a context hook may filter tools. aw still gates every call; this only keeps the model to what it was shown.
 - Any other error is the tool's failure; tell the model, as above.
-- Show each run through `aw::output::notify(Event::Tool(…))` so the user sees what happened: `ToolActivity::Started`, then `Finished` with a `ToolRun`, or `Refused` with a `ToolRefusal`. A refused call may follow `Started`, since the gates decide inside `aw::tools::call`.
+- The host reports `ToolActivity::Started` after approval and `Finished` with the measured duration. The driver reports only `Refused`.

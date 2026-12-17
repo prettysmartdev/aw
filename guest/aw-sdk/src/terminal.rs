@@ -239,6 +239,32 @@ pub async fn write_status(text: &str) -> Result<(), TerminalError> {
     host::write_status(text.to_string()).await
 }
 
+/// Shows `lines` as this hook's live lines, in place of those it showed
+/// before; none removes them. Live lines are progress redrawn in place, such
+/// as a line with a spinner per running tool call: the host keeps them under
+/// everything written with [`write`] and [`write_status`] and above the
+/// turn's input row and the status lines, wraps a line wider than the
+/// terminal, hides them while a question reads keys and removes them when
+/// the turn ends. They are not part of the scrollback: write a line's final
+/// form with [`write_status`] and leave it out of the next call.
+///
+/// Each line keeps styling only; line breaks and every other control
+/// character are removed. When standard error is not a terminal
+/// ([`Info::status`]) nothing is drawn: write plain lines instead.
+///
+/// ```no_run
+/// # async fn demo() -> Result<(), aw::terminal::TerminalError> {
+/// aw::terminal::set_live(&["⠼ gh issue list".to_string()])?;
+/// // … the call returns …
+/// aw::terminal::set_live(&[])?;
+/// aw::terminal::write_status("✓ gh issue list  1.3s\n").await?;
+/// # Ok(())
+/// # }
+/// ```
+pub fn set_live(lines: &[String]) -> Result<(), TerminalError> {
+    host::set_live(lines)
+}
+
 /// Suggests `text` as the user's next message: the next [`read_line`] shows
 /// it as a dim placeholder the user takes with Tab and sends with Enter, or
 /// replaces by typing. It needs the grant `permissions = { suggest = true }`;

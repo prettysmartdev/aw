@@ -198,6 +198,22 @@ pub trait Console: Send + Sync {
     /// line written otherwise. None removes them.
     fn status_lines(&self, lines: Vec<StatusLine>);
 
+    /// Shows `lines`, the live lines of `hook` (progress redrawn in place,
+    /// such as a spinner per running tool call), in place of those it
+    /// showed before; none removes them. Drawn under everything written and
+    /// above the turn's input row and the status lines, each wrapped to the
+    /// width, the last rows that fit when they do not all fit, hidden while
+    /// a question reads keys. Each line keeps styling only: the engine
+    /// removed every other control. A console that cannot redraw, the
+    /// default, shows nothing.
+    fn live(&self, hook: &str, lines: Vec<String>) {
+        let _ = (hook, lines);
+    }
+
+    /// Removes every hook's live lines: the turn is over, so nothing it
+    /// showed as running still runs.
+    fn clear_live(&self) {}
+
     /// Completes `commands` from now on, in place of those of
     /// [`ConsoleSettings::commands`]: every slash command the session has
     /// now, given before each line is read.
@@ -718,6 +734,7 @@ impl Drop for ChatTerminal {
     fn drop(&mut self) {
         self.shared.queue().closed = true;
         self.shared.stop_turn_input();
+        self.console.clear_live();
         self.interrupts.chatting(false);
         self.interrupts.stdio(false);
     }
@@ -794,8 +811,10 @@ impl Terminal for ChatTerminal {
             }
         }
 
-        // The turn is over: its input line closes, keeping what was typed.
+        // The turn is over: its input line closes, keeping what was typed,
+        // and no line shows a call as still running.
         self.shared.stop_turn_input();
+        self.console.clear_live();
         let mut start = {
             let mut queue = self.shared.queue();
             queue.prompt.clone_from(&prompt);
@@ -920,6 +939,19 @@ impl Terminal for ChatTerminal {
         self.console.status_lines(lines);
     }
 
+    /// Live lines need a terminal to redraw on: none in stdio mode, where
+    /// stderr carries plain progress, or when stderr is not a terminal.
+    fn live(&self, hook: &str, lines: Vec<String>) {
+        if self.is_stdio() || !self.console.info().status.terminal {
+            return;
+        }
+        self.console.live(hook, lines);
+    }
+
+    fn clear_live(&self) {
+        self.console.clear_live();
+    }
+
     fn queued(&self) -> Vec<String> {
         if self.interrupts.0.borrow().turn.is_some() {
             self.shared.stop_turn();
@@ -929,6 +961,7 @@ impl Terminal for ChatTerminal {
 
     fn turn_failed(&self) {
         self.shared.stop_turn();
+        self.console.clear_live();
     }
 
     fn turn_started(&self) {
@@ -989,6 +1022,12 @@ mod tests {
         queued: Mutex<Vec<Vec<String>>>,
         /// The lines shown as taken from the queue.
         taken: Mutex<Vec<String>>,
+        /// Whether stderr is a terminal.
+        status_terminal: bool,
+        /// Every hook's live lines, each time they changed.
+        live: Mutex<Vec<(String, Vec<String>)>>,
+        /// How many times every live line was removed.
+        live_cleared: Mutex<usize>,
     }
 
     /// A scripted turn input.
@@ -1013,10 +1052,21 @@ mod tests {
             };
             ConsoleInfo {
                 output: plain,
-                status: plain,
+                status: StreamInfo {
+                    terminal: self.status_terminal,
+                    ..plain
+                },
                 unicode: false,
                 input_terminal: self.stdin.is_none(),
             }
+        }
+
+        fn live(&self, hook: &str, lines: Vec<String>) {
+            self.live.lock().unwrap().push((hook.to_string(), lines));
+        }
+
+        fn clear_live(&self) {
+            *self.live_cleared.lock().unwrap() += 1;
         }
 
         fn read_line(
@@ -1125,6 +1175,40 @@ mod tests {
         assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("hi".into())));
         assert!(script.suggested.lock().unwrap().is_empty());
         assert!(terminal.suggestion.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn live_lines_reach_a_terminal_console_and_end_with_the_turn() {
+        let script = Arc::new(Script {
+            lines: Mutex::new(vec![line("next")].into()),
+            status_terminal: true,
+            ..Script::default()
+        });
+        let terminal = ChatTerminal::new(script.clone(), Interrupts::default(), None);
+        terminal.live("ui", vec!["⠋ gh issue list".into()]);
+        assert_eq!(
+            script.live.lock().unwrap().as_slice(),
+            [("ui".to_string(), vec!["⠋ gh issue list".to_string()])]
+        );
+        terminal.turn_failed();
+        assert_eq!(*script.live_cleared.lock().unwrap(), 1, "a failed turn ends them");
+        block_on(terminal.read_line("> ".into())).unwrap();
+        assert_eq!(*script.live_cleared.lock().unwrap(), 2, "so does the next read");
+    }
+
+    #[test]
+    fn live_lines_need_a_terminal_and_are_not_drawn_in_stdio_mode() {
+        let (script, terminal) = chat(vec![]);
+        terminal.live("ui", vec!["⠋ gh".into()]);
+        assert!(script.live.lock().unwrap().is_empty(), "stderr is not a terminal");
+
+        let script = Arc::new(Script {
+            status_terminal: true,
+            ..Script::default()
+        });
+        let terminal = ChatTerminal::stdio(script.clone(), Interrupts::default());
+        terminal.live("ui", vec!["⠋ gh".into()]);
+        assert!(script.live.lock().unwrap().is_empty(), "stdio mode");
     }
 
     #[test]

@@ -584,6 +584,9 @@ impl RawCall {
             events.push(ModelEvent::Stop(StopReason::EndTurn));
             let _ = hook.render(events).await;
         } else if let Some(raw) = &self.notify_tool {
+            // The harness plays the host, which reports a driver's call
+            // `started` once the gates allow it and `finished` when it
+            // returns, timed.
             let call = ToolCall {
                 id: "call-1".to_string(),
                 name: raw.name.clone(),

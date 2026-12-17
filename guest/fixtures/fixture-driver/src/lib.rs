@@ -5,7 +5,11 @@
 //! It never asks the gates: the host does, for every tool call. After each
 //! step's tool results it takes the user messages waiting in the input stack
 //! (`input.take-waiting`) into the turn, each traced as `waiting: <text>`.
-//! Every step is appended to the `trace` state key, one line each, so host
+//! With `parallel = "true"` it runs a step's tool calls all at once instead of
+//! one after another, as a driver may. With `report = "true"` it reports
+//! each call of a turn `started` before it calls it and `finished` (with a
+//! duration of 7 ms) after, as drivers built before the host reported calls
+//! did. Every step is appended to the `trace` state key, one line each, so host
 //! tests can check ordering, stacking and failures.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
@@ -38,7 +42,9 @@ mod bindings {
 
 use bindings::*;
 
-use aw::hooks::types::{Event, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, ToolCall, ToolResult};
+use aw::hooks::types::{
+    Event, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, ToolActivity, ToolCall, ToolResult, ToolRun,
+};
 use aw::hooks::{context, input, model, output, tools};
 use aw::host::state;
 
@@ -86,13 +92,17 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
         if calls.is_empty() {
             return Ok(());
         }
-        for call in calls {
-            // The host asks the gates; a denied call is `denied`.
-            let result = match tools::call(call.clone()).await {
-                Ok(result) => result,
-                Err(error) => error_result(&call, &describe_error(&error)),
-            };
-            trace.push(describe(&call, &result));
+        let results = if config("parallel").as_deref() == Some("true") {
+            join_all(calls.iter().cloned().map(call_tool).collect()).await
+        } else {
+            let mut results = Vec::new();
+            for call in &calls {
+                results.push(call_tool(call.clone()).await);
+            }
+            results
+        };
+        for (call, result) in calls.iter().zip(results) {
+            trace.push(describe(call, &result));
             messages.push(Message {
                 role: Role::Tool,
                 parts: vec![Part::ToolResult(result)],
@@ -203,4 +213,54 @@ impl Trace {
         self.0.push(line);
         let _ = state::set("trace", self.0.join("\n").as_bytes());
     }
+}
+
+/// Calls `call`; the host asks the gates, and a denied call is `denied`.
+/// With `report`, the call is reported `started` and `finished` first.
+async fn call_tool(call: ToolCall) -> ToolResult {
+    let report = config("report").as_deref() == Some("true");
+    if report {
+        let _ = output::notify(Event::Tool(ToolActivity::Started(call.clone()))).await;
+    }
+    let result = match tools::call(call.clone()).await {
+        Ok(result) => result,
+        Err(error) => error_result(&call, &describe_error(&error)),
+    };
+    if report {
+        let run = ToolRun {
+            call: call.clone(),
+            result: result.clone(),
+            duration_ms: 7,
+        };
+        let _ = output::notify(Event::Tool(ToolActivity::Finished(run))).await;
+    }
+    result
+}
+
+/// Runs every future at once and returns their outputs in order.
+async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut pending: Vec<Option<std::pin::Pin<Box<F>>>> =
+        futures.into_iter().map(|future| Some(Box::pin(future))).collect();
+    let mut done: Vec<Option<F::Output>> = pending.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        for (slot, out) in pending.iter_mut().zip(done.iter_mut()) {
+            if let Some(future) = slot
+                && let std::task::Poll::Ready(value) = future.as_mut().poll(cx)
+            {
+                *out = Some(value);
+                *slot = None;
+            }
+        }
+        if pending.iter().all(Option::is_none) {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    done.into_iter().flatten().collect()
+}
+
+fn config(key: &str) -> Option<String> {
+    wasi::config::store::get(key).ok().flatten()
 }

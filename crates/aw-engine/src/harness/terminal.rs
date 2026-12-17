@@ -17,6 +17,8 @@ pub struct ScriptedTerminal {
     state: Arc<Mutex<State>>,
     /// Woken when a line is queued.
     queued: Arc<Notify>,
+    /// Woken when the user presses Ctrl-C.
+    interrupt: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -40,6 +42,10 @@ struct State {
     taken: Vec<String>,
     /// Lines to queue when a question is asked, a batch per `read_key`.
     asked: VecDeque<Vec<String>>,
+    /// Every `live` call, oldest first: the hook and the lines it showed.
+    live: Vec<(String, Vec<String>)>,
+    /// How many times the user pressed Ctrl-C.
+    interrupts: u64,
 }
 
 impl ScriptedTerminal {
@@ -65,6 +71,7 @@ impl ScriptedTerminal {
                 ..State::default()
             })),
             queued: Arc::new(Notify::new()),
+            interrupt: Arc::new(Notify::new()),
         }
     }
 
@@ -88,6 +95,17 @@ impl ScriptedTerminal {
     /// Makes standard output a pipe, as in `aw run > file`.
     pub fn piped_output(mut self) -> Self {
         self.info.output = StreamInfo {
+            terminal: false,
+            color: false,
+            columns: None,
+        };
+        self
+    }
+
+    /// Makes standard error a pipe, as in `aw 2> log`: no live lines and
+    /// no colour on it.
+    pub fn piped_status(mut self) -> Self {
+        self.info.status = StreamInfo {
             terminal: false,
             color: false,
             columns: None,
@@ -190,6 +208,34 @@ impl ScriptedTerminal {
     pub fn taken(&self) -> Vec<String> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).taken.clone()
     }
+
+    /// Presses Ctrl-C: every wait on
+    /// [`interrupted`](Terminal::interrupted) begun before now completes.
+    /// Call it at any time, also while the session runs.
+    pub fn interrupt(&self) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).interrupts += 1;
+        self.interrupt.notify_waiters();
+    }
+
+    /// Every set of live lines a hook showed, oldest first, as the hook and
+    /// its lines; an empty list removed them.
+    pub fn live_history(&self) -> Vec<(String, Vec<String>)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).live.clone()
+    }
+
+    /// The live lines each hook shows now, by hook, without the hooks that
+    /// show none.
+    pub fn live_now(&self) -> Vec<(String, Vec<String>)> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut now: Vec<(String, Vec<String>)> = Vec::new();
+        for (hook, lines) in &state.live {
+            now.retain(|(shown, _)| shown != hook);
+            if !lines.is_empty() {
+                now.push((hook.clone(), lines.clone()));
+            }
+        }
+        now
+    }
 }
 
 impl Terminal for ScriptedTerminal {
@@ -285,8 +331,37 @@ impl Terminal for ScriptedTerminal {
             .push(lines);
     }
 
+    fn live(&self, hook: &str, lines: Vec<String>) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .live
+            .push((hook.to_string(), lines));
+    }
+
+    fn clear_live(&self) {
+        for (hook, _) in self.live_now() {
+            self.live(&hook, Vec::new());
+        }
+    }
+
+    /// Completes at the next [`interrupt`](ScriptedTerminal::interrupt);
+    /// never, when the test presses none.
     fn interrupted(&self) -> BoxFuture<'static, ()> {
-        Box::pin(std::future::pending())
+        let state = Arc::clone(&self.state);
+        let interrupt = Arc::clone(&self.interrupt);
+        let seen = state.lock().unwrap_or_else(PoisonError::into_inner).interrupts;
+        Box::pin(async move {
+            loop {
+                let notified = interrupt.notified();
+                let mut notified = std::pin::pin!(notified);
+                notified.as_mut().enable();
+                if state.lock().unwrap_or_else(PoisonError::into_inner).interrupts > seen {
+                    return;
+                }
+                notified.await;
+            }
+        })
     }
 
     fn read_data_line(&self) -> BoxFuture<'static, Result<Option<String>, StdioError>> {
@@ -312,6 +387,44 @@ impl Terminal for ScriptedTerminal {
         state.stdout.push('\n');
         state.screen.write(&format!("{line}\n"));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_interrupt_completes_the_waits_begun_before_it() {
+        let terminal = ScriptedTerminal::chat(Vec::<String>::new());
+        let waiting = terminal.interrupted();
+        terminal.interrupt();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+                .await
+                .is_ok(),
+            "the interrupt ends the wait"
+        );
+        let later = terminal.interrupted();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), later)
+                .await
+                .is_err(),
+            "a wait begun after the interrupt waits for the next one"
+        );
+    }
+
+    #[test]
+    fn live_lines_are_recorded_per_hook() {
+        let terminal = ScriptedTerminal::chat(Vec::<String>::new());
+        Terminal::live(&terminal, "ui", vec!["⠋ gh issue list".to_string()]);
+        Terminal::live(&terminal, "other", vec!["working".to_string()]);
+        Terminal::live(&terminal, "ui", Vec::new());
+        assert_eq!(terminal.live_history().len(), 3);
+        assert_eq!(
+            terminal.live_now(),
+            [("other".to_string(), vec!["working".to_string()])]
+        );
     }
 }
 

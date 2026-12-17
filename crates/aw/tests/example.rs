@@ -173,3 +173,41 @@ fn the_ollama_and_mcp_examples_are_valid() {
         );
     }
 }
+
+/// Without a terminal each tool call is two plain lines on stderr, one when
+/// it starts and one when it ends, with no escape sequences.
+#[test]
+fn a_prompt_shows_each_tool_call_as_a_start_line_and_an_end_line() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("probe", serde_json::json!({"ms": 200})),
+        Reply::tool_use("probe", serde_json::json!({"fail": "boom"})),
+        Reply::fixture("done"),
+    ]);
+    let probe = format!(
+        "\n[[hook]]\nname = \"probe\"\nkind = \"tools\"\npath = '{}'\nconfig = {{ tool = \"probe\", result = \"done\" }}\n\n[[hook]]\nname = \"gate\"\nreplace = true\nkind = \"gate\"\npath = '{}'\nconfig = {{ allow = [\"probe\"] }}\n",
+        aw_test::fixture("tools").display(),
+        component("aw-gate-ask").display()
+    );
+    example(&home, &fake, &probe);
+    let output = run(&home).args(["-p", "go"]).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Done.\n");
+    assert!(!stderr.contains(['\x1b', '\r']), "{stderr:?}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    let started = lines.iter().position(|line| *line == "probe ms = 200: started");
+    let ended = lines
+        .iter()
+        .position(|line| line.starts_with("probe ms = 200: ok (0.") && line.ends_with("s)"));
+    assert!(
+        matches!((started, ended), (Some(started), Some(ended)) if started < ended),
+        "{stderr}"
+    );
+    let failed = lines
+        .iter()
+        .position(|line| line.starts_with("probe fail = \"boom\": failed (0.") && line.ends_with("s)"));
+    let failed = failed.unwrap_or_else(|| panic!("{stderr}"));
+    assert!(lines.contains(&"probe fail = \"boom\": started"), "{stderr}");
+    assert_eq!(lines[failed + 1].trim(), "boom", "{stderr}");
+}

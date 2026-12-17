@@ -1,239 +1,226 @@
-//! Tool call lines: `● read_file src/main.rs  ✓ 0.1s`, and
-//! `● shell cargo test  ✗ exit 101 · 4.2s` for a result with a status.
-//! MCP tools, named `server__tool`, show as `server/tool`.
+//! One tool call, from its spinner to its permanent line in the scrollback.
+//! The host owns wrapping, even when the line is taller than the screen.
 
-use std::cell::Cell;
-use std::rc::Rc;
-use std::time::Duration;
+use aw::display::{CallView, Limits, escape};
+use aw::{ToolCall, ToolResult};
 
-use aw::prelude::*;
-use aw::{ToolRun, terminal};
-
-use crate::style::{CLEAR_LINE, Style, seconds};
+use crate::style::{Style, seconds};
 
 /// How many lines of a failed result are shown beneath its line.
 const FAILURE_LINES: usize = 3;
 
-/// The spinner of a running tool call, redrawing its line until stopped.
-pub struct Ticker {
-    running: Rc<Cell<bool>>,
+/// Format the call only once, reusing its title for every frame.
+pub struct Line {
+    title: String,
+    style: Style,
+    live: bool,
 }
 
-impl Ticker {
-    /// Draws `line` with a spinner after it until [`Ticker::stop`].
-    pub fn start(style: Style, line: String) -> Self {
-        let running = Rc::new(Cell::new(true));
-        let still_running = Rc::clone(&running);
-        aw::spawn(async move {
-            let mut tick = 0;
-            while still_running.get() {
-                let frame = style.dim(style.spinner(tick));
-                if terminal::write_status(&format!("{CLEAR_LINE}{line}  {frame}"))
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                aw::sleep(Duration::from_millis(100)).await;
-                tick += 1;
-            }
-        });
-        Self { running }
-    }
-
-    /// Stops redrawing; the caller draws the line's final form.
-    pub fn stop(self) {
-        self.running.set(false);
-    }
-}
-
-/// The line of a call, without its result.
-pub fn started(style: Style, width: Option<usize>, call: &ToolCall) -> String {
-    let name = display_name(&call.name);
-    let mut line = format!("{} {}", style.bullet(), style.cyan(&name));
-    if let Some(summary) = call.summary() {
-        let room = width.map_or(usize::MAX, |width| {
-            width.saturating_sub(name.chars().count() + 16).max(10)
-        });
-        line.push(' ');
-        line.push_str(&shorten(&summary, room));
-    }
-    line
-}
-
-/// The final form of the line of a call that finished or was refused, with
-/// the first lines of a failure beneath it.
-pub fn ended(style: Style, width: Option<usize>, activity: &ToolActivity) -> String {
-    let (call, mark, detail, failure) = match activity {
-        ToolActivity::Started(call) => return format!("{}\n", started(style, width, call)),
-        ToolActivity::Finished(run) if run.result.is_error => (
-            &run.call,
-            style.red(style.cross()),
-            outcome(run, " · "),
-            Some(run.result.text()),
-        ),
-        ToolActivity::Finished(run) => (&run.call, style.green(style.tick()), outcome(run, " · "), None),
-        ToolActivity::Refused(refusal) => (
-            &refusal.call,
-            style.red(style.cross()),
-            format!("refused: {}", refusal.reason),
-            None,
-        ),
-        _ => return String::new(),
-    };
-    let mut out = format!(
-        "{CLEAR_LINE}{}  {mark} {}\n",
-        started(style, width, call),
-        style.dim(&detail)
-    );
-    for line in failure.iter().flat_map(|failure| first_lines(failure)) {
-        let room = width.map_or(usize::MAX, |width| width.saturating_sub(4).max(10));
-        out.push_str(&format!("  {}\n", style.dim(&shorten(line, room))));
-    }
-    out
-}
-
-/// The plain line of a call that finished or was refused, for stderr that is
-/// not a terminal.
-pub fn plain(activity: &ToolActivity) -> Option<String> {
-    let describe = |call: &ToolCall| match call.summary() {
-        Some(summary) => format!("{} {summary}", display_name(&call.name)),
-        None => display_name(&call.name),
-    };
-    let line = match activity {
-        ToolActivity::Started(_) => return None,
-        ToolActivity::Finished(run) => {
-            let ended = if run.result.is_error { "failed" } else { "ok" };
-            let mut line = format!("{}: {ended} ({})\n", describe(&run.call), outcome(run, ", "));
-            if run.result.is_error {
-                for failure in first_lines(&run.result.text()) {
-                    line.push_str(&format!("  {failure}\n"));
-                }
-            }
-            line
+impl Line {
+    pub fn new(call: &ToolCall, mut style: Style, live: bool) -> Self {
+        style.color &= live;
+        let view = CallView::new(call);
+        let mut title = style.cyan(view.name());
+        let summary = view.summary(&Limits::LINE.unicode(style.unicode));
+        if !summary.is_empty() {
+            title.push(' ');
+            title.push_str(&summary);
         }
-        ToolActivity::Refused(refusal) => format!("{}: refused: {}\n", describe(&refusal.call), refusal.reason),
-        _ => return None,
-    };
-    Some(line)
-}
-
-/// How a run ended: its status, if any, and its duration, joined by
-/// `separator`.
-fn outcome(run: &ToolRun, separator: &str) -> String {
-    match &run.result.status {
-        Some(status) => format!("{status}{separator}{}", seconds(run.duration_ms)),
-        None => seconds(run.duration_ms),
+        Self { title, style, live }
     }
-}
 
-/// The name of a tool as the user sees it: `server/tool` for an MCP tool
-/// named `server__tool`.
-fn display_name(name: &str) -> String {
-    match name.split_once("__") {
-        Some((server, tool)) if !server.is_empty() && !tool.is_empty() => format!("{server}/{tool}"),
-        _ => name.to_string(),
+    pub fn started(&self) -> String {
+        if self.live {
+            String::new()
+        } else {
+            format!("{}: started\n", self.title)
+        }
     }
-}
 
-fn first_lines(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter(|line| !line.trim().is_empty()).take(FAILURE_LINES)
-}
-
-/// `text` cut to `room` characters, marking the cut.
-fn shorten(text: &str, room: usize) -> String {
-    if text.chars().count() <= room {
-        return text.to_string();
+    pub fn frame(&self, tick: usize) -> String {
+        format!("{} {}", self.style.dim(self.style.spinner(tick)), self.title)
     }
-    let mut short: String = text.chars().take(room.saturating_sub(3)).collect();
-    short.push_str("...");
-    short
+
+    pub fn refused(&self, reason: &str) -> String {
+        let detail = format!("refused: {}", escape(reason));
+        if self.live {
+            self.ended(false, &detail)
+        } else {
+            format!("{}: {detail}\n", self.title)
+        }
+    }
+
+    pub fn interrupted(&self, millis: u64) -> String {
+        let duration = seconds(millis);
+        if self.live {
+            self.ended(false, &format!("interrupted{}{duration}", self.style.separator()))
+        } else {
+            format!("{}: interrupted ({duration})\n", self.title)
+        }
+    }
+
+    pub fn finished(&self, result: &ToolResult, millis: u64) -> String {
+        if result.is_interrupted() {
+            return self.interrupted(millis);
+        }
+        let mut detail = String::new();
+        if let Some(status) = &result.status {
+            detail.push_str(&escape(status));
+            detail.push_str(if self.live { self.style.separator() } else { ", " });
+        }
+        detail.push_str(&seconds(millis));
+        let mut out = if self.live {
+            self.ended(!result.is_error, &detail)
+        } else {
+            let outcome = if result.is_error { "failed" } else { "ok" };
+            format!("{}: {outcome} ({detail})\n", self.title)
+        };
+        if result.is_error {
+            for line in result
+                .text()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .take(FAILURE_LINES)
+            {
+                out.push_str(&format!("  {}\n", self.style.dim(&escape(line))));
+            }
+        }
+        out
+    }
+
+    fn ended(&self, success: bool, detail: &str) -> String {
+        let mark = if success {
+            self.style.green(self.style.tick())
+        } else {
+            self.style.red(self.style.cross())
+        };
+        format!("{mark} {}  {}\n", self.title, self.style.dim(detail))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use aw::ToolRefusal;
-
     use super::*;
 
-    const PLAIN: Style = Style {
+    const UNICODE: Style = Style {
         color: false,
         unicode: true,
     };
+    const ASCII: Style = Style {
+        color: false,
+        unicode: false,
+    };
+    const COLOR: Style = Style {
+        color: true,
+        unicode: true,
+    };
 
-    fn call() -> ToolCall {
-        ToolCall::new("1", "read_file", r#"{"path":"src/main.rs"}"#)
-    }
-
-    fn finished(content: &str, is_error: bool) -> ToolActivity {
-        let result = ToolResult::ok("1", content);
-        let result = if is_error { result.failed() } else { result };
-        ToolActivity::Finished(ToolRun::new(call(), result, 120))
+    #[test]
+    fn no_colour_keeps_marks_and_details_in_both_alphabets() {
+        let call = ToolCall::new("1", "shell", r#"{"command":"cargo test"}"#);
+        for (style, spinner, tick, cross, sep) in [(UNICODE, "⠋", "✓", "✗", " · "), (ASCII, "|", "+", "x", " - ")]
+        {
+            let line = Line::new(&call, style, true);
+            assert_eq!(line.frame(0), format!("{spinner} shell cargo test"));
+            assert_ne!(line.frame(0), line.frame(1));
+            assert_eq!(
+                line.finished(&ToolResult::ok("1", "hidden"), 1300),
+                format!("{tick} shell cargo test  1.3s\n")
+            );
+            let failed = ToolResult::error("1", "one\n\ntwo\nthree\nfour").with_status("exit 101");
+            assert_eq!(
+                line.finished(&failed, 4250),
+                format!("{cross} shell cargo test  exit 101{sep}4.2s\n  one\n  two\n  three\n")
+            );
+            assert_eq!(
+                line.refused("the user said no"),
+                format!("{cross} shell cargo test  refused: the user said no\n")
+            );
+            assert_eq!(
+                line.finished(&ToolResult::interrupted("1"), 2100),
+                format!("{cross} shell cargo test  interrupted{sep}2.1s\n")
+            );
+        }
     }
 
     #[test]
-    fn lines_show_the_call_and_its_outcome() {
-        assert_eq!(started(PLAIN, None, &call()), "● read_file src/main.rs");
+    fn colours_are_limited_to_the_spinner_name_mark_and_details() {
+        let line = Line::new(&ToolCall::new("1", "server__list", "{}"), COLOR, true);
+        assert_eq!(line.frame(1), "\x1b[2m⠙\x1b[0m \x1b[36mserver/list\x1b[0m");
         assert_eq!(
-            ended(PLAIN, None, &finished("fn main", false)),
-            "\r\x1b[2K● read_file src/main.rs  ✓ 0.1s\n"
+            line.finished(&ToolResult::ok("1", "hidden").with_status("neutral"), 120),
+            "\x1b[32m✓\x1b[0m \x1b[36mserver/list\x1b[0m  \x1b[2mneutral · 0.1s\x1b[0m\n"
         );
         assert_eq!(
-            ended(PLAIN, None, &finished("could not read\n\nsecond\nthird\nfourth", true)),
-            "\r\x1b[2K● read_file src/main.rs  ✗ 0.1s\n  could not read\n  second\n  third\n"
-        );
-        let refused = ToolActivity::Refused(ToolRefusal::new(call(), "the user said no"));
-        assert_eq!(
-            ended(PLAIN, None, &refused),
-            "\r\x1b[2K● read_file src/main.rs  ✗ refused: the user said no\n"
-        );
-    }
-
-    #[test]
-    fn plain_lines_use_words() {
-        assert_eq!(
-            plain(&finished("x", false)).unwrap(),
-            "read_file src/main.rs: ok (0.1s)\n"
-        );
-        assert_eq!(
-            plain(&finished("boom", true)).unwrap(),
-            "read_file src/main.rs: failed (0.1s)\n  boom\n"
-        );
-        assert_eq!(plain(&ToolActivity::Started(call())), None);
-    }
-
-    #[test]
-    fn a_status_shows_how_the_call_ended() {
-        let ToolActivity::Finished(mut run) = finished("error[E0308]: mismatched types", true) else {
-            unreachable!()
-        };
-        run.call.name = "shell".into();
-        run.call.arguments = r#"{"command":"cargo test"}"#.into();
-        run.result.status = Some("exit 101".into());
-        let activity = ToolActivity::Finished(run);
-        assert_eq!(
-            ended(PLAIN, None, &activity),
-            "\r\x1b[2K● shell cargo test  ✗ exit 101 · 0.1s\n  error[E0308]: mismatched types\n"
-        );
-        assert_eq!(
-            plain(&activity).unwrap(),
-            "shell cargo test: failed (exit 101, 0.1s)\n  error[E0308]: mismatched types\n"
+            line.finished(&ToolResult::error("1", "boom"), 0),
+            "\x1b[31m✗\x1b[0m \x1b[36mserver/list\x1b[0m  \x1b[2m0.0s\x1b[0m\n  \x1b[2mboom\x1b[0m\n"
         );
     }
 
     #[test]
-    fn mcp_tools_show_their_server() {
-        let mut call = call();
-        call.name = "github__search_issues".into();
-        call.arguments = r#"{"query":"is:open label:bug"}"#.into();
-        assert_eq!(started(PLAIN, None, &call), "● github/search_issues is:open label:bug");
-        assert_eq!(display_name("__private"), "__private");
-        assert_eq!(display_name("read_file"), "read_file");
+    fn logs_are_plain_even_with_colour_enabled() {
+        let call = ToolCall::new("1", "gh", r#"{"args":["issue","list","--label","needs triage",""]}"#);
+        let line = Line::new(&call, COLOR, false);
+        let title = "gh issue list --label 'needs triage' ''";
+        assert_eq!(line.started(), format!("{title}: started\n"));
+        assert_eq!(
+            line.finished(&ToolResult::ok("1", "hidden"), 1320),
+            format!("{title}: ok (1.3s)\n")
+        );
+        let failed = ToolResult::error("1", "bad\x1b[2K").with_status("exit 1\r");
+        assert_eq!(
+            line.finished(&failed, 200),
+            format!("{title}: failed (exit 1\\r, 0.2s)\n  bad\\e[2K\n")
+        );
+        assert_eq!(line.refused("no\nthanks"), format!("{title}: refused: no\\nthanks\n"));
+        assert_eq!(
+            line.finished(&ToolResult::interrupted("1"), 220),
+            format!("{title}: interrupted (0.2s)\n")
+        );
     }
 
     #[test]
-    fn long_summaries_are_shortened() {
-        assert_eq!(shorten("abcdefghijklmnop", 10), "abcdefg...");
-        assert!(started(PLAIN, Some(30), &call()).chars().count() <= 30);
+    fn the_same_escaped_arguments_reach_every_line() {
+        let call = ToolCall::new(
+            "1",
+            "read\nfile",
+            r#"{"path":"a\r\u001b[2K","range":{"from":4,"to":8}}"#,
+        );
+        let title = r#"read\nfile path = "a\r\e[2K", range = {"from": 4, "to": 8}"#;
+        let line = Line::new(&call, UNICODE, true);
+        assert_eq!(line.frame(0), format!("⠋ {title}"));
+        assert_eq!(line.finished(&ToolResult::ok("1", ""), 0), format!("✓ {title}  0.0s\n"));
+        assert_eq!(
+            Line::new(&call, UNICODE, false).started(),
+            format!("{title}: started\n")
+        );
+    }
+
+    #[test]
+    fn only_the_shared_limits_shorten_arguments() {
+        let command = "echo abc; ".repeat(20) + "echo last";
+        let call = ToolCall::new("1", "shell", format!(r#"{{"command":"{command}"}}"#));
+        let line = Line::new(&call, ASCII, true);
+        assert_eq!(line.frame(0), format!("| shell {command}"));
+        assert_eq!(
+            line.finished(&ToolResult::ok("1", ""), 120),
+            format!("+ shell {command}  0.1s\n")
+        );
+        let call = ToolCall::new(
+            "1",
+            "write",
+            format!(
+                r#"{{"text":"{}","image":"{}"}}"#,
+                "a".repeat(500),
+                "abcDEF12".repeat(20)
+            ),
+        );
+        assert_eq!(
+            Line::new(&call, ASCII, true).frame(1),
+            format!(
+                "/ write text = \"{}...\" (500 bytes, truncated), image = <base64, 160 bytes>",
+                "a".repeat(80)
+            )
+        );
     }
 }

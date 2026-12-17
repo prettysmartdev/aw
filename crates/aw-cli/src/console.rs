@@ -309,13 +309,8 @@ impl Console for ChatConsole {
     }
 
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
-        // A spinner's frames, while aw asks the user something, are
-        // dropped: the next frame redraws the line.
-        if stream == TerminalStream::Status && self.block.held() {
-            return Ok(());
-        }
         self.block
-            .write(stream, text)
+            .write_hook(stream, text)
             .map_err(|error| TerminalError::Io(error.to_string()))
     }
 
@@ -325,6 +320,14 @@ impl Console for ChatConsole {
 
     fn status_lines(&self, lines: Vec<StatusLine>) {
         self.block.set(lines);
+    }
+
+    fn live(&self, hook: &str, lines: Vec<String>) {
+        self.block.set_live(hook, lines);
+    }
+
+    fn clear_live(&self) {
+        self.block.clear_live();
     }
 
     fn commands(&self, commands: SlashCommands) {

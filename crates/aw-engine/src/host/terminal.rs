@@ -245,6 +245,22 @@ pub trait Terminal: Send + Sync {
         let _ = lines;
     }
 
+    /// Shows `lines` as the live lines of `hook`, in place of those it showed
+    /// before; none removes them. Live lines are progress redrawn in place,
+    /// such as a spinner per running tool call: a terminal keeps them under
+    /// everything written and above the turn's input row and the status
+    /// lines, wraps a line wider than the screen, shows the last rows that
+    /// fit when they do not all fit, hides them while a question reads
+    /// keys, and keeps each hook's lines apart. The
+    /// engine has checked the grant and kept only styling in each line. A
+    /// terminal that cannot redraw, the default, shows nothing.
+    fn live(&self, hook: &str, lines: Vec<String>) {
+        let _ = (hook, lines);
+    }
+
+    /// Removes any live lines the hooks left at the end of a turn.
+    fn clear_live(&self) {}
+
     /// Suggests the user's next message: the next
     /// [`read_line`](Terminal::read_line) shows `text` as a placeholder the
     /// user takes with Tab, and forgets it once it returns. The last
@@ -401,6 +417,18 @@ pub(crate) fn suggestion(text: &str) -> String {
         .to_string()
 }
 
+/// `text` as one live line: its styling kept, every other control character
+/// and escape sequence removed, line breaks and the erase-line a written
+/// spinner uses included, and a tab shown as a space.
+pub(crate) fn live_line(text: &str) -> String {
+    sanitize(text, Keep::Styled)
+        .replace("\x1b[2K", "")
+        .chars()
+        .filter(|c| !matches!(c, '\n' | '\r'))
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .collect()
+}
+
 /// `get-info` and `interrupted` need no grant: they show and read nothing
 /// of the user's, and the driver needs both to know whether the user chats
 /// and to stop a turn on Ctrl-C. `suggest` needs `suggest = true`, not the
@@ -427,6 +455,18 @@ impl terminal::Host for HookCtx {
         if !text.is_empty() {
             self.services.terminal.suggest(text);
         }
+        Ok(())
+    }
+
+    /// Needs `terminal = true`, as writing does. Each line keeps styling
+    /// only, so no hook moves the cursor or breaks out of its lines.
+    fn set_live(&mut self, lines: Vec<String>) -> Result<(), Error> {
+        let terminal = granted(self)?;
+        if !terminal.info().status.terminal {
+            return Ok(());
+        }
+        let lines = lines.iter().map(|line| live_line(line)).collect();
+        terminal.live(&self.hook.name, lines);
         Ok(())
     }
 
@@ -532,6 +572,15 @@ mod tests {
         let long = "x".repeat(MAX_SUGGESTION + 50);
         assert_eq!(suggestion(&long).chars().count(), MAX_SUGGESTION);
         assert_eq!(suggestion("\n"), "");
+    }
+
+    #[test]
+    fn live_lines_keep_only_styling() {
+        assert_eq!(
+            live_line("\r\x1b[2K\x1b[36mgh\x1b[0m issue\tlist\n\x1b[2J\x1b[5A\x07 x"),
+            "\x1b[36mgh\x1b[0m issue list x"
+        );
+        assert_eq!(live_line(""), "");
     }
 
     #[test]

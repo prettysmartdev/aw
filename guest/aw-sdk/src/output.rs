@@ -31,7 +31,8 @@ use crate::{Event, Events, Next, Result};
 ///
 ///     async fn notify(&self, event: Event) -> aw::Result<()> {
 ///         if let Event::Tool(ToolActivity::Started(call)) = event {
-///             aw::terminal::write_status(&format!("running {}\n", call.name)).await?;
+///             let shown = aw::display::CallView::new(&call).headline(&aw::display::Limits::LINE);
+///             aw::terminal::write_status(&format!("running {shown}\n")).await?;
 ///         }
 ///         Ok(())
 ///     }

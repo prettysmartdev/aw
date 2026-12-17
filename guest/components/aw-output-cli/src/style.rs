@@ -13,6 +13,13 @@ pub struct Style {
 }
 
 impl Style {
+    pub fn status(info: &terminal::Info) -> Self {
+        Self {
+            color: info.status.terminal && info.status.color,
+            unicode: info.unicode,
+        }
+    }
+
     fn sgr(self) -> terminal::Style {
         terminal::Style::new(self.color)
     }
@@ -51,9 +58,9 @@ impl Style {
         if self.unicode { unicode } else { ascii }
     }
 
-    /// Marks a tool call.
-    pub fn bullet(self) -> &'static str {
-        self.symbol("●", "*")
+    /// Between the result status and the elapsed time.
+    pub fn separator(self) -> &'static str {
+        self.symbol(" · ", " - ")
     }
 
     pub fn tick(self) -> &'static str {

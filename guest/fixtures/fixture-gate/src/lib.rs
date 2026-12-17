@@ -12,7 +12,9 @@
 //! the prompt stack first and appends `asked: <answer>`; with
 //! `tool_call = "<tool>"` it tries to call that tool first and appends
 //! `call <tool>: <outcome>`. With `deny_origin = "<hook>"` it denies every
-//! call whose `origin` is that hook, whatever `decision` says.
+//! call whose `origin` is that hook, whatever `decision` says. With
+//! `wait_ms = "<n>"` it takes `n` milliseconds to decide, as a person
+//! answering a question does.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
 // imports and exports. Its invariants are wit-bindgen's and the component
@@ -86,6 +88,9 @@ impl exports::aw::hooks::gate::Guest for Gate {
                 Err(other) => format!("{other:?}"),
             };
             record(&format!("call {name}: {outcome}"));
+        }
+        if let Some(ms) = config("wait_ms").and_then(|ms| ms.parse::<u64>().ok()) {
+            wasi::clocks::monotonic_clock::wait_for(ms.saturating_mul(1_000_000)).await;
         }
         if request.origin.is_some() && request.origin == config("deny_origin") {
             return Ok(Decision::Deny(format!("the fixture gate denies calls from {origin}")));

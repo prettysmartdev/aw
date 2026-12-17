@@ -373,15 +373,13 @@ pub struct ToolRefusal {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolActivity {
-    /// The call is going to the tools stack, which runs it once the gates
-    /// allow it.
+    /// The gates allowed the call. The host reports it as allowed before forwarding it.
     Started(ToolCall),
-    /// The call ran, successfully or not.
+    /// The host reports the result and elapsed time, including interruptions.
     Finished(ToolRun),
     /// The call did not run: a gate denied it, aw refused it, or the model
-    /// asked for a tool it was not offered. It may follow
-    /// [`ToolActivity::Started`], since the gates decide once the call is on
-    /// its way.
+    /// asked for a tool it was not offered. Only older drivers that report
+    /// their own activity may send this after [`ToolActivity::Started`].
     Refused(ToolRefusal),
 }
 
@@ -594,6 +592,10 @@ const PROVIDER: &str = "aw.provider";
 const CONTEXT_WINDOW: &str = "aw.context-window";
 /// The extension of [`ModelInfo`] holding its prices.
 const PRICING: &str = "aw.pricing";
+/// The extension of [`Question`] holding the tool call a gate asks about.
+const TOOL_CALL: &str = "aw.tool-call";
+/// The extension of [`ToolResult`] marking a call the user interrupted.
+const INTERRUPTED: &str = "aw.interrupted";
 
 /// Sets extension `key` to `value`, replacing what it held.
 fn set_ext(ext: &mut Ext, key: &str, value: String) {
@@ -772,6 +774,28 @@ impl ToolResult {
     pub fn with_status(mut self, status: impl Into<String>) -> Self {
         self.status = Some(status.into());
         self
+    }
+
+    /// The result of the call `call_id` when the user interrupted the turn
+    /// before it returned: a failed result that says so, with the status
+    /// `interrupted` and the extension `aw.interrupted`, which output hooks
+    /// show as interrupted rather than failed.
+    ///
+    /// ```
+    /// let result = aw::ToolResult::interrupted("1");
+    /// assert!(result.is_error && result.is_interrupted());
+    /// assert!(!aw::ToolResult::error("1", "no such file").is_interrupted());
+    /// ```
+    pub fn interrupted(call_id: impl Into<String>) -> Self {
+        let mut result = Self::error(call_id, "the call was interrupted by the user").with_status("interrupted");
+        set_ext(&mut result.ext, INTERRUPTED, "true".to_string());
+        result
+    }
+
+    /// Whether the call was interrupted before it returned: extension
+    /// `aw.interrupted` is `true`.
+    pub fn is_interrupted(&self) -> bool {
+        ext_json(&self.ext, INTERRUPTED).unwrap_or(false)
     }
 
     /// The result with extension `key` set to the JSON `value`.
@@ -956,6 +980,47 @@ impl Question {
         self
     }
 
+    /// The question with the tool call it asks about, as extension
+    /// `aw.tool-call`: a gate sets it so the prompt shows the call's
+    /// arguments with [`display::CallView`](crate::display::CallView), and a
+    /// protocol hook passes them to its client. The arguments are kept
+    /// whole and unescaped: whoever shows them escapes them.
+    ///
+    /// ```
+    /// let call = aw::ToolCall::new("1", "gh", r#"{"args":["issue","list"]}"#);
+    /// let question = aw::Question::new("Allow gh?").with_tool_call(&call);
+    /// assert_eq!(question.tool_call(), Some(call));
+    /// ```
+    pub fn with_tool_call(mut self, call: &ToolCall) -> Self {
+        // The arguments are JSON by nature: an object when they parse as
+        // one, the text itself when a model sent something else.
+        let arguments = match serde_json::from_str::<serde_json::Value>(&call.arguments) {
+            Ok(object @ serde_json::Value::Object(_)) => object,
+            _ => serde_json::Value::String(call.arguments.clone()),
+        };
+        let value = serde_json::json!({"id": call.id, "name": call.name, "arguments": arguments});
+        set_ext(&mut self.ext, TOOL_CALL, value.to_string());
+        self
+    }
+
+    /// The tool call the question asks about, from extension
+    /// `aw.tool-call`, when a gate set it. Its name and arguments are the
+    /// model's: show them only through
+    /// [`display::CallView`](crate::display::CallView).
+    pub fn tool_call(&self) -> Option<ToolCall> {
+        let value: serde_json::Value = ext_json(&self.ext, TOOL_CALL)?;
+        let arguments = match value.get("arguments") {
+            Some(serde_json::Value::String(text)) => text.clone(),
+            Some(serde_json::Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        };
+        Some(ToolCall::new(
+            value.get("id")?.as_str()?,
+            value.get("name")?.as_str()?,
+            arguments,
+        ))
+    }
+
     /// The question with extension `key` set to the JSON `value`.
     pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.ext.push((key.into(), value.into()));
@@ -987,6 +1052,39 @@ impl ToolRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_carries_the_tool_call_it_asks_about() {
+        let call = ToolCall::new("call_1", "gh", r#"{"args":["issue","list"]}"#);
+        let question = Question::new("Allow gh?").with_tool_call(&call).with_tool_call(&call);
+        assert_eq!(question.ext.len(), 1, "set once");
+        assert_eq!(
+            ext_get(&question.ext, "aw.tool-call"),
+            Some(r#"{"id":"call_1","name":"gh","arguments":{"args":["issue","list"]}}"#)
+        );
+        assert_eq!(question.tool_call(), Some(call));
+        // Arguments a model sent that are not an object stay as they are.
+        let broken = ToolCall::new("call_2", "t", "{\"path\": ");
+        assert_eq!(Question::new("?").with_tool_call(&broken).tool_call(), Some(broken));
+        let empty = ToolCall::new("call_3", "t", "");
+        assert_eq!(Question::new("?").with_tool_call(&empty).tool_call(), Some(empty));
+        assert_eq!(Question::new("?").tool_call(), None);
+        assert_eq!(Question::new("?").with_ext("aw.tool-call", "7").tool_call(), None);
+    }
+
+    #[test]
+    fn an_interrupted_result_is_a_marked_failure() {
+        let result = ToolResult::interrupted("call_1");
+        assert!(result.is_error && result.is_interrupted());
+        assert_eq!(result.status.as_deref(), Some("interrupted"));
+        assert_eq!(ext_get(&result.ext, "aw.interrupted"), Some("true"));
+        assert!(!ToolResult::error("call_1", "boom").is_interrupted());
+        assert!(
+            !ToolResult::ok("call_1", "x")
+                .with_ext("aw.interrupted", "false")
+                .is_interrupted()
+        );
+    }
 
     #[test]
     fn summaries_take_the_first_line_of_the_first_string() {

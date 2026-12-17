@@ -4,8 +4,8 @@
 /// to the host's terminal, so they cannot live in a component.
 ///
 /// Which grant each function needs:
-/// - `read-line`, `read-key`, `write`, `write-status`, `queued`,
-///   `take-queued` and `line-queued`: `terminal = true`;
+/// - `read-line`, `read-key`, `write`, `write-status`, `set-live`,
+///   `queued`, `take-queued` and `line-queued`: `terminal = true`;
 /// - `suggest`: `suggest = true`, and not `terminal`;
 /// - `get-info` and `interrupted`: none.
 /// Without its grant a call fails with `error.io` naming the grant; the
@@ -107,6 +107,27 @@ interface terminal {
 
     /// Writes text to standard error, for progress and status.
     write-status: async func(text: string) -> result<_, error>;
+
+    /// Shows `lines` as this hook's live lines, in place of those it showed
+    /// before; an empty list removes them. Live lines are progress that is
+    /// redrawn in place, such as a line with a spinner per running tool
+    /// call: the host keeps them under everything written with `write` and
+    /// `write-status`, which scrolls above them, and above the turn's input
+    /// row and the status lines. They are not part of the scrollback: a hook
+    /// writes a line's final form with `write-status` and removes it here.
+    ///
+    /// Only the host can draw them, since written text may not move the
+    /// cursor. Each line keeps styling (`ESC [ ... m`) only: every other
+    /// control character and escape sequence, line breaks included, is
+    /// removed. A line wider than the terminal wraps, and when the lines do
+    /// not fit the screen the host shows the last rows that do. The host
+    /// hides them while a question reads keys, and removes them when the
+    /// turn ends. Each hook has its own lines.
+    ///
+    /// When standard error is not a terminal (see `info.status.terminal`)
+    /// nothing is drawn and the call returns ok: a hook writes plain lines
+    /// with `write-status` instead.
+    set-live: func(lines: list<string>) -> result<_, error>;
 
     /// Suggests the user's next message: the next `read-line` shows `text`
     /// in the input line as a dim placeholder, marked as a suggestion, which

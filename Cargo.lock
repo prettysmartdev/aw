@@ -195,6 +195,7 @@ dependencies = [
  "aw-engine",
  "insta",
  "jsonschema",
+ "regex",
  "serde_json",
  "tempfile",
  "tokio",

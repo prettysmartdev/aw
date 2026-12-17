@@ -58,7 +58,7 @@ async fn pump(mut events: Events, mut sender: mpsc::Sender<ModelEvent>) {
 /// What the user sees of the completion so far.
 struct View {
     status: Style,
-    /// Whether stderr is a terminal, so the spinner can redraw.
+    /// Whether stderr is a terminal, so thinking can be shown.
     live: bool,
     /// Whether stdout is a terminal, so text streams as Markdown; otherwise
     /// only the final text is written.
@@ -86,17 +86,14 @@ impl View {
             unicode: info.unicode,
         };
         Self {
-            status: Style {
-                color: info.status.color,
-                unicode: info.unicode,
-            },
+            status: Style::status(info),
             live: info.status.terminal,
             styled: info.output.terminal,
             chat: info.chat,
             show_thinking,
             markdown: Markdown::new(output, info.output.columns.map(usize::from)),
             started: Instant::now(),
-            spinning: info.status.terminal,
+            spinning: info.chat && info.status.terminal,
             ticks: 0,
             drawn: None,
             thinking: None,
