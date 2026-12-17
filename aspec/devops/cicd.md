@@ -1,12 +1,29 @@
 # CI/CD
 
 ## Pull requests and main
-- `make check` on Linux and macOS: lint (host, guest, WIT), unit, component and end-to-end tests.
+- Every test runs on Linux and on macOS for every pull request; `make check` runs the same checks locally, in one go.
 - Guest components are built and their digests recorded as build artifacts.
-- Budget: the PR gate finishes in under 10 minutes.
+- Budget: the PR gate finishes in under 5 minutes on Linux and under 10 on macOS. The job timeouts are safety limits with room for a cold build, not the budget.
+
+### Jobs
+The `ci` workflow runs these jobs, in parallel where it can:
+
+| Job | Runs on | What it does |
+|---|---|---|
+| `lint` | Linux | `make lint`: formatting, Clippy (host and guest), WIT, layers and skills checks, host doctests and the guest's native tests |
+| `build (os)` | Linux, macOS | builds the guest components, checks `cargo xtask sync`, builds the host tests into a nextest archive (`make test-archive`) and uploads the archive, the components and their digests. It also counts the tests of the whole workspace, independently of the archive. On macOS it also runs the doctests and guest native tests that Linux runs in `lint`, so every test runs on both |
+| `test (os, k/N)` | Linux (3 shards), macOS (4 shards) | downloads the archive and runs one hash partition of it with `make test-shard SHARD=k/N`, counting the tests that passed |
+| `ci` | Linux | the one required check: fails unless every job above succeeded and each OS's shards together passed exactly the number of tests its build counted, so a lost or empty shard cannot pass |
+
+Each OS starts its shards when its own build finishes, so Linux never waits for macOS. Shards extract the archive at the same checkout path as the build, because test binaries carry compile-time paths. **`ci` is the check to watch and to require** in branch protection; the other jobs only feed it, and their names may change with the layout.
+
+The count is of every test in the workspace, so a test marked `#[ignore]` fails `ci`: no test is skipped on a pull request. The workflow's token is read-only (`contents: read`). The archive, components and counts handed from job to job are kept for one day; after that, re-run all jobs rather than one.
+
+### Caching
+Lint and build jobs restore a Rust cache (`Swatinem/rust-cache`) for the host and guest workspaces. Only runs on `main` save it, so pull requests read the cache and never write it. Shards have no Rust cache. A change to `Cargo.lock` misses the cache and rebuilds dependencies, which are optimised in test builds (`testing.md`), so that run is slower.
 
 ## Scheduled
-- Nightly: live provider and registry tests (pulling the released components from ghcr.io), binary-size report, dependency audit.
+- Nightly: Clippy (host and guest) on macOS, live provider and registry tests (pulling the released components from ghcr.io), binary-size report, dependency audit.
 
 ## Release
 A release is prepared, then run with one command.
@@ -21,7 +38,7 @@ A release is prepared, then run with one command.
 3. **Publish the components.** Dispatches `.github/workflows/release-components.yml` on the branch. It builds every component in `guest/components/`, publishes each to `ghcr.io/prettysmartdev/aw-<name>:x.y.z` as an OCI artifact with one `application/wasm` layer, and writes the published-components table (`cargo xtask published`) from the published bytes. A component version is published once: one already on ghcr.io is reused, never replaced, so a re-run gives the same table. `make release` commits the table to the branch, so the tagged source pins exactly the bytes its binaries load.
 4. **Check that every package is public.** Every `aw-*` package under the organisation on ghcr.io must be public, read from the GitHub packages API: those of this release's components, of earlier ones, and of components no longer in the tree. Visibility is per package, so this covers every published tag. Each pinned component must also pull anonymously at its digest. New ghcr.io packages start private: on a first release, and whenever a release adds a component, this step lists the packages with their settings pages and waits: make them public, press `y`, and it checks again, for as long as it takes (`q` stops the release). A pinned component that is public but cannot be pulled yet is waited for the same way. Preflight (step 1) and the final check (step 10) check visibility with the same loop. Without a terminal to answer at, the release stops with the list instead.
 5. **Open the release pull request** from the branch to `main`, with the release notes as its body.
-6. **Wait for CI** (`make check` on Linux and macOS) on the release commit. A failure stops the release. Run the command again to re-run checks that failed, or push a fix to the branch first.
+6. **Wait for CI** (the `ci` check, which covers every test on Linux and macOS) on the release commit. A failure stops the release. Run the command again to re-run checks that failed, or push a fix to the branch first.
 7. **Merge** the pull request with a merge commit, only at the commit CI passed. A required review or other branch protection stops the release until it is satisfied.
 8. **Tag** the merge commit `vX.Y.Z` (annotated) and push the tag.
 9. **Follow `.github/workflows/release.yml`**, which the tag starts. It builds only from the tagged source:

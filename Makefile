@@ -5,7 +5,8 @@ NEXTEST := $(shell command -v cargo-nextest 2>/dev/null)
 # Guest crates' unit tests and doctests run natively, on the guest toolchain.
 GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
 
-.PHONY: setup build guest test lint check docs install dev release release-status
+.PHONY: setup build guest test test-host test-extra test-archive test-shard \
+        lint lint-static check docs install dev release release-status
 
 setup:
 	rustup toolchain install
@@ -18,17 +19,34 @@ build:
 guest:
 	cd guest && cargo build --release
 
-test: guest
+test: test-host test-extra
+
+test-host: guest
 	cargo xtask sync
 ifdef NEXTEST
 	cargo nextest run --workspace --no-fail-fast
-	cargo test --workspace --doc
 else
-	cargo test --workspace
+	cargo test --workspace --tests
 endif
+
+# These tests aren't in the nextest archive. Make runs this prerequisite
+# just once when check requests both lint and test.
+test-extra:
+	cargo test --workspace --doc
 	cd guest && cargo test --target $(GUEST_HOST) --workspace
 
-lint:
+test-archive:
+	cargo nextest archive --workspace --archive-file target/tests.tar.zst
+
+# Tests also use compile-time paths. Extract at the original checkout root.
+test-shard:
+	cargo nextest run --archive-file target/tests.tar.zst \
+		--workspace-remap . --extract-to . --extract-overwrite \
+		--partition hash:$(SHARD) --no-fail-fast --no-tests=pass
+
+lint: lint-static test-extra
+
+lint-static:
 	cargo fmt --all --check
 	cd guest && cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings

@@ -76,46 +76,54 @@ fn run(command: &mut Command) -> String {
     text
 }
 
-#[test]
-fn every_kind_scaffolds_builds_tests_and_checks() {
+fn scaffolds_builds_tests_and_checks(kind: &str) {
     if skipped() {
         return;
     }
     let home = TestHome::new();
-    for kind in [
-        "model", "tools", "gate", "output", "context", "driver", "input", "prompt",
-    ] {
-        for middleware in [false, true] {
-            if kind == "driver" && middleware {
-                continue;
-            }
-            let name = if middleware {
-                format!("{kind}-mw")
-            } else {
-                kind.to_string()
-            };
-            let (dir, entry) = scaffold(&home, &name, kind, middleware);
-            let first = run(aw_building(&home).arg("test").current_dir(&dir));
-            assert!(first.contains("hello  recorded"), "{name}: {first}");
-            let again = run(aw_building(&home).arg("test").current_dir(&dir));
-            assert!(again.contains("1 case passed"), "{name}: {again}");
-            let driver = if kind == "driver" {
-                String::new()
-            } else {
-                hook("driver", "driver", "driver", "")
-            };
-            // The entry names the crate's own target directory, canonical
-            // (`/private/var/…` on macOS); these builds share one.
-            let entry = entry.replace(
-                &dir.canonicalize().unwrap().join("target").display().to_string(),
-                &target_dir().display().to_string(),
-            );
-            let manifest = home.write(&format!("{name}.toml"), &format!("{MANIFEST_HEADER}{driver}\n{entry}"));
-            let checked = run(aw(&home).args(["check", "-m"]).arg(&manifest));
-            assert!(checked.contains(&format!("{name}  ")), "{name}: {checked}");
+    for middleware in [false, true] {
+        if kind == "driver" && middleware {
+            continue;
         }
+        let name = if middleware {
+            format!("{kind}-mw")
+        } else {
+            kind.to_string()
+        };
+        let (dir, entry) = scaffold(&home, &name, kind, middleware);
+        let first = run(aw_building(&home).arg("test").current_dir(&dir));
+        assert!(first.contains("hello  recorded"), "{name}: {first}");
+        let again = run(aw_building(&home).arg("test").current_dir(&dir));
+        assert!(again.contains("1 case passed"), "{name}: {again}");
+        let driver = if kind == "driver" {
+            String::new()
+        } else {
+            hook("driver", "driver", "driver", "")
+        };
+        // The entry names the crate's own target directory, canonical
+        // (`/private/var/…` on macOS); these builds share one.
+        let entry = entry.replace(
+            &dir.canonicalize().unwrap().join("target").display().to_string(),
+            &target_dir().display().to_string(),
+        );
+        let manifest = home.write(&format!("{name}.toml"), &format!("{MANIFEST_HEADER}{driver}\n{entry}"));
+        let checked = run(aw(&home).args(["check", "-m"]).arg(&manifest));
+        assert!(checked.contains(&format!("{name}  ")), "{name}: {checked}");
     }
 }
+
+macro_rules! scaffold_tests {
+    ($($kind:ident),+ $(,)?) => {
+        $(
+            #[test]
+            fn $kind() {
+                scaffolds_builds_tests_and_checks(stringify!($kind));
+            }
+        )+
+    };
+}
+
+scaffold_tests!(model, tools, gate, output, context, driver, input, prompt);
 
 #[test]
 fn a_changed_hook_fails_its_golden_file() {
@@ -123,7 +131,8 @@ fn a_changed_hook_fails_its_golden_file() {
         return;
     }
     let home = TestHome::new();
-    let (dir, _) = scaffold(&home, "context", "context", false);
+    // The context test can be reading its artifact after cargo releases the build lock.
+    let (dir, _) = scaffold(&home, "changed-context", "context", false);
     run(aw_building(&home).arg("test").current_dir(&dir));
     let source = dir.join("src/lib.rs");
     let text = std::fs::read_to_string(&source).unwrap();

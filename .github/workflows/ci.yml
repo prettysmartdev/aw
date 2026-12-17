@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Read-only token: artifacts and caches use the run's own credentials.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -13,38 +17,185 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: make check (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         # actions/checkout cannot fetch from a SHA-256 repository.
         run: |
           git init --quiet --object-format=sha256 .
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
-      - name: Toolchains
+      - &toolchains
+        name: Toolchains
         run: |
           rustup toolchain install
           cd guest && rustup toolchain install
-      - uses: taiki-e/install-action@v2
+      - &tools
+        uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,wasm-tools
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
+          shared-key: ${{ runner.os }}-lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: &workspaces |
             . -> target
             guest -> ../target
-      - run: make check
+      - run: make lint
+
+  # Separate dependencies let each OS start testing as soon as its build finishes.
+  build-linux:
+    name: build (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RUNNER_LABEL: ubuntu-latest
+    outputs: &build-outputs
+      expected: ${{ steps.list.outputs.expected }}
+    steps: &build
+      - *checkout
+      - *toolchains
+      - *tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ runner.os }}-build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: *workspaces
+      - run: make guest
+      - run: cargo xtask sync
+      - name: Archive tests and count the full workspace independently
+        id: list
+        shell: bash
+        # Keep the archive small and use the same profile for both commands.
+        env: &archive-profile
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          CARGO_PROFILE_DEV_STRIP: debuginfo
+        run: |
+          make test-archive
+          cargo nextest list --workspace --message-format json |
+            jq -er '."test-count" | numbers | "expected=\(.)"' >> "$GITHUB_OUTPUT"
+      - name: Host doctests and guest native tests (Linux runs these in lint)
+        if: runner.os == 'macOS'
+        env: *archive-profile
+        run: make test-extra
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ runner.os }}
+          path: target/tests.tar.zst
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Keep the test archive out of the Rust cache
+        run: rm target/tests.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: components-${{ runner.os }}
+          path: target/wasm32-wasip3/release/*.wasm
+          retention-days: 1
+          if-no-files-found: error
       - name: Guest component digests
+        shell: bash
         run: shasum -a 256 target/wasm32-wasip3/release/*.wasm | tee guest-digests.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: guest-digests-${{ matrix.os }}
+          name: guest-digests-${{ env.RUNNER_LABEL }}
           path: guest-digests.txt
+
+  build-macos:
+    name: build (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    env:
+      RUNNER_LABEL: macos-latest
+    outputs: *build-outputs
+    steps: *build
+
+  test-linux:
+    name: test (ubuntu-latest, ${{ matrix.shard }}/3)
+    needs: build-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps: &test
+      # Keep the build's absolute checkout path for compile-time paths in tests.
+      - *checkout
+      - *toolchains
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Fetch dependencies for offline scaffold builds
+        run: cd guest && cargo fetch --locked
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests-${{ runner.os }}
+          path: target
+      - uses: actions/download-artifact@v4
+        with:
+          name: components-${{ runner.os }}
+          path: target/wasm32-wasip3/release
+      - name: Run shard and count completed tests
+        shell: bash
+        env:
+          NEXTEST_EXPERIMENTAL_LIBTEST_JSON: "1"
+          NEXTEST_MESSAGE_FORMAT: libtest-json
+        run: |
+          make -s test-shard SHARD=${{ matrix.shard }}/${{ strategy.job-total }} |
+            jq -s '[.[] | select(.type == "test" and .event == "ok")] | length' > "$RUNNER_OS-${{ matrix.shard }}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: count-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.os }}-${{ matrix.shard }}.json
+          retention-days: 1
+          if-no-files-found: error
+
+  test-macos:
+    name: test (macos-latest, ${{ matrix.shard }}/4)
+    needs: build-macos
+    runs-on: macos-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps: *test
+
+  ci:
+    needs: [lint, build-linux, build-macos, test-linux, test-macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        # A failed, cancelled or skipped job fails the gate.
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: count-*
+          merge-multiple: true
+      - name: Verify shard totals against each workspace
+        env:
+          LINUX: ${{ needs.build-linux.outputs.expected }}
+          MACOS: ${{ needs.build-macos.outputs.expected }}
+        run: |
+          check_total() {
+            local os=$1 expected=$2 actual
+            actual=$(jq -es 'add' "$os"-*.json)
+            echo "$os ran $actual of $expected tests"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::$os shards passed $actual of the $expected tests in the workspace. Every test must run on a shard: none may be ignored, filtered out or missing from the archive."
+              return 1
+            fi
+          }
+          check_total Linux "$LINUX"
+          check_total macOS "$MACOS"

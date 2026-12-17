@@ -25,11 +25,18 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 
-# Dependencies (wasmtime and cranelift above all) dominate the debug info of
-# every test binary that links the engine; full debug info for them made
-# parallel test links run out of memory. Line tables keep backtraces useful.
-# Workspace crates keep full debug info.
+# Dependencies (Wasmtime and Cranelift above all) build optimised in dev and
+# test builds, so component and end-to-end tests do not spend minutes in a
+# debug-build Cranelift. aw's own crates stay at opt-level 0, so incremental
+# rebuilds are unchanged; only a cold dependency build is slower
+# (aspec/devops/testing.md).
+#
+# Dependencies also dominate the debug info of every test binary that links
+# the engine; full debug info for them made parallel test links run out of
+# memory. Line tables keep backtraces useful. Workspace crates keep full
+# debug info.
 [profile.dev.package."*"]
+opt-level = 3
 debug = "line-tables-only"
 
 # Release binaries: `cargo build --profile dist`.
