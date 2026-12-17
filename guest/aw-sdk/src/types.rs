@@ -19,7 +19,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Error, Progress, Result};
 
 /// Extensions: namespaced keys, such as `anthropic.cache` or
 /// `mcp.annotations`, each with a JSON value. Data a record has no field for
@@ -123,7 +123,7 @@ pub struct Pricing {
 
 /// A tool call requested by the model.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCall {
     /// The call's id, which its result names.
     pub id: String,
@@ -131,6 +131,17 @@ pub struct ToolCall {
     pub name: String,
     /// The arguments, as a JSON object.
     pub arguments: String,
+    #[serde(skip)]
+    pub(crate) progress: Progress,
+}
+
+// The local progress handle is not part of a call's identity.
+impl Eq for ToolCall {}
+
+impl PartialEq for ToolCall {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name && self.arguments == other.arguments
+    }
 }
 
 /// Binary content such as an image.
@@ -369,13 +380,131 @@ pub struct ToolRefusal {
     pub reason: String,
 }
 
-/// What happened to a tool call.
+/// Which pipe produced a chunk of tool output.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutputStream {
+    /// Standard output.
+    Stdout,
+    /// Standard error.
+    Stderr,
+}
+
+/// Output produced while a tool runs.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolOutput {
+    /// The originating pipe.
+    pub stream: OutputStream,
+    /// Text since the previous chunk.
+    pub text: String,
+}
+
+impl ToolOutput {
+    /// A chunk of text from `stream`.
+    pub fn new(stream: OutputStream, text: impl Into<String>) -> Self {
+        Self {
+            stream,
+            text: text.into(),
+        }
+    }
+}
+
+/// How long a tool may still run.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deadline {
+    /// Time left when this item was sent, in milliseconds.
+    pub left_ms: u64,
+    /// The whole time limit in milliseconds.
+    pub limit_ms: u64,
+}
+
+impl Deadline {
+    /// A deadline with `left_ms` left of a total `limit_ms`.
+    pub fn new(left_ms: u64, limit_ms: u64) -> Self {
+        Self { left_ms, limit_ms }
+    }
+}
+
+/// One live update. Missing fields leave earlier values unchanged.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolProgress {
+    /// Output chunks in the order they arrived.
+    pub output: Vec<ToolOutput>,
+    /// The latest one-line description of the work.
+    pub status: Option<String>,
+    /// The fraction complete, from zero to one.
+    pub done: Option<f64>,
+    /// How long the tool may still run.
+    pub deadline: Option<Deadline>,
+    /// Namespaced extensions.
+    pub ext: Ext,
+}
+
+impl ToolProgress {
+    /// An empty update.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds an output chunk.
+    pub fn with_output(mut self, stream: OutputStream, text: impl Into<String>) -> Self {
+        self.output.push(ToolOutput::new(stream, text));
+        self
+    }
+
+    /// Sets a one-line description of the current work.
+    pub fn with_status(mut self, text: impl Into<String>) -> Self {
+        self.status = Some(text.into());
+        self
+    }
+
+    /// Sets the fraction complete, clamped to 0..=1. NaN is ignored.
+    pub fn with_done(mut self, done: f64) -> Self {
+        if let Some(done) = crate::progress::fraction(done) {
+            self.done = Some(done);
+        }
+        self
+    }
+
+    /// Sets the remaining time and the whole limit.
+    pub fn with_deadline(mut self, deadline: Deadline) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+}
+
+/// Progress attributed to one running tool call by the driver.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolUpdate {
+    /// The id of the running call.
+    pub call_id: String,
+    /// The progress since the previous update.
+    pub progress: ToolProgress,
+}
+
+impl ToolUpdate {
+    /// A live update for the call named by `call_id`.
+    pub fn new(call_id: impl Into<String>, progress: ToolProgress) -> Self {
+        Self {
+            call_id: call_id.into(),
+            progress,
+        }
+    }
+}
+
+/// What happened to a tool call.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToolActivity {
     /// The call is going to the tools stack, which runs it once the gates
     /// allow it.
     Started(ToolCall),
+    /// The running call reported progress.
+    Progress(ToolUpdate),
     /// The call ran, successfully or not.
     Finished(ToolRun),
     /// The call did not run: a gate denied it, aw refused it, or the model
@@ -389,7 +518,7 @@ pub enum ToolActivity {
 /// record. Completions are not events: they stream to
 /// [`Output::render`](crate::Output::render).
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Event {
     /// The session started; no turn has run yet.
     SessionStart,
@@ -642,6 +771,12 @@ impl CheckRequest {
 }
 
 impl ToolCall {
+    /// Reports live progress while this call runs. Calls made with
+    /// [`ToolCall::new`] have no reader and ignore progress.
+    pub fn progress(&self) -> Progress {
+        self.progress.clone()
+    }
+
     /// A call `id` of tool `name` with the JSON object `arguments`.
     ///
     /// ```
@@ -653,6 +788,7 @@ impl ToolCall {
             id: id.into(),
             name: name.into(),
             arguments: arguments.into(),
+            progress: Progress::default(),
         }
     }
 

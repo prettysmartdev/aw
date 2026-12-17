@@ -1433,3 +1433,170 @@ fn nothing_is_sent_to_an_unknown_terminal_or_when_the_manifest_turns_it_off() {
         assert!(!seen.contains("\x1b[22;0t"), "{vars:?}: {seen:?}");
     }
 }
+
+/// `aw-tools-shell` added to the example, killed after `limit_ms`, and the
+/// run's environment for it.
+fn shell_hook(limit_ms: u64) -> String {
+    format!(
+        "\n[[hook]]\nname = \"shell\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ process = [\"sh\"], env = [\"PATH\"], fs = [{{ host = \"{{cwd}}\", mode = \"rw\" }}] }}\nlimits = {{ call_timeout_ms = {limit_ms} }}\n",
+        aw_test::components_dir().join("aw_tools_shell.wasm").display()
+    )
+}
+
+/// The search path the shell tool's commands run with.
+const SHELL_PATH: [(&str, &str); 1] = [("PATH", "/usr/bin:/bin")];
+
+/// A command that writes its process id to `pid`, prints `started` and
+/// then sleeps as that same process, so killing it leaves nothing behind.
+const SLEEPER: &str = "echo $$ > pid; echo started; exec sleep 30";
+
+/// The process id [`SLEEPER`] wrote in the working directory.
+fn sleeper(home: &TestHome) -> String {
+    let file = home.work_dir().join("pid");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pid = std::fs::read_to_string(&file).unwrap_or_default();
+        if pid.ends_with('\n') {
+            return pid.trim().to_string();
+        }
+        assert!(Instant::now() < deadline, "the command wrote no process id");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether process `pid` still runs. A killed process that nobody has
+/// waited for yet does not count.
+fn running(pid: &str) -> bool {
+    let state = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&state.stdout);
+    !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
+/// How long until process `pid` is gone; panics if it outlives `limit`.
+#[track_caller]
+fn gone_within(pid: &str, limit: Duration) -> Duration {
+    let start = Instant::now();
+    while running(pid) {
+        assert!(start.elapsed() < limit, "process {pid} still runs after {limit:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    start.elapsed()
+}
+
+#[test]
+fn a_long_shell_call_shows_its_output_live_and_collapses_to_one_line() {
+    let home = TestHome::new();
+    let command = "echo one; echo two >&2; sleep 1; echo three; sleep 1";
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("shell", serde_json::json!({"command": command})),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, &shell_hook(60_000));
+    let mut aw = spawn_with(&home, &[], &SHELL_PATH);
+
+    expect(&mut aw, PROMPT);
+    aw.send("run it\r").unwrap();
+    answer(&mut aw, "Allow shell", "y");
+    // Each pipe's lines are drawn under the tool line while the command
+    // runs, with the time it has run so far.
+    expect_all(&mut aw, &["  │ one", "  │ two"]);
+    expect(&mut aw, "  │ three");
+    expect_re(&mut aw, r"● shell .* [1-9]s");
+    // The result line replaces them: nothing live is drawn after it.
+    let rest = match aw.expect("Done.") {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => fail(&mut aw, &format!("waiting for the answer: {error}")),
+    };
+    let (live, after) = rest.split_once('✓').expect("the call's result line");
+    assert!(live.contains("\x1b[J"), "the live lines are erased: {live:?}");
+    assert!(!after.contains('│'), "live lines outlived the call: {after:?}");
+
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    // The model is sent the whole output, as before: no progress, no cut.
+    let result = fake.requests()[1].transcript();
+    assert!(
+        result.ends_with(r#"tool_result "one\ntwo\nthree""#) || result.ends_with(r#"tool_result "two\none\nthree""#),
+        "{result}"
+    );
+}
+
+#[test]
+fn a_shell_call_near_its_deadline_says_how_long_is_left_and_is_killed_at_it() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("shell", serde_json::json!({"command": SLEEPER})),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, &shell_hook(3_000));
+    let mut aw = spawn_with(&home, &[], &SHELL_PATH);
+
+    expect(&mut aw, PROMPT);
+    aw.send("run it\r").unwrap();
+    answer(&mut aw, "Allow shell", "y");
+    expect(&mut aw, "  │ started");
+    let pid = sleeper(&home);
+    assert!(running(&pid));
+    // In the last fifth of the time limit.
+    expect_re(&mut aw, r"\ds · \ds left");
+    expect(&mut aw, "✗ timed out after 3s");
+    gone_within(&pid, Duration::from_secs(1));
+    expect(&mut aw, "Done.");
+
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn ctrl_c_during_a_shell_call_kills_the_command_and_ends_the_turn() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("shell", serde_json::json!({"command": SLEEPER})),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, &shell_hook(60_000));
+    let mut aw = spawn_with(&home, &[], &SHELL_PATH);
+
+    expect(&mut aw, PROMPT);
+    aw.send("run it\r").unwrap();
+    answer(&mut aw, "Allow shell", "y");
+    expect(&mut aw, "  │ started");
+    let pid = sleeper(&home);
+    assert!(running(&pid));
+
+    aw.send("\x03").unwrap();
+    let killed = gone_within(&pid, Duration::from_secs(1));
+    // The live lines go and the call's line says how it ended.
+    let rest = match aw.expect(PROMPT) {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => fail(&mut aw, &format!("waiting for the prompt: {error}")),
+    };
+    let (_, after) = rest
+        .split_once("✗ interrupted · ")
+        .unwrap_or_else(|| panic!("the call's line says it was interrupted: {rest:?}"));
+    assert!(!after.contains('│'), "live lines outlived the call: {after:?}");
+    // The turn ended there: the model was not asked again.
+    assert_eq!(fake.requests().len(), 1, "killed after {killed:?}");
+
+    aw.send("go on\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    // The call keeps a result in the conversation, written by the driver.
+    let resumed = fake.requests()[1].transcript();
+    assert!(
+        resumed.ends_with("tool_result error \"[interrupted by the user]\"\nuser: text \"go on\""),
+        "{resumed}"
+    );
+}

@@ -192,6 +192,18 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   The first lines of a failing result are shown dim beneath it; successful results stay collapsed.
   A call the gates or the host refused shows as refused, with the reason. A refused call made by a hook other than the driver (`security.md` rule 9) is shown the same way, its reason naming the hook (``hook `ctx` may not call tools``), and is logged at warn.
   A result's status, when the tool gives one, sits after the mark: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`).
+- While a call runs, in a chat whose stdout and stderr are terminals, its line shows the elapsed time and what the tool reports (a status and the percentage done), and the tool's latest output shows under it as live lines (`aw:host/terminal.set-live`), five by default (the `ui` hook's `live_lines`, 0 to 20):
+  ```
+  ● shell      cargo test                  ⠼ 48s · 31/40 tests
+    │    Compiling aw-engine v0.1.0
+    │ test graph::tools::gates_every_call ... ok
+    │ test graph::tools::refuses_unlisted ... ok
+    │ warning: unused variable `x`
+    │ test graph::bridge::futures_bridge ... ok
+  › and then commit█
+  ```
+  Time reads `48s`, then `4m 05s`. When the tool reported its deadline (`aw-tools-shell` does, from `call_timeout_ms` through `child.time-limit`), the last 20% of it adds the time left and turns the time warning-coloured: `⠼ 4m 05s · 55s left`. Live lines sit directly under the cursor's line, above the queued lines, the turn's input row and the status lines, and are redrawn with them. stdout lines are dim and stderr lines warning-coloured; a carriage return rewrites the line it ends, as a progress bar does. Each line is cut to the terminal's width at draw time with `…`, also after a resize. With colour off nothing is coloured; without Unicode the gutter is `  | ` and the cut mark `~`. A question about the call replaces its line and hides its live lines until it is answered. When the call ends, the live lines vanish and only the line with its result stays, as above, with the first lines of a failure dim beneath it. A call that times out ends `✗ timed out after 300s · 5m 00s`. `-p`, piped output and `-s` show no live lines and no ticking line; plain-mode tool lines on stderr are unchanged.
+- Progress is never part of the conversation: the model sees a tool's result exactly as it would without live output.
 - Errors inside the session (provider error, component trap, timeout) are shown inline in the standard error shape, and the prompt returns.
 
 #### Typing during a turn
@@ -219,6 +231,10 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 
 ### Interrupts and exit
 - Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt. With the turn's input row open, Ctrl-C with text in the row only clears the text and the turn goes on; Ctrl-C at an empty row, or at a question, stops the turn. A second Ctrl-C within two seconds of the one that stopped the turn exits; no `Press Ctrl-C again` hint is shown during a turn.
+- Ctrl-C during a tool call stops the call at once: its live lines vanish, its line ends `✗ interrupted` with the time it ran, the host kills the processes the call started (`security.md` rule 5), and the turn stops without asking the model again. The default driver records the call's result as `[interrupted by the user]` and each later call of the same model message as `not run: the turn was interrupted`, none of them started. Queued messages come back to the input line as below.
+  ```
+  ● shell      cargo test                  ✗ interrupted · 12s
+  ```
 - When Ctrl-C stops a turn, or the turn fails, the messages still queued come back into the input line as editable text: the next prompt starts with the text typed and not sent, then each queued message, oldest first, on lines of its own, then anything sent after the stop, the cursor at the end. From the stop on, the driver can no longer take them, and nothing more goes out until the user presses Enter, which sends the whole line as one message. Messages the driver already took are part of the conversation and do not come back. The restored text takes the place of any suggestion.
 - Ctrl-C on an empty prompt shows `Press Ctrl-C again to exit`; a second within two seconds exits. Ctrl-D exits.
 - On exit, one dim line with the session id, so the session can be found in the aw home.

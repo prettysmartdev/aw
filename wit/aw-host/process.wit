@@ -53,6 +53,10 @@ interface process {
         /// Waits for the child to exit, for at most the hook's call deadline
         /// (`limits.call_timeout_ms`); a child still running then is killed.
         wait: async func() -> exit-status;
+        /// The hook's call deadline (`limits.call_timeout_ms`), in
+        /// milliseconds: how long `wait` waits before the host kills the
+        /// child. A tool reports its deadline from it.
+        time-limit: func() -> u64;
         /// Kills the child.
         kill: func();
     }

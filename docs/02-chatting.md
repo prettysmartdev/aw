@@ -68,9 +68,35 @@ The notes say **buy milk**.
 - A dim spinner shows while the model has not answered yet.
 - Answers stream as they arrive, with light Markdown: headings and **bold** emphasised, `code` highlighted, code blocks set off with a dim rule.
 - Thinking is hidden and summarised as `thought for 6s`; set `show_thinking = true` in the output hook's config to see it dim.
-- Each tool call is one line with a spinner while it runs, then `✓` and its duration, `✗` with the first lines of the failure, or `✗ refused` with the reason. A tool that says how it ended shows it before the duration, as the shell does: `● shell cargo test  ✗ exit 101 · 4.2s`. MCP tools show their server: `● github/search_issues is:open  ✓ 0.8s`.
+- Each tool call is one line with a spinner and the time so far while it runs, and the tool's latest output under it (see [Live tool output](#live-tool-output)). When it ends, the line shows `✓` and its duration, `✗` with the first lines of the failure, or `✗ refused` with the reason. A tool that says how it ended shows it before the duration, as the shell does: `● shell cargo test  ✗ exit 101 · 4.2s`. MCP tools show their server: `● github/search_issues is:open  ✓ 0.8s`.
 - An error during a turn, such as the provider rejecting the key, is shown in place and the prompt returns.
 - Hooks granted `status` lines keep them under the input while you type and under the spinner, the answer and the input line during a turn, such as usage and cost after each turn. They are not part of the scrollback and go away when the chat ends.
+
+### Live tool output
+
+While a tool call runs, its line counts the time up and the last lines the tool printed show under it, so a long command never looks hung:
+
+```
+● shell      cargo test                  ⠼ 48s · 31/40 tests
+  │    Compiling aw-engine v0.1.0
+  │ test graph::tools::gates_every_call ... ok
+  │ test graph::tools::refuses_unlisted ... ok
+  │ warning: unused variable `x`
+  │ test graph::bridge::futures_bridge ... ok
+› and then commit█
+```
+
+- The lines are the tool's latest output, five by default (`live_lines` in the `ui` hook's config, `0` to `20`; see [Settings of aw's components](03-manifests.md#settings-of-aws-components)). Standard output is dim, standard error yellow. A line that rewrites itself with a carriage return, such as a progress bar, is shown as it now reads. Each line is cut to the terminal's width with `…`, also after you resize it.
+- A tool that reports where it is shows that after the time: a few words (`31/40 tests`) and how much is done (`42%`). `aw-tools-shell` reports its command's output, `aw-tools-fetch` the bytes a `download` has written, and `aw-mcp` the progress an MCP server sends.
+- **The deadline.** A tool that reports its time limit, as `aw-tools-shell` does from the hook's `call_timeout_ms` ([Limits](04-capabilities-and-limits.md#limits)), shows how long is left during the last fifth of it, in yellow: `⠼ 4m 05s · 55s left`. When the time is up, the command is killed and the line ends with how long it had, as `✗ timed out after 300s · 5m 00s`.
+- When the call ends, the live lines go away and the call's one line stays, as above, with the first lines of a failure dim beneath it.
+- When a gate asks about the call, the question takes the line's place; the line and its output come back once you answer.
+- With colour off, nothing is coloured; without Unicode, the gutter is `  | ` and the cut mark `~`.
+- What you see is never what the model sees: the model gets the tool's result only, exactly as it would without live output.
+
+Live lines are shown only in a chat. `-p`, piped output and `aw -s` show none, and their tool lines on stderr are as before.
+
+**Programs that print in blocks.** A program writing to a pipe rather than a terminal often holds its output back and prints it in blocks of a few kilobytes, or only when it ends; many C programs, Python and `grep` do. aw's shell tool runs commands with pipes, so such a program shows nothing live until it prints a block. Ask it for line-by-line output where it has an option for it, such as `python3 -u`, `grep --line-buffered` or `stdbuf -oL <command>`.
 
 ## Typing while the agent works
 
@@ -193,7 +219,15 @@ config = { allow = ["read_file", "list_dir"] }
 
 ## Stopping
 
-Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns. A second Ctrl-C within two seconds exits aw with code 130. If you have typed something in the input line, Ctrl-C first clears it, and the turn goes on; press it again on the empty line to stop the turn.
+Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns.
+
+Ctrl-C while a tool runs stops that call at once: aw kills the programs it started, and its line ends `✗ interrupted`:
+
+```
+● shell cargo test  ✗ interrupted · 12s
+```
+
+With the default driver, the model is told the call was `[interrupted by the user]`, and the other calls of the same answer as `not run: the turn was interrupted`; none of them starts. The model is not asked again: the turn ends there. aw kills the program the tool started, not programs that program started in turn: a command run through `sh -c` that starts others, such as `cargo test`, may leave them running unless the shell `exec`s the last one. A second Ctrl-C within two seconds exits aw with code 130. If you have typed something in the input line, Ctrl-C first clears it, and the turn goes on; press it again on the empty line to stop the turn.
 
 When you stop a turn, or it fails, the messages still queued come back into the prompt, so nothing more is sent behind your back. The prompt holds what you had typed and not sent, then each queued message, oldest first, on a line of its own. Edit it as you like; Enter sends it all as one message. Messages the agent had already taken stay in the conversation and don't come back.
 
@@ -286,6 +320,23 @@ aw's tools run inside aw, so they are not `function_call` items, which the clien
 |---|---|
 | `aw:tool_call` | `id`, `status`, `call_id`, `name`, `arguments` (JSON text) |
 | `aw:tool_result` | `id`, `status` (`completed`, or `refused` when a gate or the model's tool list refused the call), `call_id`, `output`, `is_error`, `duration_ms` |
+
+An `aw:tool_call` item is added, `"status": "in_progress"`, when the call starts, and stays open while it runs. It is done (`response.output_item.done`) when the call ends, just before its `aw:tool_result` item: `completed` when it finished or was refused, `incomplete` when the user interrupted it, which also ends the response as `incomplete` with the reason `interrupted`. A call the driver refuses without starting it, such as one for a tool the model was not offered, has no `aw:tool_call` item, only its result. While the call runs, two events of aw's own carry what it reports:
+
+| Event | Fields |
+|---|---|
+| `aw:tool_call.output.delta` | `item_id`, `output_index`, `call_id`, `stream` (`stdout` or `stderr`), `delta`: output as the tool printed it, carriage returns included |
+| `aw:tool_call.progress` | `item_id`, `call_id`, `status` (a few words, such as `12/40 tests`), `done` (the fraction done, 0 to 1), `deadline_ms` (milliseconds left before the call is killed, as last reported); each field is the latest value, `null` while there is none. Sent when one of them changes. |
+
+```jsonl
+{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"aw:tool_call","id":"aw_tc_n_2","status":"in_progress","call_id":"c1","name":"list","arguments":"{}"}}
+{"type":"aw:tool_call.output.delta","sequence_number":3,"item_id":"aw_tc_n_2","output_index":0,"call_id":"c1","stream":"stdout","delta":"5%\r10%"}
+{"type":"aw:tool_call.progress","sequence_number":4,"item_id":"aw_tc_n_2","call_id":"c1","status":"reading","done":0.25,"deadline_ms":750}
+{"type":"response.output_item.done","sequence_number":5,"output_index":0,"item":{"type":"aw:tool_call","id":"aw_tc_n_2","status":"completed","call_id":"c1","name":"list","arguments":"{}"}}
+{"type":"response.output_item.added","sequence_number":6,"output_index":1,"item":{"type":"aw:tool_result","id":"aw_tr_n_3","status":"completed","call_id":"c1","output":"a\nb","is_error":false,"duration_ms":7}}
+```
+
+The output and progress are for showing only: the response's `output` holds the call and result items, and the model sees only the result.
 
 A question from a gate or another hook is an `aw:approval_request` event: `id`, `response_id`, `text`, `choices` (`key` and `label`), `default` and `source`. `approvals` in the hook's config says who answers:
 

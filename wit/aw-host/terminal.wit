@@ -4,8 +4,8 @@
 /// to the host's terminal, so they cannot live in a component.
 ///
 /// Which grant each function needs:
-/// - `read-line`, `read-key`, `write`, `write-status`, `queued`,
-///   `take-queued` and `line-queued`: `terminal = true`;
+/// - `read-line`, `read-key`, `write`, `write-status`, `set-live`,
+///   `queued`, `take-queued` and `line-queued`: `terminal = true`;
 /// - `suggest`: `suggest = true`, and not `terminal`;
 /// - `get-info` and `interrupted`: none.
 /// Without its grant a call fails with `error.io` naming the grant; the
@@ -13,7 +13,8 @@
 /// return nothing and `line-queued` never completes. Written
 /// text keeps only newlines, tabs, carriage returns,
 /// styling (`ESC [ ... m`) and erase-line (`ESC [ 2K`); the host removes
-/// every other control character and escape sequence.
+/// every other control character and escape sequence. Live lines
+/// (`set-live`) keep styling only.
 interface terminal {
     /// How text written to one stream may be decorated.
     record stream-info {
@@ -107,6 +108,21 @@ interface terminal {
 
     /// Writes text to standard error, for progress and status.
     write-status: async func(text: string) -> result<_, error>;
+
+    /// Replaces the calling hook's live lines: lines the host draws directly
+    /// under the cursor's line while something runs, and redraws around
+    /// everything else written, such as the last lines a running tool
+    /// printed. An empty list removes them. Each hook has its own lines, so
+    /// no hook draws into another's.
+    ///
+    /// Each line keeps only styling (`ESC [ ... m`): the host removes
+    /// carriage returns, erase-line, newlines and every other control
+    /// character and escape sequence, and cuts the line to the terminal's
+    /// width. Lines past the 20th are dropped. The host removes a hook's
+    /// lines when its instance ends and at the end of every turn. When
+    /// standard error is not a terminal (see `info.status`) nothing is
+    /// drawn and the call succeeds.
+    set-live: func(lines: list<string>) -> result<_, error>;
 
     /// Suggests the user's next message: the next `read-line` shows `text`
     /// in the input line as a dim placeholder, marked as a suggestion, which

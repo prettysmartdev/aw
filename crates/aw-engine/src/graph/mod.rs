@@ -10,9 +10,15 @@
 //! - when there is no such hook, the session's [`StackEnds`] answer.
 //!
 //! `tools.call` is the exception: the host gates every call that enters the
-//! tools stack (see [`tools`]).
+//! tools stack, and bridges its progress and result (see [`tools`]).
+//!
+//! A hook is linked under the names of the `aw:hooks` contract its
+//! component was built against, and called by them, so hooks of the current
+//! contract and of the released `0.1.0` stack together (see
+//! [`Contract`](crate::wit::Contract) and [`adapter`]).
 
 mod actor;
+mod adapter;
 mod bridge;
 mod tools;
 
@@ -27,21 +33,22 @@ use wasmtime::component::{
     ComponentNamedList, ComponentType, HasSelf, Lift, Linker, LinkerInstance, Lower, StreamReader, TypedFunc,
 };
 
-use crate::bindings::types::{Event, HookError, ModelEvent, Request};
+use crate::bindings::types::{Event, HookError, ModelEvent, Request, ToolActivity};
 use crate::bindings::{commands, conversation, log, manifest, process, state, status, stdio, terminal};
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
 use crate::error::{EngineError, HookFailure, HookRef};
 use crate::sandbox::{HookCtx, Sandbox, Services};
 use crate::session::{Activity, SessionEvent};
-use crate::wit;
+use crate::wit::{self, Contract};
 
 pub(crate) use actor::HookHandle;
-use actor::{Actor, InFlight, export};
+use actor::{Actor, export};
+use adapter::EventV01;
 pub(crate) use bridge::Bridged;
 use bridge::{bridge, into_stream};
 use tools::Caller;
-pub(crate) use tools::call_tool;
+pub(crate) use tools::{Running, call_tool, start_tool};
 
 /// Where each hook's imports go: by hook and kind, the hook that answers
 /// them. A missing entry goes to the stack ends. Routes are looked up at
@@ -186,9 +193,16 @@ impl Graph {
             .component(&hook.name)
             .ok_or_else(|| link_error(wasmtime::format_err!("its component was not prepared")))?;
         let sandbox = Sandbox::new(hook, &self.env)?;
+        // The component names one version of `aw:hooks`; its imports are
+        // defined, and its exports called, under that version's names.
+        let ty = component.component_type();
+        let contract = Contract::of(
+            ty.imports(&self.engine)
+                .map(|(name, _)| name)
+                .chain(ty.exports(&self.engine).map(|(name, _)| name)),
+        );
         let mut linker = base.clone();
-        let in_flight = Arc::new(InFlight::default());
-        let caller = Arc::new(Caller::of(hook, Arc::clone(&in_flight), Arc::clone(&self.services)));
+        let caller = Arc::new(Caller::of(hook, Arc::clone(&self.services)));
         for kind in HookKind::ALL.into_iter().filter(|kind| *kind != HookKind::Driver) {
             // The driver's call to the head of `input` ends a turn: what
             // waits for the turn boundary applies when it returns.
@@ -198,7 +212,8 @@ impl Graph {
             let activity =
                 (kind == HookKind::Output && hook.joins(HookKind::Driver)).then(|| Arc::clone(&self.services));
             let route = Route {
-                interface: wit::interface(kind),
+                interface: contract.interface(kind),
+                contract,
                 hook: hook.name.clone(),
                 kind,
                 routes: Arc::clone(&self.routes),
@@ -210,7 +225,7 @@ impl Graph {
             link_kind(&mut linker, kind, route).map_err(link_error)?;
         }
         let pre = linker.instantiate_pre(component).map_err(link_error)?;
-        let (handle, inbox) = HookHandle::new(HookRef::of(hook), in_flight);
+        let (handle, inbox) = HookHandle::new(HookRef::of(hook), contract);
         let actor = Actor {
             engine: self.engine.clone(),
             sandbox,
@@ -362,7 +377,11 @@ fn base_linker(engine: &Engine) -> wasmtime::Result<Linker<HookCtx>> {
     commands::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     manifest::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
     stdio::add_to_linker::<_, HasSelf<HookCtx>>(&mut linker, |ctx| ctx)?;
-    linker.instance(&format!("aw:hooks/types@{}", wit::HOOKS_VERSION))?;
+    // The types of each contract a component may be built against; an
+    // interface of types alone has nothing to define.
+    for contract in [Contract::Current, Contract::Adapted] {
+        linker.instance(&contract.types())?;
+    }
     Ok(linker)
 }
 
@@ -384,23 +403,13 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasm
         HookKind::Tools => {
             // Listing runs nothing, so it is not gated.
             route.forward(&mut instance, "list", |ends, ()| ends.list())?;
-            route.tool_call(&mut instance)
+            route.tool_call(&mut instance, route.contract)
         }
         HookKind::Gate => route.forward(&mut instance, "check", |ends, (request,)| ends.check(request)),
         HookKind::Prompt => route.forward(&mut instance, "ask", |ends, (question,)| ends.ask(question)),
         HookKind::Output => {
             route.render(&mut instance)?;
-            route.forward_observed(
-                &mut instance,
-                "notify",
-                |ends, (event,)| ends.notify(event),
-                |(event,): &(Event,)| match event {
-                    Event::TurnStart => Some(Activity::TurnStarted),
-                    Event::TurnEnd => Some(Activity::TurnEnded),
-                    Event::Error(_) => Some(Activity::TurnFailed),
-                    _ => None,
-                },
-            )
+            route.notify(&mut instance)
         }
     }
 }
@@ -409,7 +418,10 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasm
 /// routes at each call.
 #[derive(Clone)]
 struct Route {
+    /// The interface as the importing hook's component names it.
     interface: String,
+    /// The contract the importing hook's component was built against.
+    contract: Contract,
     /// The importing hook.
     hook: String,
     kind: HookKind,
@@ -549,6 +561,76 @@ impl Route {
         })
     }
 
+    /// Defines `output.notify`, forwarding each event to the target hook or
+    /// the stack ends and reporting the activity the driver's events show.
+    /// A hook built against `aw:hooks@0.1.0` sends the event in that
+    /// contract's shape.
+    fn notify(&self, instance: &mut LinkerInstance<'_, HookCtx>) -> wasmtime::Result<()> {
+        let route = self.clone();
+        match self.contract {
+            Contract::Current => instance.func_wrap_concurrent("notify", move |accessor, (event,): (Event,)| {
+                let route = route.clone();
+                Box::pin(async move {
+                    let event = match event {
+                        Event::Tool(ToolActivity::Progress(mut update)) => {
+                            // Tools must send progress up their own stream through
+                            // any redacting middleware. Only the driver originates
+                            // notifications. Output middleware can relay its update.
+                            if route.activity.is_none()
+                                && !accessor.with(|mut store| {
+                                    store
+                                        .data_mut()
+                                        .calls
+                                        .current()
+                                        .is_some_and(|group| group.relays(&update.call_id))
+                                })
+                            {
+                                return Ok((Ok(()),));
+                            }
+                            update.progress = bridge::cap(update.progress);
+                            Event::Tool(ToolActivity::Progress(update))
+                        }
+                        other => other,
+                    };
+                    Ok((route.forward_event(event).await,))
+                })
+            }),
+            Contract::Adapted => instance.func_wrap_concurrent("notify", move |_, (event,): (EventV01,)| {
+                let forwarding = route.clone().forward_event(event.into());
+                Box::pin(async move { Ok((forwarding.await,)) })
+            }),
+        }
+    }
+
+    /// Reports the activity `event` shows, when the route reports
+    /// activity, and returns the forwarding of `event`.
+    fn forward_event(self, event: Event) -> impl Future<Output = Result<(), HookError>> + Send + 'static {
+        if let Some(services) = &self.activity {
+            let activity = match &event {
+                Event::TurnStart => Some(Activity::TurnStarted),
+                Event::TurnEnd => Some(Activity::TurnEnded),
+                Event::Error(_) => Some(Activity::TurnFailed),
+                _ => None,
+            };
+            if let Some(activity) = activity {
+                if activity == Activity::TurnFailed {
+                    services.terminal.turn_failed();
+                } else if activity == Activity::TurnStarted {
+                    services.terminal.turn_started();
+                }
+                let _ = services.events.send(SessionEvent::Activity(activity));
+            }
+        }
+        async move {
+            match self.target() {
+                Target::End(ends) => ends.notify(event).await,
+                Target::Hook(target) => notify(&target, event)
+                    .await
+                    .unwrap_or_else(|failure| Err(failed(&failure))),
+            }
+        }
+    }
+
     /// Defines `model.complete`, piping the target's event stream back into
     /// the caller's store.
     fn complete(&self, instance: &mut LinkerInstance<'_, HookCtx>) -> wasmtime::Result<()> {
@@ -597,6 +679,52 @@ impl Route {
     }
 }
 
+/// Calls `output.notify` on `target` with `event`.
+///
+/// A hook built against `aw:hooks@0.1.0` takes the event in that
+/// contract's shape. Its types cannot say a tool call's progress, so such
+/// an event is not sent to it at all: it is dropped here, before anything
+/// is lowered into the hook, and answered as shown. A stack is a chain, so
+/// the output hooks after it do not see that progress either.
+pub(crate) async fn notify(target: &HookHandle, event: Event) -> Result<Result<(), HookError>, HookFailure> {
+    let interface = wit::interface(HookKind::Output);
+    match (target.contract(), event) {
+        (Contract::Current, Event::Tool(ToolActivity::Progress(update))) => {
+            target
+                .run(move |accessor, instance| {
+                    Box::pin(async move {
+                        let func: TypedFunc<(Event,), (Result<(), HookError>,)> =
+                            export(accessor, instance, &interface, "notify")?;
+                        let id = update.call_id.clone();
+                        let event = Event::Tool(ToolActivity::Progress(update));
+                        let staged = accessor.with(|store| func.start_call_concurrent(store, (event,)))?;
+                        let group = accessor.with(|mut store| store.data_mut().calls.group(staged.group()));
+                        if let Some(group) = &group {
+                            group.relay_progress(Some(id));
+                        }
+                        let result = func.finish_call_concurrent(accessor, staged).await;
+                        if let Some(group) = group {
+                            group.relay_progress(None);
+                        }
+                        Ok(result?.0)
+                    })
+                })
+                .await
+        }
+        (Contract::Current, event) => target
+            .call::<(Event,), (Result<(), HookError>,)>(&interface, "notify", (event,))
+            .await
+            .map(|(result,)| result),
+        (Contract::Adapted, event) => match EventV01::of(event) {
+            None => Ok(Ok(())),
+            Some(event) => target
+                .call::<(EventV01,), (Result<(), HookError>,)>(&interface, "notify", (event,))
+                .await
+                .map(|(result,)| result),
+        },
+    }
+}
+
 /// Calls `complete` of `interface` on `target`, bridging the events out of
 /// its store.
 pub(crate) async fn complete(
@@ -605,6 +733,7 @@ pub(crate) async fn complete(
     request: Request,
 ) -> Result<Bridged<ModelEvent>, HookFailure> {
     type Complete = TypedFunc<(Request,), (StreamReader<ModelEvent>,)>;
+    let interface = target.named(&interface);
     target
         .run(move |accessor, instance| {
             Box::pin(async move {
@@ -623,6 +752,7 @@ pub(crate) async fn render(
     events: Bridged<ModelEvent>,
 ) -> Result<Result<(), HookError>, HookFailure> {
     type Render = TypedFunc<(StreamReader<ModelEvent>,), (Result<(), HookError>,)>;
+    let interface = target.named(&interface);
     target
         .run(move |accessor, instance| {
             Box::pin(async move {

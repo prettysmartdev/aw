@@ -239,6 +239,13 @@ pub async fn write_status(text: &str) -> Result<(), TerminalError> {
     host::write_status(text.to_string()).await
 }
 
+/// Replaces this hook's live lines below the cursor. An empty slice
+/// clears them. Requires the `terminal` grant. The host keeps styling only,
+/// limits the display to 20 lines and draws nothing outside a terminal.
+pub fn set_live(lines: &[String]) -> Result<(), TerminalError> {
+    host::set_live(lines)
+}
+
 /// Suggests `text` as the user's next message: the next [`read_line`] shows
 /// it as a dim placeholder the user takes with Tab and sends with Enter, or
 /// replaces by typing. It needs the grant `permissions = { suggest = true }`;

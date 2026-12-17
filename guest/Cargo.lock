@@ -351,6 +351,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-output-v0-1"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
 name = "fixture-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -369,6 +376,16 @@ dependencies = [
 
 [[package]]
 name = "fixture-tools"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "fixture-tools-v0-1"
 version = "0.1.0"
 dependencies = [
  "wit-bindgen",

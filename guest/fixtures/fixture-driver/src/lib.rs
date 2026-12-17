@@ -2,6 +2,8 @@
 //!
 //! It runs the classic loop (input, context, model, output, tools) until
 //! input ends, then makes each tool call listed in its `tool_calls` config.
+//! It tells the output stack every progress item of every tool call, and
+//! with `activity = "true"` that each call started and finished.
 //! It never asks the gates: the host does, for every tool call. After each
 //! step's tool results it takes the user messages waiting in the input stack
 //! (`input.take-waiting`) into the turn, each traced as `waiting: <text>`.
@@ -38,7 +40,10 @@ mod bindings {
 
 use bindings::*;
 
-use aw::hooks::types::{Event, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, ToolCall, ToolResult};
+use aw::hooks::types::{
+    Event, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, ToolActivity, ToolCall, ToolResult,
+    ToolRun, ToolUpdate,
+};
 use aw::hooks::{context, input, model, output, tools};
 use aw::host::state;
 
@@ -57,7 +62,7 @@ impl exports::aw::hooks::driver::Guest for Driver {
             output::notify(Event::TurnEnd).await?;
         }
         for call in scripted_calls() {
-            let line = match tools::call(call.clone()).await {
+            let line = match call_tool(&call).await {
                 Ok(result) => describe(&call, &result),
                 Err(error) => format!("call {}: hook-error: {}", call.name, describe_error(&error)),
             };
@@ -88,7 +93,7 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
         }
         for call in calls {
             // The host asks the gates; a denied call is `denied`.
-            let result = match tools::call(call.clone()).await {
+            let result = match call_tool(&call).await {
                 Ok(result) => result,
                 Err(error) => error_result(&call, &describe_error(&error)),
             };
@@ -103,6 +108,35 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
             messages.push(message);
         }
     }
+}
+
+/// Calls `call` through the host, telling the output stack each progress
+/// item as it arrives, then answers with the result. With
+/// `activity = "true"` it also tells the output stack the call started and,
+/// when it ran, finished.
+async fn call_tool(call: &ToolCall) -> Result<ToolResult, HookError> {
+    let activity = wasi::config::store::get("activity").ok().flatten().as_deref() == Some("true");
+    if activity {
+        output::notify(Event::Tool(ToolActivity::Started(call.clone()))).await?;
+    }
+    let (mut progress, result) = tools::call(call.clone()).await;
+    while let Some(item) = progress.next().await {
+        let update = ToolUpdate {
+            call_id: call.id.clone(),
+            progress: item,
+        };
+        output::notify(Event::Tool(ToolActivity::Progress(update))).await?;
+    }
+    let result = result.await;
+    if activity && let Ok(result) = &result {
+        let run = ToolRun {
+            call: call.clone(),
+            result: result.clone(),
+            duration_ms: 0,
+        };
+        output::notify(Event::Tool(ToolActivity::Finished(run))).await?;
+    }
+    result
 }
 
 /// Shows `events` with the output stack and assembles the assistant message

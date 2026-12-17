@@ -1,4 +1,4 @@
-package aw:hooks@0.1.1;
+package aw:hooks@0.2.0;
 
 /// Types shared by every hook interface.
 ///
@@ -252,10 +252,58 @@ interface types {
         reason: string,
     }
 
-    /// What happened to a tool call.
+    /// Which of a command's output pipes some output came from.
+    enum output-stream {
+        stdout,
+        stderr,
+    }
+
+    /// Output a running tool produced, as it produced it.
+    record tool-output {
+        %stream: output-stream,
+        text: string,
+    }
+
+    /// How long a running tool call may still run.
+    record tool-deadline {
+        /// Milliseconds left before the call is killed, counted from when
+        /// the item carrying this was sent.
+        left-ms: u64,
+        /// The whole limit, in milliseconds.
+        limit-ms: u64,
+    }
+
+    /// Progress of a running tool call. Every field is optional; an item
+    /// with none is valid and shows nothing new.
+    record tool-progress {
+        /// Output since the last item.
+        output: list<tool-output>,
+        /// Where the call is, in one line, such as `12/40 tests`.
+        status: option<string>,
+        /// The fraction done, 0.0 to 1.0.
+        done: option<f64>,
+        /// How long the call may still run before it is killed, in
+        /// milliseconds from when this item was sent, and the whole limit.
+        deadline: option<tool-deadline>,
+        ext: ext,
+    }
+
+    /// Progress of a call, as the output stack sees it.
+    record tool-update {
+        /// The `id` of the `tool-call` the progress belongs to.
+        call-id: string,
+        progress: tool-progress,
+    }
+
+    /// What happened to a tool call. The driver is the one source of tool
+    /// activity, and sends `progress` only between a call's `started` and
+    /// its `finished`.
     variant tool-activity {
         /// A gate allowed the call and it is about to run.
         started(tool-call),
+        /// The running call reported progress. Never sent to an output hook
+        /// built against `aw:hooks@0.1.0`, whose types lack the case.
+        progress(tool-update),
         /// The call ran, successfully or not.
         finished(tool-run),
         /// A gate denied the call, or the model asked for a tool it was not

@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 
 use crate::bindings::types::{
     CheckRequest, CommandSpec, Decision, Event, HookError, Message, ModelEvent, ModelInfo, Outcome, Question, Request,
-    ToolCall, ToolResult, ToolSpec,
+    ToolCall, ToolProgress, ToolResult, ToolSpec,
 };
 use crate::commands::{CommandError, CommandInfo};
 use crate::error::{EngineError, HookFailure};
@@ -216,6 +216,13 @@ impl LiveHook {
         graph::call_tool(&self.handle, call).await
     }
 
+    /// `tools.call`, as [`call_tool`](Self::call_tool) makes it, handed to
+    /// the hook now: the call runs while its progress and result are read
+    /// from what is returned, and is cancelled when that is dropped.
+    pub fn start_tool(&self, call: ToolCall) -> RunningTool {
+        RunningTool(graph::start_tool(&self.handle, call))
+    }
+
     /// `gate.check`.
     pub async fn check(&self, request: CheckRequest) -> HookCall<Decision> {
         self.call(HookKind::Gate, "check", (request,)).await
@@ -237,7 +244,30 @@ impl LiveHook {
     }
 
     /// `output.notify`.
+    /// A hook built against `aw:hooks@0.1.0` is never sent a tool call's
+    /// progress: the call is answered as shown without reaching it.
     pub async fn notify(&self, event: Event) -> HookCall<()> {
-        self.call(HookKind::Output, "notify", (event,)).await
+        graph::notify(&self.handle, event).await
+    }
+}
+
+/// A `tools.call` the host made and that may still run. Dropping it
+/// cancels the call: the hook is told, and the child processes the call
+/// started are killed, including any it retains during cleanup.
+pub struct RunningTool(graph::Running);
+
+impl RunningTool {
+    /// The next progress the call reports, as it crosses out of the hook:
+    /// cut to the bounds of one item. `None` once the call reports no
+    /// more, which is no later than its result is known.
+    pub async fn progress(&mut self) -> Option<ToolProgress> {
+        self.0.progress.next().await
+    }
+
+    /// Waits for the call's result. Progress not read by then is dropped.
+    pub async fn result(self) -> HookCall<ToolResult> {
+        let graph::Running { progress, outcome, .. } = self.0;
+        drop(progress);
+        outcome.await
     }
 }

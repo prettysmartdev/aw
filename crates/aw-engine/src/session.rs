@@ -204,6 +204,7 @@ impl Core {
         );
         let shown = self.services.status.lines();
         self.services.status.reconfigure(&manifest);
+        self.services.terminal.live_order(live_order(&manifest));
         let lines = self.services.status.lines();
         if lines != shown {
             self.services.terminal.status(lines);
@@ -363,11 +364,11 @@ impl Session {
         let result = loop {
             tokio::select! {
                 biased;
-                Some(event) = events.recv() => dispatch(frontend, &driver, event),
+                Some(event) = events.recv() => dispatch(frontend, &*core.services.terminal, &driver, event),
                 Some(error) = aborts.recv() => break Err(error),
                 Some(request) = reloads.recv() => {
                     while let Ok(event) = events.try_recv() {
-                        dispatch(frontend, &driver, event);
+                        dispatch(frontend, &*core.services.terminal, &driver, event);
                     }
                     if let Some(reload) = frontend.reload(request.trigger).await {
                         let result = core.reconfigure(reload.manifest, &reload.prepared, reload.settings).await;
@@ -377,7 +378,7 @@ impl Session {
                 }
                 Some(message) = manifest.recv() => {
                     while let Ok(event) = events.try_recv() {
-                        dispatch(frontend, &driver, event);
+                        dispatch(frontend, &*core.services.terminal, &driver, event);
                     }
                     let answer = frontend.manifest(message.request).await;
                     let _ = message.reply.send(answer);
@@ -396,7 +397,7 @@ impl Session {
             services.terminal.status(Vec::new());
         }
         while let Ok(event) = events.try_recv() {
-            dispatch(frontend, &driver, event);
+            dispatch(frontend, &*services.terminal, &driver, event);
         }
         match result? {
             Ok(Ok(())) => Ok(SessionOutcome {
@@ -444,13 +445,25 @@ fn command_hooks(manifest: &ResolvedManifest, prepared: &Prepared) -> CommandHoo
 
 /// Passes `event` on, except the driver's own failure, which ends the session
 /// as its error.
-fn dispatch(frontend: &mut dyn SessionFrontend, driver: &HookRef, event: SessionEvent) {
+fn dispatch(frontend: &mut dyn SessionFrontend, terminal: &dyn Terminal, driver: &HookRef, event: SessionEvent) {
     if let SessionEvent::HookFailed(failure) = &event
         && failure.hook == *driver
     {
         return;
     }
+    if let SessionEvent::Activity(activity @ (Activity::TurnStarted | Activity::TurnEnded)) = &event {
+        terminal.turn_activity(*activity);
+    }
     frontend.event(event);
+}
+
+fn live_order(manifest: &ResolvedManifest) -> Vec<String> {
+    manifest
+        .hooks()
+        .iter()
+        .filter(|hook| hook.grants.terminal)
+        .map(|hook| hook.name.clone())
+        .collect()
 }
 
 impl SessionBuilder<'_> {
@@ -534,6 +547,7 @@ impl SessionBuilder<'_> {
             &services,
             &self.ends,
         )?;
+        services.terminal.live_order(live_order(manifest));
         services.registry.attach(graph.handles().clone());
         let (reload_sender, reloads) = mpsc::unbounded_channel();
         services.registry.boundary.serve_reloads(reload_sender);
