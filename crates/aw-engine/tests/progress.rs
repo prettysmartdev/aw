@@ -9,7 +9,6 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aw_engine::hooks::{HookError, OutputStream, ResultPart, ToolCall, ToolResult};
@@ -375,16 +374,31 @@ fn a_middleware_passes_its_call_down_ungated_while_it_runs_but_not_altered() {
         live.stop().await;
     });
 }
+/// A process the shell spawned for a call, by pid.
+struct Process(String);
+
+impl Process {
+    /// Whether the process is still there (a zombie counts, as it does in
+    /// `/proc`). `kill -0` works on every Unix aw runs on; `/proc` is
+    /// Linux only.
+    fn exists(&self) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &self.0])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
 
 /// The process the shell spawned for a call wrote its pid to `file`, in
 /// the working directory.
-async fn pid(home: &TestHome, file: &str) -> PathBuf {
+async fn pid(home: &TestHome, file: &str) -> Process {
     let path = home.work_dir().join(file);
     for _ in 0..500 {
         if let Ok(pid) = std::fs::read_to_string(&path)
             && !pid.trim().is_empty()
         {
-            return Path::new("/proc").join(pid.trim());
+            return Process(pid.trim().to_string());
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -392,7 +406,7 @@ async fn pid(home: &TestHome, file: &str) -> PathBuf {
 }
 
 /// How long until `process` is gone, or `None` if it outlives `limit`.
-async fn dead_within(process: &Path, limit: Duration) -> Option<Duration> {
+async fn dead_within(process: &Process, limit: Duration) -> Option<Duration> {
     let asked = Instant::now();
     while asked.elapsed() < limit {
         if !process.exists() {
