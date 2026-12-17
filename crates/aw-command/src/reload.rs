@@ -1,13 +1,19 @@
 //! Reloading a running agent's manifest: what triggers a reload, how it is
 //! classified, and when it needs the user's approval.
 //!
-//! Every reload, whatever asked for it, runs the same steps at the turn
-//! boundary: read and resolve the manifest, classify it against the one
-//! running (`aw_data::manifest::classify`), ask the user before anything is
+//! Every reload, whatever asked for it, runs the same steps at a boundary:
+//! read and resolve the manifest, classify it against the one running
+//! (`aw_data::manifest::classify`), ask the user before anything is
 //! fetched when it widens, fetch and compile, classify again now the hooks'
 //! kinds are known, and hand the result to the session to swap in. A
 //! reload that fails, is refused or is declined leaves the running agent
 //! as it was; the file on disk stays as edited.
+//!
+//! The turn boundary takes any change a running session can. A step
+//! boundary, which the driver offers between the steps of a turn, takes
+//! only a change to model, context, tools and gate hooks
+//! (`Classification::applies_mid_turn`): anything else is deferred whole,
+//! said once, and applies at the turn boundary.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -15,11 +21,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aw_data::manifest::ManifestHistory;
-use aw_data::manifest::{Class, Classification, classify};
+use aw_data::manifest::{Class, Classification, HookDelta, classify};
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
-use aw_engine::{LockPolicy, Reconfigured, Reload, ReloadTrigger, Runtime, TurnBoundary};
+use aw_engine::{
+    Boundary, LockPolicy, Reconfigured, Reload, ReloadAnswer, ReloadTrigger, Runtime, TerminalError, TurnBoundary,
+};
 use futures::future::LocalBoxFuture;
 
+use crate::chat::ChatTurns;
 use crate::error::AwError;
 use crate::frontend::{Notice, Status, StatusKind};
 use crate::prepare::prepare;
@@ -35,9 +44,9 @@ pub trait ReloadApproval {
     /// Shows `request`'s lines, then its diff with removals and additions
     /// marked, then asks its question. True only when the user answers
     /// yes; anything else, and a terminal that cannot be read, is no.
-    fn approve<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, bool> {
+    fn approve<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Result<bool, TerminalError>> {
         let _ = request;
-        Box::pin(async { false })
+        Box::pin(async { Ok(false) })
     }
 }
 
@@ -94,13 +103,13 @@ pub(crate) struct Reloader<'r> {
     /// The manifest the session runs, as resolved from the file, lock pins
     /// read: what the next reload is classified against.
     pub(crate) running: ResolvedManifest,
-    /// Where reloads wait for the turn boundary.
+    /// Where reloads wait for the next eligible boundary.
     pub(crate) boundary: Arc<TurnBoundary>,
     /// What aw itself last wrote to the manifest and its lock, which the
     /// watcher does not take for a change.
     pub(crate) writes: Arc<HostWrites>,
     /// Edits made through `aw:host/manifest` since the running manifest
-    /// was loaded, written and approved, waiting for the turn boundary.
+    /// was loaded, written and approved, waiting to apply.
     pub(crate) staged: Option<Staged>,
     /// The staged edits the reload [`reload`](Self::reload) returned
     /// carries, undone if it does not apply.
@@ -108,8 +117,12 @@ pub(crate) struct Reloader<'r> {
     /// The manifest a reload handed to the session, and what to say once
     /// it applies.
     pending: Option<(ResolvedManifest, String, ReloadTrigger)>,
+    /// The change a step boundary left for the turn boundary, if one
+    /// waits.
+    deferred: Option<Deferred>,
     /// What the terminal is told of the session's state.
     terminal: SharedStates,
+    turns: Option<ChatTurns>,
 }
 
 /// Edits written through `aw:host/manifest`, not yet running.
@@ -117,6 +130,8 @@ pub(crate) struct Reloader<'r> {
 pub(crate) struct Staged {
     /// The file as the last edit wrote it.
     pub(crate) text: String,
+    /// Pins approved with this exact edit.
+    pub(crate) lock: Lockfile,
     /// The widening changes, relative to the running manifest, the user
     /// approved for these edits.
     pub(crate) approved: BTreeSet<String>,
@@ -128,14 +143,25 @@ pub(crate) struct Staged {
     pub(crate) manifest: ResolvedManifest,
 }
 
+/// A change that waits for the turn boundary, as a step boundary found it.
+struct Deferred {
+    text: String,
+    lock: Lockfile,
+    /// A late deferral keeps the verified components and the exact
+    /// change approved by the user until the turn boundary.
+    ready: Option<Box<Reload>>,
+    line: String,
+}
+
 /// The contents of the manifest and its lock as aw itself last wrote them.
 #[derive(Debug, Default)]
 pub(crate) struct HostWrites(std::sync::Mutex<Option<Vec<Option<Vec<u8>>>>>);
 
 impl HostWrites {
-    /// Records `files` as they are now: aw just wrote them.
-    pub(crate) fn record(&self, files: &[PathBuf]) {
-        let contents = files.iter().map(|file| std::fs::read(file).ok()).collect();
+    /// Remember exactly what aw wrote, even if another edit has already
+    /// landed on disk by the time the watcher looks.
+    pub(crate) fn record(&self, text: &str, lock: Option<Vec<u8>>) {
+        let contents = vec![Some(text.as_bytes().to_vec()), lock];
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(contents);
     }
 
@@ -144,7 +170,7 @@ impl HostWrites {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
+            .take()
             .is_some_and(|written| written == contents)
     }
 }
@@ -202,12 +228,15 @@ impl<'r> Reloader<'r> {
             staged: None,
             applying: None,
             pending: None,
+            deferred: None,
             terminal: SharedStates::default(),
+            turns: None,
         }
     }
 
     /// Reports to `states` while aw asks the user to approve a change.
-    pub(crate) fn reporting(mut self, states: SharedStates) -> Self {
+    pub(crate) fn reporting(mut self, states: SharedStates, turns: ChatTurns) -> Self {
+        self.turns = Some(turns);
         self.terminal = states;
         self
     }
@@ -226,45 +255,87 @@ impl<'r> Reloader<'r> {
         }
     }
 
-    /// The manifest to reload to, after asking the user if it widens; none
+    /// What to do with a reload that reached `boundary`: the manifest to
+    /// reload to, after asking the user if it widens; that nothing changes,
     /// when nothing changed or the reload did not go ahead, which
-    /// `frontend` has been told.
-    pub(crate) async fn reload(&mut self, trigger: ReloadTrigger, frontend: &mut dyn RunFrontend) -> Option<Reload> {
-        let reload = match self.prepare(trigger, frontend).await {
-            Ok(reload) => reload,
+    /// `frontend` has been told; or, at a step boundary, that the change
+    /// waits for the turn boundary, which `frontend` is told once.
+    pub(crate) async fn reload(
+        &mut self,
+        trigger: ReloadTrigger,
+        boundary: Boundary,
+        frontend: &mut dyn RunFrontend,
+    ) -> ReloadAnswer {
+        let answer = match self.prepare(trigger, boundary, frontend).await {
+            Ok(answer) => answer,
             Err(error) => {
                 frontend.notice(Notice::Error(error));
-                None
+                ReloadAnswer::Unchanged
             }
         };
-        if reload.is_none() {
-            self.roll_back(frontend);
+        match answer {
+            // Nothing is rolled back: the change is still to come.
+            ReloadAnswer::Deferred => {}
+            ReloadAnswer::Unchanged => {
+                self.deferred = None;
+                self.roll_back(frontend);
+            }
+            ReloadAnswer::Apply(_) => self.deferred = None,
         }
-        reload
+        answer
     }
 
     async fn prepare(
         &mut self,
         trigger: ReloadTrigger,
+        boundary: Boundary,
         frontend: &mut dyn RunFrontend,
-    ) -> Result<Option<Reload>, AwError> {
+    ) -> Result<ReloadAnswer, AwError> {
         let failed = |cause: AwError| AwError::ReloadFailed { cause: Box::new(cause) };
-        let manifest = self
+        let mut manifest = self
             .target
             .resolve_with(&self.env, self.defaults.clone())
             .map_err(failed)?;
-        // Edits aw wrote itself were approved when they were made: the
-        // same file is the same change, not a second one.
-        let staged = self.staged.take();
-        let mut approved = match &staged {
-            Some(staged) if staged.text == manifest.text() => {
-                self.applying = Some(staged.clone());
-                staged.approved.clone()
-            }
-            _ => BTreeSet::new(),
-        };
+        let text = manifest.text().to_string();
         let lock_path = manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path).map_err(|error| failed(error.into()))?;
+        manifest.pin(&lock);
+
+        // A description like "has new bytes" does not identify the bytes.
+        // Reuse an approval only for the same manifest and pins.
+        let staged = self
+            .staged
+            .take()
+            .filter(|edit| edit.text == text && edit.lock == lock && edit.manifest.plugins() == manifest.plugins());
+        if let Some(deferred) = &mut self.deferred
+            && deferred.text == text
+            && deferred.lock == lock
+            && let Some(ready) = &deferred.ready
+            && ready.manifest.plugins() == manifest.plugins()
+            && classify(&ready.manifest, &manifest).is_empty()
+        {
+            if boundary == Boundary::Step {
+                self.staged = staged;
+                return Ok(ReloadAnswer::Deferred);
+            }
+            if let Some(reload) = deferred.ready.take() {
+                self.applying = staged;
+                let changes = classify(&self.running, &reload.manifest);
+                self.pending = Some((reload.manifest.clone(), summary(&changes), trigger));
+                return Ok(ReloadAnswer::Apply(reload));
+            }
+        }
+        if boundary == Boundary::Step {
+            // Check the whole batch before asking or fetching. A staged
+            // edit already knows the kinds its components export.
+            let early = classify(&self.running, staged.as_ref().map_or(&manifest, |edit| &edit.manifest));
+            if !early.applies_mid_turn() {
+                self.staged = staged;
+                return Ok(self.defer(text, lock, None, &early, frontend));
+            }
+        }
+        let mut approved = staged.as_ref().map(|edit| edit.approved.clone()).unwrap_or_default();
+        self.applying = staged;
         match self
             .stage(manifest, &mut lock, &mut approved, Ask::reload(), frontend)
             .await
@@ -273,19 +344,59 @@ impl<'r> Reloader<'r> {
                 self.running = self.unchanged(*manifest);
                 frontend.status(reloaded("no changes", trigger));
                 self.applying = None;
-                Ok(None)
+                Ok(ReloadAnswer::Unchanged)
             }
-            Ok(Staging::Declined) => Ok(None),
+            Ok(Staging::Declined) => Ok(ReloadAnswer::Unchanged),
             Ok(Staging::Ready(reload, late)) => {
                 if reload.prepared.lock_changed() {
                     lock.save(&lock_path).map_err(|error| failed(error.into()))?;
+                    // Do not let the watcher queue another reload for
+                    // the pins we just wrote.
+                    self.writes.record(&text, Some(lock.to_toml().into_bytes()));
+                }
+                if boundary == Boundary::Step && !late.applies_mid_turn() {
+                    self.staged = self.applying.take();
+                    return Ok(self.defer(text, lock, Some(reload), &late, frontend));
                 }
                 self.pending = Some((reload.manifest.clone(), summary(&late), trigger));
-                Ok(Some(*reload))
+                Ok(ReloadAnswer::Apply(reload))
             }
             Err(error @ AwError::ReloadRefused { .. }) => Err(error),
             Err(error) => Err(failed(error)),
         }
+    }
+
+    /// Leaves the change `classification` describes, read from the
+    /// manifest file `text`, for the turn boundary, and says so unless the
+    /// same line was the last thing said of a change that still waits.
+    fn defer(
+        &mut self,
+        text: String,
+        lock: Lockfile,
+        ready: Option<Box<Reload>>,
+        classification: &Classification,
+        frontend: &mut dyn RunFrontend,
+    ) -> ReloadAnswer {
+        let line = deferral(classification);
+        if self
+            .deferred
+            .as_ref()
+            .is_none_or(|deferred| deferred.line != line || deferred.text != text || deferred.lock != lock)
+        {
+            frontend.status(Status {
+                kind: StatusKind::Info,
+                subject: None,
+                text: line.clone(),
+                detail: None,
+            });
+        }
+        self.deferred = Some(Deferred {
+            text,
+            lock,
+            ready,
+            line,
+        });
+        ReloadAnswer::Deferred
     }
 
     /// Gets `manifest` ready to run in place of the running one: classifies
@@ -372,7 +483,12 @@ impl<'r> Reloader<'r> {
         self.terminal.borrow_mut().asking(frontend);
         let approved_now = frontend.approve(&request).await;
         self.terminal.borrow_mut().answered(frontend);
-        if approved_now {
+        if matches!(approved_now, Err(TerminalError::Interrupted))
+            && let Some(turns) = &self.turns
+        {
+            turns.interrupt();
+        }
+        if matches!(approved_now, Ok(true)) {
             approved.extend(classification.widening().map(ToString::to_string));
             Ok(true)
         } else {
@@ -434,7 +550,9 @@ impl<'r> Reloader<'r> {
                     _ => Ok(()),
                 },
             });
-        self.writes.record(&[path.clone(), lock_path]);
+        if restored.is_ok() {
+            self.writes.record(text, lock.clone());
+        }
         let history = ManifestHistory::new(self.running.paths().state_dir(), &path);
         for backup in &staged.backups {
             let _ = history.remove(*backup);
@@ -483,6 +601,49 @@ fn restart(classification: &Classification) -> Result<(), AwError> {
     }))
 }
 
+/// The line that says a change waits for the turn boundary:
+/// `manifest change waits for the end of the turn: ui changed (output)`.
+fn deferral(classification: &Classification) -> String {
+    format!(
+        "manifest change waits for the end of the turn: {}",
+        waiting(classification)
+    )
+}
+
+/// What a deferred reload changes, in a few words, each hook with the
+/// kinds it joins: `ui changed (output)`.
+fn waiting(classification: &Classification) -> String {
+    let hooks: Vec<String> = classification
+        .hooks
+        .iter()
+        .map(|delta| {
+            let known = |hook: &String| classification.kinds.get(hook);
+            let kinds = match delta {
+                // Its line names its kinds already.
+                HookDelta::Added { kinds, .. } if !kinds.is_empty() => return delta.to_string(),
+                HookDelta::Added { hook, .. } | HookDelta::Changed { hook } | HookDelta::Moved { hook } => {
+                    known(hook).map(|kinds| &kinds.after)
+                }
+                HookDelta::Removed { hook } => known(hook).map(|kinds| &kinds.before),
+            };
+            match kinds.filter(|kinds| !kinds.is_empty()) {
+                Some(kinds) => {
+                    let kinds: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
+                    format!("{delta} ({})", kinds.join(", "))
+                }
+                None => delta.to_string(),
+            }
+        })
+        .collect();
+    if !hooks.is_empty() {
+        return hooks.join(", ");
+    }
+    if !classification.changes.is_empty() {
+        return summary(classification);
+    }
+    classification.restart.join(", ")
+}
+
 /// What a reload did, in a few words: `retry added to model`.
 fn summary(classification: &Classification) -> String {
     let hooks: Vec<String> = classification.hooks.iter().map(ToString::to_string).collect();
@@ -516,7 +677,12 @@ pub(crate) async fn watch(files: Vec<PathBuf>, boundary: Arc<TurnBoundary>, writ
         let now = read();
         match changed.take() {
             Some(last) if last == now => {
-                if !writes.wrote(&now) {
+                // The first two files are the manifest and its lock. A
+                // simultaneous plugin change still needs a reload.
+                if !now
+                    .split_at_checked(2)
+                    .is_some_and(|(pair, plugins)| writes.wrote(pair) && seen.get(2..) == Some(plugins))
+                {
                     boundary.reload(ReloadTrigger::Watcher);
                 }
                 seen = now;
@@ -560,6 +726,8 @@ mod tests {
             hooks: Vec::new(),
             restart: Vec::new(),
             diff: "--- aw.toml\n+++ aw.toml\n".to_string(),
+            kinds: Default::default(),
+            aw_changed: false,
         };
         let request = ApprovalRequest::of(&classification);
         assert_eq!(request.question, "Apply?");
@@ -606,9 +774,511 @@ mod tests {
             hooks: Vec::new(),
             restart: vec!["the driver `driver` changes".to_string()],
             diff: String::new(),
+            kinds: Default::default(),
+            aw_changed: false,
         };
         let error = restart(&classification).unwrap_err();
         assert_eq!(error.code(), "AW0231");
         assert_eq!(error.help().as_deref(), Some("restart aw to load the changed manifest"));
+    }
+
+    // Reloads at a boundary, against fixture components (`make guest`).
+
+    use std::future::Future;
+
+    use aw_data::HookKind;
+    use aw_data::manifest::{Edit, HookKinds};
+    use aw_engine::{AppliesAt, ManifestAnswer, ManifestCall, ManifestRequest};
+    use aw_test::{MANIFEST_HEADER, TestHome, fixture, hook};
+
+    use crate::chat::{Console, ConsoleSettings};
+    use crate::frontend::Frontend;
+
+    /// Records what a reload shows, and answers its approval prompts.
+    #[derive(Default)]
+    struct Shown {
+        statuses: Vec<Status>,
+        errors: Vec<String>,
+        approve: bool,
+        asked: usize,
+    }
+
+    impl Shown {
+        /// The dim lines shown so far.
+        fn info(&self) -> Vec<&str> {
+            self.lines(StatusKind::Info)
+        }
+
+        /// The `manifest reloaded` lines shown so far.
+        fn reloads(&self) -> Vec<&str> {
+            self.lines(StatusKind::Reloaded)
+        }
+
+        fn lines(&self, kind: StatusKind) -> Vec<&str> {
+            self.statuses
+                .iter()
+                .filter(|status| status.kind == kind)
+                .map(|status| status.text.as_str())
+                .collect()
+        }
+    }
+
+    impl Frontend for Shown {
+        fn status(&mut self, status: Status) {
+            self.statuses.push(status);
+        }
+
+        fn notice(&mut self, notice: Notice) {
+            if let Notice::Error(error) = notice {
+                self.errors.push(error.code().to_string());
+            }
+        }
+
+        fn print(&mut self, _text: &str) {}
+    }
+
+    impl ReloadApproval for Shown {
+        fn approve<'a>(&'a mut self, _request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Result<bool, TerminalError>> {
+            self.asked += 1;
+            let answer = self.approve;
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    impl RunFrontend for Shown {
+        fn console(&mut self, _settings: ConsoleSettings) -> Arc<dyn Console> {
+            unreachable!("a reload opens no console")
+        }
+    }
+
+    fn block_on<T>(future: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    /// A driver, a gate, a tools hook and an output hook, each a fixture.
+    fn base() -> String {
+        format!(
+            "{MANIFEST_HEADER}{}{}{}{}",
+            hook("driver", "driver", "driver", ""),
+            hook("guard", "gate", "gate", ""),
+            hook("tools", "tools", "tools", ""),
+            hook("ui", "output", "output", ""),
+        )
+    }
+
+    /// A reloader for a session that runs `base()` from `home`, where a
+    /// person chats (`chat`) or not.
+    async fn reloader<'r>(home: &TestHome, runtime: &'r Runtime, chat: bool) -> Reloader<'r> {
+        let env = home.env();
+        let path = home.write("aw.toml", &base());
+        let target = ManifestTarget {
+            path: Some(path),
+            ..ManifestTarget::default()
+        };
+        let defaults = Defaults::default();
+        let mut running = target.resolve_with(&env, defaults.clone()).unwrap();
+        let mut lock = Lockfile::load(&running.lock_path()).unwrap();
+        let prepared = prepare(
+            runtime,
+            &mut running,
+            &env,
+            &mut lock,
+            LockPolicy::Verify,
+            &mut Shown::default(),
+        )
+        .await
+        .unwrap();
+        if prepared.lock_changed() {
+            lock.save(&running.lock_path()).unwrap();
+        }
+        running.pin(&lock);
+        Reloader::new(
+            runtime,
+            env,
+            target,
+            defaults,
+            BTreeMap::new(),
+            chat,
+            running,
+            Arc::new(TurnBoundary::default()),
+            Arc::new(HostWrites::default()),
+        )
+    }
+
+    fn applies(answer: &ReloadAnswer) -> bool {
+        matches!(answer, ReloadAnswer::Apply(_))
+    }
+
+    #[test]
+    fn a_step_defers_an_output_hook_change_and_says_so_once() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        block_on(async {
+            let mut reloader = reloader(&home, &runtime, false).await;
+            let mut shown = Shown::default();
+            home.write(
+                "aw.toml",
+                &base().replace("name = \"ui\"", "name = \"ui\"\nlimits = { memory_mb = 64 }"),
+            );
+
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Step, &mut shown)
+                .await;
+            assert!(
+                matches!(answer, ReloadAnswer::Deferred),
+                "{:?} {:?}",
+                shown.errors,
+                shown.statuses
+            );
+            assert_eq!(
+                shown.info(),
+                ["manifest change waits for the end of the turn: ui changed (output)"]
+            );
+            let line = shown.statuses.last().unwrap();
+            assert_eq!((line.subject.as_ref(), line.detail.as_ref()), (None, None));
+
+            // The same change, offered at a later step, is not said again.
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Step, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Deferred));
+            assert_eq!(shown.info().len(), 1);
+            assert!(shown.reloads().is_empty() && shown.errors.is_empty());
+
+            // The turn boundary takes it, with the usual line.
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                .await;
+            assert!(applies(&answer));
+            reloader.reloaded(Ok(Reconfigured::default()), &mut shown);
+            assert_eq!(shown.reloads(), ["manifest reloaded: ui changed"]);
+            assert_eq!(shown.info().len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_step_applies_a_tools_hook_change() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        block_on(async {
+            let mut reloader = reloader(&home, &runtime, true).await;
+            let mut shown = Shown {
+                approve: true,
+                ..Shown::default()
+            };
+            home.write("aw.toml", &format!("{}{}", base(), hook("extra", "tools", "tools", "")));
+
+            let answer = reloader
+                .reload(ReloadTrigger::Manifest, Boundary::Step, &mut shown)
+                .await;
+            assert!(applies(&answer), "{:?} {:?}", shown.info(), shown.errors);
+            assert!(shown.info().is_empty(), "nothing waits: {:?}", shown.info());
+            reloader.reloaded(Ok(Reconfigured::default()), &mut shown);
+            assert_eq!(shown.reloads(), ["manifest reloaded: extra added to tools"]);
+            assert_eq!(
+                shown.statuses.last().and_then(|status| status.detail.as_deref()),
+                Some("hook edit")
+            );
+        });
+    }
+
+    #[test]
+    fn a_step_defers_a_new_hook_once_its_kinds_are_known() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        block_on(async {
+            let mut reloader = reloader(&home, &runtime, true).await;
+            let mut shown = Shown {
+                approve: true,
+                ..Shown::default()
+            };
+            // No `kind`: what it is shows only when its component is read.
+            home.write(
+                "aw.toml",
+                &format!(
+                    "{}\n[[hook]]\nname = \"second\"\npath = '{}'\n",
+                    base(),
+                    fixture("output").display()
+                ),
+            );
+
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Step, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Deferred), "{:?}", shown.errors);
+            assert_eq!(
+                shown.info(),
+                ["manifest change waits for the end of the turn: second added to prompt, output"]
+            );
+            assert_eq!(shown.asked, 1);
+
+            // What the user approved at the step is not asked again.
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                .await;
+            assert!(applies(&answer), "{:?}", shown.errors);
+            assert_eq!(shown.asked, 1);
+            assert_eq!(shown.info().len(), 1);
+        });
+    }
+
+    #[test]
+    fn changed_pins_invalidate_a_deferred_approval() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        block_on(async {
+            let mut reloader = reloader(&home, &runtime, true).await;
+            let mut shown = Shown {
+                approve: true,
+                ..Shown::default()
+            };
+            home.write(
+                "aw.toml",
+                &format!(
+                    "{}\n[[hook]]\nname = \"second\"\npath = '{}'\n",
+                    base(),
+                    fixture("output").display()
+                ),
+            );
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Step, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Deferred));
+            assert_eq!(shown.asked, 1);
+
+            // Re-resolving the same text without the approved pin must
+            // never authorize a different component under the old name.
+            let path = reloader.running.lock_path();
+            let mut lock = Lockfile::load(&path).unwrap();
+            lock.retain(["driver", "ui", "tools"]);
+            lock.save(&path).unwrap();
+            shown.approve = false;
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(shown.asked, 2);
+            assert!(reloader.running.hook("second").is_none());
+        });
+    }
+
+    #[test]
+    fn staged_edits_defer_as_one_and_only_cover_what_was_approved() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        block_on(async {
+            let mut reloader = reloader(&home, &runtime, true).await;
+            let mut shown = Shown {
+                approve: true,
+                ..Shown::default()
+            };
+            let config = |hook: &str, value: &str| ManifestRequest {
+                hook: "editor".to_string(),
+                call: ManifestCall::Apply(vec![Edit::SetConfig {
+                    hook: hook.to_string(),
+                    key: "result".to_string(),
+                    value: format!("\"{value}\""),
+                }]),
+            };
+            for (name, value) in [
+                ("ui", "display"),
+                ("guard", "first"),
+                ("guard", "second"),
+                ("tools", "done"),
+            ] {
+                let answer = reloader.manifest(config(name, value), &mut shown).await.unwrap();
+                let ManifestAnswer::Summary(summary) = answer else {
+                    panic!("no summary")
+                };
+                assert_eq!(summary.applies, AppliesAt::NextTurn);
+            }
+            assert_eq!(shown.asked, 2);
+            let answer = reloader
+                .reload(ReloadTrigger::Manifest, Boundary::Step, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Deferred));
+            assert!(reloader.staged.is_some());
+            assert_eq!(reloader.running.text(), base());
+            let answer = reloader
+                .reload(ReloadTrigger::Manifest, Boundary::Turn, &mut shown)
+                .await;
+            let ReloadAnswer::Apply(reload) = answer else {
+                panic!("no reload")
+            };
+            assert!(reload.manifest.text().contains("second"));
+            assert!(reload.manifest.text().contains("done"));
+            assert_eq!(shown.asked, 2);
+        });
+    }
+
+    #[test]
+    fn a_step_that_finds_nothing_changed_keeps_the_running_kinds() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        block_on(async {
+            let mut reloader = reloader(&home, &runtime, true).await;
+            let mut shown = Shown {
+                approve: true,
+                ..Shown::default()
+            };
+            home.write("aw.toml", &format!("# a comment\n{}", base()));
+
+            let answer = reloader
+                .reload(ReloadTrigger::Command, Boundary::Step, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(shown.reloads(), ["manifest reloaded: no changes"]);
+            assert!(shown.info().is_empty());
+            assert!(reloader.running.is_bound());
+            assert_eq!(
+                reloader.running.hook("ui").map(|hook| hook.kinds.clone()),
+                Some(vec![HookKind::Output])
+            );
+
+            // So the next reload is classified against what runs: a tools
+            // hook is only that.
+            home.write(
+                "aw.toml",
+                &format!("# a comment\n{}{}", base(), hook("extra", "tools", "tools", "")),
+            );
+            let answer = reloader
+                .reload(ReloadTrigger::Command, Boundary::Step, &mut shown)
+                .await;
+            assert!(applies(&answer), "{:?} {:?}", shown.info(), shown.errors);
+        });
+    }
+
+    #[test]
+    fn a_widening_change_at_a_step_is_refused_without_a_chat() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        block_on(async {
+            let mut reloader = reloader(&home, &runtime, false).await;
+            let mut shown = Shown::default();
+            home.write(
+                "aw.toml",
+                &base().replace(
+                    "name = \"tools\"",
+                    "name = \"tools\"\npermissions = { env = [\"AW_TEST_TOKEN\"] }",
+                ),
+            );
+
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Step, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(shown.errors, ["AW0230"]);
+            assert_eq!(shown.asked, 0);
+        });
+    }
+
+    #[test]
+    fn the_deferral_line_names_each_hook_with_its_kinds() {
+        let kinds = |before: &[HookKind], after: &[HookKind]| HookKinds {
+            before: before.to_vec(),
+            after: after.to_vec(),
+        };
+        let classification = Classification {
+            class: Class::Neutral,
+            changes: Vec::new(),
+            hooks: vec![
+                HookDelta::Changed { hook: "ui".to_string() },
+                HookDelta::Added {
+                    hook: "gh".to_string(),
+                    kinds: vec![HookKind::Tools],
+                },
+                HookDelta::Removed {
+                    hook: "ask".to_string(),
+                },
+                HookDelta::Moved {
+                    hook: "both".to_string(),
+                },
+                HookDelta::Added {
+                    hook: "new".to_string(),
+                    kinds: Vec::new(),
+                },
+            ],
+            restart: Vec::new(),
+            diff: String::new(),
+            kinds: BTreeMap::from([
+                ("ui".to_string(), kinds(&[HookKind::Output], &[HookKind::Output])),
+                ("gh".to_string(), kinds(&[], &[HookKind::Tools])),
+                ("ask".to_string(), kinds(&[HookKind::Prompt], &[])),
+                (
+                    "both".to_string(),
+                    kinds(&[HookKind::Input], &[HookKind::Input, HookKind::Output]),
+                ),
+                ("new".to_string(), kinds(&[], &[])),
+            ]),
+            aw_changed: false,
+        };
+        assert_eq!(
+            deferral(&classification),
+            "manifest change waits for the end of the turn: ui changed (output), gh added to tools, \
+             ask removed (prompt), both moved (input, output), new added"
+        );
+
+        // A change to `[aw]` has no hook to name: its own line says it.
+        let settings = Classification {
+            class: Class::Neutral,
+            changes: vec![aw_data::manifest::Change {
+                hook: None,
+                class: Class::Neutral,
+                text: "log level changed".to_string(),
+            }],
+            hooks: Vec::new(),
+            restart: Vec::new(),
+            diff: String::new(),
+            kinds: BTreeMap::new(),
+            aw_changed: true,
+        };
+        assert_eq!(
+            deferral(&settings),
+            "manifest change waits for the end of the turn: log level changed"
+        );
+    }
+
+    #[test]
+    fn an_edit_says_when_it_applies() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        block_on(async {
+            let mut reloader = reloader(&home, &runtime, false).await;
+            let mut shown = Shown::default();
+            let mut preview = async |edit: Edit| {
+                let request = ManifestRequest {
+                    hook: "editor".to_string(),
+                    call: ManifestCall::Preview(vec![edit]),
+                };
+                match reloader.manifest(request, &mut shown).await {
+                    Ok(ManifestAnswer::Summary(summary)) => summary.applies,
+                    other => panic!("no summary: {other:?}"),
+                }
+            };
+            let add = |name: &str, kind: &str| Edit::AddHook {
+                toml: hook(name, kind, kind, ""),
+                position: None,
+            };
+            let config = |hook: &str| Edit::SetConfig {
+                hook: hook.to_string(),
+                key: "result".to_string(),
+                value: "\"done\"".to_string(),
+            };
+
+            // Tools, model, context and gate hooks may change mid-turn.
+            assert_eq!(preview(add("extra", "tools")).await, AppliesAt::NextStep);
+            assert_eq!(preview(add("llm", "model")).await, AppliesAt::NextStep);
+            assert_eq!(preview(add("another", "gate")).await, AppliesAt::NextStep);
+            assert_eq!(preview(config("tools")).await, AppliesAt::NextStep);
+            // The hooks that own the terminal and the loop wait for the turn.
+            assert_eq!(preview(add("second", "output")).await, AppliesAt::NextTurn);
+            assert_eq!(preview(add("typed", "input")).await, AppliesAt::NextTurn);
+            assert_eq!(preview(config("ui")).await, AppliesAt::NextTurn);
+            assert_eq!(preview(config("driver")).await, AppliesAt::Restart);
+        });
     }
 }

@@ -213,11 +213,16 @@ impl Route {
             Contract::Current => instance.func_wrap_concurrent("call", move |accessor, (call,): (ToolCall,)| {
                 let route = route.clone();
                 Box::pin(async move {
+                    // Held until the call's future settles, so no step
+                    // boundary falls while the call is still in flight.
+                    let held = Arc::clone(&route.calls).read_owned().await;
                     let within = Within::now(accessor);
                     let Running { progress, outcome, .. } = route.run_tool(call, &within).await;
-                    let progress = into_stream(accessor, progress)?;
+                    let progress = into_stream(accessor, progress, None)?;
                     let outcome = into_future(accessor, async move {
-                        outcome.await.unwrap_or_else(|failure| Err(failed(&failure)))
+                        let result = outcome.await.unwrap_or_else(|failure| Err(failed(&failure)));
+                        drop(held);
+                        result
                     })?;
                     Ok(((progress, outcome),))
                 })
@@ -227,6 +232,7 @@ impl Route {
             Contract::Adapted => instance.func_wrap_concurrent("call", move |accessor, (call,): (ToolCall,)| {
                 let route = route.clone();
                 Box::pin(async move {
+                    let _call = route.calls.read().await;
                     let within = Within::now(accessor);
                     let running = route.run_tool(call, &within).await;
                     Ok((running.result().await,))
@@ -632,6 +638,7 @@ mod tests {
     /// the graph: every call ends at `ends`.
     fn route(ends: &Arc<Ends>, caller: Caller) -> Route {
         Route {
+            calls: Arc::default(),
             interface: wit::interface(HookKind::Tools),
             contract: Contract::Current,
             hook: caller.name.clone(),

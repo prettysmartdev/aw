@@ -231,7 +231,7 @@ An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook se
     ErrorDoc {
         code: "AW0141",
         summary: "the setting cannot change while the session runs",
-        explanation: r#"The setting is fixed for the session: its component does not let it change while the session runs, the manifest locks it with `runtime = false`, or it belongs to the driver, which keeps running through the whole session. Set it before the session starts, in the hook's `config` or with its flag."#,
+        explanation: r#"The component does not allow this setting to change during a session or the manifest locks it with `runtime = false`. Set it before the session starts, in the hook's `config` or with its flag."#,
     },
     ErrorDoc {
         code: "AW0142",
@@ -511,17 +511,17 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0230",
         summary: "a changed manifest needs your approval, and aw is not chatting",
-        explanation: r#"aw reloads the manifest when it changes on disk, on `/reload` and on `SIGHUP`. A change that widens what the agent can do (a new grant, secret, higher limit, registry or directory outside the manifest's, new code for a hook with grants, or any change to the driver, input, prompt, output or gate hooks) applies only after you approve it at the terminal. Without a chat, as with `aw run -p` or piped input, nobody can approve it, so the agent runs on as it was. The file stays as it is. Restart aw to load the changed manifest."#,
+        explanation: r#"aw reloads the manifest when it changes on disk, on `/reload` and on `SIGHUP`. A change that widens what the agent can do (a new grant, secret, higher limit, registry or directory outside the manifest's, new code for a hook with grants, or replacing an input, prompt or output hook or changing a gate’s policy) applies only after you approve it at the terminal. Without a chat, as with `aw run -p` or piped input, nobody can approve it, so the agent runs on as it was. The file stays as it is. Restart aw to load the changed manifest."#,
     },
     ErrorDoc {
         code: "AW0231",
         summary: "a changed manifest could not be loaded",
-        explanation: r#"aw reloads the manifest at the start of the next turn after it changes. The changed file could not be read or resolved, a component could not be fetched or started, or the change needs a restart because it changes the driver, `[aw.paths]` or `[aw.log]`. The agent runs on as it was, with the conversation and every hook's state. The message gives the cause and its fix; fix the manifest and save it again, or type `/reload`."#,
+        explanation: r#"After the manifest changes, aw reloads it at the next boundary that may take the change: between two tool steps of a turn when the driver allows and the change only touches model, context, tools or gate hooks, otherwise at the start of the next turn. The changed file could not be read or resolved, a component could not be fetched or started, or the change needs a restart because it changes the driver, `[aw.paths]` or `[aw.log]`. The agent runs on as it was, with the conversation and every hook's state. The message gives the cause and its fix; fix the manifest and save it again, or type `/reload`."#,
     },
     ErrorDoc {
         code: "AW0232",
         summary: "the manifest could not be watched",
-        explanation: r#"aw watches the manifest it runs, and its lock file, so changes apply at the next turn. It could not read the file to watch it. This is a warning: the session goes on, and `/reload` reloads the manifest when you ask."#,
+        explanation: r#"aw watches the manifest it runs, and its lock file, so changes apply without a restart. It could not read the file to watch it. This is a warning: the session goes on, and `/reload` still queues a reload."#,
     },
     ErrorDoc {
         code: "AW0233",
@@ -531,12 +531,12 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0234",
         summary: "a hook may not edit that manifest entry",
-        explanation: r#"A hook granted `manifest = true` changes the manifest, but never its own entry nor any entry that holds the `manifest` grant, whatever the change and even when you would approve it: otherwise a hook could raise its own grants or limits, or those of another hook that edits the manifest. Nothing was changed. Edit that entry in the manifest file yourself; aw reloads it at the next turn and asks before anything widens."#,
+        explanation: r#"A hook granted `manifest = true` changes the manifest, but never its own entry nor any entry that holds the `manifest` grant, whatever the change and even when you would approve it: otherwise a hook could raise its own grants or limits, or those of another hook that edits the manifest. Nothing was changed. Edit that entry in the manifest file yourself; aw reloads it when the driver allows or at the next turn, and asks before anything widens."#,
     },
     ErrorDoc {
         code: "AW0235",
         summary: "the manifest changed on disk since the session loaded it",
-        explanation: r#"A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Once you send your next message, the changed file reloads (asking you first if it widens what the agent can do); then the edit can be made again."#,
+        explanation: r#"A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Try the edit again after the changed file reloads. aw asks first if the change widens what the agent can do."#,
     },
     ErrorDoc {
         code: "AW0236",

@@ -10,6 +10,7 @@ mod status;
 mod stdio;
 mod terminal;
 mod text;
+mod turn;
 
 pub(crate) use conversation::ConversationStore;
 pub use log::LogRecord;

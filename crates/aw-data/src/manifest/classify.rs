@@ -127,7 +127,30 @@ pub struct Classification {
     /// The unified diff of the manifest file, empty when its text is the
     /// same.
     pub diff: String,
+    /// The kinds of every hook either manifest has, by name: before and
+    /// after the reload, as [`classify`] worked them out. A list is empty
+    /// while the hook's kinds are not known (an unbound hook from a new
+    /// source), and for a commands-only hook.
+    pub kinds: BTreeMap<String, HookKinds>,
+    /// Whether a setting of the manifest's `[aw]` table changes: `defaults`,
+    /// `remove`, `requires`, `[aw.paths]`, `[aw.log]`, `[aw.terminal]` or
+    /// `[aw.aliases]`.
+    pub aw_changed: bool,
 }
+
+/// The kinds one hook joins before and after a reload.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookKinds {
+    /// In the running manifest; empty when the hook is new.
+    pub before: Vec<HookKind>,
+    /// In the new manifest; empty when the hook is removed.
+    pub after: Vec<HookKind>,
+}
+
+/// The kinds whose hooks may change between two steps of a turn: none of
+/// them runs the loop, owns the terminal or asks the user questions, and
+/// every call to one has returned by the driver's step boundary.
+const MID_TURN: [HookKind; 4] = [HookKind::Model, HookKind::Context, HookKind::Tools, HookKind::Gate];
 
 impl Classification {
     /// Whether the reload changes nothing: the merged manifests are the
@@ -144,6 +167,36 @@ impl Classification {
     /// The widening changes.
     pub fn widening(&self) -> impl Iterator<Item = &Change> {
         self.changes.iter().filter(|change| change.class == Class::Widening)
+    }
+
+    /// Whether the reload may apply at the driver's step boundary, mid-turn
+    /// (`wit.md` rule 10), rather than only at the turn boundary: nothing in
+    /// it needs a restart, no `[aw]` setting changes, and every hook it adds,
+    /// changes, removes or moves, or that any of its changes concerns, joins
+    /// only model, context, tools and gate stacks, before and after. A
+    /// reload that changes nothing may apply anywhere. Pure.
+    ///
+    /// Kinds not known yet count for nothing, so a hook from a new source
+    /// passes until it is fetched: classify again once the kinds are bound,
+    /// and apply mid-turn only if this still holds.
+    pub fn applies_mid_turn(&self) -> bool {
+        let mid_turn_kinds = |kinds: &[HookKind]| kinds.iter().all(|kind| MID_TURN.contains(kind));
+        let mid_turn = |hook: &str| {
+            self.kinds
+                .get(hook)
+                .is_none_or(|kinds| mid_turn_kinds(&kinds.before) && mid_turn_kinds(&kinds.after))
+        };
+        self.restart.is_empty()
+            && !self.aw_changed
+            && self.hooks.iter().all(|delta| match delta {
+                HookDelta::Added { hook, kinds } => mid_turn_kinds(kinds) && mid_turn(hook),
+                HookDelta::Removed { hook } | HookDelta::Changed { hook } | HookDelta::Moved { hook } => mid_turn(hook),
+            })
+            && self
+                .changes
+                .iter()
+                .filter_map(|change| change.hook.as_deref())
+                .all(mid_turn)
     }
 }
 
@@ -190,9 +243,16 @@ pub fn classify(before: &ResolvedManifest, after: &ResolvedManifest) -> Classifi
             hook: hook.name.clone(),
         });
     }
+    let mut kinds: BTreeMap<String, HookKinds> = BTreeMap::new();
+    for hook in before.hooks() {
+        kinds.entry(hook.name.clone()).or_default().before = kinds_before(hook);
+    }
+    for hook in after.hooks() {
+        kinds.entry(hook.name.clone()).or_default().after = kinds_after(hook);
+    }
     order(&mut out, before, after, &kinds_before, &kinds_after);
     sources(&mut out, before, after);
-    settings(&mut out, before, after);
+    let aw_changed = settings(&mut out, before, after);
     restart(&mut out, before, after);
 
     let class = out
@@ -207,6 +267,8 @@ pub fn classify(before: &ResolvedManifest, after: &ResolvedManifest) -> Classifi
         hooks: out.hooks,
         restart: out.restart,
         diff: unified_diff(before.text(), after.text(), &file_name(after.manifest_path())),
+        kinds,
+        aw_changed,
     }
 }
 
@@ -672,8 +734,9 @@ fn normal(path: &Path) -> std::path::PathBuf {
     parts.into_iter().collect()
 }
 
-/// The manifest's `[aw]` settings.
-fn settings(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifest) {
+/// The manifest's `[aw]` settings; whether any of them changes.
+fn settings(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifest) -> bool {
+    let count = out.changes.len();
     match (before.uses_defaults(), after.uses_defaults()) {
         (true, false) => out.push(None, Class::Widening, "[aw] defaults = false (new)"),
         (false, true) => out.push(None, Class::Neutral, "[aw] defaults = true"),
@@ -709,6 +772,14 @@ fn settings(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManife
     if before.aliases() != after.aliases() {
         out.push(None, Class::Neutral, "[aw.aliases] changed");
     }
+    // A name taken out of `remove` pushes no line here, and `push` drops a
+    // line equal to one already there.
+    let removed = |manifest: &ResolvedManifest| manifest.removed().iter().cloned().collect::<BTreeSet<String>>();
+    out.changes.len() > count
+        || before.uses_defaults() != after.uses_defaults()
+        || removed(before) != removed(after)
+        || before.log() != after.log()
+        || before.paths() != after.paths()
 }
 
 /// What a running session cannot take on.
@@ -1685,6 +1756,168 @@ path = "second.wasm"
         let changed = far.replace("2\n", "two\n").replace("19\n", "nineteen\n");
         let diff = unified_diff(far, &changed, "aw.toml");
         assert_eq!(diff.matches("@@ -").count(), 2, "{diff}");
+    }
+
+    /// A hook named `name` of `kind`, from `<name>.wasm`.
+    fn hook(name: &str, kind: &str) -> String {
+        format!("\n[[hook]]\nname = \"{name}\"\nkind = \"{kind}\"\npath = \"{name}.wasm\"\n")
+    }
+
+    /// Whether the reload from `BASE` with `before_aw` and `before` added to
+    /// `after_aw` and `after` added may apply mid-turn.
+    fn mid_turn(before_aw: &str, before: &str, after_aw: &str, after: &str) -> bool {
+        let fixture = Fixture::new();
+        let running = fixture.resolve(before_aw, &format!("{BASE}{before}"));
+        let new = fixture.resolve(after_aw, &format!("{BASE}{after}"));
+        classify(&running, &new).applies_mid_turn()
+    }
+
+    #[test]
+    fn a_reload_applies_mid_turn_only_for_model_context_tools_and_gate_hooks() {
+        // A driver change needs a restart: `a_driver_change_waits_for_a_restart`.
+        for (kind, expected) in [
+            ("model", true),
+            ("context", true),
+            ("tools", true),
+            ("gate", true),
+            ("input", false),
+            ("prompt", false),
+            ("output", false),
+        ] {
+            let extra = hook("extra", kind);
+            assert_eq!(mid_turn("", "", "", &extra), expected, "adding a {kind} hook");
+            assert_eq!(mid_turn("", &extra, "", ""), expected, "removing a {kind} hook");
+            let changed = extra.replace("extra.wasm\"", "extra.wasm\"\nconfig = { level = 2 }");
+            assert_eq!(mid_turn("", &extra, "", &changed), expected, "changing a {kind} hook");
+        }
+    }
+
+    #[test]
+    fn a_reload_that_changes_nothing_applies_mid_turn() {
+        assert!(mid_turn("", "", "", ""));
+    }
+
+    #[test]
+    fn changes_to_the_base_hooks_apply_mid_turn() {
+        let fixture = Fixture::new();
+        let running = fixture.resolve("", BASE);
+        for body in [
+            // A model's config, a tools hook's grant, a gate's config.
+            edit("model = \"small\"", "model = \"large\""),
+            edit("mode = \"rw\"", "mode = \"ro\""),
+            edit("mode = \"ask\"", "mode = \"allow\""),
+            // A removed tools hook and a removed gate.
+            edit(
+                "[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = \"fs.wasm\"\npermissions = { fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"rw\" }] }\nlimits = { memory_mb = 128 }\n",
+                "",
+            ),
+            edit(
+                "[[hook]]\nname = \"second\"\nkind = \"gate\"\npath = \"second.wasm\"\n",
+                "",
+            ),
+            // Two models and two gates reordered: they move.
+            edit(
+                "[[hook]]\nname = \"retry\"\nkind = \"model\"\npath = \"retry.wasm\"\n",
+                "",
+            ) + "\n[[hook]]\nname = \"retry\"\nkind = \"model\"\npath = \"retry.wasm\"\n",
+            edit(
+                "[[hook]]\nname = \"audit\"\nkind = \"gate\"\npath = \"audit.wasm\"\nconfig = { mode = \"ask\" }\n",
+                "",
+            ) + "\n[[hook]]\nname = \"audit\"\nkind = \"gate\"\npath = \"audit.wasm\"\nconfig = { mode = \"ask\" }\n",
+        ] {
+            let classification = classify(&running, &fixture.resolve("", &body));
+            assert!(!classification.is_empty(), "{body}");
+            assert!(
+                classification.applies_mid_turn(),
+                "{body}: {:#?}",
+                classification.changes
+            );
+        }
+    }
+
+    #[test]
+    fn a_moved_output_hook_waits_for_the_turn() {
+        let fixture = Fixture::new();
+        let (a, b) = (hook("show", "output"), hook("echo", "output"));
+        let running = fixture.resolve("", &format!("{BASE}{a}{b}"));
+        let moved = classify(&running, &fixture.resolve("", &format!("{BASE}{b}{a}")));
+        assert!(
+            moved.hooks.iter().any(|delta| matches!(delta, HookDelta::Moved { .. })),
+            "{:?}",
+            moved.hooks
+        );
+        assert!(!moved.applies_mid_turn());
+    }
+
+    #[test]
+    fn a_hook_that_leaves_or_joins_a_mid_turn_kind_waits_for_the_turn() {
+        let tools = hook("extra", "tools");
+        assert!(!mid_turn("", &tools, "", &tools.replace("\"tools\"", "\"output\"")));
+        assert!(!mid_turn("", &hook("extra", "prompt"), "", &tools));
+    }
+
+    #[test]
+    fn a_batch_with_one_change_that_must_wait_waits_whole() {
+        let safe = hook("gh", "tools");
+        let unsafe_ = hook("show", "output");
+        assert!(mid_turn("", "", "", &safe));
+        assert!(!mid_turn("", "", "", &format!("{safe}{unsafe_}")));
+        // A safe hook change with a default output hook's removal.
+        assert!(!mid_turn("", "", "remove = [\"ui\"]", &safe));
+    }
+
+    #[test]
+    fn aw_settings_wait_for_the_turn() {
+        for aw in [
+            "defaults = false",
+            "remove = [\"context\"]",
+            "requires = \">=0.0.1\"",
+            "[aw.paths]\nstate = \"state\"",
+            "[aw.log]\nfile = \"aw.log\"",
+            "[aw.terminal]\nosc = \"off\"",
+            "[aw.aliases]\nmodel = \"llm.model\"",
+        ] {
+            assert!(!mid_turn("", "", aw, ""), "{aw}");
+        }
+        // A name taken back out of `remove` too; its order is no change.
+        assert!(!mid_turn("remove = [\"context\"]", "", "", ""));
+        assert!(mid_turn(
+            "remove = [\"context\", \"input\"]",
+            "",
+            "remove = [\"input\", \"context\"]",
+            ""
+        ));
+    }
+
+    #[test]
+    fn a_driver_change_waits_for_a_restart() {
+        let fixture = Fixture::new();
+        let running = fixture.resolve("", BASE);
+        let driver = "\n[[hook]]\nname = \"driver\"\nreplace = true\nkind = \"driver\"\npath = \"loop.wasm\"\n";
+        let classification = classify(&running, &fixture.resolve("", &format!("{BASE}{driver}")));
+        assert!(!classification.restart.is_empty());
+        assert!(!classification.applies_mid_turn());
+    }
+
+    #[test]
+    fn unknown_kinds_pass_until_bound() {
+        let fixture = Fixture::new();
+        let running = fixture.resolve("", BASE);
+        let new = "\n[[hook]]\nname = \"gh\"\npath = \"shell.wasm\"\n";
+        let unbound = fixture.unbound("", &format!("{BASE}{new}"));
+        let early = classify(&running, &unbound);
+        assert_eq!(early.kinds.get("gh").map(|kinds| kinds.after.clone()), Some(Vec::new()));
+        assert!(early.applies_mid_turn());
+
+        let mut bound = unbound;
+        let mut kinds: BTreeMap<String, Vec<HookKind>> = running
+            .hooks()
+            .iter()
+            .map(|hook| (hook.name.clone(), hook.kinds.clone()))
+            .collect();
+        kinds.insert("gh".to_string(), vec![HookKind::Output]);
+        bound.bind_kinds(&kinds).unwrap();
+        assert!(!classify(&running, &bound).applies_mid_turn());
     }
 
     impl Case {

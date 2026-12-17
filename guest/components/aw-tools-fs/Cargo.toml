@@ -1,6 +1,6 @@
 [package]
 name = "aw-tools-fs"
-description = "Tools that read, write, list and edit files in a granted directory."
+description = "Tools that read, write, list, edit and delete files in a granted directory."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

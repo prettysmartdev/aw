@@ -4,6 +4,7 @@
 //! session can go on.
 
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use aw_data::LogLevel;
@@ -65,7 +66,10 @@ impl Job {
     /// `cancel`, the job ends without an answer once `cancel` resolves: its
     /// sender, held by the caller, was dropped because the caller stopped
     /// waiting.
-    fn new<T, F>(body: F, cancel: Option<oneshot::Receiver<()>>) -> (Self, Reply<T>)
+    ///
+    /// `serving` counts the call as one its hook serves until the job ends:
+    /// it returned, was cancelled, was lost to a trap or was never run.
+    fn new<T, F>(body: F, cancel: Option<oneshot::Receiver<()>>, serving: Serving) -> (Self, Reply<T>)
     where
         T: Send + 'static,
         F: for<'a> FnOnce(&'a Accessor<HookCtx>, Instance) -> BodyFuture<'a, T> + Send + 'static,
@@ -83,6 +87,9 @@ impl Job {
                         _ = cancel => return Ok(()),
                     },
                 };
+                // A caller awakened on another thread can offer a step
+                // immediately on receipt of this reply.
+                drop(serving);
                 if let Some(sender) = lock(&slot).take() {
                     let _ = sender.send(Ok(value));
                 }
@@ -107,6 +114,35 @@ pub(crate) struct HookHandle {
     control: mpsc::UnboundedSender<Recreate>,
     /// The `aw:hooks` contract the hook's component was built against.
     contract: Contract,
+    calls: Arc<Calls>,
+}
+
+/// How many calls one hook is serving: those sent to it that have not
+/// ended. At a step boundary the driver serves one, its own `run`, and
+/// every other hook none (`wit.md` rule 10).
+#[derive(Default)]
+pub(crate) struct Calls(AtomicUsize);
+
+impl Calls {
+    /// The calls being served now.
+    pub(crate) fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Counts one more call until the returned guard drops.
+    fn enter(self: &Arc<Self>) -> Serving {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Serving(Arc::clone(self))
+    }
+}
+
+/// A call being served; dropping it ends that, however the call ended.
+pub(crate) struct Serving(Arc<Calls>);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Where a hook's task receives its calls and re-creation requests.
@@ -125,6 +161,7 @@ impl HookHandle {
                 inbox,
                 control,
                 contract,
+                calls: Arc::new(Calls::default()),
             },
             Inbox {
                 jobs,
@@ -136,6 +173,11 @@ impl HookHandle {
     /// The hook.
     pub(crate) fn hook(&self) -> &HookRef {
         &self.hook
+    }
+
+    /// How many calls the hook is serving now, queued ones included.
+    pub(crate) fn serving(&self) -> usize {
+        self.calls.count()
     }
 
     /// Replaces the hook's instance with a fresh one whose `wasi:config`
@@ -190,7 +232,7 @@ impl HookHandle {
                 detail: "the hook is no longer running".to_string(),
             },
         };
-        let (job, reply) = Job::new(body, None);
+        let (job, reply) = Job::new(body, None, self.calls.enter());
         let sent = self.inbox.send(job).is_ok();
         async move {
             if !sent {
@@ -220,7 +262,7 @@ impl HookHandle {
         };
         // Dropped with this future, which ends the job.
         let (_waiting, cancel) = oneshot::channel::<()>();
-        let (job, reply) = Job::new(body, Some(cancel));
+        let (job, reply) = Job::new(body, Some(cancel), self.calls.enter());
         self.inbox.send(job).map_err(|_| gone())?;
         reply.await.unwrap_or_else(|_| Err(gone()))
     }
@@ -511,4 +553,35 @@ async fn serve(
             Ok(Served::Closed)
         })
         .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_hook_serves_a_call_from_when_it_is_sent_until_it_ends() {
+        let hook = HookRef {
+            name: "tools".to_string(),
+            location: None,
+        };
+        let (handle, mut inbox) = HookHandle::new(hook, Contract::Current);
+        assert_eq!(handle.serving(), 0);
+
+        // Queued, not yet run: it already counts.
+        let caller = handle.clone();
+        let call = tokio::spawn(async move { caller.run(|_, _| Box::pin(async { Ok(()) })).await });
+        let job = inbox.jobs.recv().await.expect("the call was sent");
+        assert_eq!(handle.serving(), 1);
+
+        // A call the hook never ran, because it stopped, no longer counts.
+        drop(job);
+        assert!(call.await.unwrap().is_err(), "the hook is gone");
+        assert_eq!(handle.serving(), 0);
+
+        // Nor does one whose hook is no longer there to take it.
+        drop(inbox);
+        assert!(handle.run(|_, _| Box::pin(async { Ok(()) })).await.is_err());
+        assert_eq!(handle.serving(), 0);
+    }
 }

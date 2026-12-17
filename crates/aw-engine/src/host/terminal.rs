@@ -717,7 +717,7 @@ mod tests {
             terminal,
             events,
             aborts: mpsc::unbounded_channel().0,
-            registry: Registry::new(Default::default(), Default::default()),
+            registry: Registry::new(Default::default(), Default::default(), None),
             manifest: mpsc::unbounded_channel().0,
             running: Default::default(),
         });

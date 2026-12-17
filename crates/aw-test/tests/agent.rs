@@ -8,6 +8,8 @@
 
 use aw_data::session;
 use aw_engine::{Activity, DeniedCapability, SessionEvent};
+#[cfg(unix)]
+use aw_test::hooks::ResultPart;
 use aw_test::hooks::{
     CheckRequest, HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec,
 };
@@ -115,7 +117,10 @@ fn a_chat_streams_markdown_and_sends_the_conversation() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools, ["read_file", "write_file", "list_dir", "edit_file"]);
+    assert_eq!(
+        tools,
+        ["read_file", "write_file", "list_dir", "edit_file", "delete_file"]
+    );
 }
 
 #[test]
@@ -527,6 +532,158 @@ fn file_tools_alone_list_and_read_in_their_grant() {
         hook.call_tool(read).await.unwrap().unwrap();
         snapshot!("harness_tools_fs", hook.record());
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn file_tools_delete_links_and_leave_their_targets() {
+    block(async {
+        let work = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(work.path().join("drafts")).unwrap();
+        std::fs::write(work.path().join("drafts/notes.txt"), "buy milk\n").unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "secret\n").unwrap();
+        let links = [
+            ("inside-file", std::path::PathBuf::from("drafts/notes.txt")),
+            ("inside-dir", std::path::PathBuf::from("drafts")),
+            ("outside-file", outside.path().join("secret.txt")),
+            ("outside-dir", outside.path().to_path_buf()),
+            ("dangling", std::path::PathBuf::from("missing")),
+        ];
+        for (link, target) in &links {
+            std::os::unix::fs::symlink(target, work.path().join(link)).unwrap();
+        }
+        let grant = table(r#"fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]"#);
+        let mut hook = start(harness("aw-tools-fs").with_permissions(grant).work_dir(work.path())).await;
+        for (link, _) in links {
+            let result = hook.call_tool(delete_file(link)).await.unwrap().unwrap();
+            assert!(!result.is_error, "{result:?}");
+            assert_eq!(
+                result.content,
+                [ResultPart::Text(format!(
+                    "deleted the symbolic link /work/{link}; what it pointed to is unchanged"
+                ))]
+            );
+            assert_eq!(
+                std::fs::symlink_metadata(work.path().join(link)).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound,
+                "{link} remains",
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("drafts/notes.txt")).unwrap(),
+            "buy milk\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(),
+            "secret\n"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn file_tools_refuse_delete_paths_that_leave_the_grant() {
+    block(async {
+        let temp = tempfile::tempdir().unwrap();
+        let work = temp.path().join("work");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(work.join("drafts/nested")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(work.join("keep.txt"), "keep\n").unwrap();
+        std::fs::write(work.join("delete.txt"), "delete\n").unwrap();
+        std::fs::write(work.join("drafts/delete.txt"), "delete\n").unwrap();
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, "secret\n").unwrap();
+        std::os::unix::fs::symlink("../outside", work.join("out")).unwrap();
+        std::os::unix::fs::symlink("drafts/nested", work.join("nested")).unwrap();
+        let grant = table(r#"fs = [{ host = "{cwd}", mode = "rw" }]"#);
+        let mut hook = start(harness("aw-tools-fs").with_permissions(grant).work_dir(&work)).await;
+
+        for path in [
+            secret.to_str().unwrap(),
+            "../outside/secret.txt",
+            "out/secret.txt",
+            "out/../keep.txt",
+            "../work/keep.txt",
+        ] {
+            let result = hook.call_tool(delete_file(path)).await.unwrap().unwrap();
+            assert!(result.is_error, "{path}: {result:?}");
+            assert!(
+                matches!(&result.content[..], [ResultPart::Text(text)] if text.contains("outside the directories")),
+                "{path}: {result:?}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "secret\n");
+        assert_eq!(std::fs::read_to_string(work.join("keep.txt")).unwrap(), "keep\n");
+        assert_eq!(
+            std::fs::read_link(work.join("out")).unwrap(),
+            std::path::Path::new("../outside")
+        );
+
+        let result = hook
+            .call_tool(delete_file("nested/../delete.txt"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!result.is_error, "{result:?}");
+        assert!(!work.join("drafts/delete.txt").exists());
+        assert_eq!(std::fs::read_to_string(work.join("delete.txt")).unwrap(), "delete\n");
+
+        let result = hook
+            .call_tool(delete_file("drafts/../delete.txt"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!result.is_error, "{result:?}");
+        assert!(!work.join("delete.txt").exists());
+    });
+}
+
+#[cfg(unix)]
+fn delete_file(path: &str) -> ToolCall {
+    ToolCall {
+        id: "call-1".into(),
+        name: "delete_file".into(),
+        arguments: serde_json::json!({ "path": path }).to_string(),
+    }
+}
+
+#[test]
+fn deleting_the_manifest_requires_gate_approval() {
+    let calls = r#"[{"name":"delete_file","arguments":{"path":"aw.toml"}}]"#;
+    let driver = hook(
+        "driver",
+        "driver",
+        "driver",
+        &format!("config = {{ tool_calls = '{calls}' }}"),
+    );
+    for decision in ["deny", "allow"] {
+        let home = TestHome::new();
+        let gate = hook(
+            "gate",
+            "gate",
+            "gate",
+            &format!("config = {{ decision = \"{decision}\" }}"),
+        );
+        let text = format!("{MANIFEST_HEADER}{gate}{driver}{}", fs_hook());
+        let manifest = home.resolve(&text);
+        let trace = home.run(&manifest).trace().join("\n");
+        let path = home.work_dir().join("aw.toml");
+        if decision == "deny" {
+            assert!(
+                trace.contains("call delete_file: hook-error: denied: the fixture gate denies every call"),
+                "{trace}"
+            );
+            assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+        } else {
+            assert!(trace.contains("call delete_file: ok: deleted "), "{trace}");
+            assert_eq!(
+                std::fs::symlink_metadata(path).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+    }
 }
 
 #[test]

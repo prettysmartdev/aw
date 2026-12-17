@@ -375,6 +375,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-step-driver"
+version = "0.1.0"
+dependencies = [
+ "aw-sdk",
+ "futures",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fixture-tools"
 version = "0.1.0"
 dependencies = [

@@ -15,6 +15,9 @@ use crate::{Events, Message, ModelEvent, Part, Result, Role, StopReason, Thinkin
 /// host asks them about every [`crate::tools::call`], and a call they deny
 /// fails with [`Error::Denied`](crate::Error::Denied).
 ///
+/// A driver can call [`crate::turn::step`] between tool steps to let the
+/// host apply eligible manifest changes before the next completion.
+///
 /// ```
 /// use aw::prelude::*;
 ///

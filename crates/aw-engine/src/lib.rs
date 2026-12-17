@@ -47,7 +47,7 @@ mod wit;
 /// The values of the `aw:hooks` contracts, as hooks send and receive them.
 pub use bindings::types as hooks;
 pub use catalog::{CatalogEntry, CatalogError, CatalogFuture, EngineCatalog, ListedModel, ModelCatalog};
-pub use commands::{BUILTIN_SOURCE, Builtin, CommandError, CommandInfo, ReloadTrigger, TurnBoundary};
+pub use commands::{BUILTIN_SOURCE, Boundary, Builtin, CommandError, CommandInfo, ReloadTrigger, TurnBoundary};
 pub use component_store::{
     ComponentStore, FetchObserver, FetchedComponent, LockPolicy, Prepared, Removed, cached_metadata,
 };
@@ -62,8 +62,8 @@ pub use host::{
 };
 pub use inspect::{ComponentInfo, ExportedHook, InspectError};
 pub use live::{HookCall, LiveHook, LiveHooks, RunningTool};
-pub use manifest::{EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest};
+pub use manifest::{AppliesAt, EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest};
 pub use runtime::Runtime;
 pub use session::{
-    Activity, Rejection, Reload, Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome,
+    Activity, Rejection, Reload, ReloadAnswer, Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome,
 };

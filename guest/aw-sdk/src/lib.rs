@@ -118,6 +118,7 @@ pub mod status;
 pub mod stdio;
 pub mod terminal;
 pub mod tools;
+pub mod turn;
 
 /// `#[derive(aw::Config)]` on a hook's config struct declares every key it
 /// reads, with its type, doc comment, default and whether it is required.

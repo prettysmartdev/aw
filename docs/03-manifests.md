@@ -129,14 +129,14 @@ A hook with the same name and `replace = true` replaces a default in place, with
 
 | Component | `config` | Default |
 |---|---|---|
-| `aw-driver-default` | `max_steps`: model calls in one turn before it stops; `queued`: when messages you send during a turn reach the model, `"between-steps"` (after the tool results of each step, in the same turn) or `"next-turn"` (each as a turn of its own, after this one); see [Typing while the agent works](02-chatting.md#typing-while-the-agent-works) | `100`; `"between-steps"` |
+| `aw-driver-default` | `max_steps`: model calls in one turn before it stops; `queued`: when messages you send during a turn reach the model, `"between-steps"` (after the tool results of each step, in the same turn) or `"next-turn"` (each as a turn of its own, after this one); see [Typing while the agent works](02-chatting.md#typing-while-the-agent-works). `reload` controls [when manifest reloads apply](#reloading) and takes `"next-step"` or `"next-turn"`. | `100`, `"between-steps"`, `"next-step"` |
 | `aw-context-basic` | `system`: the system prompt; `max_tokens`: a cap on each answer | a short assistant prompt; none |
 | `aw-gate-ask` | `allow`: tool names allowed without asking, e.g. `["read_file", "list_dir"]` | `[]` |
 | `aw-output-cli` | `show_thinking`: stream the model's thinking dim instead of `thought for 6s`; `live_lines`: how many of a running tool's latest output lines to show under its line, from `0` (none; the line still shows the time, status and deadline) to `20`. `aw check` checks only that `live_lines` is an integer: a value out of range is refused when the hook starts. See [Live tool output](02-chatting.md#live-tool-output). | `false`; `5` |
 | `aw-status-usage` (not a default: add it, see [The status line](02-chatting.md#the-status-line)) | `show_usage`: show the usage fields after the provider and model (also with `/show-usage` during a session); `fields`: the usage fields, in order, from `tokens`, `cache`, `cost`, `context` (also with `/set usage.fields [...]` during a session); `turn_summary`: print a line after each turn (needs `terminal = true`); `session_summary`: print the totals per model when the session ends (needs `terminal = true`); `prices`: `{ "<model>" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } }` in US dollars per million tokens, over the model hook's; `context_windows`: `{ "<model>" = 200000 }`, over the model hook's; `jsonl`: a guest path to append one JSON record per completion to (needs an `fs` grant that can write it) | `false`; all four; `false`; `false`; `{}`; `{}`; none |
 | `aw-model-anthropic` | `model`, `api_key` (required); `max_tokens`; `effort` (`low` … `max`); `base_url` | `64000`; the model's default; `https://api.anthropic.com` |
 | `aw-model-retry` | `attempts`; `delay_ms`, doubled after each retry. Stack it above a model. | `3`; `1000` |
-| `aw-tools-fs` | `root`: the directory relative paths are in, as the hook sees it. Tools: `read_file`, `write_file`, `list_dir`, `edit_file`; their results name files by absolute path, which for a directory granted without `guest` is the path the shell uses. | the first directory granted |
+| `aw-tools-fs` | `root`: the directory relative paths are in, as the hook sees it. Tools: `read_file`, `write_file`, `list_dir`, `edit_file`, `delete_file`; their results name files by absolute path, which for a directory granted without `guest` is the path the shell uses. | the first directory granted |
 
 aw also ships components that are not defaults; add them as hooks. [`examples/`](../examples) has a manifest for each.
 
@@ -150,6 +150,8 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-skills` | `dirs`: where skills are looked for, each relative to every granted directory or absolute; `allowed_tools`: let an active skill's `allowed-tools` skip the gates below (experimental); `tools`: the tool each `allowed-tools` name stands for; `catalog`: list the skills in the system prompt, else in the `skill_activate` tool's description; `max_body_bytes`: the most of a skill's instructions sent. Context, tools, gate and commands in one instance; see [Skills](#skills). Needs an `fs` grant of each directory to read. | `[".agents/skills", "skills"]`; `false`; `Read` → `read_file`, `Write` → `write_file`, `Edit` → `edit_file`, `Bash` → `shell`; `true`; `65536` |
 | `aw-tools-fetch` | `allow`, `deny`: URL or host patterns, such as `https://docs.rs/*` or `*.github.com`, that narrow the grants (`deny` first); `methods`; `max_bytes`, the largest body `fetch` reads; `max_download_bytes`; `max_output_bytes`, the largest answer; `timeout_ms`; `redirects`; `downgrade`, follow `https` → `http` redirects when `http` is granted; `user_agent`; `headers`: `{ "<host>" = { "<name>" = <value or secret> } }`, sent only to that exact host; `headers_from_model`, let the model set `Authorization`, `Cookie`, `Host` and `Proxy-*`. Tools: `fetch` and `download`; see [Web access](#web-access). Asks for `http = ["*:443"]` and a read-write `fs` grant. | `[]` (everything granted); `[]`; `["GET", "HEAD"]`; 5 MiB; 100 MiB; 100 KiB; `30000`; `5`; `false`; `aw-tools-fetch/<version>`; `{}`; `false` |
 | `aw-tools-manifest` | none. Tools: `manifest_show`, `manifest_available`, `manifest_reference`, `manifest_add_hook`, `manifest_remove_hook`, `manifest_set_config`, `manifest_set_permissions`, `manifest_set_limits`, `manifest_move_hook`, `manifest_bind`, `manifest_preview`; command `/manifest [undo]`. Lets the model change the agent; needs `permissions = { manifest = true }`. See [Edits from the agent](#edits-from-the-agent). | |
+
+`delete_file` removes one file; it refuses directories and reports an error if the path is missing. It unlinks a symbolic link itself without following it, leaving its target unchanged. Deletion needs a read-write `fs` grant and passes through the gates. The tool does not specially protect the manifest or other named files: if granted access, it can delete them. Manifest reloads remain subject to the host's approval rules.
 
 #### One program or a shell
 
@@ -183,6 +185,7 @@ The model then calls `cargo` with `{"args": ["build", "--release"]}`. A program 
 - **Loading.** The system prompt lists each skill's name, description and location. The model loads a skill with the `skill_activate` tool, and reads the files in its directory with `skill_read`; `/<skill> [request]` loads it for you and sends the request. An active skill's instructions stay in the system prompt for the rest of the session, so `aw-context-compact` never summarises them; `/skills off [name]` unloads them.
 - **Lenient.** A skill whose name does not match its directory, has characters the specification does not allow, or is too long, or whose frontmatter has unknown fields, still loads, with a warning that `/skills` repeats. One with no description or frontmatter that does not parse is skipped. A skill whose name is not a valid command name has no `/<skill>` command.
 - **`allowed-tools`.** With `allowed_tools = true`, an active skill's `allowed-tools` allow matching calls without asking: `Read` and the other names `tools` maps allow every call of that tool, and `Bash(git:*)` allows `shell` commands that start with `git` and contain none of `;`, `&`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)` or a line break. A name `tools` does not map is ignored and listed by `/skills`. The gate sits where the `skills` entry is, above the default `ask` gate. Turning this on lets the skills you install decide what runs without asking. Since the entry is a gate, any change to its config is a widening reload.
+- **Deleting files.** The default `tools` mapping has no name for `delete_file`; calls still pass through the gates unless a mapping is configured.
 - **Scripts.** A skill's scripts run only through the tools you add, such as `aw-tools-shell`, through the gates as any other call.
 
 #### Web access
@@ -413,7 +416,24 @@ A plugin never grants itself anything. Its MCP servers get only the entry's `per
 
 ## Reloading
 
-A running agent picks up changes to its manifest without a restart and without losing the conversation. aw watches the manifest it runs and its lock file; a change, `/reload` in the chat, or `SIGHUP` (`kill -HUP <pid>`) reloads it when you next send a message. Nothing changes in the middle of a reply or a tool call.
+aw watches the manifest it runs and its lock file. A change to either file, `/reload` in the chat, or `SIGHUP` (`kill -HUP <pid>`) queues a reload. `/reload` answers `the manifest reloads when the current driver allows, or next turn`. A reload keeps the conversation and waits until replies and tool calls in progress have finished.
+
+By default, `aw-driver-default` lets a reload apply after a tool step, once all its tool calls have returned, before the driver asks the model again. The entire batch must affect only model, context, tools or gate hooks, leave `[aw]` settings alone and require no restart. A tool added this way can be offered to the model in the same turn. A batch with input, prompt or output hook changes or reloadable `[aw]` changes waits as a whole for the turn boundary, before the next user message starts a turn. Driver changes and changes to `[aw.paths]` or `[aw.log]` require a restart.
+
+Between steps, a successful reload prints the usual line before the next completion, for example `↻ manifest reloaded: gh added to tools  hook edit`. When the driver offers a step boundary and the batch must wait for the turn boundary, aw prints a dim line once, for example `manifest change waits for the end of the turn: ui changed (output)`. The usual reload line appears when the batch applies. Drivers that offer no step boundary reload at the turn boundary and skip the deferral line.
+
+To start aw with the default driver reloading only at the turn boundary, set `reload` to `"next-turn"` in its manifest entry.
+
+```toml
+[[hook]]
+name = "driver"
+replace = true
+kind = "driver"
+source = "aw:driver-default@0.1"
+config = { reload = "next-turn" }
+```
+
+During a chat, use `/set driver.reload next-turn` or `/set driver.reload next-step`. The change takes effect from the next turn and lasts for the session. `queued` controls when your messages enter the conversation. You can combine either value of `queued` with either reload mode.
 
 aw also watches each plugin's `plugin.json` and `mcp.json`; a changed plugin must be pinned again with `aw update` ([AW0325](08-error-reference.md#aw0325)), which changes the lock file and so reloads.
 
@@ -423,7 +443,7 @@ Each reload is compared with what runs now, hook by hook, after the defaults and
 
 - **Narrowing or neutral** changes apply with one line, such as `↻ manifest reloaded: retry added to model`, followed by what started the reload (`changed on disk`, `/reload`, `SIGHUP` or `hook edit`): config values, removing a tools or model hook, a narrower grant, a lower limit, a new context, model, tools or gate hook with no grants from a place already in use, a different order of hooks other than gates.
 - **No change** to what the agent runs, such as a comment, or an edit a reload already applied, is still shown: `↻ manifest reloaded: no changes  changed on disk`.
-- **Widening** changes are shown with the file's diff and asked about first, `Apply? [y/N]`: a new or wider grant, a secret reference at a new path or reading a new variable (so moving one to another host or header widens, while changing only its `format`, or removing it, does not), a higher limit, any change to the driver, input, prompt or output hooks, removing, reordering or changing a gate, new code for a hook that has grants, a registry or a directory outside the manifest's not used before, `defaults = false` or a new name in `[aw] remove`, `[aw.paths]`, `[aw.log] file` and `requires`. Only `y` applies the change; it is asked by aw itself, never by a hook or a gate, so an agent that edits its own `aw.toml` cannot grant itself anything. If you decline, the agent runs on as it was and the file stays as you or the agent left it; the next change is compared with what runs.
+- **Widening** changes are shown with the file's diff and asked about first, `Apply? [y/N]`: a new or wider grant, a secret reference at a new path or reading a new variable (so moving one to another host or header widens, while changing only its `format`, or removing it, does not), a higher limit, adding, replacing, removing or moving an input, prompt or output hook, removing, reordering or changing a gate, new code for a hook that has grants, a registry or a directory outside the manifest's not used before, `defaults = false` or a new name in `[aw] remove`, `[aw.paths]`, `[aw.log] file` and `requires`. Only `y` applies the change. aw draws this prompt directly. A prompt hook, a gate or a remembered “always” cannot approve a reload. A question between tool steps keeps your queued chat lines. Ctrl-C declines the reload and stops the turn. If you decline, the agent runs on as it was and the file stays as you or the agent left it; the next change is compared with what runs.
 
 Without a chat (`aw run -p`, piped input) nobody can answer, so widening changes are refused ([AW0230](08-error-reference.md#aw0230)); restart aw to load them. A manifest that does not parse or resolve, a component that cannot be fetched or started, and changes to the driver, `[aw.paths]` or `[aw.log]`, which need a restart, leave the agent as it was and say why ([AW0231](08-error-reference.md#aw0231)).
 
@@ -445,13 +465,13 @@ Setting up an agent with `aw init` or the first run asks whether to add this hoo
 
 `manifest_reference` lists every other key a `[[hook]]` table takes, every grant `permissions` may hold and every limit, as this aw reads them, each with what it takes, its default, an example and what it does. The descriptions of `manifest_set_limits` and `manifest_set_permissions` carry the limits and an example of each grant themselves, so the model knows that `call_timeout_ms = 300000` lets a shell command run for five minutes without having to look it up.
 
-The grant is itself widening, and it is never one of aw's defaults. Each batch of edits goes through the same comparison as a reload. A narrowing or neutral batch is written straight away and runs from the next message. A widening one is asked about first, as a reload is (`? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:`), even when a gate allows every tool call. Without a chat it is refused ([AW0230](08-error-reference.md#aw0230)) and the hook is told to ask you to make the change yourself. Either way, the reload that follows does not ask again.
+The grant is itself widening, and it is never one of aw's defaults. Each batch of edits goes through the same comparison as a reload. A narrowing or neutral batch is written straight away. aw asks before writing a widening batch (``? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:``), even when a gate allows every tool call. Once written, a batch takes effect at the next boundary that can take it. The tool tells the model when to expect it. Without a chat it is refused ([AW0230](08-error-reference.md#aw0230)) and the hook is told to ask you to make the change yourself. Either way, the reload that follows does not ask again.
 
 - aw writes only the manifest file it runs. It keeps the file's comments and the order of its keys and hooks, and writes the file and its lock atomically.
 - No hook may edit its own entry, or any entry that holds `manifest`, before or after the edit ([AW0234](08-error-reference.md#aw0234)).
-- If the file changed on disk since aw last read or wrote it, nothing is written ([AW0235](08-error-reference.md#aw0235)). Send your next message so the change reloads, then ask again.
+- If the file changed on disk since aw last read or wrote it, nothing is written ([AW0235](08-error-reference.md#aw0235)). Once the disk change reloads, ask again.
 - Hooks below the file, aw's defaults, can be removed (through `[aw] remove`) but not edited. Add an entry with `replace = true` first ([AW0142](08-error-reference.md#aw0142)).
-- If the edited manifest cannot be loaded at the next message, aw puts the file and its lock back.
+- If the reload fails when aw tries to apply it, aw puts the file and its lock back.
 
 Before each edit, aw saves the file as it was in its state directory, under `manifest-history/`, with numbered backups. Each applied batch is logged at info with its class, changes and diff. `/manifest` shows the file and the default hooks below it. `/manifest undo` restores the file as it was before the last edit a hook made. The restore is compared like any other edit, so it asks first when it widens (restoring a hook the agent removed, say). It is refused if you have changed the file since that edit.
 

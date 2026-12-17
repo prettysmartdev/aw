@@ -22,6 +22,10 @@
 //! - `pass = "changed"`: it passes calls down with other arguments.
 //! - `invent = "<tool>"`: its tool also calls `<tool>` itself, with id
 //!   `invented`, and appends the outcome to its answer.
+//! - `step = "true"`: its tool also calls `aw:host/turn.step`, as only a
+//!   driver should, and appends ` | step: <outcome>` to its answer.
+//! - `sleep_ms = "<ms>"`: its tool waits this long before it answers, so
+//!   the call stays in flight meanwhile.
 //!
 //! Every call it receives is appended to its `calls` state key, one line
 //! each. It also exports a gate that passes every check on, so one entry
@@ -70,7 +74,7 @@ use aw::hooks::types::{
     ToolResult, ToolSpec,
 };
 use aw::hooks::{gate, tools};
-use aw::host::state;
+use aw::host::{state, turn};
 use serde::Deserialize;
 use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
 
@@ -189,6 +193,9 @@ async fn run(call: ToolCall, writer: &mut StreamWriter<ToolProgress>) -> Result<
     if let Some(mode) = config("spawn") {
         return spawned(&call, &mode, writer).await;
     }
+    if let Some(ms) = config("sleep_ms").and_then(|ms| ms.parse::<u64>().ok()) {
+        wasi::clocks::monotonic_clock::wait_for(ms.saturating_mul(1_000_000)).await;
+    }
     let mut content = if config("echo").as_deref() == Some("true") {
         format!("{} {}", call.id, call.arguments)
     } else {
@@ -202,6 +209,14 @@ async fn run(call: ToolCall, writer: &mut StreamWriter<ToolProgress>) -> Result<
         };
         let (_, result) = tools::call(invented).await;
         content.push_str(&format!(" | {}", outcome(result.await)));
+    }
+    if config("step").as_deref() == Some("true") {
+        let outcome = match turn::step().await {
+            turn::StepOutcome::Unchanged => "unchanged",
+            turn::StepOutcome::Reloaded => "reloaded",
+            turn::StepOutcome::Deferred => "deferred",
+        };
+        content.push_str(&format!(" | step: {outcome}"));
     }
     Ok(ToolResult {
         call_id: call.id,

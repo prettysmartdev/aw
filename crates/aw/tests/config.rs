@@ -130,12 +130,19 @@ fn check_lists_every_reference_by_its_path_and_never_a_value() {
 }
 
 /// One `aw check` of the agent with `hook` added, the variables set.
+///
+/// Each check compiles its components into the shared cache rather than a
+/// fresh home's, so a test of many checks compiles them once.
 fn checked(name: &str, hook: &str) {
     let home = TestHome::new();
     home.write("aw.toml", &agent(hook));
     let text = transcript(
         &home,
-        aw(&home).arg("check").env("GH_TOKEN", SECRET).env("OTHER", SECRET),
+        aw(&home)
+            .arg("check")
+            .env("GH_TOKEN", SECRET)
+            .env("OTHER", SECRET)
+            .env("AW_CACHE_DIR", aw_test::shared_cache_dir()),
     );
     assert!(text.starts_with("exit: 2\n"), "{name}: usage errors exit 2:\n{text}");
     assert!(!text.contains(SECRET), "{name}: {text}");

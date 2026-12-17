@@ -29,12 +29,17 @@ path = "components/aw_driver_default.wasm"
 config = { queued = "next-turn", max_steps = 100 }
 ```
 
-The setting is declared `runtime` with a `/queued` command, but aw keeps a
-driver's settings fixed for the session (the driver runs the whole session),
-so the command is not offered and `/set` does not list it: set `queued` in
-the config. The driver reads the policy after each `input.next` returns and
-keeps it fixed throughout the turn, so it is ready for run-time changes if
-aw ever applies them to a driver.
+The `reload` setting decides when a queued manifest change can apply.
+With `next-step` (the default), after saving tool results and taking any
+waiting messages, the driver calls `aw::turn::step()`. The host can then
+apply a batch that only changes model, context, tools or gate hooks.
+With `next-turn`, the driver skips that call. Both modes work with either
+value of `queued`.
+
+During a chat, use `/queued next-turn` or `/set driver.queued next-turn`
+to change message timing and `/set driver.reload next-turn` to change
+reload timing. The driver reads both settings once at the start of each
+turn. The built-in `/reload` queues a manifest reload.
 
 The input hook leaves queued slash commands, and everything after them,
 for the turn boundary. Open Responses input always leaves later requests

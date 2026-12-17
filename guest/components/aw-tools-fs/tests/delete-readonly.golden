@@ -1,0 +1,4 @@
+call call {"id":"call-1","name":"delete_file","arguments":"{\"path\":\"notes.txt\"}"}
+ok {"call_id":"call-1","content":[{"Text":"could not delete /work/notes.txt: it is outside the directories this hook may use, or read-only; symbolic links do not lead out of them"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}
+ok {"call_id":"call-1","content":[{"Text":"buy milk\n"}],"is_error":false,"status":null,"ext":[]}

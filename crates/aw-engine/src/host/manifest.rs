@@ -14,7 +14,9 @@ use wasmtime::component::{Accessor, HasSelf};
 use crate::bindings::manifest::{self as wit, Error};
 use crate::error::{Denial, DeniedCapability};
 use crate::host::LogRecord;
-use crate::manifest::{EditSummary, ManifestAnswer, ManifestCall, ManifestMessage, ManifestRefusal, ManifestRequest};
+use crate::manifest::{
+    AppliesAt, EditSummary, ManifestAnswer, ManifestCall, ManifestMessage, ManifestRefusal, ManifestRequest,
+};
 use crate::sandbox::{HookCtx, Services};
 use crate::session::SessionEvent;
 
@@ -164,11 +166,21 @@ fn granted<T>(accessor: &Accessor<T, HasSelf<HookCtx>>) -> Result<(String, Arc<S
 
 fn summary(answer: ManifestAnswer) -> Result<wit::Summary, Error> {
     match answer {
-        ManifestAnswer::Summary(EditSummary { class, diff, changes }) => Ok(wit::Summary {
+        ManifestAnswer::Summary(EditSummary {
+            class,
+            applies,
+            diff,
+            changes,
+        }) => Ok(wit::Summary {
             class: match class {
                 Class::Narrowing => wit::Class::Narrowing,
                 Class::Neutral => wit::Class::Neutral,
                 Class::Widening => wit::Class::Widening,
+            },
+            applies: match applies {
+                AppliesAt::NextStep => wit::AppliesAt::NextStep,
+                AppliesAt::NextTurn => wit::AppliesAt::NextTurn,
+                AppliesAt::Restart => wit::AppliesAt::Restart,
             },
             diff,
             changes,

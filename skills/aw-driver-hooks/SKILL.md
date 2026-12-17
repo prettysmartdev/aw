@@ -37,22 +37,24 @@ impl aw::Driver for Chat {
 ## Kind-specific guidance
 
 - Run each tool call the model makes with `aw::driver::run_tool(call)`, and never ask the gates yourself: aw gates every call before the tool runs, and a driver that also calls `aw::gate::check` makes the gates run twice. `run_tool` reports `started`, the call's live progress (throttled to one item per call every 100 ms) and `finished` or `refused` to the output stack, never to the conversation, and returns a `ToolOutcome`: `Ran(result)`, `Refused(reason)` (give the model a refused result with that reason), or `Interrupted { duration_ms }` when the user pressed Ctrl-C, after which the driver records `[interrupted by the user]`, reports `Finished` with it, records the message's later calls as not run without starting them, and ends the turn. Refuse calls to tools that were not offered in the request without calling the tools stack. `aw::tools::call` returns only the result, discarding progress, for calls nobody watches. See [references/tool-loop.md](references/tool-loop.md).
-- Offer tools with `req.tools = aw::tools::list().await?` before preparing the request.
+- List tools with `req.tools = aw::tools::list().await?` before preparing each request. In particular, rebuild the tool list when `aw::turn::step().await?` returns `aw::turn::StepOutcome::Reloaded` so the model sees the tools available for its next completion.
 - Record every message with `aw::Conversation::append` and build each request from `aw::Conversation::load()`: the conversation is the session's one shared record, which other hooks read and compaction may replace between requests. Only the driver writes it without a grant.
 - Tell the output stack about the session with `aw::output::notify`: `Event::SessionStart`, `TurnStart` and `TurnEnd` around each turn, `Event::Tool` for each tool call, `Event::Error` for a failure that ended a turn, and `SessionEnd`, also when the session fails. A completion's own failure is already in the stream `aw::driver::render` showed; do not repeat it.
 - A `Completion` with `interrupted` set holds what arrived before the user pressed Ctrl-C, without tool calls.
-- `aw::input::next()` is the turn boundary: run-time setting changes and reloads apply when it returns. Call it only to start a turn.
-- In a chat the user can send messages while a turn runs; the input hook queues them. A driver that does nothing more gets each one from `aw::input::next()`, as a turn of its own after the current one. To take them into the running turn, call `aw::input::take_waiting().await?`, which returns at once with the messages already waiting (often none), and append them as user messages. It is not a turn boundary and never returns a slash command: those stay queued, with what follows them, for `next`. A good place is after a step's tool results are appended and before the next completion, as `aw-driver-default` does with `queued = "between-steps"`:
+- Call `aw::input::next()` to start a turn. When it returns, run-time setting changes take effect and aw processes any manifest reload still queued.
+- To let eligible manifest reloads apply during a turn, call `aw::turn::step().await?` between tool steps. Wait for every tool call of the step to return, including concurrent calls, and append all the results before calling `step`. Request the next completion after it returns. Only batches affecting model, context, tools or gate hooks, with no `[aw]` changes or restart, may apply here. Drivers that omit `step` reload at the turn boundary.
+- In a chat the user can send messages while a turn runs; the input hook queues them. A driver that does nothing more gets each one from `aw::input::next()`, as a turn of its own after the current one. To take them into the running turn, call `aw::input::take_waiting().await?`, which returns at once with the messages already waiting (often none), and append them as user messages. Slash commands stay queued, with what follows them, for `next`. Both `take_waiting` and `waiting` leave settings and reloads queued. The default driver takes messages after appending tool results with `queued = "between-steps"`. With `reload = "next-step"` it then calls `step`, even if `queued = "next-turn"`. The two settings are independent.
 
 ```rust
 use aw::prelude::*;
 
-/// Records a step's tool results, then the messages the user sent meanwhile.
+/// Records a step and lets aw apply a queued reload before the next request.
 async fn finish_step(results: Vec<ToolResult>) -> aw::Result<()> {
     aw::Conversation::append(&Message::tool_results(results))?;
     for message in aw::input::take_waiting().await? {
         aw::Conversation::append(&message)?;
     }
+    aw::turn::step().await?;
     Ok(())
 }
 ```

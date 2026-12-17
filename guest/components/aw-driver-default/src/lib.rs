@@ -21,9 +21,14 @@
 //!
 //! `queued = "between-steps"` (the default) takes waiting user messages
 //! after tool results, before the next completion. `queued = "next-turn"`
-//! leaves them for later turns. Set this in the manifest: the host currently
-//! keeps driver settings fixed for the session. Slash commands are never
-//! taken into a running turn.
+//! leaves them for later turns. Slash commands always wait for a later turn.
+//!
+//! Independently, `reload = "next-step"` (the default) lets the host apply
+//! eligible manifest changes after tool results and any waiting messages,
+//! before the next completion. `reload = "next-turn"` leaves all reloads
+//! for the turn boundary. The driver reads both settings once per turn.
+
+use std::ops::ControlFlow;
 
 use aw::prelude::*;
 use aw::{Conversation, ToolOutcome, ToolRefusal, ToolRun, context, driver, input, model, output, terminal, tools};
@@ -43,6 +48,19 @@ struct Loop {
     #[config(one_of = ["between-steps", "next-turn"], default = "between-steps")]
     #[setting(runtime, command, one_of = ["between-steps", "next-turn"], default = "between-steps")]
     queued: Queued,
+    /// Allow eligible manifest changes between tool steps or wait for the next turn.
+    #[serde(default)]
+    #[config(one_of = ["next-step", "next-turn"], default = "next-step")]
+    #[setting(runtime, one_of = ["next-step", "next-turn"], default = "next-step")]
+    reload: Reload,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Reload {
+    #[default]
+    NextStep,
+    NextTurn,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -126,12 +144,11 @@ impl Loop {
     async fn turns(&self) -> Result<(), Failure> {
         while let Some(message) = input::next().await? {
             // The driver instance lives for the session. Read its runtime
-            // policy after the host applies changes at the input boundary,
-            // then keep that policy fixed for the whole turn.
-            let queued = aw::config::<Self>()?.queued;
+            // settings at the input boundary and keep them for the whole turn.
+            let Self { queued, reload, .. } = aw::config::<Self>()?;
             Conversation::append(&message)?;
             output::notify(Event::TurnStart).await?;
-            let turn = match self.turn(queued).await {
+            let turn = match self.turn(queued, reload).await {
                 Ok(()) => None,
                 Err(failure) => Some(failure.show().await),
             };
@@ -146,7 +163,7 @@ impl Loop {
     }
 
     /// Completes and runs tools until the model answers without tool calls.
-    async fn turn(&self, queued: Queued) -> Result<(), Failure> {
+    async fn turn(&self, queued: Queued, reload: Reload) -> Result<(), Failure> {
         for _ in 0..self.max_steps {
             let req = request().await?;
             let completion = driver::render(complete(req.clone())).await.map_err(|error| Failure {
@@ -157,9 +174,6 @@ impl Loop {
             if !completion.message.is_empty() {
                 Conversation::append(&completion.message)?;
             }
-            if completion.calls.is_empty() {
-                return Ok(());
-            }
             let (results, interrupted) = run_calls(completion.calls, |call| run_tool(call, &req)).await?;
             if interrupted {
                 // Like a completion the user interrupted: the turn ends
@@ -167,15 +181,49 @@ impl Loop {
                 Conversation::append(&Message::tool_results(results))?;
                 return Ok(());
             }
-            queued
-                .finish_step(results, Conversation::append, input::take_waiting)
-                .await?;
+            let flow = finish_completion(
+                results,
+                queued,
+                reload,
+                Conversation::append,
+                input::take_waiting,
+                aw::turn::step,
+            )
+            .await?;
+            if flow.is_break() {
+                return Ok(());
+            }
         }
         Err(Failure::new(aw::Error::Backend(format!(
             "the model called tools {} times in one turn, so the turn was stopped; raise `max_steps` in the driver's config to allow more",
             self.max_steps
         ))))
     }
+}
+
+/// Each tool call produces one result, including refusals. A completion
+/// without calls ends the turn without offering a step boundary.
+async fn finish_completion<W, S>(
+    results: Vec<ToolResult>,
+    queued: Queued,
+    reload: Reload,
+    append: impl FnMut(&Message) -> aw::Result<()>,
+    take_waiting: impl FnOnce() -> W,
+    step: impl FnOnce() -> S,
+) -> aw::Result<ControlFlow<()>>
+where
+    W: Future<Output = aw::Result<Vec<Message>>>,
+    S: Future<Output = aw::Result<aw::turn::StepOutcome>>,
+{
+    if results.is_empty() {
+        return Ok(ControlFlow::Break(()));
+    }
+    queued.finish_step(results, append, take_waiting).await?;
+    if reload == Reload::NextStep {
+        // request() lists tools again regardless of the outcome.
+        step().await?;
+    }
+    Ok(ControlFlow::Continue(()))
 }
 
 /// The request for the next completion: the conversation and the tools on
@@ -344,6 +392,91 @@ mod tests {
     }
 
     #[test]
+    fn reload_config_defaults_and_accepts_both_policies() {
+        let default: Loop = serde_json::from_str("{}").unwrap();
+        assert_eq!(default.reload, Reload::NextStep);
+        for (text, expected) in [("next-step", Reload::NextStep), ("next-turn", Reload::NextTurn)] {
+            let config: Loop = serde_json::from_value(serde_json::json!({"reload": text})).unwrap();
+            assert_eq!(config.reload, expected);
+        }
+    }
+
+    #[test]
+    fn invalid_reload_config_is_an_invalid_input_error() {
+        let result: aw::Result<Loop> = serde_json::from_str(r#"{"reload":"immediately"}"#).map_err(Into::into);
+        let error = result.unwrap_err();
+        assert!(matches!(error, aw::Error::InvalidInput(_)));
+        let message = error.to_string();
+        assert!(message.starts_with("invalid input:"), "{message}");
+        assert!(
+            message.contains("next-step") && message.contains("next-turn"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn reload_follows_tool_results_and_any_waiting_messages_independently_of_queued() {
+        let cases: &[(Queued, Reload, &[&str])] = &[
+            (
+                Queued::BetweenSteps,
+                Reload::NextStep,
+                &["tools", "take-waiting", "user", "step"],
+            ),
+            (
+                Queued::BetweenSteps,
+                Reload::NextTurn,
+                &["tools", "take-waiting", "user"],
+            ),
+            (Queued::NextTurn, Reload::NextStep, &["tools", "step"]),
+            (Queued::NextTurn, Reload::NextTurn, &["tools"]),
+        ];
+        for &(queued, reload, expected) in cases {
+            let calls = RefCell::new(Vec::new());
+            let results = vec![ToolResult::ok("first", "one"), ToolResult::ok("second", "two")];
+            let flow = finish(finish_completion(
+                results.clone(),
+                queued,
+                reload,
+                |message| {
+                    if message.role == Role::Tool {
+                        assert_eq!(*message, Message::tool_results(results.clone()));
+                        calls.borrow_mut().push("tools");
+                    } else {
+                        assert_eq!(*message, Message::user("waiting"));
+                        calls.borrow_mut().push("user");
+                    }
+                    Ok(())
+                },
+                || {
+                    calls.borrow_mut().push("take-waiting");
+                    ready(Ok(vec![Message::user("waiting")]))
+                },
+                || {
+                    calls.borrow_mut().push("step");
+                    ready(Ok(aw::turn::StepOutcome::Reloaded))
+                },
+            ))
+            .unwrap();
+            assert!(flow.is_continue());
+            assert_eq!(*calls.borrow(), expected, "{queued:?}, {reload:?}");
+        }
+    }
+
+    #[test]
+    fn a_turn_without_tool_calls_ends_without_a_step_boundary() {
+        let flow = finish(finish_completion(
+            Vec::new(),
+            Queued::BetweenSteps,
+            Reload::NextStep,
+            |_| panic!("no tool results to append"),
+            || async { panic!("waiting messages belong to the next turn") },
+            || async { panic!("no step boundary without tool calls") },
+        ))
+        .unwrap();
+        assert!(flow.is_break());
+    }
+
+    #[test]
     fn between_steps_takes_messages_after_appending_tool_results() {
         let messages = RefCell::new(Vec::new());
         let calls = RefCell::new(Vec::new());
@@ -405,13 +538,16 @@ mod tests {
     fn a_queue_failure_propagates_after_tool_results_are_saved() {
         let mut messages = Vec::new();
         let error = aw::Error::Backend("input failed".to_string());
-        let result = finish(Queued::BetweenSteps.finish_step(
+        let result = finish(finish_completion(
             vec![ToolResult::ok("call", "done")],
+            Queued::BetweenSteps,
+            Reload::NextStep,
             |message| {
                 messages.push(message.clone());
                 Ok(())
             },
             || ready(Err(error.clone())),
+            || async { panic!("a failed step must not offer a reload") },
         ));
         assert_eq!(result, Err(error));
         assert_eq!(messages.len(), 1);

@@ -22,7 +22,7 @@ ok {"call_id":"call-1","content":[{"Text":"there is no skill `nope`; the skills 
 commands
   /notes [request]  Keeps notes: use when the user asks to remember something. (hook)
   /pdf [request]  Extracts text from PDF files. Use when the user mentions PDFs. (hook)
-  /reload  reload the manifest before your next message (aw)
+  /reload  queue a manifest reload (aw)
   /set [<hook>.<key> [<value>]]  list the settings, or change one for the rest of the session (aw)
   /skills [off [name]]  Lists the skills, which are active and any problems; `/skills off [name]` deactivates (hook)
 command /notes remember the milk

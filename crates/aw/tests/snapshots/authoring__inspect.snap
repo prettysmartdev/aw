@@ -11,10 +11,11 @@ exit: 0
   hooks      tools (middleware)
   requests   fs a directory (read-write)
   tools
-    read_file   Reads a text file.
-    write_file  Creates or replaces a file with the given content, creating its directory if needed.
-    list_dir    Lists a directory: one entry per line, directories ending in `/`.
-    edit_file   Replaces one exact piece of text in a file.
+    read_file    Reads a text file.
+    write_file   Creates or replaces a file with the given content, creating its directory if needed.
+    list_dir     Lists a directory: one entry per line, directories ending in `/`.
+    edit_file    Replaces one exact piece of text in a file.
+    delete_file  Deletes one file.
   config
     root  a string  The directory relative paths are in, as the hook sees it; by default the first granted directory.
   imports
