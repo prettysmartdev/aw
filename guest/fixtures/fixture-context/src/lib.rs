@@ -73,7 +73,8 @@ async fn call_tool(name: String) -> String {
         name: name.clone(),
         arguments: config("tool_args").unwrap_or_else(|| "{}".to_string()),
     };
-    let outcome = match tools::call(call).await {
+    let (_, result) = tools::call(call).await;
+    let outcome = match result.await {
         Ok(result) => {
             let text: String = result
                 .content

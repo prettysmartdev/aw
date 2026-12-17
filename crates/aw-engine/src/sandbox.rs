@@ -14,6 +14,7 @@ use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_config::WasiConfigVariables;
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
+use crate::calls::Calls;
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
 use crate::host::{ConversationStore, LogSink, ProcessPolicy, StateStore, StatusBoard, Terminal};
 use crate::limits::{ComputeBudget, LimitExceeded, MemoryCap};
@@ -69,6 +70,9 @@ pub(crate) struct HookCtx {
     http: WasiHttpCtx,
     http_policy: HttpPolicy,
     pub(crate) process: ProcessPolicy,
+    /// What each call in flight into the hook started: the child processes
+    /// and tool calls a cancelled call is ended with.
+    pub(crate) calls: Calls,
     /// Whether the hook may append to and replace the conversation.
     pub(crate) writes_conversation: bool,
     /// The most status lines the hook may show; 0 for none.
@@ -182,6 +186,7 @@ impl Sandbox {
         services: Arc<Services>,
         config: Option<&[(String, String)]>,
     ) -> Result<Store<HookCtx>, EngineError> {
+        let calls = Calls::default();
         let ctx = HookCtx {
             hook: self.hook.clone(),
             budget: ComputeBudget::new(self.limits.call_timeout_ms),
@@ -197,6 +202,7 @@ impl Sandbox {
                 events: services.events.clone(),
             },
             process: self.process.clone(),
+            calls: calls.clone(),
             writes_conversation: self.writes_conversation,
             status_lines: self.grants.status,
             terminal: self.grants.terminal,
@@ -211,6 +217,7 @@ impl Sandbox {
         };
         let mut store = Store::new(engine, ctx);
         store.limiter(|ctx| &mut ctx.memory);
+        store.task_group_hook(calls.hook());
         store.call_hook(|mut ctx, transition| {
             ctx.data_mut().budget.observe(transition);
             Ok(())

@@ -1060,7 +1060,7 @@ mod tests {
             name: "driver".to_string(),
             location: None,
         };
-        let (handle, _inbox) = HookHandle::new(hook, Arc::default());
+        let (handle, _inbox) = HookHandle::new(hook, crate::wit::Contract::Current);
         boundary.attach(BTreeMap::from([("driver".to_string(), handle)]));
         let mut config = ResolvedConfig::default();
         config.set("reload", "next-turn".into());

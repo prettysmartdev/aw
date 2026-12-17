@@ -209,6 +209,17 @@ pub trait Terminal: Send + Sync {
     /// continues, paired with the synchronous failure notification.
     fn turn_started(&self) {}
 
+    /// Clears the live region at a turn boundary.
+    fn turn_ended(&self) {}
+
+    /// The session received a turn boundary event. A terminal that keeps
+    /// live lines can account for a newer turn already started synchronously.
+    fn turn_activity(&self, activity: Activity) {
+        if activity == Activity::TurnEnded {
+            self.turn_ended();
+        }
+    }
+
     /// The lines the user sent during the turn that nothing has read yet,
     /// oldest first. A chat terminal queues them and returns the first from
     /// [`read_line`](Terminal::read_line) without reading; a terminal that
@@ -243,6 +254,19 @@ pub trait Terminal: Send + Sync {
     /// nothing when it is not one.
     fn status(&self, lines: Vec<StatusLine>) {
         let _ = lines;
+    }
+
+    /// The hook names in manifest order, including after a reload.
+    fn live_order(&self, hooks: Vec<String>) {
+        let _ = hooks;
+    }
+
+    /// Replaces one hook's live lines below the cursor. The engine has
+    /// checked the grant, capped the list and kept only SGR styling.
+    /// The instance identifies the owner of an update. An empty list removes
+    /// its lines if it still owns the slot.
+    fn live_lines(&self, hook: &str, instance: usize, lines: Vec<String>) {
+        let _ = (hook, instance, lines);
     }
 
     /// Suggests the user's next message: the next
@@ -401,6 +425,80 @@ pub(crate) fn suggestion(text: &str) -> String {
         .to_string()
 }
 
+const MAX_LIVE_LINES: usize = 20;
+
+/// Keeps printable text and complete SGR sequences. String controls such as
+/// OSC and DCS are discarded along with their payloads, including in C1 form.
+fn live_line(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
+        let escape = if c == '\x1b' {
+            // Leave a fresh escape to be parsed on the next iteration.
+            chars.next_if(|&(_, c)| ('\x20'..='\x7e').contains(&c)).map(|(_, c)| c)
+        } else {
+            match c {
+                '\u{90}' => Some('P'),
+                '\u{98}' => Some('X'),
+                '\u{9b}' => Some('['),
+                '\u{9d}' => Some(']'),
+                '\u{9e}' => Some('^'),
+                '\u{9f}' => Some('_'),
+                _ => None,
+            }
+        };
+        match escape {
+            Some('[') => {
+                let mut sgr = c == '\x1b';
+                while let Some((end, part)) = chars.next_if(|&(_, c)| ('\x20'..='\x7e').contains(&c)) {
+                    if ('\x40'..='\x7e').contains(&part) {
+                        if part == 'm' && sgr {
+                            out.push_str(&line[start..=end]);
+                        }
+                        break;
+                    }
+                    sgr &= part.is_ascii_digit() || matches!(part, ';' | ':');
+                }
+            }
+            Some(kind @ (']' | 'P' | 'X' | '^' | '_')) => {
+                while let Some((_, part)) = chars.next() {
+                    if part == '\u{9c}'
+                        || (kind == ']' && part == '\x07')
+                        || (part == '\x1b' && chars.next_if(|&(_, c)| c == '\\').is_some())
+                    {
+                        break;
+                    }
+                }
+            }
+            Some(' '..='/') => {
+                while chars.next_if(|&(_, c)| (' '..='/').contains(&c)).is_some() {}
+                chars.next_if(|&(_, c)| ('0'..='~').contains(&c));
+            }
+            None if !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}') => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+impl Drop for HookCtx {
+    fn drop(&mut self) {
+        if self.terminal && self.services.terminal.info().status.terminal {
+            self.services
+                .terminal
+                .live_lines(&self.hook.name, self.live_instance(), Vec::new());
+        }
+    }
+}
+
+impl HookCtx {
+    fn live_instance(&self) -> usize {
+        // Each store owns its immutable copy of the nonempty manifest name.
+        // Its buffer identifies this instance even if the store data moves.
+        self.hook.name.as_ptr().addr()
+    }
+}
+
 /// `get-info` and `interrupted` need no grant: they show and read nothing
 /// of the user's, and the driver needs both to know whether the user chats
 /// and to stop a turn on Ctrl-C. `suggest` needs `suggest = true`, not the
@@ -435,6 +533,20 @@ impl terminal::Host for HookCtx {
     /// the user is told as for any other refused terminal call.
     fn queued(&mut self) -> Vec<String> {
         granted(self).map(|terminal| terminal.queued()).unwrap_or_default()
+    }
+
+    /// Needs `terminal = true`, like `write-status`.
+    fn set_live(&mut self, lines: Vec<String>) -> Result<(), Error> {
+        let terminal = granted(self)?;
+        if terminal.info().status.terminal {
+            let lines = lines
+                .into_iter()
+                .take(MAX_LIVE_LINES)
+                .map(|line| live_line(&line))
+                .collect();
+            terminal.live_lines(&self.hook.name, self.live_instance(), lines);
+        }
+        Ok(())
     }
 
     /// As `queued`.
@@ -520,7 +632,176 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use aw_data::{AwHome, Defaults, Manifest, ProcessEnv, ResolvedManifest};
+    use tokio::sync::mpsc;
+
     use super::*;
+    use crate::commands::Registry;
+    use crate::host::{ConversationStore, LogSink, StateStore, StatusBoard};
+    use crate::sandbox::Sandbox;
+
+    struct LiveTerminal {
+        tty: bool,
+        calls: Mutex<Vec<(String, Vec<String>)>>,
+    }
+
+    impl Terminal for LiveTerminal {
+        fn info(&self) -> TerminalInfo {
+            let mut info = NoTerminal.info();
+            info.status.terminal = self.tty;
+            info
+        }
+
+        fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+            NoTerminal.read_line(prompt)
+        }
+
+        fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
+            NoTerminal.read_key()
+        }
+
+        fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+            NoTerminal.write(stream, text)
+        }
+
+        fn interrupted(&self) -> BoxFuture<'static, ()> {
+            NoTerminal.interrupted()
+        }
+
+        fn live_lines(&self, hook: &str, _instance: usize, lines: Vec<String>) {
+            self.calls.lock().unwrap().push((hook.into(), lines));
+        }
+    }
+
+    fn live_store(
+        root: &Path,
+        terminal: Arc<dyn Terminal>,
+        granted: bool,
+    ) -> (wasmtime::Store<HookCtx>, mpsc::UnboundedReceiver<SessionEvent>) {
+        let env = ProcessEnv::new(root.to_path_buf())
+            .with_var("AW_HOME", root.join("home").to_string_lossy())
+            .with_home_dir(root.join("user"));
+        let home = AwHome::resolve(&env).unwrap();
+        let path = root.join("aw.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "[aw]\nmanifest = 1\ndefaults = false\n\n[[hook]]\nname = 'driver'\nkind = 'driver'\npath = './driver.wasm'\npermissions = {{ terminal = {granted} }}\n"
+            ),
+        )
+        .unwrap();
+        let manifest = ResolvedManifest::builder(Manifest::load(&path).unwrap(), &env, &home)
+            .defaults(Defaults::default())
+            .build()
+            .unwrap();
+        let session_dir = root.join("session");
+        let (events, receiver) = mpsc::unbounded_channel();
+        let log = manifest.log();
+        let services = Arc::new(Services {
+            _lock: aw_data::session::SessionLock::acquire(&session_dir).unwrap(),
+            state: StateStore::new(session_dir.clone()),
+            conversation: ConversationStore::new(&session_dir, Vec::new()).unwrap(),
+            status: StatusBoard::new(&manifest),
+            log: LogSink::new(
+                session_dir.join("log.jsonl"),
+                "test".into(),
+                log.level,
+                log.stderr,
+                events.clone(),
+            ),
+            terminal,
+            events,
+            aborts: mpsc::unbounded_channel().0,
+            registry: Registry::new(Default::default(), Default::default(), None),
+            manifest: mpsc::unbounded_channel().0,
+            running: Default::default(),
+        });
+        let runtime = crate::Runtime::new().unwrap();
+        let sandbox = Sandbox::new(manifest.hook("driver").unwrap(), &env).unwrap();
+        (sandbox.store(runtime.engine(), services, None).unwrap(), receiver)
+    }
+
+    #[test]
+    fn set_live_checks_the_terminal_grant_even_without_a_tty() {
+        let home = tempfile::tempdir().unwrap();
+        let terminal = Arc::new(LiveTerminal {
+            tty: false,
+            calls: Mutex::default(),
+        });
+        let (mut store, mut events) = live_store(home.path(), terminal.clone(), false);
+        for _ in 0..2 {
+            let result = terminal::Host::set_live(store.data_mut(), vec!["text".into()]);
+            assert!(matches!(result, Err(Error::Io(message)) if message.contains("terminal = true")));
+        }
+        // AW0223 is the designed error for DeniedCapability::Terminal.
+        assert!(matches!(
+            events.try_recv(),
+            Ok(SessionEvent::Denied(Denial {
+                capability: DeniedCapability::Terminal,
+                ..
+            }))
+        ));
+        assert!(events.try_recv().is_err(), "only one denial per instance");
+        assert!(terminal.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_live_caps_and_sanitizes_before_forwarding_and_clears_on_drop() {
+        let home = tempfile::tempdir().unwrap();
+        let terminal = Arc::new(LiveTerminal {
+            tty: true,
+            calls: Mutex::default(),
+        });
+        let (mut store, _) = live_store(home.path(), terminal.clone(), true);
+        let mut lines: Vec<String> = (1..=25).map(|n| n.to_string()).collect();
+        lines[0] = "\r\x1b[2K\x1b[31mfirst\x1b[0m\n".into();
+        terminal::Host::set_live(store.data_mut(), lines).unwrap();
+        drop(store);
+        let calls = terminal.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        let (hook, lines) = &calls[0];
+        assert_eq!(hook, "driver");
+        assert_eq!(lines.len(), 20);
+        assert_eq!(lines[0], "\x1b[31mfirst\x1b[0m");
+        assert_eq!(lines[19], "20");
+        assert_eq!(calls[1], ("driver".into(), vec![]));
+    }
+
+    #[test]
+    fn set_live_succeeds_without_drawing_when_stderr_is_piped() {
+        let home = tempfile::tempdir().unwrap();
+        let terminal = Arc::new(LiveTerminal {
+            tty: false,
+            calls: Mutex::default(),
+        });
+        let (mut store, _) = live_store(home.path(), terminal.clone(), true);
+        terminal::Host::set_live(store.data_mut(), vec!["text".into()]).unwrap();
+        drop(store);
+        assert!(terminal.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn live_lines_keep_only_sgr_and_printable_text() {
+        let controls = concat!(
+            "\r\n\t\x08\x0b\x0c\x7f\u{85}\u{2028}\u{2029}",
+            "\x1b[2K\x1b[2J\x1b[4A\x1b[9;9H\x1b[?1049h\x1b[!m",
+            "\x1b7\x1b(0\x1b#8\x1bc",
+            "\x1b]52;c;clipboard\x07\x1b]0;title\x1b\\",
+            "\x1bPimage\x1b\\\x1bXignored\x1b\\\x1b^ignored\x1b\\\x1b_ignored\x1b\\",
+            "\u{9b}3A\u{9d}52;c;clipboard\u{9c}\u{90}image\u{9c}",
+        );
+        let sgr = "\x1b[1;31m警告\x1b[38:2::1:2:3m!\x1b[m";
+        assert_eq!(
+            live_line(&format!("before{controls}{sgr}after\x1b[")),
+            format!("before{sgr}after")
+        );
+        assert_eq!(live_line("x\x1b[31\x1b[0my\x1b]unterminated"), "x\x1b[0my");
+    }
 
     #[test]
     fn suggestions_are_one_line_of_plain_text() {

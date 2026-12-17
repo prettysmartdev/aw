@@ -5,7 +5,7 @@ description: "Writes aw output hooks in Rust with aw-sdk: renderers that show th
 
 # aw output hooks
 
-An output hook shows the session; it only observes. `render` shows each model reply as it streams, while the driver assembles the message from the same events with `aw::driver::render`. `notify` shows what happens in the session: `Event::SessionStart`, `SessionEnd`, `TurnStart`, `TurnEnd`, `Tool(ToolActivity)` for each tool call, `Error` for a failure that ended a turn, and `Custom`. Both methods default to passing the call down, so implement only what you show. The default output hook, `aw-output-cli`, renders Markdown in the terminal; its component also exports `prompt`, and one manifest entry joins both stacks as one instance.
+An output hook shows the session; it only observes. `render` shows each model reply as it streams, while the driver assembles the message from the same events with `aw::driver::render`. `notify` shows what happens in the session: `Event::SessionStart`, `SessionEnd`, `TurnStart`, `TurnEnd`, `Tool(ToolActivity)` for each tool call (`Started`, its live `Progress`, then `Finished` or `Refused`), `Error` for a failure that ended a turn, and `Custom`. Both methods default to passing the call down, so implement only what you show. The default output hook, `aw-output-cli`, renders Markdown in the terminal; its component also exports `prompt`, and one manifest entry joins both stacks as one instance.
 
 ## An output hook
 
@@ -61,6 +61,41 @@ impl aw::Output for Turns {
     }
 }
 ```
+
+## Showing a running tool
+
+Between a call's `ToolActivity::Started` and its `Finished`, the driver sends `ToolActivity::Progress(update)`: `update.call_id` names the call, and `update.progress` is a `ToolProgress` with `output` (each `ToolOutput` a `stream`, `OutputStream::Stdout` or `Stderr`, and its `text`, carriage returns included), `status`, `done` (0.0 to 1.0) and `deadline` (`left_ms` from when it was sent, and `limit_ms`), each set only when the tool reported it. Draw it with `aw::terminal::set_live(&lines)`: lines the host draws under the cursor's line and redraws around everything else written, so they never enter the scrollback. Clear them with `set_live(&[])` before writing the call's final line.
+
+```rust
+use aw::prelude::*;
+
+/// Shows the last line a running tool printed, under the cursor.
+#[derive(serde::Deserialize)]
+struct LastLine {}
+
+#[aw::hook(permissions(terminal))]
+impl aw::Output for LastLine {
+    async fn notify(&self, event: Event, next: &Next<Self>) -> aw::Result<()> {
+        match &event {
+            Event::Tool(ToolActivity::Progress(update)) => {
+                let last = update.progress.output.iter().rev().flat_map(|chunk| chunk.text.lines().rev()).next();
+                if let Some(line) = last {
+                    aw::terminal::set_live(&[format!("  │ {line}")])?;
+                }
+            }
+            Event::Tool(ToolActivity::Finished(_) | ToolActivity::Refused(_)) => aw::terminal::set_live(&[])?,
+            _ => {}
+        }
+        next.notify(event).await
+    }
+}
+```
+
+- `set_live` needs the `terminal` grant, as writing does (AW0223 without it). Each hook has its own slot of live lines, drawn in manifest order; a call replaces the whole slot.
+- The host keeps only styling in live lines (no `\r`, erase-line or newlines), at most 20 lines, cuts each to the terminal's width, removes them at the end of every turn and when the instance ends, and draws nothing outside a chat or when stderr is not a terminal. Keep them few, and cut to the width yourself only for layout.
+- Show what the tool reported and nothing else: progress is for the user, and the model sees only the result.
+- An output hook built against `aw:hooks@0.1.0` never receives progress, and neither do the hooks after it in the stack.
+- `guest/components/aw-output-cli` is the full version: a ticker with the elapsed time, status, percent and the deadline's last fifth, and a tail of `live_lines` lines (default 5).
 
 ## A status line
 

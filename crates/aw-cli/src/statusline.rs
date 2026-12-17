@@ -11,20 +11,20 @@
 //! happens while the block's lock is held, so writes from the redraw thread,
 //! the turn input's key reader and the session never interleave.
 //!
-//! Below the cursor, in order: the lines sent during the turn and not taken
-//! yet (`queued · …`, dim), the turn's input row ([`crate::turninput`]), then
-//! the status lines. The terminal's cursor stays where the next write goes,
-//! hidden while the input row shows; the row draws its own cursor. While aw
-//! or a hook asks a question, the queued lines and the input row are hidden
-//! and come back, with their text, once it is answered.
+//! Below the cursor the block draws live lines in manifest order, queued
+//! lines, the input row ([`crate::turninput`]), and the status lines. The
+//! terminal's cursor stays where the next write goes, hidden while the input
+//! row shows its own cursor. A question hides the live and queued lines
+//! along with the input row.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use aw_command::{OutputStyle, StatusColor, StatusLine, StatusSpan, TerminalStream};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::turninput::{HIDE_CURSOR, LineBuffer, SHOW_CURSOR};
 
@@ -69,6 +69,7 @@ struct InputRow {
 #[derive(Default)]
 struct State {
     lines: Vec<StatusLine>,
+    live: Vec<(String, Vec<String>)>,
     /// How many rows are drawn below the cursor's line.
     drawn: usize,
     /// The cursor's column.
@@ -98,15 +99,30 @@ struct State {
 }
 
 impl State {
-    /// Whether the queued lines and the input row are shown: not while the
-    /// line editor reads or a question is asked.
+    /// Whether the live and queued lines and the input row are shown.
     fn input_shown(&self) -> bool {
         !self.reading && !self.held && self.asking == 0 && self.quiet_until.is_none_or(|until| Instant::now() >= until)
     }
 
     /// Whether there is anything above the status lines to draw.
-    fn has_input(&self) -> bool {
-        self.input.is_some() || !self.queued.is_empty()
+    fn has_foreground(&self) -> bool {
+        self.input.is_some() || !self.queued.is_empty() || self.live.iter().any(|(_, lines)| !lines.is_empty())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Screen {
+    columns: usize,
+    rows: usize,
+}
+
+impl Screen {
+    fn current() -> Self {
+        let (columns, rows) = crossterm::terminal::size().unwrap_or((80, 1));
+        Self {
+            columns: usize::from(columns),
+            rows: usize::from(rows),
+        }
     }
 }
 
@@ -131,7 +147,7 @@ impl StatusBlock {
             return;
         }
         state.held = held;
-        if state.has_input() {
+        if state.has_foreground() {
             let text = self.refresh(&mut state);
             write_stderr(&text);
         }
@@ -146,10 +162,6 @@ impl StatusBlock {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn columns() -> usize {
-        crossterm::terminal::size().map_or(80, |(columns, _)| usize::from(columns))
-    }
-
     /// Shows `lines` in place of the lines shown before.
     pub(crate) fn set(self: &Arc<Self>, lines: Vec<StatusLine>) {
         if !self.style.terminal {
@@ -157,7 +169,50 @@ impl StatusBlock {
         }
         let mut state = self.lock();
         state.lines = lines;
-        if state.reading || state.pending {
+        self.schedule_redraw(state);
+    }
+
+    /// Puts the slots in manifest order, keeping the lines of hooks still present.
+    pub(crate) fn set_live_order(self: &Arc<Self>, hooks: Vec<String>) {
+        let mut state = self.lock();
+        let old = std::mem::take(&mut state.live);
+        let redraw = old.iter().any(|(_, lines)| !lines.is_empty());
+        let mut old: BTreeMap<_, _> = old.into_iter().collect();
+        state.live = hooks
+            .into_iter()
+            .map(|hook| {
+                let lines = old.remove(&hook).unwrap_or_default();
+                (hook, lines)
+            })
+            .collect();
+        if redraw {
+            self.schedule_redraw(state);
+        }
+    }
+
+    /// Replaces the live lines in the calling hook's slot.
+    pub(crate) fn set_live(self: &Arc<Self>, hook: &str, lines: Vec<String>) {
+        let mut state = self.lock();
+        let Some((_, slot)) = state.live.iter_mut().find(|(name, _)| name == hook) else {
+            return;
+        };
+        if *slot != lines {
+            *slot = lines;
+            self.schedule_redraw(state);
+        }
+    }
+
+    /// Clears the live region for the turn that just ended.
+    pub(crate) fn clear_live(self: &Arc<Self>) {
+        let mut state = self.lock();
+        for (_, lines) in &mut state.live {
+            lines.clear();
+        }
+        self.schedule_redraw(state);
+    }
+
+    fn schedule_redraw(self: &Arc<Self>, mut state: MutexGuard<'_, State>) {
+        if !self.style.terminal || state.reading || state.pending {
             return;
         }
         let wait = state
@@ -206,9 +261,9 @@ impl StatusBlock {
         if !self.style.terminal || !on_screen {
             return write_to(stream, text);
         }
-        let columns = Self::columns();
+        let screen = Screen::current();
         let mut state = self.lock();
-        let (erase, text, draw) = self.compose(&mut state, text, line_start, columns);
+        let (erase, text, draw) = self.compose(&mut state, text, line_start, screen);
         match stream {
             TerminalStream::Status => write_to(stream, &format!("{erase}{text}{draw}")),
             TerminalStream::Output => {
@@ -227,7 +282,7 @@ impl StatusBlock {
         state: &mut State,
         text: &'t str,
         line_start: bool,
-        columns: usize,
+        screen: Screen,
     ) -> (&'static str, Cow<'t, str>, String) {
         let erase = erase(state);
         let mut text = Cow::Borrowed(text);
@@ -238,11 +293,11 @@ impl StatusBlock {
             // Raw mode: a line feed only moves down.
             text = Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"));
         }
-        state.column = advance(state.column, &text, columns);
+        state.column = advance(state.column, &text, screen.columns);
         let draw = if state.reading {
             String::new()
         } else {
-            self.redraw(state, columns)
+            self.redraw(state, screen)
         };
         (erase, text, draw)
     }
@@ -269,7 +324,7 @@ impl StatusBlock {
         state.reading = false;
         state.column = 0;
         state.drawn = 0;
-        let text = format!("{ERASE_BELOW}{}", self.redraw(&mut state, Self::columns()));
+        let text = format!("{ERASE_BELOW}{}", self.redraw(&mut state, Screen::current()));
         write_stderr(&text);
     }
 
@@ -300,7 +355,7 @@ impl StatusBlock {
         let draw = if state.reading {
             String::new()
         } else {
-            self.redraw(&mut state, Self::columns())
+            self.redraw(&mut state, Screen::current())
         };
         let mut out = format!("{erase}{teardown}{draw}");
         if std::mem::take(&mut state.cursor_hidden) {
@@ -359,7 +414,7 @@ impl StatusBlock {
             let mut state = self.lock();
             state.asking += 1;
             state.raw = true;
-            if state.has_input() {
+            if state.has_foreground() {
                 let text = self.refresh(&mut state);
                 write_stderr(&text);
             }
@@ -377,7 +432,7 @@ impl StatusBlock {
         state.asking = state.asking.saturating_sub(1);
         state.raw = state.asking > 0 || state.input.is_some();
         state.quiet_until = Some(Instant::now() + QUESTION_LINGER);
-        if !state.has_input() {
+        if state.asking > 0 {
             return state.input.is_some();
         }
         let open = state.input.is_some();
@@ -388,7 +443,7 @@ impl StatusBlock {
             .spawn(move || {
                 std::thread::sleep(QUESTION_LINGER);
                 let mut state = block.lock();
-                if state.has_input() && state.input_shown() {
+                if state.has_foreground() && state.input_shown() {
                     let text = block.refresh(&mut state);
                     write_stderr(&text);
                 }
@@ -413,7 +468,7 @@ impl StatusBlock {
         if state.lines.is_empty() {
             return None;
         }
-        let width = Self::columns().saturating_sub(1);
+        let width = Screen::current().columns.saturating_sub(1);
         Some(
             state
                 .lines
@@ -430,14 +485,14 @@ impl StatusBlock {
         if state.reading {
             return erase.to_string();
         }
-        format!("{erase}{}", self.redraw(state, Self::columns()))
+        format!("{erase}{}", self.redraw(state, Screen::current()))
     }
 
     /// The text that draws the rows below the cursor and puts the cursor
     /// back, and the state after it.
-    fn redraw(&self, state: &mut State, columns: usize) -> String {
+    fn redraw(&self, state: &mut State, screen: Screen) -> String {
         state.last_draw = Some(Instant::now());
-        let width = columns.saturating_sub(1);
+        let width = screen.columns.saturating_sub(1);
         let mut rows = Vec::new();
         let input_shown = state.input_shown();
         if input_shown {
@@ -449,6 +504,18 @@ impl StatusBlock {
             }
         }
         rows.extend(state.lines.iter().map(|line| render(line, self.style, width)));
+        if input_shown {
+            // Leave room to return to the cursor's original row even on a
+            // short screen with several live slots and a multiline input.
+            let available = screen.rows.saturating_sub(1 + rows.len());
+            let live = state
+                .live
+                .iter()
+                .flat_map(|(_, lines)| lines)
+                .take(available)
+                .map(|line| render_live(line, self.style, width));
+            rows.splice(..0, live);
+        }
         let mut text = String::new();
         // The input row draws its own cursor; the terminal's stays where
         // the next write goes.
@@ -461,6 +528,59 @@ impl StatusBlock {
         state.drawn = rows.len();
         text
     }
+}
+
+/// Renders the engine's SGR-only line without counting escape sequences
+/// toward its width. The reset keeps styling within its own row.
+fn render_live(line: &str, style: OutputStyle, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut chars = line.char_indices().peekable();
+    let mut columns = 0;
+    let mut cut = None;
+    let mut styled = false;
+    while let Some((start, c)) = chars.next() {
+        if c == '\x1b' {
+            let Some((end, _)) = chars.by_ref().find(|&(_, c)| c == 'm') else {
+                break;
+            };
+            if style.color {
+                if !styled {
+                    out.push_str("\x1b[0m");
+                    styled = true;
+                }
+                out.push_str(&line[start..=end]);
+            }
+            continue;
+        }
+        // Variation selectors and combining marks can change the preceding
+        // character's width. Carry them through the cut with that character.
+        let mut end = start + c.len_utf8();
+        while let Some((index, mark)) = chars.next_if(|&(_, c)| c.width() == Some(0)) {
+            end = index + mark.len_utf8();
+        }
+        let cell = &line[start..end];
+        columns += cell.width().max(c.width().unwrap_or(0));
+        if columns >= width {
+            cut.get_or_insert(out.len());
+        }
+        if columns > width {
+            break;
+        }
+        out.push_str(cell);
+    }
+    if let Some(cut) = cut.filter(|_| columns > width) {
+        out.truncate(cut);
+    }
+    if styled {
+        out.push_str("\x1b[0m");
+    }
+    if columns > width {
+        out.push(if style.unicode { '…' } else { '~' });
+    }
+    out
 }
 
 /// A queued line as a dim status line: `queued · <line>`, then the summary
@@ -706,6 +826,7 @@ mod tests {
     use aw_command::StatusSpan;
 
     use super::*;
+    const SCREEN: Screen = Screen { columns: 80, rows: 24 };
 
     fn span(text: &str, color: StatusColor, bold: bool) -> StatusSpan {
         StatusSpan {
@@ -797,7 +918,7 @@ mod tests {
         let mut state = block.lock();
         state.lines = vec![usage()];
         state.column = 2;
-        let first = block.redraw(&mut state, 80);
+        let first = block.redraw(&mut state, SCREEN);
         assert!(first.starts_with("\n\r\x1b[2Kfable-5-2"), "{first:?}");
         assert!(first.ends_with("\x1b[1A\r\x1b[2C"), "{first:?}");
         assert_eq!(state.drawn, 1);
@@ -850,31 +971,87 @@ mod tests {
     }
 
     #[test]
-    fn the_input_row_is_drawn_under_written_text_and_above_the_status_lines() {
+    fn live_lines_are_drawn_before_queued_input_and_status_rows_on_each_write() {
         let block = StatusBlock::new(style(false, true), true);
+        block.set_live_order(vec!["outer".into(), "inner".into()]);
+        block.lock().pending = true;
+        block.set_live("inner", vec!["inner work".into()]);
+        block.set_live("outer", vec!["outer work".into()]);
         let mut state = block.lock();
         state.lines = vec![usage()];
         state.queued = vec![queued("run the tests again", None)];
         state.input = input("› ", "next");
-        let (erase, text, draw) = block.compose(&mut state, "streamed text", false, 80);
+        let (erase, text, draw) = block.compose(&mut state, "streamed text", false, SCREEN);
         assert_eq!(erase, "", "nothing was drawn yet");
         assert_eq!(text, "streamed text");
         assert!(draw.starts_with(HIDE_CURSOR), "the row draws its own cursor: {draw:?}");
         let drawn = rows(&draw);
-        assert_eq!(drawn.len(), 3, "{draw:?}");
-        assert_eq!(drawn[0], "queued · run the tests again");
-        assert_eq!(drawn[1], "› next\x1b[7m \x1b[27m");
-        assert!(drawn[2].starts_with("fable-5-2"), "{draw:?}");
+        assert_eq!(drawn.len(), 5, "{draw:?}");
+        assert_eq!(
+            &drawn[..4],
+            [
+                "outer work",
+                "inner work",
+                "queued · run the tests again",
+                "› next\x1b[7m \x1b[27m"
+            ]
+        );
+        assert!(drawn[4].starts_with("fable-5-2"), "{draw:?}");
         assert!(
-            draw.ends_with("\x1b[3A\r\x1b[13C"),
+            draw.ends_with("\x1b[5A\r\x1b[13C"),
             "the cursor goes back to the end of the text: {draw:?}"
         );
-        assert_eq!(state.drawn, 3);
+        assert_eq!(state.drawn, 5);
 
-        let (erase, _, draw) = block.compose(&mut state, " and more", false, 80);
+        let (erase, _, draw) = block.compose(&mut state, " and more", false, SCREEN);
         assert_eq!(erase, ERASE_BELOW, "each write erases the rows first");
         assert!(!draw.contains(HIDE_CURSOR), "hidden once");
-        assert_eq!(rows(&draw).len(), 3);
+        assert_eq!(rows(&draw), drawn);
+    }
+
+    #[test]
+    fn live_lines_are_cut_on_draw_and_styles_end_at_the_cut() {
+        let line = "\x1b[38:2::1:2:3m日本abc";
+        assert_eq!(
+            render_live(line, style(true, true), 5),
+            "\x1b[0m\x1b[38:2::1:2:3m日本\x1b[0m…"
+        );
+        assert_eq!(render_live(line, style(false, true), 5), "日本…");
+        assert_eq!(render_live(line, style(false, false), 5), "日本~");
+        assert_eq!(render_live(line, style(false, true), 7), "日本abc");
+        assert_eq!(render_live(line, style(false, true), 0), "");
+        assert_eq!(render_live("❤️❤️❤️", style(false, true), 4), "❤️…");
+    }
+
+    #[test]
+    fn live_rows_leave_room_for_the_cursor_and_status_on_a_short_screen() {
+        let block = StatusBlock::new(style(false, true), true);
+        let mut state = block.lock();
+        state.live = vec![("output".into(), vec!["first".into(), "second".into()])];
+        state.lines = vec![usage()];
+        let draw = block.redraw(&mut state, Screen { rows: 3, ..SCREEN });
+        assert_eq!(rows(&draw), ["first", "fable-5-2 · 41k in / 5.2k out · ctx 18%"]);
+        let draw = block.redraw(&mut state, SCREEN);
+        assert_eq!(
+            rows(&draw),
+            ["first", "second", "fable-5-2 · 41k in / 5.2k out · ctx 18%"]
+        );
+    }
+
+    #[test]
+    fn clearing_live_lines_erases_their_rows_with_other_rows_preserved() {
+        let block = StatusBlock::new(style(false, true), true);
+        let mut state = block.lock();
+        state.pending = true;
+        state.live = vec![("output".into(), vec!["working".into()])];
+        state.lines = vec![usage()];
+        assert_eq!(rows(&block.redraw(&mut state, SCREEN)).len(), 2);
+        drop(state);
+
+        block.clear_live();
+        let (erase, _, draw) = block.compose(&mut block.lock(), "", false, SCREEN);
+        assert_eq!(erase, ERASE_BELOW);
+        assert_eq!(rows(&draw), ["fable-5-2 · 41k in / 5.2k out · ctx 18%"]);
     }
 
     #[test]
@@ -901,30 +1078,31 @@ mod tests {
         let block = StatusBlock::new(style(false, true), true);
         let mut state = block.lock();
         state.raw = true;
-        let (_, text, _) = block.compose(&mut state, "one\ntwo\r\nthree", false, 80);
+        let (_, text, _) = block.compose(&mut state, "one\ntwo\r\nthree", false, SCREEN);
         assert_eq!(text, "one\r\ntwo\r\nthree");
-        let (_, text, _) = block.compose(&mut state, "› sent\n", true, 80);
+        let (_, text, _) = block.compose(&mut state, "› sent\n", true, SCREEN);
         assert_eq!(text, "\r\n› sent\r\n", "a user line starts on a line of its own");
-        let (_, text, _) = block.compose(&mut state, "› again\n", true, 80);
+        let (_, text, _) = block.compose(&mut state, "› again\n", true, SCREEN);
         assert_eq!(text, "› again\r\n", "already at the start of one");
 
         state.raw = false;
-        let (_, text, _) = block.compose(&mut state, "one\ntwo", false, 80);
+        let (_, text, _) = block.compose(&mut state, "one\ntwo", false, SCREEN);
         assert_eq!(text, "one\ntwo", "the terminal does it outside raw mode");
     }
 
     #[test]
-    fn a_held_block_hides_the_input_row_and_restores_its_text() {
+    fn a_question_hides_live_lines_and_input_then_restores_them() {
         let block = StatusBlock::new(style(false, true), true);
         let mut state = block.lock();
         state.lines = vec![usage()];
         state.queued = vec![queued("and then this", None)];
         state.input = input("› ", "half typed");
-        let shown = block.redraw(&mut state, 80);
+        state.live = vec![("output".into(), vec!["still working".into()])];
+        let shown = block.redraw(&mut state, SCREEN);
         assert!(shown.contains("› half typed"), "{shown:?}");
 
         state.held = true;
-        let held = block.redraw(&mut state, 80);
+        let held = block.redraw(&mut state, SCREEN);
         assert!(held.starts_with(SHOW_CURSOR), "the question gets the cursor: {held:?}");
         assert_eq!(rows(&held).len(), 1, "only the status line: {held:?}");
         assert!(!held.contains("half typed") && !held.contains("queued"), "{held:?}");
@@ -932,20 +1110,25 @@ mod tests {
         state.held = false;
         state.asking = 1;
         assert_eq!(
-            rows(&block.redraw(&mut state, 80)).len(),
+            rows(&block.redraw(&mut state, SCREEN)).len(),
             1,
             "a key question hides it too"
         );
         state.asking = 0;
         state.quiet_until = Some(Instant::now() + Duration::from_secs(60));
-        assert_eq!(rows(&block.redraw(&mut state, 80)).len(), 1, "and for a moment after");
+        assert_eq!(
+            rows(&block.redraw(&mut state, SCREEN)).len(),
+            1,
+            "and for a moment after"
+        );
         state.quiet_until = Some(Instant::now());
 
-        let back = block.redraw(&mut state, 80);
+        let back = block.redraw(&mut state, SCREEN);
         assert!(back.starts_with(HIDE_CURSOR), "{back:?}");
         assert_eq!(
             rows(&back),
             [
+                "still working",
                 "queued · and then this",
                 "› half typed\x1b[7m \x1b[27m",
                 "fable-5-2 · 41k in / 5.2k out · ctx 18%"

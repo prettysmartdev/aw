@@ -16,7 +16,7 @@ pub(crate) use conversation::ConversationStore;
 pub use log::LogRecord;
 pub(crate) use log::LogSink;
 pub use process::Child;
-pub(crate) use process::ProcessPolicy;
+pub(crate) use process::{KillHandle, ProcessPolicy};
 pub(crate) use state::StateStore;
 pub(crate) use status::StatusBoard;
 pub use status::{StatusColor, StatusLine, StatusSpan};

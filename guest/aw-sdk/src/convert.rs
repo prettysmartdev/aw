@@ -8,8 +8,9 @@
 
 use crate::bindings::types as wit;
 use crate::types::{
-    Blob, CheckRequest, Choice, Custom, Decision, Event, Message, ModelEvent, ModelInfo, Part, Question, Request,
-    ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun, ToolSpec, Usage,
+    Blob, CheckRequest, Choice, Custom, Deadline, Decision, Event, Message, ModelEvent, ModelInfo, OutputStream, Part,
+    Question, Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolOutput, ToolProgress,
+    ToolRefusal, ToolResult, ToolRun, ToolSpec, ToolUpdate, Usage,
 };
 
 /// Converts both ways between an SDK record and its binding, when every
@@ -79,7 +80,87 @@ record!(ToolSpec {
     input_schema,
     ext
 });
-record!(ToolCall { id, name, arguments });
+impl From<wit::ToolCall> for ToolCall {
+    fn from(call: wit::ToolCall) -> Self {
+        Self::new(call.id, call.name, call.arguments)
+    }
+}
+
+impl From<ToolCall> for wit::ToolCall {
+    fn from(call: ToolCall) -> Self {
+        Self {
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+        }
+    }
+}
+
+impl From<wit::ToolOutput> for ToolOutput {
+    fn from(chunk: wit::ToolOutput) -> Self {
+        let stream = match chunk.stream {
+            wit::OutputStream::Stdout => OutputStream::Stdout,
+            wit::OutputStream::Stderr => OutputStream::Stderr,
+        };
+        Self::new(stream, chunk.text)
+    }
+}
+
+impl From<ToolOutput> for wit::ToolOutput {
+    fn from(chunk: ToolOutput) -> Self {
+        let stream = match chunk.stream {
+            OutputStream::Stdout => wit::OutputStream::Stdout,
+            OutputStream::Stderr => wit::OutputStream::Stderr,
+        };
+        Self {
+            stream,
+            text: chunk.text,
+        }
+    }
+}
+
+impl From<wit::ToolProgress> for ToolProgress {
+    fn from(item: wit::ToolProgress) -> Self {
+        Self {
+            output: list(item.output),
+            status: item.status,
+            done: item.done.and_then(crate::progress::fraction),
+            deadline: item.deadline.map(|d| Deadline::new(d.left_ms, d.limit_ms)),
+            ext: item.ext,
+        }
+    }
+}
+
+impl From<ToolProgress> for wit::ToolProgress {
+    fn from(item: ToolProgress) -> Self {
+        Self {
+            output: list(item.output),
+            status: item.status,
+            done: item.done.and_then(crate::progress::fraction),
+            deadline: item.deadline.map(|d| wit::ToolDeadline {
+                left_ms: d.left_ms,
+                limit_ms: d.limit_ms,
+            }),
+            ext: item.ext,
+        }
+    }
+}
+
+impl From<wit::ToolUpdate> for ToolUpdate {
+    fn from(update: wit::ToolUpdate) -> Self {
+        Self::new(update.call_id, update.progress.into())
+    }
+}
+
+impl From<ToolUpdate> for wit::ToolUpdate {
+    fn from(update: ToolUpdate) -> Self {
+        Self {
+            call_id: update.call_id,
+            progress: update.progress.into(),
+        }
+    }
+}
+
 record!(ModelInfo { id, label, ext });
 record!(Blob { mime, data });
 record!(Thinking { text, signature });
@@ -372,6 +453,7 @@ impl From<wit::ToolActivity> for ToolActivity {
     fn from(value: wit::ToolActivity) -> Self {
         match value {
             wit::ToolActivity::Started(call) => ToolActivity::Started(call.into()),
+            wit::ToolActivity::Progress(update) => ToolActivity::Progress(update.into()),
             wit::ToolActivity::Finished(run) => ToolActivity::Finished(run.into()),
             wit::ToolActivity::Refused(refusal) => ToolActivity::Refused(refusal.into()),
         }
@@ -382,6 +464,7 @@ impl From<ToolActivity> for wit::ToolActivity {
     fn from(value: ToolActivity) -> Self {
         match value {
             ToolActivity::Started(call) => wit::ToolActivity::Started(call.into()),
+            ToolActivity::Progress(update) => wit::ToolActivity::Progress(update.into()),
             ToolActivity::Finished(run) => wit::ToolActivity::Finished(run.into()),
             ToolActivity::Refused(refusal) => wit::ToolActivity::Refused(refusal.into()),
         }
@@ -486,6 +569,22 @@ mod tests {
         );
         let back = Message::from(wit::Message::from(message.clone()));
         assert_eq!(back, message);
+    }
+
+    #[test]
+    fn progress_round_trips_through_output_events() {
+        let item = ToolProgress {
+            output: vec![
+                ToolOutput::new(OutputStream::Stdout, "out"),
+                ToolOutput::new(OutputStream::Stderr, "err"),
+            ],
+            status: Some("running".into()),
+            done: Some(0.75),
+            deadline: Some(Deadline::new(10, 40)),
+            ext: vec![("test.ext".into(), "true".into())],
+        };
+        let event = Event::Tool(ToolActivity::Progress(ToolUpdate::new("c", item)));
+        assert_eq!(Event::from(wit::Event::from(event.clone())), event);
     }
 
     #[test]

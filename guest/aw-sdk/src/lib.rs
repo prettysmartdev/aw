@@ -48,7 +48,7 @@
 //! | `input` | [`Input`] | [`input::next`], [`input::take_waiting`], [`input::waiting`] |
 //! | `context` | [`Context`] | [`context::prepare`] |
 //! | `model` | [`Model`] | [`model::complete`] |
-//! | `tools` | [`Tools`], usually through [`macro@tools`] | [`tools::list`], [`tools::call`] |
+//! | `tools` | [`Tools`], usually through [`macro@tools`] | [`tools::list`], [`tools::call`], [`driver::run_tool`] |
 //! | `gate` | [`Gate`] | [`gate::check`], from a gate that wraps others (the host asks the gates on every [`tools::call`]) |
 //! | `prompt` | [`Prompt`] | [`prompt::ask`] |
 //! | `output` | [`Output`] | [`output::render`], [`output::notify`] |
@@ -94,6 +94,7 @@ mod error;
 mod events;
 mod init;
 mod next;
+mod progress;
 mod state;
 mod time;
 mod types;
@@ -271,7 +272,8 @@ pub use aw_sdk_macros::hook;
 /// #[aw::tools]
 /// impl Clock {
 ///     /// Says which hour of the day it is in a time zone.
-///     fn hour(&self, zone: Zone) -> Result<String, String> {
+///     fn hour(&self, zone: Zone, progress: aw::Progress) -> Result<String, String> {
+///         progress.status("Checking the time");
 ///         let utc = 12;
 ///         Ok(format!("{}:00", (utc + i32::from(zone.offset)).rem_euclid(24)))
 ///     }
@@ -284,7 +286,7 @@ pub use config::{Secret, config};
 pub use config_shape::ConfigShape;
 pub use context::Context;
 pub use conversation::Conversation;
-pub use driver::{Completion, Driver};
+pub use driver::{Completion, Driver, ToolOutcome};
 pub use error::{Error, Result};
 pub use events::{Closed, EventSender, Events};
 pub use gate::Gate;
@@ -293,14 +295,15 @@ pub use input::Input;
 pub use model::Model;
 pub use next::Next;
 pub use output::Output;
+pub use progress::Progress;
 pub use prompt::Prompt;
 pub use state::State;
 pub use time::sleep;
 pub use tools::Tools;
 pub use types::{
-    Blob, CheckRequest, Choice, Custom, Decision, Event, Ext, Message, ModelEvent, ModelInfo, Part, Pricing, Question,
-    Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun,
-    ToolSpec, Usage, ext_get,
+    Blob, CheckRequest, Choice, Custom, Deadline, Decision, Event, Ext, Message, ModelEvent, ModelInfo, OutputStream,
+    Part, Pricing, Question, Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolOutput,
+    ToolProgress, ToolRefusal, ToolResult, ToolRun, ToolSpec, ToolUpdate, Usage, ext_get,
 };
 
 /// Runs `future` as a separate task of the component, for work that outlives
@@ -313,9 +316,10 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
 /// types they exchange.
 pub mod prelude {
     pub use crate::{
-        CheckRequest, Completion, Context, Decision, Driver, Event, Events, Gate, Input, Message, Model, ModelEvent,
-        ModelInfo, Next, Output, Part, Prompt, Question, Request, ResultPart, Role, StopReason, ToolActivity, ToolCall,
-        ToolResult, ToolSpec, Tools,
+        CheckRequest, Completion, Context, Deadline, Decision, Driver, Event, Events, Gate, Input, Message, Model,
+        ModelEvent, ModelInfo, Next, Output, OutputStream, Part, Progress, Prompt, Question, Request, ResultPart, Role,
+        StopReason, ToolActivity, ToolCall, ToolOutcome, ToolOutput, ToolProgress, ToolResult, ToolSpec, ToolUpdate,
+        Tools,
     };
 }
 
@@ -490,8 +494,8 @@ macro_rules! __export {
                 async fn list() -> $crate::Result<::std::vec::Vec<$crate::__private::wit::ToolSpec>> {
                     $crate::tools::export::list::<$hook>().await
                 }
-                async fn call(call: $crate::__private::wit::ToolCall) -> $crate::Result<$crate::__private::wit::ToolResult> {
-                    $crate::tools::export::call::<$hook>(call).await
+                async fn call(call: $crate::__private::wit::ToolCall) -> $crate::tools::export::Call {
+                    $crate::tools::export::call::<$hook>(call)
                 }
             }
             #[cfg(all(target_family = "wasm", not(test)))]

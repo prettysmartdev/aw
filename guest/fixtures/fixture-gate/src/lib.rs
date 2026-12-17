@@ -80,7 +80,8 @@ impl exports::aw::hooks::gate::Guest for Gate {
                 name: name.clone(),
                 arguments: "{}".to_string(),
             };
-            let outcome = match tools::call(call).await {
+            let (_, result) = tools::call(call).await;
+            let outcome = match result.await {
                 Ok(_) => "ok".to_string(),
                 Err(HookError::Denied(reason)) => format!("denied: {reason}"),
                 Err(other) => format!("{other:?}"),

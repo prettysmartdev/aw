@@ -1,5 +1,8 @@
 //! Driver hooks: the agent loop itself.
 
+mod tool;
+pub use tool::{ToolOutcome, run_tool};
+
 use std::mem;
 
 use futures::{FutureExt, pin_mut, select_biased};

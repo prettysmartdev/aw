@@ -1,0 +1,16 @@
+{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"aw:tool_call","id":"aw_tc_n_2","status":"in_progress","call_id":"c1","name":"list","arguments":"{}"}}
+{"type":"aw:tool_call.output.delta","sequence_number":3,"item_id":"aw_tc_n_2","output_index":0,"call_id":"c1","stream":"stdout","delta":"5%\r10%"}
+{"type":"aw:tool_call.output.delta","sequence_number":4,"item_id":"aw_tc_n_2","output_index":0,"call_id":"c1","stream":"stderr","delta":"warning\n"}
+{"type":"aw:tool_call.progress","sequence_number":5,"item_id":"aw_tc_n_2","call_id":"c1","status":"reading","done":0.25,"deadline_ms":750}
+{"type":"aw:tool_call.progress","sequence_number":6,"item_id":"aw_tc_n_2","call_id":"c1","status":"reading","done":0.5,"deadline_ms":750}
+{"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"type":"aw:tool_call","id":"aw_tc_n_2","status":"completed","call_id":"c1","name":"list","arguments":"{}"}}
+{"type":"response.output_item.added","sequence_number":8,"output_index":1,"item":{"type":"aw:tool_result","id":"aw_tr_n_3","status":"completed","call_id":"c1","output":"a\nb","is_error":false,"duration_ms":7}}
+{"type":"response.output_item.done","sequence_number":9,"output_index":1,"item":{"type":"aw:tool_result","id":"aw_tr_n_3","status":"completed","call_id":"c1","output":"a\nb","is_error":false,"duration_ms":7}}
+{"type":"response.output_item.added","sequence_number":10,"output_index":2,"item":{"type":"aw:tool_call","id":"aw_tc_n_4","status":"in_progress","call_id":"c2","name":"list","arguments":"{}"}}
+{"type":"response.output_item.done","sequence_number":11,"output_index":2,"item":{"type":"aw:tool_call","id":"aw_tc_n_4","status":"completed","call_id":"c2","name":"list","arguments":"{}"}}
+{"type":"response.output_item.added","sequence_number":12,"output_index":3,"item":{"type":"aw:tool_result","id":"aw_tr_n_5","status":"refused","call_id":"c2","name":"list","output":"denied by the gate","is_error":true}}
+{"type":"response.output_item.done","sequence_number":13,"output_index":3,"item":{"type":"aw:tool_result","id":"aw_tr_n_5","status":"refused","call_id":"c2","name":"list","output":"denied by the gate","is_error":true}}
+{"type":"response.output_item.added","sequence_number":14,"output_index":4,"item":{"type":"aw:tool_call","id":"aw_tc_n_6","status":"in_progress","call_id":"c3","name":"list","arguments":"{}"}}
+{"type":"response.output_item.done","sequence_number":15,"output_index":4,"item":{"type":"aw:tool_call","id":"aw_tc_n_6","status":"incomplete","call_id":"c3","name":"list","arguments":"{}"}}
+{"type":"response.output_item.added","sequence_number":16,"output_index":5,"item":{"type":"aw:tool_result","id":"aw_tr_n_7","status":"completed","call_id":"c3","output":"[interrupted by the user]","is_error":true,"duration_ms":9}}
+{"type":"response.output_item.done","sequence_number":17,"output_index":5,"item":{"type":"aw:tool_result","id":"aw_tr_n_7","status":"completed","call_id":"c3","output":"[interrupted by the user]","is_error":true,"duration_ms":9}}

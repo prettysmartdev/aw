@@ -37,6 +37,7 @@ use content::{Format, Kind};
 use url::Url;
 
 const MIB: u64 = 1024 * 1024;
+const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Headers the model may set only with `headers_from_model = true`.
 const GUARDED_HEADERS: [&str; 3] = ["host", "authorization", "cookie"];
@@ -162,6 +163,44 @@ struct Fetched {
     cut: bool,
 }
 
+struct DownloadProgress {
+    length: Option<u64>,
+    last_report: Option<Duration>,
+}
+
+impl DownloadProgress {
+    fn update(&mut self, elapsed: Duration, bytes: u64) -> Option<(String, Option<f64>)> {
+        if self
+            .last_report
+            .is_some_and(|last| elapsed.saturating_sub(last) < DOWNLOAD_PROGRESS_INTERVAL)
+        {
+            return None;
+        }
+        self.last_report = Some(elapsed);
+        let size = content::size(bytes);
+        match self.length {
+            Some(length) => {
+                let done = if length == 0 {
+                    1.0
+                } else {
+                    (bytes as f64 / length as f64).min(1.0)
+                };
+                Some((format!("{size} / {}", content::size(length)), Some(done)))
+            }
+            None => Some((size, None)),
+        }
+    }
+}
+
+fn content_length(value: &str) -> Option<u64> {
+    let value = value.trim_ascii();
+    if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        value.parse().ok()
+    } else {
+        None
+    }
+}
+
 #[aw::hook(permissions(http = ["*:443"], fs = [{ mode = "rw" }]))]
 impl Tools for Fetch {
     async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
@@ -185,7 +224,7 @@ impl Tools for Fetch {
                 Err(error) => Err(format!("invalid arguments for fetch: {error}")),
             },
             "download" => match call.args::<DownloadArgs>() {
-                Ok(args) => self.timed(self.download(args)).await,
+                Ok(args) => self.timed(self.download(args, call.progress())).await,
                 Err(error) => Err(format!("invalid arguments for download: {error}")),
             },
             _ => return next.call(call).await,
@@ -273,7 +312,7 @@ impl Fetch {
     }
 
     /// `download`: the answer, the status line and whether it failed.
-    async fn download(&self, args: DownloadArgs) -> Result<(String, String, bool), String> {
+    async fn download(&self, args: DownloadArgs, progress: Progress) -> Result<(String, String, bool), String> {
         let url = Url::parse(&args.url)?;
         let target = self.target(&args.path)?;
         if target.exists() && !args.overwrite.unwrap_or(false) {
@@ -292,7 +331,7 @@ impl Fetch {
             .into_owned();
         std::fs::create_dir_all(dir).map_err(|error| format!("could not create {}: {error}", dir.display()))?;
         let temp = dir.join(format!(".{name}.aw-download"));
-        let written = self.save(url, &temp).await;
+        let written = self.save(url, &temp, &progress).await;
         let (url, status, content_type, size, sha) = match written {
             Ok(saved) => saved,
             Err(message) => {
@@ -325,36 +364,44 @@ impl Fetch {
 
     /// Writes the body of `url` to `temp`: the final URL, status, content
     /// type, size and SHA-256.
-    async fn save(&self, url: Url, temp: &Path) -> Result<(Url, u16, Option<String>, u64, String), String> {
+    async fn save(
+        &self,
+        url: Url,
+        temp: &Path,
+        progress: &Progress,
+    ) -> Result<(Url, u16, Option<String>, u64, String), String> {
         let mut file = std::fs::File::create(temp).map_err(|error| write_error(temp, &error))?;
         let mut hash = Sha256::new();
         let mut size = 0u64;
         let limit = self.max_download_bytes;
-        let mut write = |chunk: &[u8]| -> Result<(), String> {
-            size += chunk.len() as u64;
-            if size > limit {
-                return Err(format!(
-                    "the file is larger than max_download_bytes ({}); nothing was saved",
-                    content::size(limit)
-                ));
-            }
+        let mut write = |size: &mut u64, chunk: &[u8]| -> Result<(), String> {
+            let next = size
+                .checked_add(chunk.len() as u64)
+                .filter(|next| *next <= limit)
+                .ok_or_else(|| {
+                    format!(
+                        "the file is larger than max_download_bytes ({}); nothing was saved",
+                        content::size(limit)
+                    )
+                })?;
             hash.update(chunk);
-            file.write_all(chunk).map_err(|error| write_error(temp, &error))
+            file.write_all(chunk).map_err(|error| write_error(temp, &error))?;
+            *size = next;
+            Ok(())
         };
         let (url, status, content_type) = match url.scheme.as_str() {
             "data" | "file" => {
                 self.check(&url, "GET")?;
                 let (content_type, bytes) = local(&url)?;
-                write(&bytes)?;
+                write(&mut size, &bytes)?;
                 (url, 200, content_type)
             }
             _ => {
                 let (url, response) = self.send(url, "GET", &BTreeMap::new(), Vec::new()).await?;
                 let status = response.status();
                 let content_type = response.header("content-type").map(str::to_string);
-                if let Some(length) = response
-                    .header("content-length")
-                    .and_then(|value| value.parse::<u64>().ok())
+                let length = response.header("content-length").and_then(content_length);
+                if let Some(length) = length
                     && length > limit
                 {
                     return Err(format!(
@@ -364,13 +411,29 @@ impl Fetch {
                     ));
                 }
                 let mut body = response.into_body();
+                let mut reports = DownloadProgress {
+                    length,
+                    last_report: None,
+                };
+                let started = Instant::now();
+                let mut report = |size| {
+                    if let Some((status, done)) = reports.update(started.elapsed(), size) {
+                        progress.status(status);
+                        if let Some(done) = done {
+                            progress.done(done);
+                        }
+                    }
+                };
                 while let Some(chunk) = body.chunk().await.map_err(|error| error.to_string())? {
-                    write(&chunk)?;
+                    write(&mut size, &chunk)?;
+                    report(size);
+                }
+                if size == 0 {
+                    report(size);
                 }
                 (url, status, content_type)
             }
         };
-        drop(write);
         file.flush().map_err(|error| write_error(temp, &error))?;
         let sha = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
         Ok((url, status, content_type, size, sha))
@@ -662,5 +725,44 @@ mod config_tests {
             assert!(!error.contains("secret"));
         }
         assert!(valid_header_value("Bearer valid-token").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    fn download_reports_bytes_and_fraction_at_most_four_times_per_second() {
+        for length in [Some(4_000_000), None] {
+            let mut reports = DownloadProgress {
+                length,
+                last_report: None,
+            };
+            let first = reports.update(Duration::ZERO, 1_200_000);
+            let within_window = reports.update(Duration::from_millis(249), 1_600_000);
+            let next = reports.update(Duration::from_millis(250), 2_000_000);
+            assert_eq!(within_window, None);
+            if length.is_some() {
+                assert_eq!(first, Some(("1.2 MB / 4.0 MB".into(), Some(0.3))));
+                assert_eq!(next, Some(("2.0 MB / 4.0 MB".into(), Some(0.5))));
+            } else {
+                assert_eq!(first, Some(("1.2 MB".into(), None)));
+                assert_eq!(next, Some(("2.0 MB".into(), None)));
+            }
+        }
+    }
+
+    #[test]
+    fn only_decimal_content_lengths_fit_for_progress() {
+        for length in ["", "  ", "-1", "+1", "1.0", "1, 1", "NaN", "18446744073709551616"] {
+            assert_eq!(content_length(length), None);
+        }
+        assert_eq!(content_length(" 4000000\t"), Some(4_000_000));
+        let mut empty = DownloadProgress {
+            length: content_length("0"),
+            last_report: None,
+        };
+        assert_eq!(empty.update(Duration::ZERO, 0), Some(("0 B / 0 B".into(), Some(1.0))));
     }
 }

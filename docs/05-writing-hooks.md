@@ -208,6 +208,80 @@ Add `schemars = "1"` to the crate's dependencies. A tools hook sees files only t
 
 A hook that needs more than text back, such as a status for the tool line, implements `aw::Tools` itself: `list` returns `ToolSpec::new::<Args>(name, description)` with the specs of `next.list()`, and `call` answers its own calls with `ToolResult::ok` or `ToolResult::error` and passes the rest to `next.call`. `ToolResult::with_status("exit 101")` sets the few words output hooks show beside the call; models never see them. `guest/components/aw-tools-shell` is one. A result's content is a list of parts: `ToolResult::new(id, parts)` takes text, blobs (images the model can see, as `aw-mcp` passes on) and `custom` data. A call that reaches the end of the stack fails with `invalid-input`.
 
+### Reporting progress
+
+A tool that takes a while can say what it is doing while it runs. Give a `#[aw::tools]` method a last parameter of type `aw::Progress` (after the arguments, if it has any; it is not part of the tool's schema), or, in your own `Tools::call`, take it with `call.progress()`:
+
+- `progress.output(OutputStream::Stdout, text)` (or `Stderr`): output as it arrives, such as a command's lines. The chat shows the latest lines under the tool's line.
+- `progress.status(text)`: where the call is, in a few words, such as `12/40 tests`.
+- `progress.done(fraction)`: how much is done, from 0.0 to 1.0.
+- `progress.deadline(Deadline::new(left_ms, limit_ms))`: how long the call may still run before it is killed, and the whole limit. A program's limit is `child.time_limit()`, the hook's `call_timeout_ms`; the chat shows the time left during its last fifth.
+
+```rust
+use aw::process::Command;
+use aw::{Deadline, OutputStream, Progress};
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Make;
+
+#[derive(Deserialize, JsonSchema)]
+struct Target {
+    /// The make target to build.
+    target: String,
+}
+
+#[aw::tools(permissions(process = ["make"], fs = [{ mode = "rw" }]))]
+impl Make {
+    /// Builds a make target and returns its output.
+    async fn make(&self, args: Target, progress: Progress) -> Result<String, String> {
+        let mut child = Command::new("make").arg(args.target).spawn().map_err(|error| error.to_string())?;
+        let limit = child.time_limit();
+        progress.deadline(Deadline::new(limit, limit));
+        let mut log = String::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            while let Some(line) = stdout.line().await {
+                progress.output(OutputStream::Stdout, format!("{line}\n"));
+                log.push_str(&line);
+                log.push('\n');
+            }
+        }
+        let status = child.wait().await;
+        if status.success() { Ok(log) } else { Err(format!("{status}\n{log}")) }
+    }
+}
+```
+
+Reporting never blocks and never fails: the calls return nothing, and a report nobody reads (a call made with `ToolCall::new`, one whose caller discards progress, or after the call has returned) is dropped. Only the result reaches the model; progress goes to the output stack and is never part of the conversation. Send output as text, and send it as it comes rather than all at the end. aw cuts each item to 16 KiB on its way up, and a driver built with `aw::driver::run_tool`, as the default one is, sends the output stack at most one item per call every 100 ms, joining what came in between.
+
+If the caller stops waiting, because the user pressed Ctrl-C, the SDK drops the call's work: the future running your method is dropped, with every `Child` it holds, which kills those programs. A hook that does not end the call within 250 ms has the programs it started during the call killed by aw.
+
+A tools middleware's `next.call(call)` passes the progress of the hooks below up to its own caller unchanged. To change or hide it, use `next.call_with(call, filter)`: `filter` gets each `ToolProgress` item in order and returns the item to pass on, changed or not, or `None` to drop it. A middleware that redacts results should redact their live output too:
+
+```rust
+use aw::prelude::*;
+
+/// Hides what the tools below print while they run.
+#[derive(serde::Deserialize)]
+struct Quiet;
+
+#[aw::hook]
+impl Tools for Quiet {
+    async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
+        next.list().await
+    }
+
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<ToolResult> {
+        next.call_with(call, |mut item| {
+            item.output.clear();
+            Some(item)
+        })
+        .await
+    }
+}
+```
+
 ## Starting programs
 
 `aw::process::Command` starts a program the hook is granted in `permissions.process`, with arguments passed as they are and no shell:
@@ -241,6 +315,7 @@ Without `cwd(dir)` the program runs in the hook's first granted directory; a `cw
 - `aw::terminal::read_line(prompt)` returns the line as the user typed it, slash commands included, or `None` at Ctrl-D or the end of a one-shot input. The input hook dispatches slash commands; the default one handles `/help` and `/quit`.
 - `aw::terminal::read_key()` returns an `aw::terminal::Key`: `Char(c)`, `Enter`, `Escape`, `Tab`, `Up`, `Down`, `Left`, `Right`, or `Named(name)` for `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`, `back-tab`, `insert` and `f1` to `f12` (`key.is_named("page-up")`). `Key` is `#[non_exhaustive]`, so a `match` needs a `_` arm.
 - `aw::terminal::suggest(text)` suggests the user's next message: the next line read shows it dim, marked `⇥ tab`, and it becomes input only if the user takes it with Tab and sends it. The last suggestion before that line wins. It needs `permissions(suggest)` and `permissions = { suggest = true }`, not `terminal`; without it, it fails with `TerminalError::Io` and aw shows AW0237 once. aw keeps plain text, the first line, at most 200 characters, and ignores it when the user is not chatting. A tools hook might suggest the obvious follow-up after a call: `aw::terminal::suggest("run the tests again")?`.
+- `aw::terminal::set_live(&lines)` draws the hook's live lines directly under the cursor's line, such as the latest output of a running tool, and redraws them around everything else written; `set_live(&[])` removes them. It needs the `terminal` grant, as writing does. aw keeps colours and styling only, at most 20 lines, each cut to the terminal's width, removes them at the end of every turn and draws nothing outside a chat or when stderr is not a terminal. An output hook learns of a running call's progress as `Event::Tool(ToolActivity::Progress(update))`, between its `Started` and `Finished`: `update.call_id` and `update.progress`, a `ToolProgress` with `output` (`ToolOutput`s, each `stream` and `text`), `status`, `done` and `deadline`, each set only when the tool reported it. `guest/components/aw-output-cli` draws them with `set_live`.
 - `aw::status::set(&lines)` keeps a few lines on screen under the input and the spinner, such as usage after each turn; `aw::status::clear()` removes them. A line is spans of text with a `Color` (`Accent`, `Success`, `Warning`, `Error`, `Muted`) and `bold()`. The hook needs `#[aw::hook(permissions(status = 1))]` and the manifest grant, at most 8 lines; setting more lines than granted is refused whole with `StatusError::Denied`, which `?` turns into `aw::Error::Denied`. aw removes control characters, cuts lines to the width and draws nothing without a terminal. `guest/components/aw-status-usage`, aw's usage status line, is a complete example: output middleware that passes every event on and draws its line after each completion, with a `/usage` command, a `show_usage` switch (`/show-usage`) and a run-time `fields` setting (see [Settings and slash commands](#settings-and-slash-commands)).
 
 ```rust
@@ -277,7 +352,7 @@ async fn tune() -> Result<String, manifest::ManifestError> {
 
 A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::tools::call(call)`, `aw::prompt::ask(question)`, `aw::output::notify(event)` and so on. A driver shows each completion with `aw::driver::render(events)`, which sends the events to the output stack while it assembles the message and returns a `Completion`: the message, its tool calls, the stop reason and usage, and whether the user interrupted it. Output hooks only observe. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
 
-aw sends every `aw::tools::call` through the gates before a tool runs, so no hook asks the gates itself: a driver calls `aw::tools::call` and never `aw::gate::check`. When the call does not run, because the gates denied it, no gate allowed it, no tool of that name is listed or a gate's answer named another tool, it returns `Err(aw::Error::Denied(reason))`; a driver gives the model a refused result with that reason and reports `ToolActivity::Refused` to the output stack. Driver, input, context, model and tools hooks may call tools, and a call from any of them but the driver reaches the gates with the hook's name as `origin`. A gate, prompt or output hook that does not also implement `Tools` gets `Denied` for every call. `aw::gate::check` remains for a gate that wraps others. A driver built against an older `aw-sdk` that still calls `gate::check` keeps working, but the gates run twice for each call, asking the user twice when the gate asks: rebuild it without that call.
+aw sends every `aw::tools::call` through the gates before a tool runs, so no hook asks the gates itself: a driver calls `aw::tools::call` and never `aw::gate::check`. When the call does not run, because the gates denied it, no gate allowed it, no tool of that name is listed or a gate's answer named another tool, it returns `Err(aw::Error::Denied(reason))`; a driver gives the model a refused result with that reason and reports `ToolActivity::Refused` to the output stack. `aw::tools::call` returns only the result and discards the call's progress. A driver runs the model's calls with `aw::driver::run_tool(call)` instead: it sends `ToolActivity::Started`, the call's progress (`ToolActivity::Progress`, at most every 100 ms) and `Finished` or `Refused` to the output stack, never to the conversation, and returns a `ToolOutcome`: `Ran(result)`, `Refused(reason)`, or `Interrupted { duration_ms }` when the user pressed Ctrl-C. The call is then already cancelled, and the driver records a result for it, reports `Finished` with that result, and ends the turn, as the default driver does. Driver, input, context, model and tools hooks may call tools, and a call from any of them but the driver reaches the gates with the hook's name as `origin`. A gate, prompt or output hook that does not also implement `Tools` gets `Denied` for every call. `aw::gate::check` remains for a gate that wraps others. A driver built against an older `aw-sdk` that still calls `gate::check` keeps working, but the gates run twice for each call, asking the user twice when the gate asks: rebuild it without that call.
 
 A tools middleware passes on the call it was given with `next.call(call)` without the gates being asked again. If it changes the call or makes another, for example a code-mode tool that runs several, aw gates that call with the middleware as `origin`; see [Tool calls and gates](01-concepts.md#tool-calls-and-gates).
 

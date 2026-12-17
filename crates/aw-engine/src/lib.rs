@@ -24,6 +24,7 @@
 // Generated from the WIT packages; their documentation is the WIT's.
 #[allow(missing_docs)]
 mod bindings;
+mod calls;
 mod catalog;
 mod commands;
 mod component_store;
@@ -60,7 +61,7 @@ pub use host::{
     TerminalError, TerminalInfo, TerminalStream,
 };
 pub use inspect::{ComponentInfo, ExportedHook, InspectError};
-pub use live::{HookCall, LiveHook, LiveHooks};
+pub use live::{HookCall, LiveHook, LiveHooks, RunningTool};
 pub use manifest::{AppliesAt, EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest};
 pub use runtime::Runtime;
 pub use session::{

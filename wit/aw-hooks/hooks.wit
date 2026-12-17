@@ -67,10 +67,18 @@ interface model {
 /// the host gave it, unchanged and still in flight; any other call it
 /// makes is gated with the middleware as `origin`. `list` is not gated.
 interface tools {
-    use types.{tool-spec, tool-call, tool-result, hook-error};
+    use types.{tool-spec, tool-call, tool-result, tool-progress, hook-error};
 
     %list: async func() -> result<list<tool-spec>, hook-error>;
-    call: async func(call: tool-call) -> result<tool-result, hook-error>;
+
+    /// Runs `call`. The stream carries the call's progress while it runs and
+    /// ends no later than the future settles; the future settles exactly
+    /// once with the result. Dropping both cancels the call.
+    ///
+    /// The future is the one failure channel: a failed call's stream simply
+    /// ends. A call the host refuses has an empty stream and a future
+    /// already settled with `denied`.
+    call: async func(call: tool-call) -> tuple<stream<tool-progress>, future<result<tool-result, hook-error>>>;
 }
 
 /// Decides whether a tool call may run. The host calls the gates for every

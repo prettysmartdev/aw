@@ -5,7 +5,7 @@ wasmtime::component::bindgen!({
         package aw:engine;
 
         world host {
-            import aw:hooks/types@0.1.1;
+            import aw:hooks/types@0.2.0;
             import aw:host/state@0.1.1;
             import aw:host/conversation@0.1.1;
             import aw:host/log@0.1.1;
@@ -24,6 +24,7 @@ wasmtime::component::bindgen!({
         "aw:host/process.[method]child.take-stdout": store | trappable,
         "aw:host/process.[method]child.take-stderr": store | trappable,
         "aw:host/process.[method]child.kill": trappable,
+        "aw:host/process.[method]child.time-limit": trappable,
         "aw:host/process.[method]child.wait": store | trappable,
     },
     with: { "aw:host/process.child": crate::host::Child },

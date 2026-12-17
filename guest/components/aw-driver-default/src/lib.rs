@@ -8,6 +8,11 @@
 //! refused result and the loop goes on. A failed turn ends; in a one-shot run
 //! it ends the run with the error.
 //!
+//! Ctrl-C during a tool call stops it: its result is `[interrupted by the
+//! user]`, the later calls of the same message are recorded as not run
+//! without starting, and the turn ends as an interrupted completion does.
+//! Live progress goes to the output stack only, never into the conversation.
+//!
 //! The output stack sees each completion as it streams and hears
 //! `session-start`, `turn-start` and `turn-end` around each turn, each tool
 //! call's activity, `error` for a failure that ended a turn other than the
@@ -24,10 +29,9 @@
 //! for the turn boundary. The driver reads both settings once per turn.
 
 use std::ops::ControlFlow;
-use std::time::Instant;
 
 use aw::prelude::*;
-use aw::{Conversation, ToolRefusal, ToolRun, context, driver, input, model, output, terminal, tools};
+use aw::{Conversation, ToolOutcome, ToolRefusal, ToolRun, context, driver, input, model, output, terminal, tools};
 use serde::Deserialize;
 
 /// The driver's config.
@@ -170,9 +174,12 @@ impl Loop {
             if !completion.message.is_empty() {
                 Conversation::append(&completion.message)?;
             }
-            let mut results = Vec::with_capacity(completion.calls.len());
-            for call in completion.calls {
-                results.push(run_tool(call, &req).await?);
+            let (results, interrupted) = run_calls(completion.calls, |call| run_tool(call, &req)).await?;
+            if interrupted {
+                // Like a completion the user interrupted: the turn ends
+                // here, and messages still queued stay with the user.
+                Conversation::append(&Message::tool_results(results))?;
+                return Ok(());
             }
             let flow = finish_completion(
                 results,
@@ -241,25 +248,75 @@ fn complete(req: Request) -> Events {
     events
 }
 
-/// Runs `call` if it was offered, and returns what the model is told. The
-/// host consults the gates on `tools::call`; a call they deny comes back as
-/// `denied` and is reported as refused.
-async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<ToolResult> {
+/// Runs `call` if it was offered, and returns what the model is told and
+/// whether the user interrupted it. The host consults the gates on the
+/// call; a call they deny is reported as refused. The call's live progress
+/// goes to the output stack only, never into the conversation.
+async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<Ran> {
     if let Some(reason) = unoffered(&call, req) {
-        return refuse(call, reason).await;
+        return Ok(Ran::Done(refuse(call, reason).await?));
     }
-    output::notify(Event::Tool(ToolActivity::Started(call.clone()))).await?;
-    let started = Instant::now();
-    let outcome = outcome(&call, tools::call(call.clone()).await);
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    match outcome {
-        Outcome::Ran(result) => {
-            let run = ToolRun::new(call, result.clone(), duration_ms);
+    match driver::run_tool(call.clone()).await? {
+        ToolOutcome::Ran(result) => Ok(Ran::Done(result)),
+        ToolOutcome::Refused(reason) => Ok(Ran::Done(refusal(call, reason).0)),
+        ToolOutcome::Interrupted { duration_ms } => {
+            let (result, run) = interrupted(call, duration_ms);
             output::notify(Event::Tool(ToolActivity::Finished(run))).await?;
-            Ok(result)
+            Ok(Ran::Interrupted(result))
         }
-        Outcome::Refused(reason) => refuse(call, reason).await,
+        // An outcome this driver does not know: the model sees it failed.
+        _ => Ok(Ran::Done(ToolResult::error(
+            &call.id,
+            "the tool call ended in a way the driver does not know",
+        ))),
     }
+}
+
+/// How one tool call of a step ended, for the step.
+#[derive(Debug, PartialEq)]
+enum Ran {
+    /// The call is over: the model is told this result.
+    Done(ToolResult),
+    /// The user interrupted the call: this result is recorded and the turn
+    /// ends.
+    Interrupted(ToolResult),
+}
+
+/// Runs the calls of one assistant message in order with `run`. When the
+/// user interrupts one, every call after it is recorded as not run, and
+/// none of them starts. Returns a result for every call, so each tool use
+/// keeps its result, and whether the step was interrupted.
+async fn run_calls<F: std::future::Future<Output = aw::Result<Ran>>>(
+    calls: Vec<ToolCall>,
+    mut run: impl FnMut(ToolCall) -> F,
+) -> aw::Result<(Vec<ToolResult>, bool)> {
+    let mut results = Vec::with_capacity(calls.len());
+    let mut calls = calls.into_iter();
+    for call in calls.by_ref() {
+        match run(call).await? {
+            Ran::Done(result) => results.push(result),
+            Ran::Interrupted(result) => {
+                results.push(result);
+                results.extend(calls.map(|call| not_run(&call)));
+                return Ok((results, true));
+            }
+        }
+    }
+    Ok((results, false))
+}
+
+/// The result of a call the user interrupted, and the run the output stack
+/// sees as finished.
+fn interrupted(call: ToolCall, duration_ms: u64) -> (ToolResult, ToolRun) {
+    let result = ToolResult::error(&call.id, "[interrupted by the user]").with_status("interrupted");
+    let run = ToolRun::new(call, result.clone(), duration_ms);
+    (result, run)
+}
+
+/// The result of a call that never started because the turn was
+/// interrupted before it.
+fn not_run(call: &ToolCall) -> ToolResult {
+    ToolResult::error(&call.id, "not run: the turn was interrupted")
 }
 
 /// Why `call` is refused before it reaches the host: it names a tool that
@@ -270,24 +327,6 @@ fn unoffered(call: &ToolCall, req: &Request) -> Option<String> {
         None
     } else {
         Some(format!("there is no tool named `{}`", call.name))
-    }
-}
-
-/// How a call to the tools stack ended.
-#[derive(Debug, PartialEq)]
-enum Outcome {
-    /// The call ran, successfully or not: the model is told its result.
-    Ran(ToolResult),
-    /// The gates, or the host, refused the call for this reason.
-    Refused(String),
-}
-
-/// What `tools::call` returning `result` means for `call`.
-fn outcome(call: &ToolCall, result: aw::Result<ToolResult>) -> Outcome {
-    match result {
-        Ok(result) => Outcome::Ran(result),
-        Err(aw::Error::Denied(reason)) => Outcome::Refused(reason),
-        Err(error) => Outcome::Ran(ToolResult::error(&call.id, error.to_string())),
     }
 }
 
@@ -543,8 +582,6 @@ mod tests {
 
     #[test]
     fn a_call_the_gates_deny_is_refused_with_their_reason() {
-        let denied = outcome(&call("read_file"), Err(aw::Error::Denied("the user said no".into())));
-        assert_eq!(denied, Outcome::Refused("the user said no".into()));
         let (result, activity) = refusal(call("read_file"), "the user said no".into());
         assert_eq!(result.call_id, "call_1");
         assert!(result.is_error);
@@ -556,10 +593,66 @@ mod tests {
     }
 
     #[test]
-    fn other_failures_are_results_the_model_sees() {
-        let ran = outcome(&call("read_file"), Err(aw::Error::Backend("disk on fire".into())));
-        assert_eq!(ran, Outcome::Ran(ToolResult::error("call_1", "disk on fire")));
-        let ok = ToolResult::ok("call_1", "contents");
-        assert_eq!(outcome(&call("read_file"), Ok(ok.clone())), Outcome::Ran(ok));
+    fn an_interrupted_call_is_recorded_as_interrupted_and_finished() {
+        let (result, run) = interrupted(call("shell"), 1_200);
+        assert_eq!(result.call_id, "call_1");
+        assert!(result.is_error);
+        assert_eq!(result.text(), "[interrupted by the user]");
+        assert_eq!(result.status.as_deref(), Some("interrupted"));
+        assert_eq!(run, ToolRun::new(call("shell"), result, 1_200));
+    }
+
+    #[test]
+    fn calls_after_an_interrupted_one_never_start_and_are_recorded_as_not_run() {
+        let calls = vec![
+            ToolCall::new("a", "read_file", "{}"),
+            ToolCall::new("b", "shell", "{}"),
+            ToolCall::new("c", "shell", "{}"),
+            ToolCall::new("d", "read_file", "{}"),
+        ];
+        let started = RefCell::new(Vec::new());
+        let (results, interrupted_step) = finish(run_calls(calls, |call| {
+            started.borrow_mut().push(call.id.clone());
+            ready(Ok(if call.id == "b" {
+                Ran::Interrupted(interrupted(call, 5).0)
+            } else {
+                Ran::Done(ToolResult::ok(&call.id, "done"))
+            }))
+        }))
+        .unwrap();
+        assert!(interrupted_step, "the turn must end as interrupted");
+        assert_eq!(*started.borrow(), ["a", "b"]);
+        let ids: Vec<_> = results.iter().map(|result| result.call_id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d"], "every tool use keeps its result, in order");
+        assert_eq!(results[0], ToolResult::ok("a", "done"));
+        assert_eq!(results[1].text(), "[interrupted by the user]");
+        for result in &results[2..] {
+            assert!(result.is_error);
+            assert_eq!(result.text(), "not run: the turn was interrupted");
+        }
+    }
+
+    #[test]
+    fn a_step_without_an_interrupt_runs_every_call() {
+        let calls = vec![ToolCall::new("a", "read_file", "{}"), ToolCall::new("b", "shell", "{}")];
+        let (results, interrupted_step) = finish(run_calls(calls, |call| {
+            ready(Ok(Ran::Done(ToolResult::ok(&call.id, "done"))))
+        }))
+        .unwrap();
+        assert!(!interrupted_step);
+        assert_eq!(results, [ToolResult::ok("a", "done"), ToolResult::ok("b", "done")]);
+    }
+
+    #[test]
+    fn a_failed_call_stops_the_step_without_starting_the_rest() {
+        let calls = vec![ToolCall::new("a", "read_file", "{}"), ToolCall::new("b", "shell", "{}")];
+        let mut started = 0;
+        let error = aw::Error::Backend("output failed".into());
+        let result = finish(run_calls(calls, |_| {
+            started += 1;
+            ready(Err(error.clone()))
+        }));
+        assert_eq!(result, Err(error));
+        assert_eq!(started, 1);
     }
 }

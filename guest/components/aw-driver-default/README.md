@@ -4,6 +4,12 @@ The default driver reads a user message, asks the model for a completion,
 runs any tool calls, and repeats until the model answers without tools.
 `max_steps` limits the completions in one turn (default: 100).
 
+While a tool runs, its live output and progress go to the output stack
+only, never into the conversation. Ctrl-C during a tool call stops it: the
+call's result is `[interrupted by the user]`, every later call of the same
+model message is recorded as `not run: the turn was interrupted` without
+starting, and the turn ends as it does when a completion is interrupted.
+
 The `queued` setting decides when messages submitted during a turn enter
 the conversation:
 

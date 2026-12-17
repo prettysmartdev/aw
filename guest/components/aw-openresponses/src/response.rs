@@ -4,7 +4,9 @@
 //! [`Responder`] holds no I/O: it turns what happened into the lines to
 //! write, so the translation is tested on its own.
 
-use aw::{Error, ModelEvent, Question, StopReason, ToolActivity, Usage};
+use std::collections::BTreeMap;
+
+use aw::{Deadline, Error, ModelEvent, OutputStream, Question, StopReason, ToolActivity, ToolCall, ToolUpdate, Usage};
 use serde_json::{Value, json};
 
 use crate::request::Create;
@@ -34,8 +36,9 @@ struct Response {
     id: String,
     created_at: u64,
     request: Create,
-    /// Finished items.
+    /// Items in output-index order, including open tool calls.
     output: Vec<Value>,
+    tools: BTreeMap<String, OpenTool>,
     usage: Option<Total>,
     text: Option<Open>,
     reasoning: Option<Open>,
@@ -53,6 +56,15 @@ struct Open {
     id: String,
     index: usize,
     text: String,
+}
+
+/// An open tool item and the last progress values sent for it.
+#[derive(Debug)]
+struct OpenTool {
+    index: usize,
+    status: Option<String>,
+    done: Option<f64>,
+    deadline: Option<Deadline>,
 }
 
 /// Usage over the turn's completions.
@@ -128,6 +140,7 @@ impl Responder {
             created_at: now,
             request,
             output: Vec::new(),
+            tools: BTreeMap::new(),
             usage: None,
             text: None,
             reasoning: None,
@@ -334,42 +347,143 @@ impl Responder {
         }
     }
 
-    /// What happened to a tool call, as an `aw:tool_call` or
-    /// `aw:tool_result` item, added and done at once.
+    /// What happened to a tool call, including updates to its open item.
     pub(crate) fn tool(&mut self, activity: ToolActivity) -> Vec<Value> {
+        if self.current.is_none() {
+            return Vec::new();
+        }
+        match activity {
+            ToolActivity::Started(call) => self.open_tool(call).into_iter().collect(),
+            ToolActivity::Progress(update) => self.tool_progress(update),
+            ToolActivity::Finished(run) => {
+                let interrupted = run.result.status.as_deref() == Some("interrupted");
+                if interrupted && let Some(response) = &mut self.current {
+                    response.interrupted = true;
+                }
+                let status = if interrupted { "incomplete" } else { "completed" };
+                let mut lines: Vec<_> = self.close_tool(&run.call.id, status).into_iter().collect();
+                let result = json!({
+                    "type": "aw:tool_result",
+                    "id": self.id("aw_tr"),
+                    "status": "completed",
+                    "call_id": run.call.id,
+                    "output": run.result.text(),
+                    "is_error": run.result.is_error,
+                    "duration_ms": run.duration_ms,
+                });
+                lines.extend(self.tool_result(result));
+                lines
+            }
+            ToolActivity::Refused(refusal) => {
+                let mut lines: Vec<_> = self.close_tool(&refusal.call.id, "completed").into_iter().collect();
+                let result = json!({
+                    "type": "aw:tool_result",
+                    "id": self.id("aw_tr"),
+                    "status": "refused",
+                    "call_id": refusal.call.id,
+                    "name": refusal.call.name,
+                    "output": refusal.reason,
+                    "is_error": true,
+                });
+                lines.extend(self.tool_result(result));
+                lines
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn open_tool(&mut self, call: ToolCall) -> Option<Value> {
+        if self.current.as_ref()?.tools.contains_key(&call.id) {
+            return None;
+        }
+        let item = json!({
+            "type": "aw:tool_call",
+            "id": self.id("aw_tc"),
+            "status": "in_progress",
+            "call_id": call.id,
+            "name": call.name,
+            "arguments": call.arguments,
+        });
+        let response = self.current.as_mut()?;
+        let index = response.output.len();
+        response.tools.insert(
+            call.id,
+            OpenTool {
+                index,
+                status: None,
+                done: None,
+                deadline: None,
+            },
+        );
+        response.output.push(item.clone());
+        Some(self.event(
+            "response.output_item.added",
+            json!({"output_index": index, "item": item}),
+        ))
+    }
+
+    fn tool_progress(&mut self, update: ToolUpdate) -> Vec<Value> {
+        let call_id = update.call_id;
+        let progress = update.progress;
+        let Some(response) = &mut self.current else {
+            return Vec::new();
+        };
+        let Some(tool) = response.tools.get_mut(&call_id) else {
+            return Vec::new();
+        };
+        let index = tool.index;
+        let Some(item_id) = response.output.get(index).and_then(|item| item.get("id")).cloned() else {
+            return Vec::new();
+        };
+        let status = progress.status.or_else(|| tool.status.clone());
+        let done = progress.done.filter(|done| done.is_finite()).or(tool.done);
+        let deadline = progress.deadline.or(tool.deadline);
+        let changed = status != tool.status || done != tool.done || deadline != tool.deadline;
+        tool.status.clone_from(&status);
+        tool.done = done;
+        tool.deadline = deadline;
+
+        let mut lines = Vec::new();
+        for chunk in progress.output {
+            let stream = match chunk.stream {
+                OutputStream::Stdout => "stdout",
+                OutputStream::Stderr => "stderr",
+                _ => continue,
+            };
+            lines.push(self.event(
+                "aw:tool_call.output.delta",
+                json!({
+                    "item_id": item_id, "output_index": index, "call_id": call_id,
+                    "stream": stream, "delta": chunk.text,
+                }),
+            ));
+        }
+        if changed {
+            lines.push(self.event(
+                "aw:tool_call.progress",
+                json!({
+                    "item_id": item_id, "call_id": call_id, "status": status, "done": done,
+                    "deadline_ms": deadline.map(|deadline| deadline.left_ms),
+                }),
+            ));
+        }
+        lines
+    }
+
+    fn close_tool(&mut self, call_id: &str, status: &str) -> Option<Value> {
+        let response = self.current.as_mut()?;
+        let index = response.tools.remove(call_id)?.index;
+        let item = response.output.get_mut(index)?;
+        item["status"] = status.into();
+        let fields = json!({"output_index": index, "item": item});
+        Some(self.event("response.output_item.done", fields))
+    }
+
+    fn tool_result(&mut self, item: Value) -> Vec<Value> {
         let Some(response) = &self.current else {
             return Vec::new();
         };
         let index = response.output.len();
-        let item = match activity {
-            ToolActivity::Started(call) => json!({
-                "type": "aw:tool_call",
-                "id": self.id("aw_tc"),
-                "status": "completed",
-                "call_id": call.id,
-                "name": call.name,
-                "arguments": call.arguments,
-            }),
-            ToolActivity::Finished(run) => json!({
-                "type": "aw:tool_result",
-                "id": self.id("aw_tr"),
-                "status": "completed",
-                "call_id": run.call.id,
-                "output": run.result.text(),
-                "is_error": run.result.is_error,
-                "duration_ms": run.duration_ms,
-            }),
-            ToolActivity::Refused(refusal) => json!({
-                "type": "aw:tool_result",
-                "id": self.id("aw_tr"),
-                "status": "refused",
-                "call_id": refusal.call.id,
-                "name": refusal.call.name,
-                "output": refusal.reason,
-                "is_error": true,
-            }),
-            _ => return Vec::new(),
-        };
         let lines = vec![
             self.event(
                 "response.output_item.added",
@@ -552,7 +666,7 @@ pub(crate) fn refusal(question: &Question) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use aw::{ToolCall, ToolResult, ToolRun};
+    use aw::{ToolProgress, ToolRefusal, ToolResult, ToolRun};
 
     use super::*;
     use crate::request::{ClientLine, parse};
@@ -637,25 +751,87 @@ mod tests {
     }
 
     #[test]
-    fn tools_are_aw_items() {
+    fn tool_activity_matches_the_open_responses_golden() {
         let mut responder = Responder::new("n");
         responder.start(request(r#"{"type":"response.create","input":"ls"}"#), 1);
         let call = ToolCall::new("c1", "list", "{}");
         let mut lines = responder.tool(ToolActivity::Started(call.clone()));
+        let progress = ToolProgress::new()
+            .with_status("reading")
+            .with_done(0.25)
+            .with_deadline(Deadline::new(750, 1000));
+        lines.extend(
+            responder.tool(ToolActivity::Progress(ToolUpdate::new(
+                &call.id,
+                progress
+                    .clone()
+                    .with_output(OutputStream::Stdout, "5%\r10%")
+                    .with_output(OutputStream::Stderr, "warning\n"),
+            ))),
+        );
+        assert!(
+            responder
+                .tool(ToolActivity::Progress(ToolUpdate::new(&call.id, progress)))
+                .is_empty()
+        );
+        lines.extend(responder.tool(ToolActivity::Progress(ToolUpdate::new(
+            &call.id,
+            ToolProgress::new().with_done(0.5),
+        ))));
         lines.extend(responder.tool(ToolActivity::Finished(ToolRun::new(
-            call.clone(),
+            call,
             ToolResult::ok("c1", "a\nb"),
             7,
         ))));
-        lines.extend(responder.tool(ToolActivity::Refused(aw::ToolRefusal::new(call, "denied by the gate"))));
-        let items: Vec<&Value> = lines.iter().map(|line| &line["item"]).collect();
-        assert_eq!(items[0]["type"], "aw:tool_call");
-        assert_eq!(items[0]["name"], "list");
-        assert_eq!(items[2]["type"], "aw:tool_result");
-        assert_eq!(items[2]["output"], "a\nb");
-        assert_eq!(items[2]["duration_ms"], 7);
-        assert_eq!(items[4]["status"], "refused");
-        assert_eq!(lines[4]["output_index"], 2);
+        assert!(
+            responder
+                .tool(ToolActivity::Progress(ToolUpdate::new(
+                    "c1",
+                    ToolProgress::new().with_status("late")
+                )))
+                .is_empty()
+        );
+
+        let refused = ToolCall::new("c2", "list", "{}");
+        lines.extend(responder.tool(ToolActivity::Started(refused.clone())));
+        lines.extend(responder.tool(ToolActivity::Refused(ToolRefusal::new(refused, "denied by the gate"))));
+
+        let interrupted = ToolCall::new("c3", "list", "{}");
+        lines.extend(responder.tool(ToolActivity::Started(interrupted.clone())));
+        lines.extend(responder.tool(ToolActivity::Finished(ToolRun::new(
+            interrupted,
+            ToolResult::error("c3", "[interrupted by the user]").with_status("interrupted"),
+            9,
+        ))));
+        let golden: Vec<Value> = include_str!("../tests/tool-progress.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines, golden);
+
+        let end = responder.finish(2).remove(0);
+        assert_eq!(end["type"], "response.incomplete");
+        let output = end["response"]["output"].as_array().unwrap();
+        let done_items: Vec<_> = lines
+            .iter()
+            .filter(|line| line["type"] == "response.output_item.done")
+            .map(|line| line["item"].clone())
+            .collect();
+        assert_eq!(*output, done_items);
+    }
+
+    #[test]
+    fn a_preflight_refusal_emits_its_result_without_an_open_call() {
+        let mut responder = Responder::new("n");
+        responder.start(request(r#"{"type":"response.create","input":"ls"}"#), 1);
+        let call = ToolCall::new("c1", "list", "{}");
+        let lines = responder.tool(ToolActivity::Refused(ToolRefusal::new(call, "tool not offered")));
+        assert_eq!(
+            types(&lines),
+            ["response.output_item.added", "response.output_item.done"]
+        );
+        assert_eq!(lines[0]["item"]["type"], "aw:tool_result");
+        assert_eq!(lines[1]["item"]["status"], "refused");
     }
 
     #[test]
