@@ -1809,15 +1809,17 @@ mod tests {
         let plugin = &resolved.plugins()[0];
         assert_eq!((plugin.name.as_str(), &plugin.root), ("acme.tools", &root));
         assert!(plugin.data.ends_with("plugins/acme.tools"), "{:?}", plugin.data);
+        // The temporary directory can itself be reached through a link (as
+        // on macOS), and none of the data directory exists yet: the nearest
+        // ancestor that does is the one whose links are resolved.
+        let wanted = f.home.data_dir().join("plugins/acme.tools");
+        let (exists, real) = wanted
+            .ancestors()
+            .find_map(|ancestor| Some((ancestor, ancestor.canonicalize().ok()?)))
+            .unwrap();
         assert_eq!(
             plugin.data,
-            f.home
-                .data_dir()
-                .parent()
-                .unwrap()
-                .canonicalize()
-                .map_or_else(|_| f.home.data_dir().to_path_buf(), |home| home.join("data"))
-                .join("plugins/acme.tools"),
+            real.join(wanted.strip_prefix(exists).unwrap()),
             "named with links resolved as far as it exists"
         );
         assert!(
