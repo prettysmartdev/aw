@@ -1,6 +1,4 @@
-# Checks too slow or too dependent on the outside world for the PR gate
-# (aspec/devops/cicd.md): the binary-size report, a dependency audit and a
-# pull of the published components from ghcr.io.
+# Checks outside the PR gate (aspec/devops/cicd.md).
 name: nightly
 
 on:
@@ -15,6 +13,25 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  clippy:
+    name: Clippy (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Toolchains
+        run: |
+          rustup toolchain install
+          cd guest && rustup toolchain install
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cd guest && cargo clippy --release --all-targets -- -D warnings
+
   size:
     name: Binary size
     runs-on: ubuntu-latest

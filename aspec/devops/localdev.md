@@ -11,16 +11,21 @@
 | `make setup` | Install toolchains, targets and dev tools (`wasm-tools`, `cargo-nextest`) |
 | `make build` | Build the `aw` binary (debug) |
 | `make guest` | Build every component in `guest/components/` to `target/wasm32-wasip3/` |
-| `make test` | Unit, component and end-to-end tests (no network) |
-| `make lint` | `cargo fmt --check`, `clippy -D warnings` (host and guest), WIT validation |
-| `make check` | `lint` and `test`: the PR gate, run before every push |
+| `make test` | Unit, component and end-to-end tests (no network): `test-host` and `test-extra` |
+| `make test-host` | Build the components, check `cargo xtask sync`, run the host tests |
+| `make test-extra` | Host doctests and the guest's native tests, which nextest does not run |
+| `make test-archive` | Build the host tests into `target/tests.tar.zst`, as CI does |
+| `make test-shard SHARD=k/N` | Run partition `k` of `N` of that archive, as a CI shard does (needs the components built and the archive made at this checkout path) |
+| `make lint` | `lint-static` and `test-extra` |
+| `make lint-static` | `cargo fmt --check`, `clippy -D warnings` (host and guest), WIT, layers and skills checks |
+| `make check` | `lint` and `test`, running `test-extra` once: the PR checks, run before every push |
 | `make install` | Build a release build of `aw` and install it to `~/.local/bin`, replacing a dev build |
 | `make dev` | `make guest`, then install a dev build of `aw` to `~/.local/bin`, replacing a release build, and copy the components to where the dev build loads them (see below) |
 | `make docs` | Regenerate `docs/07-command-reference.md` and `docs/08-error-reference.md` from the catalogue |
 | `make release VERSION=vX.Y.Z` | Release from the prepared `release/vX.Y.Z` branch to a published, verified release; run it again to resume (see `cicd.md`) |
 | `make release-status VERSION=vX.Y.Z` | Report how far a release has got |
 
-`cargo xtask <task>` runs the repository's own tooling: `wit-check`, `layers`, `skills` (checks `plugin.json` and each skill's shape and links, and compiles every Rust block of `skills/` and `docs/` as its own crate for `wasm32-wasip3` against the checkout's `aw-sdk` and providers, offline, with the guest toolchain and lock file; a block that cannot compile is fenced `rust ignore: <reason>`), `published` (writes the published-components table from a guest build), `sync` (checks what the host copies from the guest: the default model components' setup presets in the published-components table, the toolchain channel and `aw-sdk` version `aw new` scaffolds; `--write` rewrites the presets; `make test` runs it). The release command and its helpers are shell scripts in `scripts/`, run by `make release` and the release workflows. Workflows are checked with `actionlint`.
+`cargo xtask <task>` runs the repository's own tooling: `wit-check`, `layers`, `skills` (checks `plugin.json` and each skill's shape and links, and compiles every Rust block of `skills/` and `docs/` as its own crate for `wasm32-wasip3` against the checkout's `aw-sdk` and providers, offline, with the guest toolchain and lock file; a block that cannot compile is fenced `rust ignore: <reason>`), `published` (writes the published-components table from a guest build), `sync` (checks what the host copies from the guest: the default model components' setup presets in the published-components table, the toolchain channel and `aw-sdk` version `aw new` scaffolds; `--write` rewrites the presets; `make test-host` runs it). The release command and its helpers are shell scripts in `scripts/`, run by `make release` and the release workflows. Workflows are checked with `actionlint`.
 
 ## Running a local build
 - `cargo run -p aw -- <args>` runs the host.

@@ -11,6 +11,10 @@ Tests are fast, deterministic and offline. They cover user journeys and failure 
 | end-to-end | `crates/aw/tests/` | the `aw` binary against fixture manifests in a temporary `AW_HOME`: commands, exit codes, output in plain and terminal modes (pseudo-terminal), first run, and a crate `aw new` scaffolds for every hook kind, built offline and run with `aw test` |
 | live | opt-in, `make test-live`, scheduled in CI | real providers and registries, with credentials from the environment |
 
+## Speed
+- Test builds optimise dependencies (`opt-level = 3` for every package but ours, `Cargo.toml`); aw's own crates stay at `opt-level = 0`. Wasmtime and the other crates a test runs are much faster, and what we edit still builds quickly.
+- In CI the suite is built once into a nextest archive and run in hash partitions (`make test-archive`, `make test-shard`; `cicd.md`). Keep tests independent of each other and of their order, and split a long test into several rather than let one dominate a shard.
+
 ## Rules
 - Every user-visible error variant has a test that triggers it and checks its code, exit class and fix.
 - Every security rule in `aspec/architecture/security.md` has a test at the boundary it protects (a denied grant, a digest mismatch, a widening attempt, a process outside the allowlist).
@@ -19,4 +23,4 @@ Tests are fast, deterministic and offline. They cover user journeys and failure 
 - Tests never touch the developer's home, network or clock without going through the harness.
 - Setup lists models through the model hook, so end-to-end tests point every provider's endpoint variable (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OLLAMA_HOST`) at a fake server or an address nothing listens on.
 - A flaky test is fixed or deleted the same week; it is never retried into green.
-- No test waits without a bound. End-to-end runs of `aw` are killed after a timeout; a pseudo-terminal test reads aw's output until aw exits, because a process whose terminal output nobody reads may never exit (on macOS the last close of a terminal waits for its output to be read). cargo-nextest kills a test still running after five minutes (`.config/nextest.toml`), so a hang fails with its output instead of running into CI's job timeout.
+- No test waits without a bound. End-to-end runs of `aw` are killed after a timeout; a pseudo-terminal test reads aw's output until aw exits, because a process whose terminal output nobody reads may never exit (on macOS the last close of a terminal waits for its output to be read). cargo-nextest reports a test still running after 30 seconds as slow, every 30 seconds, and kills it after five minutes (`.config/nextest.toml`), so a hang fails with its output instead of running into CI's job timeout.

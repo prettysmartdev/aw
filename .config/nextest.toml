@@ -1,8 +1,13 @@
 # cargo-nextest settings for `make test` (aspec/devops/testing.md).
 
 [profile.default]
-# A test running for over a minute is reported as slow every minute, and one
-# still running after five is killed and fails with its output, so a hang
-# fails fast instead of running into CI's job timeout. The slowest tests,
-# the first runs that compile every component, take about a minute on CI.
-slow-timeout = { period = "60s", terminate-after = 5 }
+# A test running for over 30 seconds is reported as slow every 30 seconds,
+# and one still running after five minutes (10 periods) is killed and fails
+# with its output, so a hang fails fast instead of running into CI's job
+# timeout. With dependencies optimised (Cargo.toml) the slowest tests, the
+# `aw::scaffold` builds of scaffolded crates, take about a minute, so a
+# slow report is an early sign of a regression.
+#
+# nextest has no setting for an empty run: a CI shard that may get no tests
+# passes `--no-tests=pass` (or sets NEXTEST_NO_TESTS=pass).
+slow-timeout = { period = "30s", terminate-after = 10 }
