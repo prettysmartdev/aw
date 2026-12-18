@@ -16,6 +16,6 @@ expression: "config_section(&transcript(&home,\naw(&home).args([\"inspect\", fet
     redirects  a whole number  [default: 5]  The most redirects followed.
     downgrade  true or false  [default: false]  Whether a redirect from `https` to `http` is followed, when `http` is granted.
     user_agent  a string  [default: aw-tools-fetch/<version>]  The `User-Agent` sent.
-    headers  a table of names to a table of names to a string or a secret { env = "NAME" }  [default: {}]  secrets at headers.*.*  Headers added to every request to a host, by exact host name: a table of host names to tables of header names to values, each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`.
+    headers  a table of names to a table of names to a string or a secret { env = "NAME" }  [default: {}]  secrets at headers.*.*  Headers added to every `https` request to a host and port: a table of hosts to tables of header names to values, each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`. A host is an exact name for port 443, such as `api.github.com`, or a name and port, such as `api.example.com:8443`; `https://` before it is allowed. They are never sent over plain `http`, except to this machine under a key that says so, such as `http://localhost:8080`.
       e.g. headers = { name = { name = { env = "NAME" } } }
     headers_from_model  true or false  [default: false]  Whether the model may set `Host`, `Authorization`, `Cookie` and `Proxy-*` headers.

@@ -11,7 +11,7 @@ GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
 setup:
 	rustup toolchain install
 	cd guest && rustup toolchain install
-	cargo install --locked wasm-tools cargo-nextest
+	cargo install --locked wasm-tools cargo-nextest cargo-deny
 
 build:
 	cargo build -p aw

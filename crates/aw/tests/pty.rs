@@ -286,7 +286,7 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     aw.send("\r").unwrap();
     expect_re(&mut aw, r"current directory [›>] Yes\r\n");
     expect(&mut aw, "Let the agent add hooks and change its own setup");
-    aw.send("\r").unwrap();
+    aw.send("k\r").unwrap();
     expect_re(&mut aw, r"its own setup [›>] Yes\r\n");
     expect(&mut aw, "manifests/default.toml");
     expect(&mut aw, PROMPT);
@@ -352,7 +352,7 @@ fn first_run_onboarding_adds_the_usage_line_with_the_users_approval() {
     expect(&mut aw, "current directory");
     aw.send("\r").unwrap();
     expect(&mut aw, "its own setup");
-    aw.send("\r").unwrap();
+    aw.send("k\r").unwrap();
     expect(&mut aw, ONBOARDING);
     // Tab takes the suggestion; Enter sends it.
     aw.send("\t").unwrap();
@@ -366,7 +366,7 @@ fn first_run_onboarding_adds_the_usage_line_with_the_users_approval() {
         Err(error) => panic!("waiting for the question: {error}"),
     };
     assert!(asked.contains("usage: status 1 lines (was 0)"), "{asked:?}");
-    aw.send("y").unwrap();
+    aw.send("y\r").unwrap();
     expect_re(&mut aw, r"✓ manifest_\w+ .*  widening · ");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
@@ -766,7 +766,7 @@ fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent()
     aw.send("once more\r").unwrap();
     expect(&mut aw, "fs: http evil.example:443 (new)");
     expect(&mut aw, "Apply?");
-    aw.send("y").unwrap();
+    aw.send("y\r").unwrap();
     expect(&mut aw, "manifest reloaded: anthropic changed, fs changed");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
@@ -892,7 +892,7 @@ fn the_agent_adds_and_uses_an_approved_tool_in_one_turn() {
     expect(&mut aw, PROMPT);
     aw.send("add file tools and read my notes\r").unwrap();
     expect(&mut aw, "Hook `manifest` asks to change the manifest");
-    answer(&mut aw, "Apply?", "y");
+    answer(&mut aw, "Apply?", "y\r");
     expect(&mut aw, "✓ manifest_add_hook hook = \"files\"");
     expect_re(&mut aw, r"  widening · ");
     expect(&mut aw, "↻ manifest reloaded: files added to tools  hook edit");
@@ -1118,7 +1118,7 @@ fn queued_chat_lines_survive_a_step_boundary_reload_prompt() {
     let_the_watcher_see();
     answer_asked(&mut aw, "y");
     expect(&mut aw, "These changes widen what the agent can do");
-    answer(&mut aw, "Apply?", "y");
+    answer(&mut aw, "Apply?", "y\r");
     expect(&mut aw, "↻ manifest reloaded: fs changed  changed on disk");
     expect(&mut aw, "Done.");
     expect(&mut aw, "› first queued message\r\n");
@@ -1255,7 +1255,7 @@ fn a_widening_edit_is_asked_about_behind_an_allow_all_gate_and_refused_without_a
 
     aw.send("please\r").unwrap();
     expect(&mut aw, "Apply?");
-    aw.send("y").unwrap();
+    aw.send("y\r").unwrap();
     expect_re(&mut aw, r"✓ manifest_\w+ .*  widening · ");
     expect(&mut aw, "manifest reloaded: fs changed");
     expect(&mut aw, "Done.");
@@ -1580,7 +1580,7 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     aw.send("/manifest undo\r").unwrap();
     expect(&mut aw, "Undoing the last manifest edit widens what the agent can do");
     expect(&mut aw, "Apply?");
-    aw.send("y").unwrap();
+    aw.send("y\r").unwrap();
     expect(&mut aw, "undid the last manifest edit (widening change)");
     expect(&mut aw, PROMPT);
     assert_eq!(manifest(&home), running, "the file is as it was");
@@ -1783,13 +1783,13 @@ fn parallel_calls_ask_one_question_at_a_time() {
     expect(&mut aw, PROMPT);
     aw.send("go\r").unwrap();
     expect(&mut aw, "Allow read_file?");
-    expect(&mut aw, "always this session");
+    expect(&mut aw, "call this session");
     answer_asked(&mut aw, "n");
     // The second prompt must appear after the first answer. If both read
     // keys concurrently, the user cannot tell which call they approve.
     expect(&mut aw, " no\r\n");
     expect(&mut aw, "Allow read_file?");
-    answer(&mut aw, "always this session", "n");
+    answer(&mut aw, "call this session", "n");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();

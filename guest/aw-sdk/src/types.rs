@@ -724,6 +724,9 @@ const CONTEXT_WINDOW: &str = "aw.context-window";
 const PRICING: &str = "aw.pricing";
 /// The extension of [`Question`] holding the tool call a gate asks about.
 const TOOL_CALL: &str = "aw.tool-call";
+/// The extension of [`Question`] listing the keys that take effect only
+/// after Enter.
+const CONFIRM: &str = "aw.confirm";
 /// The extension of [`ToolResult`] marking a call the user interrupted.
 const INTERRUPTED: &str = "aw.interrupted";
 
@@ -1158,6 +1161,36 @@ impl Question {
         ))
     }
 
+    /// Makes the answer `key` take effect only after the user also presses
+    /// Enter, as extension `aw.confirm`: for an answer that reaches further
+    /// than this one question, such as "always", so that a key typed ahead
+    /// for something else cannot give it. A prompt hook that does not know
+    /// the extension takes the key at once.
+    ///
+    /// ```
+    /// let question = aw::Question::new("Allow shell?")
+    ///     .choice("y", "yes")
+    ///     .choice("a", "always")
+    ///     .confirm_choice("a");
+    /// assert!(question.needs_confirm("a"));
+    /// assert!(!question.needs_confirm("y"));
+    /// ```
+    pub fn confirm_choice(mut self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        let mut keys: Vec<String> = ext_json(&self.ext, CONFIRM).unwrap_or_default();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+        set_ext(&mut self.ext, CONFIRM, serde_json::json!(keys).to_string());
+        self
+    }
+
+    /// Whether the answer `key` takes effect only after Enter, from
+    /// extension `aw.confirm`.
+    pub fn needs_confirm(&self, key: &str) -> bool {
+        ext_json::<Vec<String>>(&self.ext, CONFIRM).is_some_and(|keys| keys.iter().any(|k| k == key))
+    }
+
     /// The question with extension `key` set to the JSON `value`.
     pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.ext.push((key.into(), value.into()));
@@ -1207,6 +1240,14 @@ mod tests {
         assert_eq!(Question::new("?").with_tool_call(&empty).tool_call(), Some(empty));
         assert_eq!(Question::new("?").tool_call(), None);
         assert_eq!(Question::new("?").with_ext("aw.tool-call", "7").tool_call(), None);
+        let question = Question::new("?")
+            .confirm_choice("a")
+            .confirm_choice("a")
+            .confirm_choice("b");
+        assert_eq!(question.ext, [("aw.confirm".to_string(), r#"["a","b"]"#.to_string())]);
+        assert!(question.needs_confirm("a") && question.needs_confirm("b"));
+        assert!(!question.needs_confirm("y"));
+        assert!(!Question::new("?").with_ext("aw.confirm", "7").needs_confirm("a"));
     }
 
     #[test]

@@ -49,7 +49,9 @@ pub(crate) fn sanitize(text: &str, keep: Keep) -> String {
                         body.push(c);
                     }
                     let allowed = match end {
-                        Some('m') => body.chars().all(|c| c.is_ascii_digit() || c == ';' || c == ':'),
+                        Some('m') => {
+                            body.chars().all(|c| c.is_ascii_digit() || c == ';' || c == ':') && !conceals(&body)
+                        }
                         Some('K') => body == "2",
                         _ => false,
                     };
@@ -81,11 +83,37 @@ pub(crate) fn sanitize(text: &str, keep: Keep) -> String {
                 }
                 None => {}
             },
-            c if c.is_control() => {}
+            // Other controls, and the format characters that reorder or
+            // hide the text around them (bidirectional, zero-width). The
+            // two joiners stay: emoji sequences and some scripts need them.
+            c if aw_data::is_hidden(c) && !matches!(c, '\u{200c}' | '\u{200d}') => {}
             c => out.push(c),
         }
     }
     out
+}
+
+/// Whether the SGR parameters `body` hide text (`8`, conceal). An `8` that
+/// is a colour's argument (`38;5;8`, `48;2;8;8;8`) is not one.
+fn conceals(body: &str) -> bool {
+    let mut params = body.split(';');
+    while let Some(param) = params.next() {
+        match param {
+            "8" => return true,
+            "38" | "48" | "58" => match params.next() {
+                Some("5") => {
+                    params.next();
+                }
+                Some("2") => {
+                    params.nth(2);
+                }
+                Some("8") => return true,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -103,6 +131,23 @@ mod tests {
             "café ✓ 中文",
         ] {
             assert_eq!(sanitize(kept, Keep::Styled), kept);
+        }
+    }
+
+    #[test]
+    fn text_cannot_be_hidden_or_reordered() {
+        let cases = [
+            ("a\u{1b}[8mhidden\u{1b}[0m", "ahidden\u{1b}[0m"),
+            ("a\u{1b}[1;8mhidden", "ahidden"),
+            ("a\u{1b}[38;8mhidden", "ahidden"),
+            ("\u{1b}[38;5;8mgrey", "\u{1b}[38;5;8mgrey"),
+            ("\u{1b}[48;2;8;8;8mdark", "\u{1b}[48;2;8;8;8mdark"),
+            ("abc\u{202e}cba\u{202c}", "abccba"),
+            ("a\u{2066}b\u{2069}\u{200b}\u{200f}c", "abc"),
+            ("👩\u{200d}💻", "👩\u{200d}💻"),
+        ];
+        for (text, kept) in cases {
+            assert_eq!(sanitize(text, Keep::Styled), kept, "{text:?}");
         }
     }
 

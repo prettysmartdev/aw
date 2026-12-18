@@ -83,7 +83,7 @@ impl TrustStore {
             approved: approved.clone(),
         };
         let text = serde_json::to_string_pretty(&record).map_err(io::Error::other)?;
-        crate::fs::write_atomic(&self.file(&path), text.as_bytes())
+        crate::fs::write_atomic_private(&self.file(&path), text.as_bytes())
     }
 
     fn file(&self, canonical: &Path) -> PathBuf {

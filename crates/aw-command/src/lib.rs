@@ -52,7 +52,7 @@ mod update;
 mod usage;
 
 pub use add::{AddCommand, AddCommandBuilder, AddFrontend, Added};
-pub use aw_data::{HookKind, LogLevel, ProcessEnv};
+pub use aw_data::{HookKind, LogLevel, ProcessEnv, is_hidden};
 pub use aw_engine::{
     Key, MAX_STDIO_LINE, NamedKey, StatusColor, StatusLine, StatusSpan, StdioError, StreamInfo, TerminalError,
     TerminalStream,

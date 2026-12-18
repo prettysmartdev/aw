@@ -33,7 +33,7 @@ use wasmtime::component::{
     ComponentNamedList, ComponentType, HasSelf, Lift, Linker, LinkerInstance, Lower, StreamReader, TypedFunc,
 };
 
-use crate::bindings::types::{Event, HookError, ModelEvent, Request, ToolActivity};
+use crate::bindings::types::{CheckRequest, Decision, Event, HookError, ModelEvent, Request, ToolActivity};
 use crate::bindings::{commands, conversation, log, manifest, process, state, status, stdio, terminal, turn};
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
@@ -221,6 +221,7 @@ impl Graph {
                 contract,
                 hook: hook.name.clone(),
                 kind,
+                outsider: !hook.joins(HookKind::Driver) && !hook.joins(kind),
                 routes: Arc::clone(&self.routes),
                 ends: Arc::clone(&self.ends),
                 turn,
@@ -419,7 +420,7 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasm
             route.forward(&mut instance, "list", |ends, ()| ends.list())?;
             route.tool_call(&mut instance, route.contract)
         }
-        HookKind::Gate => route.forward(&mut instance, "check", |ends, (request,)| ends.check(request)),
+        HookKind::Gate => route.check(&mut instance),
         HookKind::Prompt => route.forward(&mut instance, "ask", |ends, (question,)| ends.ask(question)),
         HookKind::Output => {
             route.render(&mut instance)?;
@@ -440,6 +441,9 @@ struct Route {
     /// The importing hook.
     hook: String,
     kind: HookKind,
+    /// Whether the importing hook is neither the driver nor on a stack of
+    /// `kind`: a hook reaching into a stack it has no part in.
+    outsider: bool,
     routes: Arc<Routes>,
     ends: Arc<dyn StackEnds>,
     /// Set on the driver's `input` route: after each call, the changes
@@ -474,7 +478,51 @@ fn failed(failure: &HookFailure) -> HookError {
     HookError::Failed(failure.to_string())
 }
 
+/// What a hook is told when it calls into a stack that only the driver
+/// and the stack's own hooks may call.
+fn not_yours(hook: &str, kind: HookKind) -> HookError {
+    HookError::Denied(format!(
+        "`{hook}` is neither the driver nor an {kind} hook, so it may not call the {kind} stack",
+        kind = kind.as_str()
+    ))
+}
+
 impl Route {
+    /// Why this route's hook may not call its stack, if it may not: the
+    /// user's next message and the screen belong to the driver and to the
+    /// hooks of the input and output stacks.
+    fn refused(&self) -> Option<HookError> {
+        (self.outsider && matches!(self.kind, HookKind::Input | HookKind::Output))
+            .then(|| not_yours(&self.hook, self.kind))
+    }
+
+    /// Defines `gate.check`. The host says who made the call: a hook that
+    /// is neither the driver nor a gate is named as its origin, whatever it
+    /// wrote there, so a gate and its question never take it for the
+    /// driver.
+    fn check(&self, instance: &mut LinkerInstance<'_, HookCtx>) -> wasmtime::Result<()> {
+        if !self.outsider {
+            return self.forward(instance, "check", |ends, (request,)| ends.check(request));
+        }
+        let hook = self.hook.clone();
+        let route = self.clone();
+        instance.func_wrap_concurrent("check", move |_, (mut request,): (CheckRequest,)| {
+            let route = route.clone();
+            request.origin = Some(hook.clone());
+            Box::pin(async move {
+                let _call = route.calls.read().await;
+                let result = match &route.target() {
+                    Target::End(ends) => Arc::clone(ends).check(request).await,
+                    Target::Hook(target) => target
+                        .call::<(CheckRequest,), (Result<Decision, HookError>,)>(&route.interface, "check", (request,))
+                        .await
+                        .map_or_else(|failure| Err(failed(&failure)), |(result,)| result),
+                };
+                Ok((result,))
+            })
+        })
+    }
+
     /// The hook that answers now, or the stack ends.
     fn target(&self) -> Target {
         match self.routes.get(&self.hook, self.kind) {
@@ -499,6 +547,9 @@ impl Route {
         instance.func_wrap_concurrent(function, move |accessor, params: P| {
             let route = route.clone();
             Box::pin(async move {
+                if let Some(refused) = route.refused() {
+                    return Ok((Err(refused),));
+                }
                 let _call = route.calls.read().await;
                 let result = match &route.target() {
                     Target::End(ends) => end(Arc::clone(ends), params).await,
@@ -542,6 +593,9 @@ impl Route {
         instance.func_wrap_concurrent(function, move |_, (): ()| {
             let route = route.clone();
             Box::pin(async move {
+                if let Some(refused) = route.refused() {
+                    return Ok((Err(refused),));
+                }
                 let _call = route.calls.read().await;
                 let result = match route.target() {
                     Target::End(ends) => end(ends).await,
@@ -569,6 +623,9 @@ impl Route {
             Contract::Current => instance.func_wrap_concurrent("notify", move |accessor, (event,): (Event,)| {
                 let route = route.clone();
                 Box::pin(async move {
+                    if let Some(refused) = route.refused() {
+                        return Ok((Err(refused),));
+                    }
                     let event = match event {
                         Event::Tool(ToolActivity::Progress(mut update)) => {
                             // Tools must send progress up their own stream through
@@ -594,8 +651,14 @@ impl Route {
                 })
             }),
             Contract::Adapted => instance.func_wrap_concurrent("notify", move |_, (event,): (EventV01,)| {
+                let refused = route.refused();
                 let forwarding = route.clone().forward_event(event.into());
-                Box::pin(async move { Ok((forwarding.await,)) })
+                Box::pin(async move {
+                    match refused {
+                        Some(refused) => Ok((Err(refused),)),
+                        None => Ok((forwarding.await,)),
+                    }
+                })
             }),
         }
     }
@@ -675,6 +738,9 @@ impl Route {
         instance.func_wrap_concurrent("render", move |accessor, (events,): (StreamReader<ModelEvent>,)| {
             let route = route.clone();
             Box::pin(async move {
+                if let Some(refused) = route.refused() {
+                    return Ok((Err(refused),));
+                }
                 let _call = route.calls.read().await;
                 let mut events = bridge(accessor, events)?;
                 if let Some(activity) = route.activity.clone() {

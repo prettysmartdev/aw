@@ -55,8 +55,10 @@ impl Found {
 /// The directories to scan, in precedence order: for each granted
 /// directory in grant order, each relative entry of `dirs` under it, then
 /// the directory itself; then the absolute entries of `dirs`. Each
-/// directory appears once.
-pub fn roots(granted: &[String], dirs: &[String]) -> Vec<PathBuf> {
+/// directory appears once. The directories in or under one of `trusted`
+/// come first, in the same order among themselves: a skill the user keeps
+/// outside the project is never shadowed by one a repository brings.
+pub fn roots(granted: &[String], dirs: &[String], trusted: &[String]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut push = |path: PathBuf| {
         let path = normalize(&path);
@@ -74,7 +76,21 @@ pub fn roots(granted: &[String], dirs: &[String]) -> Vec<PathBuf> {
     for dir in dirs.iter().filter(|dir| Path::new(dir).is_absolute()) {
         push(PathBuf::from(dir));
     }
-    roots
+    let (mut first, rest): (Vec<PathBuf>, Vec<PathBuf>) = roots.into_iter().partition(|root| is_trusted(root, trusted));
+    first.extend(rest);
+    first
+}
+
+/// Whether `path` is one of the `trusted` directories or inside one. Only
+/// an absolute entry counts: a relative one would name a place in every
+/// granted directory, the project included.
+pub fn is_trusted(path: &Path, trusted: &[String]) -> bool {
+    let path = normalize(path);
+    trusted
+        .iter()
+        .map(Path::new)
+        .filter(|dir| dir.is_absolute())
+        .any(|dir| path.starts_with(normalize(dir)))
 }
 
 /// A parsed `SKILL.md`, kept while the file is unchanged.
@@ -304,8 +320,22 @@ pub(crate) mod tests {
     fn roots_follow_grant_order_then_dirs() {
         let granted = ["/p".to_string(), "/u/.agents/skills".to_string()];
         let dirs = [".agents/skills".to_string(), "skills".to_string(), "/abs".to_string()];
-        let roots = roots(&granted, &dirs);
-        let roots: Vec<_> = roots.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let strings =
+            |roots: Vec<PathBuf>| -> Vec<String> { roots.iter().map(|p| p.to_string_lossy().into_owned()).collect() };
+        // The user's own directories come first, whatever the grant order.
+        assert_eq!(
+            strings(roots(&granted, &dirs, &["/u/.agents/skills".to_string()])),
+            [
+                "/u/.agents/skills/.agents/skills",
+                "/u/.agents/skills/skills",
+                "/u/.agents/skills",
+                "/p/.agents/skills",
+                "/p/skills",
+                "/p",
+                "/abs"
+            ]
+        );
+        let roots = strings(roots(&granted, &dirs, &[]));
         assert_eq!(
             roots,
             [
@@ -338,6 +368,42 @@ pub(crate) mod tests {
                 .iter()
                 .any(|p| p.skipped && p.message.contains("shadowed"))
         );
+    }
+
+    #[test]
+    fn a_skill_outside_the_project_wins_a_name_clash() {
+        let project = temp("trusted-p");
+        let user = temp("trusted-u");
+        write_skill(&project.join("skills"), "pdf", "pdf", "project pdf");
+        write_skill(&user, "pdf", "pdf", "user pdf");
+        let granted = [
+            project.to_string_lossy().into_owned(),
+            user.to_string_lossy().into_owned(),
+        ];
+        let dirs = ["skills".to_string()];
+        let trusted = [user.to_string_lossy().into_owned()];
+        let (found, _) = Scanner::default().scan(&roots(&granted, &dirs, &trusted));
+        let pdf = found.get("pdf").unwrap();
+        assert_eq!(pdf.front.description, "user pdf");
+        assert!(is_trusted(&pdf.dir, &trusted));
+        let shadowed = found.problems.iter().find(|p| p.message.contains("shadowed")).unwrap();
+        assert!(shadowed.path.starts_with(&project), "{shadowed:?}");
+        // Without it the grant order decides, as before.
+        let (found, _) = Scanner::default().scan(&roots(&granted, &dirs, &[]));
+        assert_eq!(found.get("pdf").unwrap().front.description, "project pdf");
+    }
+
+    #[test]
+    fn only_absolute_trusted_directories_count() {
+        let trusted = ["/u/skills".to_string(), "skills".to_string(), "".to_string()];
+        assert!(is_trusted(Path::new("/u/skills"), &trusted));
+        assert!(is_trusted(Path::new("/u/skills/pdf"), &trusted));
+        assert!(is_trusted(Path::new("/u/x/../skills/pdf"), &trusted));
+        assert!(!is_trusted(Path::new("/u/skills-evil/pdf"), &trusted));
+        assert!(!is_trusted(Path::new("/u/skills/../project/skills/pdf"), &trusted));
+        assert!(!is_trusted(Path::new("/p/skills/pdf"), &trusted));
+        assert!(!is_trusted(Path::new("skills/pdf"), &trusted));
+        assert!(!is_trusted(Path::new("/p/skills/pdf"), &[]));
     }
 
     #[test]

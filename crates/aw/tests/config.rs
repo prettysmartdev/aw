@@ -458,8 +458,9 @@ fn a_secret_value_never_reaches_output_logs_or_files() {
         "tools",
         "aw-tools-fetch",
         &format!(
-            r#"config = {{ headers = {{ "127.0.0.1" = {{ Authorization = {{ env = "FETCH_TOKEN", format = "Bearer {{}}" }} }} }} }}
+            r#"config = {{ headers = {{ "http://{}" = {{ Authorization = {{ env = "FETCH_TOKEN", format = "Bearer {{}}" }} }} }} }}
 permissions = {{ http = ["{}"], schemes = ["http"] }}"#,
+            web.address(),
             web.address()
         ),
     );

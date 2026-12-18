@@ -159,7 +159,7 @@ impl RunCommand {
         }
         let history = self.manifest.history_file();
         if let Some(dir) = history.parent()
-            && let Err(error) = std::fs::create_dir_all(dir)
+            && let Err(error) = aw_data::create_owner_dir(dir)
         {
             frontend.notice(Notice::Warning(format!(
                 "could not create {}, so this chat's lines are not kept: {error}",
@@ -177,6 +177,9 @@ impl RunCommand {
         crate::trust::remember(&self.env, &self.manifest);
         let settings = settings_of(&self.manifest, &prepared, &self.flags)?;
         let chat = !self.stdio && self.prompt.is_none() && console.info().input_terminal;
+        // A question is drawn on stderr: with that sent elsewhere nobody
+        // sees it, so a stray key must not answer it.
+        let can_approve = chat && console.info().status.terminal;
         let states = TerminalStates::new(
             self.manifest.terminal(),
             &self.env,
@@ -221,7 +224,7 @@ impl RunCommand {
                 self.target,
                 self.defaults,
                 self.flags,
-                chat,
+                can_approve,
                 self.manifest.clone(),
                 Arc::clone(&boundary),
                 Arc::clone(&writes),

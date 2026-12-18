@@ -68,8 +68,8 @@ impl ManifestHistory {
     /// next backup, and returns its number.
     pub fn save(&self, before: &str, after: &str) -> io::Result<u64> {
         let number = self.numbers()?.last().map_or(1, |last| last + 1);
-        crate::fs::write_atomic(&self.dir.join(format!("{number}.toml")), before.as_bytes())?;
-        crate::fs::write_atomic(
+        crate::fs::write_atomic_private(&self.dir.join(format!("{number}.toml")), before.as_bytes())?;
+        crate::fs::write_atomic_private(
             &self.dir.join(format!("{number}.sha256")),
             Digest::of(after.as_bytes()).to_string().as_bytes(),
         )?;

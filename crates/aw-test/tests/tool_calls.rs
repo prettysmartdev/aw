@@ -141,21 +141,21 @@ fn the_question_lists_every_argument_for_plain_program_and_shell_tools() {
     let screen = terminal.screen();
     assert_eq!(
         question(&screen, "? Allow write_file?"),
-        "? Allow write_file?\n    content = \"hi\"\n    path = \"a.txt\"\n  [y] yes  [n] no  [a] always this session no"
+        "? Allow write_file?\n    content = \"hi\"\n    path = \"a.txt\"\n  [y] yes  [n] no  [a] always, every write_file call this session no"
     );
     assert_eq!(
         question(&screen, "? Allow echo?"),
-        "? Allow echo?\n    echo 'hello world' --flag 'it'\\''s'\n  [y] yes  [n] no  [a] always this session no"
+        "? Allow echo?\n    echo 'hello world' --flag 'it'\\''s'\n  [y] yes  [n] no  [a] always, every echo call this session no"
     );
     assert_eq!(
         question(&screen, "? Allow shell?"),
-        "? Allow shell?\n    ls -la | wc -l\n  [y] yes  [n] no  [a] always this session no"
+        "? Allow shell?\n    ls -la | wc -l\n  [y] yes  [n] no  [a] always, every shell call this session no"
     );
     // No arguments: the name alone, in the question (whose choices stay on
     // its line, as for any question without arguments) and on the line.
     assert_eq!(
         question(&screen, "? Allow list_dir?"),
-        "? Allow list_dir?  [y] yes  [n] no  [a] always this session no"
+        "? Allow list_dir?  [y] yes  [n] no  [a] always, every list_dir call this session no"
     );
     assert!(screen.contains("\n✗ list_dir  refused: the user said no\n"), "{screen}");
     assert!(
@@ -191,7 +191,10 @@ fn a_long_value_is_cut_and_marked_and_the_whole_value_is_one_key_away() {
         assert!(expanded.contains(&format!("    | line {n}\n")), "line {n}: {expanded}");
     }
     let again = &expanded[expanded.find("| line 200").unwrap()..];
-    assert!(again.contains("[y] yes  [n] no  [a] always this session no"), "{again}");
+    assert!(
+        again.contains("[y] yes  [n] no  [a] always, every write_file call this session no"),
+        "{again}"
+    );
     assert!(!again.contains("[e]"), "{again}");
     // The tool line shows the value cut, and the model's call is whole.
     assert!(

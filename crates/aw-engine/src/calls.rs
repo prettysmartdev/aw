@@ -132,6 +132,8 @@ pub(crate) struct CallGroup(Arc<Mutex<Started>>);
 #[derive(Default)]
 struct Started {
     forwarded: Option<(ToolCall, Stop)>,
+    /// Whether the hook already passed the forwarded call on.
+    passed: bool,
     /// Only an output middleware handling this update can relay it.
     progress_id: Option<String>,
     cancelled: bool,
@@ -159,11 +161,25 @@ impl CallGroup {
     }
 
     pub(crate) fn enter(&self, call: ToolCall, end: Stop) -> Forwarded {
-        lock(&self.0).forwarded = Some((call, end));
+        let mut started = lock(&self.0);
+        started.forwarded = Some((call, end));
+        started.passed = false;
+        drop(started);
         Forwarded(self.clone())
     }
 
-    pub(crate) fn contains(&self, call: &ToolCall) -> bool {
+    /// Whether `call` is the call forwarded into this hook, passed on for
+    /// the first time. The gates judged it once, so it goes down once: the
+    /// same call again is a new call, and is gated as the hook's own.
+    pub(crate) fn pass(&self, call: &ToolCall) -> bool {
+        let mut started = lock(&self.0);
+        let forwarded = started.forwarded.as_ref().is_some_and(|(active, _)| active == call);
+        forwarded && !std::mem::replace(&mut started.passed, true)
+    }
+
+    /// Whether `call` is the call forwarded into this hook.
+    #[cfg(test)]
+    fn contains(&self, call: &ToolCall) -> bool {
         lock(&self.0)
             .forwarded
             .as_ref()
@@ -292,6 +308,10 @@ mod tests {
         let (end, stopped) = stop();
         let forwarded = in_flight.enter(call("1", "{}"), end);
         assert!(!fired(&stopped));
+        // Passed on once; the same call again is the hook's own.
+        assert!(!in_flight.pass(&call("2", "{}")), "another id");
+        assert!(in_flight.pass(&call("1", "{}")));
+        assert!(!in_flight.pass(&call("1", "{}")), "a replay");
         assert!(in_flight.contains(&call("1", "{}")));
         assert!(
             !in_flight.contains(&call("1", r#"{"changed":true}"#)),

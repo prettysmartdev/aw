@@ -281,10 +281,17 @@ struct Allowed {
 impl HttpPolicy {
     fn allows(&self, uri: &Uri) -> Result<Allowed, DeniedCapability> {
         let host = uri.host().unwrap_or_default().to_ascii_lowercase();
+        // Without a scheme or a host there is nothing to judge, and what
+        // would be sent is not what a grant names.
+        let Some(scheme) = uri.scheme_str().filter(|_| !host.is_empty()) else {
+            return Err(DeniedCapability::Http {
+                authority: uri.authority().map(ToString::to_string).unwrap_or_default(),
+            });
+        };
+        let scheme = scheme.to_ascii_lowercase();
         let plain = uri.scheme() == Some(&Scheme::HTTP);
         let port = uri.port_u16().unwrap_or(if plain { 80 } else { 443 });
         let authority = format!("{host}:{port}");
-        let scheme = uri.scheme_str().unwrap_or("https").to_ascii_lowercase();
         if scheme != "https" && !self.schemes.contains(&scheme) {
             return Err(DeniedCapability::HttpScheme { scheme, authority });
         }

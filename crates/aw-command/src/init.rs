@@ -263,7 +263,7 @@ impl InitCommand {
         ))? == 0;
         let manifest = frontend.ask(&Question::yes_no(
             "Let the agent add hooks and change its own setup",
-            true,
+            false,
         ))? == 0;
         Ok(Choices {
             offer,

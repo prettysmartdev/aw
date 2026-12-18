@@ -544,6 +544,17 @@ impl<'r> Reloader<'r> {
         let path = self.running.manifest_path().to_path_buf();
         let lock_path = self.running.lock_path();
         let (text, lock) = &staged.before;
+        // Only over the file as the edit left it: if someone changed it
+        // since, their change stays and is reloaded like any other.
+        if std::fs::read_to_string(&path).is_ok_and(|on_disk| on_disk != staged.text) {
+            frontend.status(Status {
+                kind: StatusKind::Info,
+                subject: None,
+                text: "the manifest edits did not apply; the file changed since, so it is left as it is".to_string(),
+                detail: None,
+            });
+            return;
+        }
         let restored = aw_data::write_atomic(&path, text.as_bytes())
             .map_err(AwError::io("write", &path))
             .and_then(|()| match lock {
