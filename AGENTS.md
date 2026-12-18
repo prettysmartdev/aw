@@ -37,6 +37,7 @@ make setup   # toolchains, wasm32-wasip3 target, dev tools
 make build   # aw binary
 make guest   # default components
 make check   # lint + all offline tests: run before every push
+make test-archive && make test-shard SHARD=1/3   # one CI test shard (aspec/devops/localdev.md)
 ```
 
 Tests never touch the real aw home, the network or a live model (see `aspec/devops/testing.md`).
