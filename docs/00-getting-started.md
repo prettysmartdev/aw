@@ -5,12 +5,18 @@ aw runs agents built entirely from WebAssembly components. This guide installs a
 ## Install
 
 ```sh
-curl -s https://prettysmart.dev/install/aw.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh
 ```
 
 The installer downloads the latest release for your platform, checks it against the release's `SHA256SUMS`, and asks where to put `aw`: `~/.local/bin`, or `/usr/local/bin` with `sudo`. Run it again to upgrade. In a script or a Dockerfile, `CI=true` or `-y` (`… | sh -s -- -y`) installs to `~/.local/bin` without asking.
 
 Or download the archive for your platform from [Releases](https://github.com/prettysmartdev/aw/releases), check it against `SHA256SUMS`, and put `aw` on your `PATH`. Releases are built for Linux and macOS on x86_64 and aarch64. The Linux binaries are static; the macOS ones need only the system libraries.
+
+Every archive of a release after 0.1.0 has a build-provenance attestation, which shows that the release workflow of the aw repository built it. `SHA256SUMS` only shows that the download is intact. To verify an archive with the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify aw-<version>-<target>.tar.gz --repo prettysmartdev/aw
+```
 
 ## Start your first agent
 

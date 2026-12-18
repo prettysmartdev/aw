@@ -12,6 +12,11 @@ use crate::sandbox::HookCtx;
 
 /// The largest value one key may hold.
 const MAX_VALUE_BYTES: usize = 16 << 20;
+/// The most one hook's values may hold together, and the most keys it may
+/// have: a hook needs no grant to store state, so without these it could
+/// fill the host's memory and the disk.
+const MAX_HOOK_BYTES: usize = 64 << 20;
+const MAX_HOOK_KEYS: usize = 4096;
 /// The longest key.
 const MAX_KEY_LEN: usize = 128;
 
@@ -49,7 +54,22 @@ impl StateStore {
             return Err(Error::TooLarge);
         }
         let mut hooks = self.hooks();
-        aw_data::write_atomic(&self.file(hook, key), &value).map_err(|e| Error::Storage(e.to_string()))?;
+        let held = hooks.get(hook);
+        let replaced = held.and_then(|values| values.get(key)).map(Vec::len);
+        let keys = held.map_or(0, BTreeMap::len) + usize::from(replaced.is_none());
+        if keys > MAX_HOOK_KEYS {
+            return Err(Error::Storage(format!(
+                "this hook already has {MAX_HOOK_KEYS} keys, the most a hook may have; delete some"
+            )));
+        }
+        let bytes = held.map_or(0, |values| values.values().map(Vec::len).sum::<usize>()) - replaced.unwrap_or(0);
+        if bytes + value.len() > MAX_HOOK_BYTES {
+            return Err(Error::Storage(format!(
+                "this hook's state would pass {} MiB, the most a hook may store; delete some",
+                MAX_HOOK_BYTES >> 20
+            )));
+        }
+        aw_data::write_atomic_private(&self.file(hook, key), &value).map_err(|e| Error::Storage(e.to_string()))?;
         hooks
             .entry(hook.to_string())
             .or_default()
@@ -140,6 +160,36 @@ mod tests {
         assert_eq!(store.get("gate", "always").unwrap(), Some(b"[\"shell\"]".to_vec()));
         assert_eq!(store.get("plugin:tools", "always").unwrap(), Some(b"[]".to_vec()));
         assert!(dir.path().join("hooks/plugin%3Atools/always").exists());
+    }
+
+    #[test]
+    fn a_hook_stores_only_so_much() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::new(dir.path().to_path_buf());
+        let chunk = vec![0; MAX_VALUE_BYTES];
+        for key in ["a", "b", "c", "d"] {
+            store.set("h", key, chunk.clone()).unwrap();
+        }
+        // Full: one more byte is refused, replacing a value is not, and
+        // another hook has its own allowance.
+        let Err(Error::Storage(message)) = store.set("h", "e", vec![0]) else {
+            panic!("stored past the quota");
+        };
+        assert!(message.contains("64 MiB"), "{message}");
+        store.set("h", "a", chunk.clone()).unwrap();
+        store.set("other", "e", vec![0]).unwrap();
+        store.delete("h", "a").unwrap();
+        store.set("h", "e", vec![0]).unwrap();
+
+        let store = StateStore::new(dir.path().join("keys"));
+        for index in 0..MAX_HOOK_KEYS {
+            store.set("h", &format!("k{index}"), Vec::new()).unwrap();
+        }
+        let Err(Error::Storage(message)) = store.set("h", "one-more", Vec::new()) else {
+            panic!("stored past the key limit");
+        };
+        assert!(message.contains("4096 keys"), "{message}");
+        store.set("h", "k0", vec![1]).unwrap();
     }
 
     #[test]

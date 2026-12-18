@@ -202,6 +202,10 @@ impl StackEnds for Neighbours {
         })
     }
 
+    fn keeps_rendered(&self) -> bool {
+        true
+    }
+
     fn render(self: Arc<Self>, events: Vec<ModelEvent>) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async move {
             self.record.neighbour("output.render", Some(json(&events)), &Ok(()));

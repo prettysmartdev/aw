@@ -552,12 +552,23 @@ impl Shared {
     /// The driver started a turn: the console keeps the input line open
     /// until the next read.
     fn start_turn(self: &Arc<Self>) {
+        self.open_turn_input(true);
+    }
+
+    /// Opens the turn's input line: for a turn that starts (`new_turn`),
+    /// or again after a hook's question closed it, which never un-stops a
+    /// stopped turn.
+    fn open_turn_input(self: &Arc<Self>, new_turn: bool) {
         let (prompt, text) = {
             let mut queue = self.queue();
             if !self.chat || queue.closed || queue.reading || queue.turn_input.is_some() {
                 return;
             }
-            queue.stopped = false;
+            if new_turn {
+                queue.stopped = false;
+            } else if queue.stopped {
+                return;
+            }
             (queue.prompt.clone(), std::mem::take(&mut queue.typed))
         };
         let input = self.console.turn_input(prompt, text, TurnSink(Arc::downgrade(self)));
@@ -573,11 +584,16 @@ impl Shared {
     }
 
     /// Closes the input line of the turn, keeping what was typed in it.
-    fn stop_turn_input(&self) {
+    /// Whether one was open.
+    fn stop_turn_input(&self) -> bool {
         let input = self.queue().turn_input.take();
-        if let Some(input) = input {
-            let typed = input.stop();
-            append_line(&mut self.queue().typed, typed);
+        match input {
+            Some(input) => {
+                let typed = input.stop();
+                append_line(&mut self.queue().typed, typed);
+                true
+            }
+            None => false,
         }
     }
 
@@ -748,6 +764,43 @@ impl ChatTerminal {
         ChatTurns(Arc::clone(&self.shared))
     }
 
+    /// Reads one line for a hook that is not the input hook: the answer to
+    /// a question it asks (a prompt hook's free-text question). It is
+    /// always typed for this read. The lines the user sent during the turn,
+    /// the text they were typing, a suggestion and a one-shot prompt are
+    /// the user's next messages: they stay for the input hook's
+    /// [`read_line`](Terminal::read_line) and never answer a question.
+    /// Without a person at the terminal nobody can answer
+    /// ([`TerminalError::Unavailable`]).
+    pub fn read_answer(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+        if self.is_stdio() {
+            return Box::pin(async { Ok(None) });
+        }
+        if !self.console.info().input_terminal {
+            return Box::pin(async { Err(TerminalError::Unavailable) });
+        }
+        // The turn's input line gives way to the question, keeping what
+        // was typed in it for the next message.
+        let had_turn_input = self.shared.stop_turn_input();
+        self.shared.queue().reading = true;
+        let reading = Reading(Arc::clone(&self.shared));
+        let console = Arc::clone(&self.console);
+        let interrupts = self.interrupts.clone();
+        let shared = Arc::clone(&self.shared);
+        Box::pin(async move {
+            let answer = console.read_line(prompt, LineStart::Empty).await;
+            drop(reading);
+            if answer == Err(TerminalError::Interrupted) {
+                // As at a key question: Ctrl-C stops the turn.
+                shared.stop_turn();
+                interrupts.press();
+            } else if had_turn_input {
+                shared.open_turn_input(false);
+            }
+            answer
+        })
+    }
+
     fn is_stdio(&self) -> bool {
         matches!(*self.input.lock().unwrap_or_else(PoisonError::into_inner), Input::Stdio)
     }
@@ -800,6 +853,11 @@ impl Terminal for ChatTerminal {
             live: self.chat,
             stdio: false,
         }
+    }
+
+    fn read_answer(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+        // The inherent method: a typed line, never a queued message.
+        ChatTerminal::read_answer(self, prompt)
     }
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
@@ -1415,6 +1473,100 @@ mod tests {
         assert_eq!(*script.stops.lock().unwrap(), 1, "the turn input stops at the read");
         assert_eq!(script.taken.lock().unwrap().as_slice(), ["second"]);
         assert_eq!(script.queued.lock().unwrap().as_slice(), [lines(&["second"]), vec![]]);
+    }
+
+    #[test]
+    fn a_queued_line_never_answers_another_hooks_question() {
+        let (script, terminal, _) = in_turn(vec![line("first"), line("the answer")]);
+        sink(&script).submit("my next message".into());
+        *script.typed.lock().unwrap() = "half typed".into();
+        terminal.suggest("try this".into());
+        // A prompt hook asks during the turn: the answer is typed for it.
+        assert_eq!(
+            block_on(terminal.read_answer("Which file? ".into())),
+            Ok(Some("the answer".into()))
+        );
+        assert_eq!(
+            script.starts.lock().unwrap().last(),
+            Some(&LineStart::Empty),
+            "neither typed text nor a suggestion starts the answer"
+        );
+        assert!(script.taken.lock().unwrap().is_empty(), "nothing left the queue");
+        assert_eq!(terminal.queued(), lines(&["my next message"]));
+        assert_eq!(
+            script.turn_inputs.lock().unwrap().last(),
+            Some(&("> ".to_string(), "half typed".to_string())),
+            "the turn's input line opens again with what was typed"
+        );
+        // The input hook's read then gets the queued line, without reading.
+        assert_eq!(
+            block_on(terminal.read_line("> ".into())),
+            Ok(Some("my next message".into()))
+        );
+        assert_eq!(script.starts.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn ctrl_c_at_another_hooks_question_stops_the_turn() {
+        use futures::FutureExt;
+        let (script, terminal, _) = in_turn(vec![line("first"), Err(TerminalError::Interrupted), line("sent")]);
+        sink(&script).submit("queued".into());
+        assert_eq!(
+            block_on(terminal.read_answer("? ".into())),
+            Err(TerminalError::Interrupted)
+        );
+        assert!(terminal.interrupted().now_or_never().is_some());
+        assert!(terminal.queued().is_empty(), "nothing can take the queue now");
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("sent".into())));
+        assert_eq!(
+            script.starts.lock().unwrap().last(),
+            Some(&LineStart::Text("queued".into())),
+            "the queued line goes back into the prompt"
+        );
+    }
+
+    #[test]
+    fn the_engine_reaches_the_question_read_through_the_terminal_trait() {
+        // What the engine calls for a hook that is not the input hook.
+        let terminal: Arc<dyn Terminal> = {
+            let script = Arc::new(Script {
+                lines: Mutex::new(vec![line("typed")].into()),
+                ..Script::default()
+            });
+            Arc::new(ChatTerminal::new(
+                script,
+                Interrupts::default(),
+                Some("the prompt".into()),
+            ))
+        };
+        assert_eq!(block_on(terminal.read_answer("? ".into())), Ok(Some("typed".into())));
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("the prompt".into())));
+    }
+
+    #[test]
+    fn a_one_shot_prompt_never_answers_another_hooks_question() {
+        let script = Arc::new(Script {
+            lines: Mutex::new(vec![line("typed")].into()),
+            ..Script::default()
+        });
+        let terminal = ChatTerminal::new(script, Interrupts::default(), Some("the prompt".into()));
+        assert_eq!(block_on(terminal.read_answer("? ".into())), Ok(Some("typed".into())));
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("the prompt".into())));
+
+        let piped = Arc::new(Script {
+            stdin: Some("piped prompt".into()),
+            ..Script::default()
+        });
+        let terminal = ChatTerminal::new(piped, Interrupts::default(), None);
+        assert_eq!(
+            block_on(terminal.read_answer("? ".into())),
+            Err(TerminalError::Unavailable),
+            "piped stdin is the prompt, and nobody can answer"
+        );
+        assert_eq!(
+            block_on(terminal.read_line("> ".into())),
+            Ok(Some("piped prompt".into()))
+        );
     }
 
     #[test]

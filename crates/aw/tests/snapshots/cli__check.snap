@@ -25,4 +25,4 @@ sandbox  tools   sha256:[DIGEST]
   sandbox  compiling
   sandbox  compiled  [TIME]
 Ready  5 compiled  [TIME]
-aw.toml  is valid: 5 hooks
+aw.toml  is valid: 5 hooks  approved

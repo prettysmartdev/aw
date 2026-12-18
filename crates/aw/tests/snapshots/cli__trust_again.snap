@@ -1,0 +1,8 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw_untrusted(&home).arg(\"trust\"))"
+---
+exit: 0
+--- stdout
+--- stderr
+aw.toml is already approved as it is

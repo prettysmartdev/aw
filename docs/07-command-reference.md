@@ -14,6 +14,7 @@ Run agents built from WebAssembly components.
 | [`aw test`](#aw-test) | Build a hook crate and run its test cases against scripted neighbours, comparing golden files. |
 | [`aw inspect`](#aw-inspect) | Show a component's hook kinds, imports, requested permissions and tools. |
 | [`aw update`](#aw-update) | Pin every component of a manifest to its current digest in the lock file, fetching registry components again. |
+| [`aw trust`](#aw-trust) | Read what a manifest allows and approve it, so aw runs it without asking until it widens; nothing of it is fetched or run. |
 | [`aw cache`](#aw-cache) | Free space in the cache: `prune` removes compiled code no longer usable and unfinished downloads, `clean` removes everything. |
 | [`aw explain`](#aw-explain) | Explain an error code at length. |
 
@@ -239,6 +240,25 @@ aw update [NAME] [OPTIONS]
 aw update  # rewrite aw.lock after rebuilding a component or when a tag moved
 ```
 
+## `aw trust`
+
+Read what a manifest allows and approve it, so aw runs it without asking until it widens; nothing of it is fetched or run.
+
+```
+aw trust [OPTIONS]
+```
+
+| Flag | Meaning |
+|---|---|
+| `-y, --yes` | Approve the manifest as it is now without asking. |
+| `--forget` | Forget the approval, so aw asks again before it runs the manifest. |
+
+```sh
+aw trust                         # read and approve ./aw.toml without running it
+aw trust -m ci/agent.toml --yes  # approve a manifest from a script, where no one can be asked
+aw trust --forget                # make aw ask about ./aw.toml again
+```
+
 ## `aw cache`
 
 Free space in the cache: `prune` removes compiled code no longer usable and unfinished downloads, `clean` removes everything.
@@ -302,6 +322,10 @@ The first match wins:
 5. `manifests/default.toml` in the aw home
 
 A manifest you did not name (`./aw.toml`, or a path in `$AW_MANIFEST`) could have come with a cloned repository, and it decides which hooks run and what they may do. Before aw fetches, writes or runs anything of it, it shows what the manifest adds to the defaults and asks `Trust this manifest? [y/N]`; type `y` or `yes` and Enter to approve. aw asks again only when the file, its lock or its plugins change in a way that widens what the agent can do (the same test as for a [reload](03-manifests.md#reloading)). Without a terminal to ask, aw stops with [AW0152](08-error-reference.md#aw0152); a no is [AW0153](08-error-reference.md#aw0153). What you approved is kept in the state directory under `trust/`. A manifest named with `-m` or `aw run <NAME>`, and the default manifest, are never asked about.
+
+`aw update` asks the same question before it fetches anything. `aw check` never asks: it reads an unapproved manifest offline, lists its hooks as written without fetching or running them, and says how to approve it. [`aw trust`](#aw-trust) shows the question without running the agent; `aw trust --yes` approves without a terminal (in CI, after you have read the manifest), and `aw trust --forget` makes aw ask again.
+
+When a hook that may start programs (a `process` grant) names a `file` in its config, such as the `mcpServers` file of `aw-mcp`, that file decides what runs, so it is part of what you approve: the question lists the servers it names, and aw asks again when the file's contents change.
 
 ### The aw home
 

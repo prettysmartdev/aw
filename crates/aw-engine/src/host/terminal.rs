@@ -8,7 +8,7 @@ use wasmtime::component::{Accessor, HasSelf};
 
 use crate::bindings::terminal::{self, Error, Info, Key as WitKey, StreamInfo as WitStreamInfo};
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
-use crate::host::text::{Keep, sanitize};
+use crate::host::text::{Keep, cut, sanitize};
 use crate::host::{StatusLine, StdioError};
 use crate::sandbox::{HookCtx, Services};
 use crate::session::{Activity, SessionEvent};
@@ -196,6 +196,19 @@ pub trait Terminal: Send + Sync {
 
     /// Reads one message, showing `prompt`. `None` ends the input.
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>>;
+
+    /// Reads one line for a hook that does not join the `input` stack: the
+    /// answer to a question it asks, typed for this read. Such a hook never
+    /// gets what is the user's next message: a terminal that queues lines
+    /// sent during a turn, keeps typed text, shows a suggestion or holds a
+    /// one-shot prompt leaves all of them for
+    /// [`read_line`](Terminal::read_line), which only the input hook's
+    /// read reaches. `None` ends the input;
+    /// [`TerminalError::Unavailable`] when nobody can answer. A terminal
+    /// that keeps none of those, the default, reads a line.
+    fn read_answer(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+        self.read_line(prompt)
+    }
 
     /// Reads one keypress.
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>>;
@@ -427,6 +440,22 @@ pub(crate) fn suggestion(text: &str) -> String {
 
 const MAX_LIVE_LINES: usize = 20;
 
+/// The most of one live line the host looks at, in bytes: the terminal
+/// keeps a hook's live lines until the hook replaces them.
+const MAX_LIVE_LINE: usize = 4 << 10;
+
+/// The most of a prompt (`read-line`) the host keeps, in bytes, styles
+/// included: a prompt waits with its read for as long as the user takes.
+pub(crate) const MAX_PROMPT: usize = 16 << 10;
+
+/// `prompt` as it is shown: at most [`MAX_PROMPT`] bytes of it, the cut
+/// marked with `…`, and only what styles text in place. It is cut first,
+/// so an escape sequence the cut falls in is dropped whole.
+fn shown_prompt(mut prompt: String) -> String {
+    cut(&mut prompt, MAX_PROMPT);
+    sanitize(&prompt, Keep::Styled)
+}
+
 /// Keeps printable text and complete SGR sequences. String controls such as
 /// OSC and DCS are discarded along with their payloads, including in C1 form.
 fn live_line(line: &str) -> String {
@@ -483,6 +512,8 @@ fn live_line(line: &str) -> String {
 
 impl Drop for HookCtx {
     fn drop(&mut self) {
+        // What the instance logged past its limit and nobody was told of.
+        crate::host::log::flush_dropped(&self.services.log, &mut self.log_rate, &self.hook.name);
         if self.terminal && self.services.terminal.info().status.terminal {
             self.services
                 .terminal
@@ -542,7 +573,10 @@ impl terminal::Host for HookCtx {
             let lines = lines
                 .into_iter()
                 .take(MAX_LIVE_LINES)
-                .map(|line| live_line(&line))
+                .map(|mut line| {
+                    cut(&mut line, MAX_LIVE_LINE);
+                    live_line(&line)
+                })
                 .collect();
             terminal.live_lines(&self.hook.name, self.live_instance(), lines);
         }
@@ -571,14 +605,31 @@ impl terminal::Host for HookCtx {
 }
 
 impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
+    /// The input hook's read is the user's next message. Any other
+    /// hook's read is a question it asks: it is answered by a line typed
+    /// for it, never by a line the user queued, text they were typing, a
+    /// suggestion or a one-shot prompt, which stay for the input hook.
     async fn read_line(accessor: &Accessor<T, Self>, prompt: String) -> Result<Option<String>, Error> {
         let (terminal, hook, services) = terminal_of(accessor)?;
-        terminal.commands(services.registry.list(&hook.name).await);
-        let _ = services.events.send(SessionEvent::Activity(Activity::Reading));
-        terminal
-            .read_line(sanitize(&prompt, Keep::Styled))
-            .await
-            .map_err(wit_error)
+        // Each read waits with its prompt for as long as the user takes,
+        // so an instance has a bounded number of them, each with a
+        // bounded prompt.
+        let _waiting = accessor
+            .with(|mut access| access.get().held.question())
+            .map_err(Error::Io)?;
+        let prompt = shown_prompt(prompt);
+        if accessor.with(|mut access| access.get().reads_input) {
+            terminal.commands(services.registry.list(&hook.name).await);
+            let _ = services.events.send(SessionEvent::Activity(Activity::Reading));
+            return terminal.read_line(prompt).await.map_err(wit_error);
+        }
+        let _ = services.events.send(SessionEvent::Activity(Activity::Asking));
+        let answer = terminal.read_answer(prompt).await;
+        let _ = services.events.send(SessionEvent::Activity(Activity::Answered));
+        match answer {
+            Ok(answer) => Ok(answer),
+            Err(error) => Err(unanswered(error, hook, &services).await),
+        }
     }
 
     async fn read_key(accessor: &Accessor<T, Self>) -> Result<WitKey, Error> {
@@ -588,17 +639,7 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
         let _ = services.events.send(SessionEvent::Activity(Activity::Answered));
         match key {
             Ok(key) => Ok(wit_key(key)),
-            Err(TerminalError::Unavailable) => {
-                services.abort(EngineError::NeedsTerminal { hook });
-                if services.aborts_end_the_session() {
-                    // Nobody can answer and the session is ending: the hook
-                    // waits until it is stopped, so nothing it would do next
-                    // (such as reporting a failed tool call) races the error.
-                    std::future::pending::<()>().await;
-                }
-                Err(wit_error(TerminalError::Unavailable))
-            }
-            Err(error) => Err(wit_error(error)),
+            Err(error) => Err(unanswered(error, hook, &services).await),
         }
     }
 
@@ -628,6 +669,21 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
         let terminal = accessor.with(|mut access| Arc::clone(&access.get().services.terminal));
         terminal.interrupted().await;
     }
+}
+
+/// What `hook` is told when its question got no answer. When nobody can
+/// answer at all, the session ends with [`EngineError::NeedsTerminal`].
+async fn unanswered(error: TerminalError, hook: HookRef, services: &Services) -> Error {
+    if error == TerminalError::Unavailable {
+        services.abort(EngineError::NeedsTerminal { hook });
+        if services.aborts_end_the_session() {
+            // Nobody can answer and the session is ending: the hook
+            // waits until it is stopped, so nothing it would do next
+            // (such as reporting a failed tool call) races the error.
+            std::future::pending::<()>().await;
+        }
+    }
+    wit_error(error)
 }
 
 #[cfg(test)]
@@ -682,7 +738,17 @@ mod tests {
         root: &Path,
         terminal: Arc<dyn Terminal>,
         granted: bool,
-    ) -> (wasmtime::Store<HookCtx>, mpsc::UnboundedReceiver<SessionEvent>) {
+    ) -> (wasmtime::Store<HookCtx>, crate::events::EventReceiver) {
+        store_of(root, terminal, "driver", granted)
+    }
+
+    /// The store of a hook named `driver` that joins `kind`.
+    fn store_of(
+        root: &Path,
+        terminal: Arc<dyn Terminal>,
+        kind: &str,
+        granted: bool,
+    ) -> (wasmtime::Store<HookCtx>, crate::events::EventReceiver) {
         let env = ProcessEnv::new(root.to_path_buf())
             .with_var("AW_HOME", root.join("home").to_string_lossy())
             .with_home_dir(root.join("user"));
@@ -691,7 +757,7 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                "[aw]\nmanifest = 1\ndefaults = false\n\n[[hook]]\nname = 'driver'\nkind = 'driver'\npath = './driver.wasm'\npermissions = {{ terminal = {granted} }}\n"
+                "[aw]\nmanifest = 1\ndefaults = false\n\n[[hook]]\nname = 'driver'\nkind = '{kind}'\npath = './driver.wasm'\npermissions = {{ terminal = {granted} }}\n"
             ),
         )
         .unwrap();
@@ -700,7 +766,7 @@ mod tests {
             .build()
             .unwrap();
         let session_dir = root.join("session");
-        let (events, receiver) = mpsc::unbounded_channel();
+        let (events, receiver) = crate::events::channel();
         let log = manifest.log();
         let services = Arc::new(Services {
             _lock: aw_data::session::SessionLock::acquire(&session_dir).unwrap(),
@@ -720,9 +786,13 @@ mod tests {
             registry: Registry::new(Default::default(), Default::default(), None),
             manifest: mpsc::unbounded_channel().0,
             running: Default::default(),
+            guard: None,
         });
         let runtime = crate::Runtime::new().unwrap();
-        let sandbox = Sandbox::new(manifest.hook("driver").unwrap(), &env).unwrap();
+        // With the kind its component's exports bind when it loads.
+        let mut hook = manifest.hook("driver").unwrap().clone();
+        hook.kinds = vec![kind.parse().unwrap()];
+        let sandbox = Sandbox::new(&hook, &env).unwrap();
         (sandbox.store(runtime.engine(), services, None).unwrap(), receiver)
     }
 
@@ -825,5 +895,175 @@ mod tests {
         assert_eq!(Key::from_name("yes"), None);
         assert_eq!(Key::from_name(""), None);
         assert_eq!(wit_key(Key::Named(NamedKey::Home)), WitKey::Named("home".into()));
+    }
+
+    /// A chat's terminal as the engine sees it: a line the user queued for
+    /// their next message, and a line typed as an answer.
+    struct QueueingTerminal;
+
+    impl Terminal for QueueingTerminal {
+        fn info(&self) -> TerminalInfo {
+            NoTerminal.info()
+        }
+
+        fn read_line(&self, _prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+            Box::pin(async { Ok(Some("the user's queued message".to_string())) })
+        }
+
+        fn read_answer(&self, _prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+            Box::pin(async { Ok(Some("typed for the question".to_string())) })
+        }
+
+        fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
+            NoTerminal.read_key()
+        }
+
+        fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+            NoTerminal.write(stream, text)
+        }
+
+        fn interrupted(&self) -> BoxFuture<'static, ()> {
+            NoTerminal.interrupted()
+        }
+    }
+
+    async fn read_line_as(kind: &str) -> (Result<Option<String>, Error>, Vec<Activity>) {
+        let home = tempfile::tempdir().unwrap();
+        let (mut store, mut events) = store_of(home.path(), Arc::new(QueueingTerminal), kind, true);
+        let read = store
+            .run_concurrent(async |accessor| {
+                <HasSelf<HookCtx> as terminal::HostWithStore<HookCtx>>::read_line(accessor, "? ".into()).await
+            })
+            .await
+            .unwrap();
+        let mut activity = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            match event {
+                SessionEvent::Activity(seen) => activity.push(seen),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        (read, activity)
+    }
+
+    #[tokio::test]
+    async fn only_the_input_hooks_read_gets_the_users_next_message() {
+        // The input hook reads the user's next message, queued lines first.
+        let (read, activity) = read_line_as("input").await;
+        assert_eq!(read.unwrap().as_deref(), Some("the user's queued message"));
+        assert_eq!(activity, [Activity::Reading]);
+
+        // Any other hook's read is a question: a queued line never answers
+        // it, and the session shows that a question is open.
+        for kind in ["prompt", "tools", "output", "driver"] {
+            let (read, activity) = read_line_as(kind).await;
+            assert_eq!(read.unwrap().as_deref(), Some("typed for the question"), "{kind}");
+            assert_eq!(activity, [Activity::Asking, Activity::Answered], "{kind}");
+        }
+    }
+
+    /// A terminal nobody answers at, which keeps the prompts it was given.
+    #[derive(Default)]
+    struct Unanswered {
+        prompts: Mutex<Vec<String>>,
+    }
+
+    impl Terminal for Unanswered {
+        fn info(&self) -> TerminalInfo {
+            NoTerminal.info()
+        }
+
+        fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+            self.prompts.lock().unwrap().push(prompt);
+            Box::pin(std::future::pending())
+        }
+
+        fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
+            NoTerminal.read_key()
+        }
+
+        fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+            NoTerminal.write(stream, text)
+        }
+
+        fn interrupted(&self) -> BoxFuture<'static, ()> {
+            NoTerminal.interrupted()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_instance_has_a_bounded_number_of_reads_waiting_each_with_a_bounded_prompt() {
+        use futures::FutureExt;
+        use futures::future::join_all;
+
+        use crate::held::MAX_QUESTIONS;
+
+        let home = tempfile::tempdir().unwrap();
+        let terminal = Arc::new(Unanswered::default());
+        let (mut store, _events) = store_of(home.path(), terminal.clone(), "tools", true);
+        let prompts = terminal.clone();
+        store
+            .run_concurrent(async |accessor| {
+                let read = |prompt: String| {
+                    <HasSelf<HookCtx> as terminal::HostWithStore<HookCtx>>::read_line(accessor, prompt)
+                };
+                let long = format!("\x1b[1m{}", "é".repeat(MAX_PROMPT));
+                let mut waiting: Vec<_> = (0..MAX_QUESTIONS).map(|_| Box::pin(read(long.clone()))).collect();
+                for read in &mut waiting {
+                    assert!(read.now_or_never().is_none(), "nobody answers");
+                }
+                let refused = read("one more? ".into()).await;
+                assert!(
+                    matches!(&refused, Err(Error::Io(message)) if message
+                        == "hook `driver` has 32 questions waiting for the user, the most a hook may have at once"),
+                    "{refused:?}"
+                );
+                {
+                    let prompts = prompts.prompts.lock().unwrap();
+                    assert_eq!(
+                        prompts.len(),
+                        MAX_QUESTIONS,
+                        "the refused read never reached the terminal"
+                    );
+                    for prompt in prompts.iter() {
+                        assert!(prompt.len() <= MAX_PROMPT, "{}", prompt.len());
+                        assert!(
+                            prompt.starts_with("\x1b[1mé") && prompt.ends_with("é…"),
+                            "cut and marked"
+                        );
+                    }
+                }
+                // A read the hook gave up no longer counts.
+                waiting.pop();
+                let mut again = Box::pin(read("? ".into()));
+                assert!(again.as_mut().now_or_never().is_none(), "it waits for the user");
+                drop(again);
+                drop(join_all(waiting));
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_queues_nothing_answers_a_question_with_a_line() {
+        struct Lines;
+        impl Terminal for Lines {
+            fn info(&self) -> TerminalInfo {
+                NoTerminal.info()
+            }
+            fn read_line(&self, _prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+                Box::pin(async { Ok(Some("a line".to_string())) })
+            }
+            fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
+                NoTerminal.read_key()
+            }
+            fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+                NoTerminal.write(stream, text)
+            }
+            fn interrupted(&self) -> BoxFuture<'static, ()> {
+                NoTerminal.interrupted()
+            }
+        }
+        assert_eq!(Lines.read_answer("? ".into()).await, Ok(Some("a line".to_string())));
     }
 }

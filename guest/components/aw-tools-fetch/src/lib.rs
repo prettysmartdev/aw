@@ -85,7 +85,7 @@ struct Fetch {
     #[serde(default = "user_agent")]
     #[config(default_doc = "aw-tools-fetch/<version>")]
     user_agent: String,
-    /// Headers added to every request to a host, by exact host name: a table of host names to tables of header names to values, each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`.
+    /// Headers added to every `https` request to a host and port: a table of hosts to tables of header names to values, each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`. A host is an exact name for port 443, such as `api.github.com`, or a name and port, such as `api.example.com:8443`; `https://` before it is allowed. They are never sent over plain `http`, except to this machine under a key that says so, such as `http://localhost:8080`.
     #[serde(default)]
     headers: BTreeMap<String, BTreeMap<String, aw::Secret<String>>>,
     /// Whether the model may set `Host`, `Authorization`, `Cookie` and
@@ -493,7 +493,7 @@ impl Fetch {
                     request = request.header(name.clone(), value.clone());
                 }
             }
-            if let Some(own) = self.headers.get(&url.host) {
+            for own in self.own_headers(&url) {
                 for (name, value) in own {
                     valid_header_value(value.expose())?;
                     request = request.header(name.clone(), value.expose().clone());
@@ -567,6 +567,25 @@ impl Fetch {
         Ok(())
     }
 
+    /// The configured headers for `url`: those whose key names its host and
+    /// port, and none at all unless the request goes over `https`. A
+    /// configured header is taken to be a secret, so it never travels in
+    /// clear and never to another port of the host, where another service
+    /// may listen.
+    fn own_headers(&self, url: &Url) -> impl Iterator<Item = &BTreeMap<String, aw::Secret<String>>> {
+        let plain = match url.scheme.as_str() {
+            "https" => Some(false),
+            "http" => Some(true),
+            _ => None,
+        };
+        self.headers
+            .iter()
+            .filter(move |(key, _)| {
+                plain.is_some_and(|plain| header_key(key) == Some((plain, url.host.clone(), url.port_or_default())))
+            })
+            .map(|(_, headers)| headers)
+    }
+
     fn model_header(&self, name: &str) -> Result<(), String> {
         let lower = name.to_ascii_lowercase();
         if !self.headers_from_model && (GUARDED_HEADERS.contains(&lower.as_str()) || lower.starts_with("proxy-")) {
@@ -618,15 +637,48 @@ impl Fetch {
     }
 }
 
+/// Whether a key of `headers` names plain `http`, and the host and port it
+/// names: `host` (`https`, port 443), `host:port`, or either after
+/// `https://`. `http://` is taken only before a host on this machine
+/// (`localhost`, `127.0.0.1`, `[::1]`; port 80 unless given), where a local
+/// service listens: headers never cross the network in clear. `None` for
+/// any other key, which therefore matches no request.
+fn header_key(key: &str) -> Option<(bool, String, u16)> {
+    let key = key.trim();
+    let (plain, key) = if key.len() >= 7 && key[..7].eq_ignore_ascii_case("http://") {
+        (true, &key[7..])
+    } else {
+        match key.get(..8) {
+            Some(scheme) if scheme.eq_ignore_ascii_case("https://") => (false, &key[8..]),
+            _ => (false, key),
+        }
+    };
+    let key = key.strip_suffix('/').unwrap_or(key);
+    let (host, port) = match key.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (host, port.parse().ok()?),
+        _ => (key, if plain { 80 } else { 443 }),
+    };
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let valid = !host.is_empty() && !host.contains(['/', '?', '#', '@', '*']);
+    let local = host == "localhost"
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    (valid && (!plain || local)).then_some((plain, host, port))
+}
+
 /// The content type and bytes of a `data:` or `file:` URL.
 fn local(url: &Url) -> Result<(Option<String>, Vec<u8>), String> {
     if url.scheme == "data" {
         let (media, bytes) = data::decode(&url.rest)?;
         return Ok((Some(media), bytes));
     }
-    let path =
-        String::from_utf8(data::percent_decode(url.path())?).map_err(|_| format!("{url} is not a valid path"))?;
-    let bytes = std::fs::read(&path).map_err(|error| {
+    // The path was decoded and normalised when the URL was parsed: what was
+    // checked against `allow` and `deny` is what is read.
+    let path = url.path();
+    let bytes = std::fs::read(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             format!("{path} does not exist, or is outside the directories this hook is granted (`fs`)")
         } else {
@@ -725,6 +777,122 @@ mod config_tests {
             assert!(!error.contains("secret"));
         }
         assert!(valid_header_value("Bearer valid-token").is_ok());
+    }
+
+    fn config(value: serde_json::Value) -> Fetch {
+        serde_json::from_value(value).expect("a valid config")
+    }
+
+    /// The names of the configured headers a request to `url` gets.
+    fn sent(config: &Fetch, url: &str) -> Vec<String> {
+        let url = Url::parse(url).expect("a valid URL");
+        config
+            .own_headers(&url)
+            .flat_map(|headers| headers.keys().cloned())
+            .collect()
+    }
+
+    #[test]
+    fn configured_headers_go_to_their_scheme_host_and_port_only() {
+        let config = config(serde_json::json!({"headers": {
+            "api.example.com": {"Authorization": "Bearer one"},
+            "api.example.com:8443": {"X-Alt": "two"},
+            "https://Other.example.com/": {"X-Other": "three"},
+            "http://plain.example.com": {"X-Plain": "four"},
+            "[::1]:8443": {"X-Six": "five"},
+        }}));
+        assert_eq!(sent(&config, "https://api.example.com/v1"), ["Authorization"]);
+        assert_eq!(sent(&config, "https://API.example.com.:443/v1"), ["Authorization"]);
+        assert_eq!(sent(&config, "https://api.example.com:8443/v1"), ["X-Alt"]);
+        assert_eq!(sent(&config, "https://other.example.com/"), ["X-Other"]);
+        assert_eq!(sent(&config, "https://[::1]:8443/"), ["X-Six"]);
+        // Never over plain http, never to another port or host.
+        for url in [
+            "http://api.example.com/v1",
+            "http://api.example.com:443/v1",
+            "http://api.example.com:8443/v1",
+            "https://api.example.com:9000/v1",
+            "https://sub.api.example.com/v1",
+            "http://plain.example.com/",
+            "https://plain.example.com/",
+            "https://[::1]/",
+            "http://[::1]:8443/",
+        ] {
+            assert_eq!(sent(&config, url), Vec::<String>::new(), "{url}");
+        }
+    }
+
+    #[test]
+    fn header_keys_name_a_host_and_port() {
+        assert_eq!(
+            header_key("api.github.com"),
+            Some((false, "api.github.com".to_string(), 443))
+        );
+        assert_eq!(
+            header_key("api.github.com."),
+            Some((false, "api.github.com".to_string(), 443))
+        );
+        assert_eq!(
+            header_key("api.github.com:8443"),
+            Some((false, "api.github.com".to_string(), 8443))
+        );
+        assert_eq!(
+            header_key("HTTPS://api.github.com:8443/"),
+            Some((false, "api.github.com".to_string(), 8443))
+        );
+        assert_eq!(header_key("[::1]"), Some((false, "[::1]".to_string(), 443)));
+        assert_eq!(header_key("[::1]:9"), Some((false, "[::1]".to_string(), 9)));
+        // Plain http only to this machine.
+        assert_eq!(
+            header_key("http://127.0.0.1:8080"),
+            Some((true, "127.0.0.1".to_string(), 8080))
+        );
+        assert_eq!(
+            header_key("http://localhost/"),
+            Some((true, "localhost".to_string(), 80))
+        );
+        for bad in [
+            "",
+            "http://api.github.com",
+            "HTTP://api.github.com",
+            "api.github.com:port",
+            "api.github.com:99999",
+            "https://api.github.com/path",
+            "user@api.github.com",
+            "*.github.com",
+        ] {
+            assert_eq!(header_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn deny_and_allow_see_the_canonical_url() {
+        let config = config(serde_json::json!({
+            "deny": ["https://h/private/*", "file:///work/.env"],
+            "allow": ["https://h/public/*", "https://h/private/*", "file:///work/*"],
+        }));
+        for url in [
+            "https://h:443/private/x",
+            "https://h//private/x",
+            "https://h/./private/x",
+            "https://h/%70rivate/x",
+            "https://h/public/../private/x",
+            "file:///work/%2Eenv",
+            "file:///work/x/../.env",
+        ] {
+            let url = Url::parse(url).expect("a valid URL");
+            let error = config.check(&url, "GET").expect_err("refused by deny");
+            assert!(error.contains("is refused by the hook's `deny` pattern"), "{error}");
+        }
+        for url in ["https://h/public/../secret", "file:///work/../etc/passwd"] {
+            let url = Url::parse(url).expect("a valid URL");
+            let error = config.check(&url, "GET").expect_err("outside allow");
+            assert!(error.contains("is not in the hook's `allow` list"), "{error}");
+        }
+        for url in ["https://h/public/a//b", "file:///work/notes.txt"] {
+            let url = Url::parse(url).expect("a valid URL");
+            assert_eq!(config.check(&url, "GET"), Ok(()));
+        }
     }
 }
 

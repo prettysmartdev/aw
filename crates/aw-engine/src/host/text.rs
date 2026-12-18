@@ -21,6 +21,24 @@ pub(crate) enum Keep {
 
 const ESC: char = '\u{1b}';
 
+/// Cuts `text` to at most `max` bytes, at a character boundary, and marks
+/// the cut with `…`; text that fits is left as it is.
+pub(crate) fn cut(text: &mut String, max: usize) {
+    const MARK: &str = "…";
+    if text.len() <= max {
+        return;
+    }
+    let mut end = max.saturating_sub(MARK.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    if max >= MARK.len() {
+        text.push_str(MARK);
+    }
+    text.shrink_to_fit();
+}
+
 /// `text` without the control characters and escape sequences `keep` does
 /// not allow. A sequence that is not allowed is removed whole, so none of
 /// its bytes reach the terminal as text either.
@@ -49,7 +67,9 @@ pub(crate) fn sanitize(text: &str, keep: Keep) -> String {
                         body.push(c);
                     }
                     let allowed = match end {
-                        Some('m') => body.chars().all(|c| c.is_ascii_digit() || c == ';' || c == ':'),
+                        Some('m') => {
+                            body.chars().all(|c| c.is_ascii_digit() || c == ';' || c == ':') && !conceals(&body)
+                        }
                         Some('K') => body == "2",
                         _ => false,
                     };
@@ -81,16 +101,59 @@ pub(crate) fn sanitize(text: &str, keep: Keep) -> String {
                 }
                 None => {}
             },
-            c if c.is_control() => {}
+            // Other controls, and the format characters that reorder or
+            // hide the text around them (bidirectional, zero-width). The
+            // two joiners stay: emoji sequences and some scripts need them.
+            c if aw_data::is_hidden(c) && !matches!(c, '\u{200c}' | '\u{200d}') => {}
             c => out.push(c),
         }
     }
     out
 }
 
+/// Whether the SGR parameters `body` hide text (`8`, conceal). An `8` that
+/// is a colour's argument (`38;5;8`, `48;2;8;8;8`) is not one.
+fn conceals(body: &str) -> bool {
+    let mut params = body.split(';');
+    while let Some(param) = params.next() {
+        match param {
+            "8" => return true,
+            "38" | "48" | "58" => match params.next() {
+                Some("5") => {
+                    params.next();
+                }
+                Some("2") => {
+                    params.nth(2);
+                }
+                Some("8") => return true,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_keeps_whole_characters_within_the_bound_and_is_marked() {
+        let mut short = "fits".to_string();
+        cut(&mut short, 4);
+        assert_eq!(short, "fits");
+        for max in 3..20 {
+            let mut text = "é".repeat(40);
+            cut(&mut text, max);
+            assert!(text.len() <= max, "{max}: {}", text.len());
+            assert!(text.len() + 2 > max, "{max}: only a partial character is lost");
+            assert!(text.ends_with('…') && text.trim_end_matches('…').chars().all(|c| c == 'é'));
+        }
+        let mut tiny = "abcdef".to_string();
+        cut(&mut tiny, 2);
+        assert_eq!(tiny, "", "no room for the mark");
+    }
 
     #[test]
     fn styling_and_line_redraws_stay() {
@@ -103,6 +166,23 @@ mod tests {
             "café ✓ 中文",
         ] {
             assert_eq!(sanitize(kept, Keep::Styled), kept);
+        }
+    }
+
+    #[test]
+    fn text_cannot_be_hidden_or_reordered() {
+        let cases = [
+            ("a\u{1b}[8mhidden\u{1b}[0m", "ahidden\u{1b}[0m"),
+            ("a\u{1b}[1;8mhidden", "ahidden"),
+            ("a\u{1b}[38;8mhidden", "ahidden"),
+            ("\u{1b}[38;5;8mgrey", "\u{1b}[38;5;8mgrey"),
+            ("\u{1b}[48;2;8;8;8mdark", "\u{1b}[48;2;8;8;8mdark"),
+            ("abc\u{202e}cba\u{202c}", "abccba"),
+            ("a\u{2066}b\u{2069}\u{200b}\u{200f}c", "abc"),
+            ("👩\u{200d}💻", "👩\u{200d}💻"),
+        ];
+        for (text, kept) in cases {
+            assert_eq!(sanitize(text, Keep::Styled), kept, "{text:?}");
         }
     }
 

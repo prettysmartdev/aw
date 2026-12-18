@@ -16,6 +16,7 @@ use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
+use crate::trust::Standing;
 
 /// What `aw check` shows.
 pub trait CheckFrontend: Frontend {
@@ -27,6 +28,8 @@ pub trait CheckFrontend: Frontend {
 #[derive(Debug)]
 pub struct CheckCommand {
     env: ProcessEnv,
+    target: ManifestTarget,
+    defaults: Defaults,
     manifest: ResolvedManifest,
     json: bool,
 }
@@ -45,8 +48,26 @@ pub struct CheckCommandBuilder {
 pub struct CheckReport {
     /// The manifest, as the user knows its path.
     pub manifest: String,
+    /// Whether the user approved it, when it is a manifest aw asks about
+    /// before it runs (one not chosen with `-m` or by name); none for a
+    /// manifest the user chose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
     /// Its hooks, in stack order.
     pub hooks: Vec<CheckedHook>,
+}
+
+/// Where a manifest aw asks about stands; see [`CheckReport::approval`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Approval {
+    /// The user approved it as it is now: every check ran.
+    Approved,
+    /// Not approved as it is now. It was read and resolved offline:
+    /// nothing was fetched, compiled or run, so each hook has no digest,
+    /// its kinds are those the manifest writes, and what its component
+    /// asks for and its settings are not known.
+    NotApproved,
 }
 
 /// One hook of a [`CheckReport`].
@@ -57,7 +78,8 @@ pub struct CheckedHook {
     /// The kinds whose stacks it joins, each with its stack when not
     /// `main`: `model`, `output, prompt` or `model/cheap`.
     pub kind: String,
-    /// The short digest of its component.
+    /// The short digest of its component; empty when the component was
+    /// not loaded ([`Approval::NotApproved`]).
     pub digest: String,
     /// What it is granted, one capability each; empty when nothing.
     pub grants: Vec<String>,
@@ -76,8 +98,12 @@ pub struct CheckedHook {
 }
 
 impl CheckedHook {
-    /// Its digest, labelled: `sha256:<short>`.
+    /// Its digest, labelled: `sha256:<short>`, or `not fetched` when its
+    /// component was not loaded.
     pub fn digest_label(&self) -> String {
+        if self.digest.is_empty() {
+            return "not fetched".to_string();
+        }
         format!("sha256:{}", self.digest)
     }
 
@@ -108,7 +134,18 @@ impl CheckCommand {
 
     /// Loads, verifies and links every component, then reports the hooks
     /// and their grants. The lock file is checked, never written.
+    ///
+    /// A manifest the user did not choose and has not approved as it is
+    /// now is only read: nothing of it is fetched from a registry,
+    /// compiled or run (`security.md` rule 26). The report then shows its
+    /// hooks and their grants as written, and says how to approve it.
     pub async fn run_with_frontend(mut self, frontend: &mut dyn CheckFrontend) -> Result<CheckReport, AwError> {
+        let standing = crate::trust::assess(&self.env, &self.target, &self.defaults, &self.manifest, false)?;
+        let approval = match standing {
+            Standing::Chosen => None,
+            Standing::Approved { .. } => Some(Approval::Approved),
+            Standing::Unapproved { .. } => return Ok(self.offline(frontend)),
+        };
         let runtime = Runtime::new()?;
         let mut lock = Lockfile::load(&self.manifest.lock_path())?;
         let prepared = prepare(
@@ -168,6 +205,7 @@ impl CheckCommand {
             .collect();
         let report = CheckReport {
             manifest: display_path(self.manifest.manifest_path(), &self.env),
+            approval,
             hooks,
         };
         if self.json {
@@ -179,9 +217,65 @@ impl CheckCommand {
             kind: StatusKind::Done,
             subject: Some(report.manifest.clone()),
             text: format!("is valid: {}", count(report.hooks.len(), "hook")),
-            detail: None,
+            detail: approval.map(|_| "approved".to_string()),
         });
         Ok(report)
+    }
+
+    /// The report of a manifest that is not approved: what the file and
+    /// its plugins say, with nothing fetched, compiled or run.
+    fn offline(self, frontend: &mut dyn CheckFrontend) -> CheckReport {
+        for warning in self.manifest.warnings() {
+            frontend.notice(Notice::Warning(crate::error::warning_text(warning)));
+        }
+        let hooks = self
+            .manifest
+            .hooks()
+            .iter()
+            .map(|hook| {
+                let kinds: Vec<String> = hook
+                    .declared_kinds
+                    .iter()
+                    .map(|kind| match hook.stack.as_str() {
+                        "main" => kind.to_string(),
+                        stack => format!("{kind}/{stack}"),
+                    })
+                    .collect();
+                CheckedHook {
+                    name: hook.name.clone(),
+                    kind: if kinds.is_empty() {
+                        "(not known)".to_string()
+                    } else {
+                        kinds.join(", ")
+                    },
+                    digest: String::new(),
+                    grants: grants(hook, &self.env),
+                    ungranted: Vec::new(),
+                    settings: Vec::new(),
+                    references: references(hook),
+                    plugin: match &hook.origin {
+                        HookOrigin::Plugin { plugin, .. } => Some(plugin.clone()),
+                        _ => None,
+                    },
+                }
+            })
+            .collect();
+        let report = CheckReport {
+            manifest: display_path(self.manifest.manifest_path(), &self.env),
+            approval: Some(Approval::NotApproved),
+            hooks,
+        };
+        if self.json {
+            frontend.print(&crate::json(&report));
+            return report;
+        }
+        frontend.report(&report);
+        frontend.notice(Notice::Warning(format!(
+            "{} is not approved, so its components were not fetched or checked: {} as written. Run `aw trust` to read and approve it, or check it in full with -m <path>",
+            report.manifest,
+            count(report.hooks.len(), "hook")
+        )));
+        report
     }
 }
 
@@ -273,9 +367,11 @@ impl CheckCommandBuilder {
 
     /// Finds and resolves the manifest.
     pub fn build(self) -> Result<CheckCommand, AwError> {
-        let manifest = self.target.resolve_with(&self.env, self.defaults)?;
+        let manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
         Ok(CheckCommand {
             env: self.env,
+            target: self.target,
+            defaults: self.defaults,
             manifest,
             json: self.json,
         })

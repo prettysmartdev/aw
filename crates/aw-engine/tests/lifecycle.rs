@@ -221,3 +221,110 @@ fn live_lines_need_the_terminal_grant() {
     home.run_on(&manifest, &home.env(), &piped).outcome();
     assert!(piped.live_history().is_empty());
 }
+
+/// A guard that refuses instances of the hook `tone` while it is `shut`,
+/// and records the config each instance would get.
+#[derive(Default)]
+struct Shut {
+    shut: std::sync::atomic::AtomicBool,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+
+impl aw_engine::InstanceGuard for Shut {
+    fn admit(&self, hook: &str, _grants: &aw_data::Grants, config: &[(String, String)]) -> Result<(), String> {
+        let tone = config
+            .iter()
+            .find(|(key, _)| key == "tone")
+            .map(|(_, value)| value.clone());
+        self.seen
+            .lock()
+            .unwrap()
+            .push(format!("{hook} tone={}", tone.unwrap_or_default()));
+        if hook == "tone" && self.shut.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the guard is shut".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// The session's guard is asked before each instance the session makes
+/// while it runs, with the config that instance would get: at a hook's
+/// first use and when a setting re-creates it. A refusal makes no instance.
+#[test]
+fn the_instance_guard_is_asked_before_a_hook_starts_while_the_session_runs() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use aw_engine::{FailureReason, Rejection, Runtime, Session};
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let home = TestHome::new();
+            let env = home.env();
+            let path = home.write(
+                "aw.toml",
+                &format!("{MANIFEST_HEADER}{}", hook("tone", "context", "settings", "")),
+            );
+            let aw_home = aw_data::AwHome::resolve(&env).unwrap();
+            let mut manifest =
+                aw_data::ResolvedManifest::builder(aw_data::Manifest::load(&path).unwrap(), &env, &aw_home)
+                    .defaults(aw_data::Defaults::default())
+                    .without_driver()
+                    .build()
+                    .unwrap();
+            let runtime = Runtime::new().unwrap();
+            let prepared = home.prepare(&runtime, &mut manifest).await.unwrap();
+            let guard = Arc::new(Shut::default());
+            guard.shut.store(true, Ordering::SeqCst);
+            let mut live = Session::builder(&runtime, &manifest, &prepared, &env)
+                .guard(guard.clone())
+                .build()
+                .unwrap()
+                .start();
+            let tone = live.hook("tone").unwrap();
+
+            // The first use: refused, and nothing of the hook ran.
+            let failure = tone.command_specs().await.unwrap_err();
+            assert_eq!(
+                failure.reason,
+                FailureReason::Refused {
+                    why: "the guard is shut".into()
+                }
+            );
+            assert_eq!(failure.to_string(), "hook `tone` was not started: the guard is shut");
+            assert!(
+                live.take_events()
+                    .iter()
+                    .any(|event| matches!(event, SessionEvent::HookFailed(seen) if seen == &failure)),
+                "the refusal is reported"
+            );
+
+            // Allowed: the next call makes the instance.
+            guard.shut.store(false, Ordering::SeqCst);
+            tone.command_specs().await.unwrap().unwrap();
+
+            // A setting that re-creates the hook is held to the guard too,
+            // with the new config; refused, the old instance stays.
+            guard.shut.store(true, Ordering::SeqCst);
+            live.command("/tone pirate").await.unwrap();
+            live.end_turn().await;
+            let events = live.take_events();
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    SessionEvent::Rejected(Rejection::Recreate { hook, reason: FailureReason::Refused { .. } })
+                        if hook.name == "tone"
+                )),
+                "{events:?}"
+            );
+            assert_eq!(
+                guard.seen.lock().unwrap().last().map(String::as_str),
+                Some("tone tone=pirate")
+            );
+            tone.command_specs().await.unwrap().unwrap();
+            live.stop().await;
+        });
+}

@@ -327,7 +327,16 @@ impl ComponentMetadata {
         });
         let fs = raw.fs.into_iter().map(|fs| {
             if let Some(guest) = fs.guest.as_deref().filter(|guest| !guest.starts_with('/')) {
-                return Err(MetadataError::Invalid(format!("fs path `{guest}` is not absolute")));
+                return Err(MetadataError::Invalid(format!(
+                    "fs path `{}` is not absolute",
+                    crate::visible(guest)
+                )));
+            }
+            if let Some(guest) = fs.guest.as_deref().filter(|guest| crate::has_hidden(guest)) {
+                return Err(MetadataError::Invalid(format!(
+                    "fs path `{}` holds a control or invisible character",
+                    crate::visible(guest)
+                )));
             }
             let mode = match fs.mode.as_deref() {
                 None | Some("ro") => FsMode::ReadOnly,

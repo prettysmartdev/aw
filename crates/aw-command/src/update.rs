@@ -4,17 +4,21 @@ use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{LockPolicy, Runtime};
 
 use crate::error::{AwError, display_path};
-use crate::frontend::{Frontend, Status, StatusKind, count};
+use crate::frontend::{Status, StatusKind, count};
 use crate::prepare::prepare;
 use crate::target::ManifestTarget;
+use crate::trust::TrustFrontend;
 
-/// What `aw update` shows.
-pub trait UpdateFrontend: Frontend {}
+/// What `aw update` shows, and how it asks whether to trust a manifest
+/// the user did not choose, as `aw run` does.
+pub trait UpdateFrontend: TrustFrontend {}
 
 /// `aw update`, ready to run.
 #[derive(Debug)]
 pub struct UpdateCommand {
     env: ProcessEnv,
+    target: ManifestTarget,
+    defaults: Defaults,
     manifest: ResolvedManifest,
 }
 
@@ -49,8 +53,12 @@ impl UpdateCommand {
     }
 
     /// Loads and checks every component and rewrites the lock file when a
-    /// pin changed. Components must still pass every other check.
+    /// pin changed. Components must still pass every other check. A
+    /// manifest the user did not choose is approved first, exactly as
+    /// `aw run` asks (AW0152 with no terminal, AW0153 on a no), before
+    /// anything of it is fetched, compiled or written.
     pub async fn run_with_frontend(mut self, frontend: &mut dyn UpdateFrontend) -> Result<UpdateOutcome, AwError> {
+        crate::trust::ensure(&self.env, &self.target, &self.defaults, &self.manifest, true, frontend)?;
         let runtime = Runtime::new()?;
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;
@@ -68,6 +76,9 @@ impl UpdateCommand {
             return Ok(UpdateOutcome { changed: 0 });
         }
         lock.save(&lock_path)?;
+        // The pins the user just asked for are part of what is approved.
+        self.manifest.pin(&lock);
+        crate::trust::remember(&self.env, &self.manifest);
         let changed = before
             .pins()
             .keys()
@@ -101,9 +112,11 @@ impl UpdateCommandBuilder {
 
     /// Finds and resolves the manifest.
     pub fn build(self) -> Result<UpdateCommand, AwError> {
-        let manifest = self.target.resolve_with(&self.env, self.defaults)?;
+        let manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
         Ok(UpdateCommand {
             env: self.env,
+            target: self.target,
+            defaults: self.defaults,
             manifest,
         })
     }

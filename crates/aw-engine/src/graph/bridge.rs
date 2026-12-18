@@ -8,6 +8,7 @@
 //! [`BUFFER`] items for it.
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use futures::channel::mpsc;
@@ -20,15 +21,22 @@ use wasmtime::component::{
     StreamReader, StreamResult,
 };
 
-use crate::bindings::types::ToolProgress;
+use crate::bindings::types::{HookError, ModelEvent, ToolProgress};
 use crate::calls::{Cancelled, Forwarded};
+use crate::held::{Held, Holding};
 use crate::sandbox::HookCtx;
+use crate::weight::{mebibytes, weight};
 
 /// Items in flight between two hooks' stores.
 const BUFFER: usize = 16;
 
 /// The most output, in bytes, one progress item carries between hooks.
 pub(crate) const MAX_PROGRESS_OUTPUT: usize = 16 * 1024;
+
+/// The most the events of one stream weigh when the host keeps them all:
+/// a completion read whole ([`LiveHook::complete`](crate::LiveHook)), or a
+/// rendered stream that stack ends record.
+pub(crate) const MAX_COLLECTED: usize = 64 << 20;
 
 /// What marks where a progress item was cut.
 const CUT: &str = "…";
@@ -49,8 +57,14 @@ impl<T: Send + 'static> Bridged<T> {
     }
 
     /// Waits for every item.
+    #[cfg(test)]
     pub(crate) async fn collect(self) -> Vec<T> {
         self.0.collect().await
+    }
+
+    /// Reads the stream to its end, keeping nothing.
+    pub(crate) async fn drain(mut self) {
+        while self.0.next().await.is_some() {}
     }
 
     /// Waits for the next item; `None` once the stream ended.
@@ -89,31 +103,92 @@ impl<T: Send + 'static> Bridged<T> {
     }
 }
 
+/// The stream was more than the host keeps of one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TooMuch;
+
+impl TooMuch {
+    /// What the hook that sent the stream, or whoever reads it, is told.
+    pub(crate) fn error(self) -> HookError {
+        HookError::Failed(format!(
+            "the stream's events weigh more than {} MiB, the most aw keeps of one stream",
+            mebibytes(MAX_COLLECTED)
+        ))
+    }
+}
+
+impl<T: Send + serde::Serialize + 'static> Bridged<T> {
+    /// Waits for every item, as long as they weigh at most `max` together.
+    /// Past that the rest of the stream is not read: it is dropped, and
+    /// the items read so far are returned as the error.
+    pub(crate) async fn collect_within(mut self, max: usize) -> Result<Vec<T>, (Vec<T>, TooMuch)> {
+        let mut items = Vec::new();
+        let mut room = max;
+        while let Some(item) = self.0.next().await {
+            match room.checked_sub(weight(&item)) {
+                Some(left) => room = left,
+                None => return Err((items, TooMuch)),
+            }
+            items.push(item);
+        }
+        Ok(items)
+    }
+}
+
 /// The two ends of the channel a stream is relayed through.
 pub(crate) fn channel<T>() -> (mpsc::Sender<T>, mpsc::Receiver<T>) {
     mpsc::channel(BUFFER)
 }
 
-/// Pipes `reader`, a stream in `accessor`'s store, into a channel.
-pub(crate) fn bridge<T>(accessor: &Accessor<HookCtx>, reader: StreamReader<T>) -> wasmtime::Result<Bridged<T>>
-where
-    T: Lift + Send + Sync + 'static,
-{
+/// Pipes `reader`, a stream of model events in `accessor`'s store, into a
+/// channel.
+///
+/// What waits in the channel was lifted out of the hook that writes the
+/// stream, so it is counted against that hook ([`Held::relay`]): an event
+/// over its bound, or one more than the hook may have waiting, does not
+/// cross. The reader gets an `error` event saying so in its place, the
+/// stream ends there, and the writer finds it dropped.
+pub(crate) fn bridge(
+    accessor: &Accessor<HookCtx>,
+    reader: StreamReader<ModelEvent>,
+) -> wasmtime::Result<Bridged<ModelEvent>> {
     let (sender, receiver) = mpsc::channel(BUFFER);
-    accessor.with(|store| reader.pipe(store, ChannelConsumer(sender)))?;
-    Ok(Bridged(receiver.boxed()))
+    accessor.with(|mut store| {
+        let held = Arc::clone(&store.data_mut().held);
+        reader.pipe(
+            store,
+            EventConsumer {
+                sender: Some(sender),
+                held,
+            },
+        )
+    })?;
+    // An event stops counting when it leaves the channel: it is then
+    // lowered into the reading hook, or kept under a bound of its own.
+    Ok(Bridged(receiver.map(|(event, _holding)| event).boxed()))
 }
 
-/// A stream in `accessor`'s store that yields what was bridged.
-pub(crate) fn into_stream<T>(
+/// A stream in `accessor`'s store that yields what was bridged. `during` is
+/// dropped when the stream is drained or dropped: what a call that returns
+/// the stream holds until the stream is over.
+pub(crate) fn into_stream<T, H>(
     accessor: &Accessor<HookCtx>,
     bridged: Bridged<T>,
-    call: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    during: H,
 ) -> wasmtime::Result<StreamReader<T>>
 where
     T: Lift + Lower + Send + Sync + 'static,
+    H: Send + Sync + Unpin + 'static,
 {
-    accessor.with(|store| StreamReader::new(store, ItemProducer { items: bridged.0, call }))
+    accessor.with(|store| {
+        StreamReader::new(
+            store,
+            ItemProducer {
+                items: bridged.0,
+                during: Some(during),
+            },
+        )
+    })
 }
 
 /// Pipes `reader`, a future in `accessor`'s store, out of it: the receiver
@@ -304,22 +379,28 @@ impl<D> StreamConsumer<D> for ProgressConsumer {
     }
 }
 
-struct ChannelConsumer<T>(mpsc::Sender<T>);
+/// Feeds a hook's model events into their channel; see [`bridge`].
+struct EventConsumer {
+    /// `None` once the stream is over for the reader: it stopped reading,
+    /// or an event did not cross.
+    sender: Option<mpsc::Sender<(ModelEvent, Option<Holding>)>>,
+    held: Arc<Held>,
+}
 
-impl<T, D> StreamConsumer<D> for ChannelConsumer<T>
-where
-    T: Lift + Send + Sync + 'static,
-{
-    type Item = T;
+impl<D> StreamConsumer<D> for EventConsumer {
+    type Item = ModelEvent;
 
     fn poll_consume(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         store: StoreContextMut<D>,
-        mut source: Source<'_, T>,
+        mut source: Source<'_, ModelEvent>,
         finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
-        match Pin::new(&mut self.0).poll_ready(cx) {
+        let Some(sender) = &mut self.sender else {
+            return Poll::Ready(Ok(StreamResult::Dropped));
+        };
+        match Pin::new(sender).poll_ready(cx) {
             Poll::Ready(Ok(())) => {}
             Poll::Ready(Err(_)) => return Poll::Ready(Ok(StreamResult::Dropped)),
             Poll::Pending if finish => return Poll::Ready(Ok(StreamResult::Cancelled)),
@@ -327,24 +408,41 @@ where
         }
         let mut item = None;
         source.read(store, &mut item)?;
-        if let Some(item) = item
-            && Pin::new(&mut self.0).start_send(item).is_err()
-        {
-            return Poll::Ready(Ok(StreamResult::Dropped));
+        let Some(item) = item else {
+            return Poll::Ready(Ok(StreamResult::Completed));
+        };
+        let (item, over) = match self.held.relay(&item) {
+            Ok(holding) => ((item, Some(holding)), false),
+            Err(error) => ((ModelEvent::Error(error), None), true),
+        };
+        let sent = self
+            .sender
+            .as_mut()
+            .is_some_and(|sender| Pin::new(sender).start_send(item).is_ok());
+        if over || !sent {
+            // Dropping the sender ends the reader's stream after what was
+            // sent; the writer is told at its next write.
+            self.sender = None;
         }
-        Poll::Ready(Ok(StreamResult::Completed))
+        if sent {
+            Poll::Ready(Ok(StreamResult::Completed))
+        } else {
+            Poll::Ready(Ok(StreamResult::Dropped))
+        }
     }
 }
 
-struct ItemProducer<T> {
+struct ItemProducer<T, H> {
     items: BoxStream<'static, T>,
-    /// A model call ends when the caller drains or drops its stream.
-    call: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    /// Held until the stream is drained or dropped: a model call ends
+    /// then, not when it returns its stream.
+    during: Option<H>,
 }
 
-impl<T, D> StreamProducer<D> for ItemProducer<T>
+impl<T, H, D> StreamProducer<D> for ItemProducer<T, H>
 where
     T: Lower + Send + Sync + 'static,
+    H: Send + Sync + Unpin + 'static,
 {
     type Item = T;
     type Buffer = Option<T>;
@@ -362,7 +460,7 @@ where
                 Poll::Ready(Ok(StreamResult::Completed))
             }
             Poll::Ready(None) => {
-                self.call = None;
+                self.during = None;
                 Poll::Ready(Ok(StreamResult::Dropped))
             }
             Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
@@ -521,6 +619,37 @@ mod tests {
         sender.try_send(7).unwrap();
         drop(sender);
         assert_eq!(relayed.collect().await, [7]);
+    }
+
+    #[tokio::test]
+    async fn a_stream_is_kept_whole_only_within_a_bound() {
+        let events = |count: usize| {
+            Bridged::from_items(
+                (0..count)
+                    .map(|n| ModelEvent::TextDelta(n.to_string().repeat(100)))
+                    .collect(),
+            )
+        };
+        let one = weight(&ModelEvent::TextDelta("0".repeat(100)));
+        assert_eq!(events(5).collect_within(5 * one).await.map(|kept| kept.len()), Ok(5));
+        let (kept, too_much) = events(5).collect_within(5 * one - 1).await.unwrap_err();
+        assert_eq!(kept.len(), 4, "what was read before the bound is returned");
+        assert_eq!(
+            too_much.error(),
+            HookError::Failed(
+                "the stream's events weigh more than 64 MiB, the most aw keeps of one stream".to_string()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_drained_stream_is_read_to_its_end_and_nothing_is_kept() {
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&seen);
+        let events = Bridged::from_items(vec![ModelEvent::TextDelta("x".to_string()); 1000])
+            .inspect(move |_| _ = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        events.drain().await;
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1000);
     }
 
     #[tokio::test]

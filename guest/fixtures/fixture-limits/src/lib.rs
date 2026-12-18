@@ -3,6 +3,12 @@
 //! `spin` computes forever, so it trips the call deadline; `grow {mb}`
 //! allocates that many megabytes, so a small memory cap traps it; `ping`
 //! answers `pong`, showing the hook works again after a failed call.
+//!
+//! The others make the host hold memory for the hook, which its memory cap
+//! does not count: `fields {n}` keeps that many sets of HTTP headers open;
+//! `header {bytes}` puts one header of that size in a set; `lines {n}`
+//! passes that many empty strings in one call; `checks {n}` has that many
+//! `gate.check` calls in flight at once.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
 // imports and exports. Its invariants are wit-bindgen's and the component
@@ -35,12 +41,13 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::types::{HookError, ResultPart, ToolCall, ToolResult, ToolSpec};
+use wasi::http::types::Fields;
 
 struct Limits;
 
 impl exports::aw::hooks::tools::Guest for Limits {
     async fn list() -> Result<Vec<ToolSpec>, HookError> {
-        Ok(["spin", "grow", "ping"]
+        Ok(["spin", "grow", "ping", "fields", "header", "lines", "checks"]
             .into_iter()
             .map(|name| ToolSpec {
                 name: name.to_string(),
@@ -59,24 +66,44 @@ impl exports::aw::hooks::tools::Guest for Limits {
     ) {
         let (_, stream) = wit_stream::new();
         let (settle, result) = wit_future::new(|| Err(HookError::Backend("call cancelled".into())));
-        let outcome = run_tool(call);
         wit_bindgen::spawn_local(async move {
+            let outcome = run_tool(call).await;
             let _ = settle.write(outcome).await;
         });
         (stream, result)
     }
 }
 
-fn run_tool(call: ToolCall) -> Result<ToolResult, HookError> {
+async fn run_tool(call: ToolCall) -> Result<ToolResult, HookError> {
+    let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+    let number = |name: &str| args[name].as_u64().unwrap_or(1) as usize;
     let content = match call.name.as_str() {
         "spin" => spin(),
         "grow" => {
-            let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
-            let megabytes = args["mb"].as_u64().unwrap_or(1) as usize;
+            let megabytes = number("mb");
             let buffer = vec![1u8; megabytes * 1024 * 1024];
             format!("grew {}", std::hint::black_box(buffer).len())
         }
         "ping" => "pong".to_string(),
+        "fields" => {
+            let held: Vec<Fields> = (0..number("n")).map(|_| Fields::new()).collect();
+            format!("held {}", held.len())
+        }
+        "header" => {
+            let value = vec![b'x'; number("bytes")];
+            match Fields::new().append("x-fixture", &value) {
+                Ok(()) => "set".to_string(),
+                Err(error) => format!("refused: {error:?}"),
+            }
+        }
+        "lines" => {
+            let lines = vec![String::new(); number("n")];
+            match aw::host::terminal::set_live(&lines) {
+                Ok(()) => "shown".to_string(),
+                Err(_) => "not shown".to_string(),
+            }
+        }
+        "checks" => checks(number("n"), &call).await,
         _ => return Err(HookError::InvalidInput(format!("no tool named `{}`", call.name))),
     };
     Ok(ToolResult {
@@ -86,6 +113,23 @@ fn run_tool(call: ToolCall) -> Result<ToolResult, HookError> {
         status: None,
         ext: Vec::new(),
     })
+}
+
+/// Has `count` `gate.check` calls in flight at once and says how many were
+/// answered, and how the first that failed did.
+async fn checks(count: usize, call: &ToolCall) -> String {
+    let request = aw::hooks::types::CheckRequest {
+        call: call.clone(),
+        spec: None,
+        origin: None,
+        ext: Vec::new(),
+    };
+    let answers = futures::future::join_all((0..count).map(|_| aw::hooks::gate::check(request.clone()))).await;
+    let answered = answers.iter().filter(|answer| answer.is_ok()).count();
+    match answers.into_iter().find_map(Result::err) {
+        Some(error) => format!("{answered} answered; {error:?}"),
+        None => format!("{answered} answered"),
+    }
 }
 
 fn spin() -> String {

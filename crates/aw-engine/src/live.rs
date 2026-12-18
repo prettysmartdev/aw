@@ -24,7 +24,7 @@ use crate::wit;
 pub struct LiveHooks {
     handles: BTreeMap<String, HookHandle>,
     tasks: JoinSet<()>,
-    events: mpsc::UnboundedReceiver<SessionEvent>,
+    events: crate::events::EventReceiver,
     aborts: mpsc::UnboundedReceiver<EngineError>,
     session_dir: PathBuf,
     services: Arc<Services>,
@@ -45,7 +45,7 @@ impl LiveHooks {
     pub(crate) fn new(
         handles: BTreeMap<String, HookHandle>,
         tasks: JoinSet<()>,
-        events: mpsc::UnboundedReceiver<SessionEvent>,
+        events: crate::events::EventReceiver,
         aborts: mpsc::UnboundedReceiver<EngineError>,
         session_dir: PathBuf,
         services: Arc<Services>,
@@ -195,10 +195,18 @@ impl LiveHook {
     }
 
     /// `model.complete`, with every event of the stream; a failed
-    /// completion ends with its error event.
+    /// completion ends with its error event. The events are kept while
+    /// they weigh at most 64 MiB together: a longer stream is not read
+    /// further, and ends here with an error event saying so.
     pub async fn complete(&self, request: Request) -> Result<Vec<ModelEvent>, HookFailure> {
         let events = graph::complete(&self.handle, wit::interface(HookKind::Model), request).await?;
-        Ok(events.collect().await)
+        match events.collect_within(graph::MAX_COLLECTED).await {
+            Ok(events) => Ok(events),
+            Err((mut events, too_much)) => {
+                events.push(ModelEvent::Error(too_much.error()));
+                Ok(events)
+            }
+        }
     }
 
     /// `model.models`.

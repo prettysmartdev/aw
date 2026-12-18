@@ -1,14 +1,17 @@
 # Local development
 
 ## Toolchains
-- Host: the stable toolchain in `rust-toolchain.toml`.
+- Host: the stable toolchain in `rust-toolchain.toml`, pinned to an exact version so a tag always builds with the same compiler. Raise it by pull request.
 - Guest: the toolchain in `guest/rust-toolchain.toml`, with the `wasm32-wasip3` target and `rust-src`. `make setup` installs both.
+
+## Dev tools
+`wasm-tools`, `cargo-nextest` and `cargo-deny` are pinned to exact versions, so a new upstream release cannot change a build or a check unseen. `make setup` and CI install the same ones. To raise a version, change it in both places in one pull request: the `*_VERSION` variables at the top of the `Makefile`, and every `tool: name@version` in `.github/workflows/` (`ci.yml`, `nightly.yml`, `release.yml`). `cargo-bloat`, which only the nightly size report uses, is pinned in `nightly.yml` alone. The version must be one the pinned `taiki-e/install-action` knows, so raise that action first if it is not (`cicd.md`).
 
 ## Make targets
 
 | Target | What it does |
 |---|---|
-| `make setup` | Install toolchains, targets and dev tools (`wasm-tools`, `cargo-nextest`) |
+| `make setup` | Install toolchains, targets and dev tools (`wasm-tools`, `cargo-nextest`, `cargo-deny`) at pinned versions |
 | `make build` | Build the `aw` binary (debug) |
 | `make guest` | Build every component in `guest/components/` to `target/wasm32-wasip3/` |
 | `make test` | Unit, component and end-to-end tests (no network): `test-host` and `test-extra` |

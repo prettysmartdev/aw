@@ -6,7 +6,7 @@ use std::sync::Arc;
 use aw_command::{
     AddFrontend, ApprovalRequest, Ask, AwError, CheckFrontend, CheckReport, Console, ConsoleSettings, Frontend,
     InitFrontend, InspectFrontend, Inspection, Key, LsFrontend, ManifestList, Notice, ProcessEnv, Question,
-    ReloadApproval, RunFrontend, Status, StatusKind, TerminalError, TerminalSignal, UpdateFrontend,
+    ReloadApproval, RunFrontend, Status, StatusKind, TerminalError, TerminalSignal, TrustFrontend, UpdateFrontend,
 };
 use futures::future::LocalBoxFuture;
 
@@ -163,6 +163,14 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
             let Some(console) = self.console.clone() else {
                 return Ok(false);
             };
+            // Whatever was typed before the prompt is shown is not its
+            // answer: it leaves the terminal's buffer first, into the chat's
+            // input row when there is one.
+            if let Some(block) = &self.block
+                && crate::console::take_typed_ahead(block).map_err(|error| TerminalError::Io(error.to_string()))?
+            {
+                return Err(TerminalError::Interrupted);
+            }
             // A hook may be drawing a tool call's line: it waits, and the
             // prompt starts on a clean line.
             if let Some(block) = &self.block {
@@ -173,7 +181,12 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
                 text.insert_str(0, "\r\x1b[2K");
             }
             self.err(&text);
-            let answer = console.read_key().await.map(|key| matches!(key, Key::Char('y' | 'Y')));
+            // `y`, then Enter: one key typed for the chat cannot approve by
+            // itself.
+            let answer = match console.read_key().await {
+                Ok(Key::Char('y' | 'Y')) => console.read_key().await.map(|key| matches!(key, Key::Enter)),
+                other => other.map(|_| false),
+            };
             self.err(if matches!(answer, Ok(true)) { "yes\n" } else { "no\n" });
             if let Some(block) = &self.block {
                 block.hold(false);
@@ -183,15 +196,17 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
     }
 }
 
-impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
+impl<O: Write, E: Write> TrustFrontend for Terminal<O, E> {
     fn trust(&mut self, request: &ApprovalRequest) -> Option<bool> {
         if !self.interactive() {
             return None;
         }
         self.end_live();
+        // What was typed before the question is shown is not its answer,
+        // and the answer is a whole line, so one key cannot give it.
+        crate::statusline::discard_typed_ahead();
         let text = self.err_painter.approval(request);
         self.err(&text);
-        // A whole line, so a key typed ahead cannot answer by itself.
         let mut line = String::new();
         let read = std::io::stdin().read_line(&mut line);
         let yes = read.is_ok() && matches!(line.trim(), "y" | "Y" | "yes" | "Yes" | "YES");
@@ -200,7 +215,9 @@ impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
         }
         Some(yes)
     }
+}
 
+impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
     fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console> {
         self.end_live();
         if settings.stdio {

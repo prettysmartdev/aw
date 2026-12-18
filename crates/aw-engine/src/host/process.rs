@@ -5,10 +5,12 @@
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use aw_data::{Preopen, ProcessEnv, ResolvedHook};
+use aw_data::{LogLevel, Preopen, ProcessEnv, ResolvedHook};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch};
@@ -19,7 +21,11 @@ use wasmtime::component::{
 };
 
 use crate::bindings::process::{self, Command, Error, ExitStatus};
-use crate::error::{Denial, DeniedCapability};
+use crate::error::{Denial, DeniedCapability, HookRef};
+use crate::events::EventSender;
+use crate::host::log::HOST;
+use crate::host::rate::{Admit, Burst};
+use crate::host::{LogRecord, LogSink};
 use crate::sandbox::HookCtx;
 use crate::session::SessionEvent;
 
@@ -43,6 +49,68 @@ pub(crate) struct ProcessPolicy {
     default_cwd: Option<PathBuf>,
     /// How long `wait` waits before it kills the child.
     deadline: Duration,
+    /// How many children the hook has running.
+    live: Arc<AtomicUsize>,
+}
+
+/// How many denied process starts of one instance are shown to the user
+/// in each [`DENIAL_WINDOW`]. A hook that keeps starting what it was not
+/// granted is told so every time; the user and the log are told only of
+/// these, and once that the rest are left out.
+pub(crate) const DENIAL_BURST: u32 = 5;
+
+/// The window [`DENIAL_BURST`] is counted in.
+pub(crate) const DENIAL_WINDOW: Duration = Duration::from_secs(60);
+
+/// The limiter of one instance's denied process starts.
+pub(crate) const fn process_denials() -> Burst {
+    Burst::new(DENIAL_BURST, DENIAL_WINDOW)
+}
+
+/// Tells the user that `hook` was denied `capability` when starting a
+/// process, while its denials fit `burst` at `now`. The first one that
+/// does not fit is logged, once for its window; the rest cost a counter.
+fn report_denial(
+    burst: &mut Burst,
+    events: &EventSender,
+    log: &LogSink,
+    hook: &HookRef,
+    capability: DeniedCapability,
+    now: Instant,
+) {
+    match burst.admit(now) {
+        Admit::Pass { .. } => {
+            let _ = events.send(SessionEvent::Denied(Denial {
+                hook: hook.clone(),
+                capability,
+            }));
+        }
+        Admit::Hold { first: true } => {
+            let mut record = LogRecord::new(
+                LogLevel::Warn,
+                HOST,
+                format!(
+                    "hook `{}` was denied starting a process more than {DENIAL_BURST} times in a minute; its further denials are not shown until it stops",
+                    hook.name
+                ),
+            );
+            record.fields.insert("hook".to_string(), hook.name.clone().into());
+            log.write(record);
+        }
+        Admit::Hold { first: false } => {}
+    }
+}
+
+/// The most children one hook may have running at once.
+const MAX_LIVE_CHILDREN: usize = 64;
+
+/// One running child in a hook's count, until dropped.
+struct Live(Arc<AtomicUsize>);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Why a command was not started.
@@ -85,7 +153,19 @@ impl ProcessPolicy {
             dirs: hook.grants.fs.clone(),
             default_cwd: hook.grants.fs.first().map(|preopen| preopen.host.clone()),
             deadline: Duration::from_millis(hook.limits.call_timeout_ms),
+            live: Arc::default(),
         }
+    }
+
+    /// Counts one more running child, unless the hook has too many.
+    fn admit(&self) -> Result<Live, Refusal> {
+        if self.live.fetch_add(1, Ordering::Relaxed) >= MAX_LIVE_CHILDREN {
+            self.live.fetch_sub(1, Ordering::Relaxed);
+            return Err(Refusal::spawn_failed(format!(
+                "this hook already has {MAX_LIVE_CHILDREN} processes running, the most a hook may have; wait for some to end"
+            )));
+        }
+        Ok(Live(self.live.clone()))
     }
 
     /// The process `command` asks for, if the grants allow it.
@@ -110,11 +190,11 @@ impl ProcessPolicy {
     /// path as it is and a name from the host's `PATH`.
     fn program(&self, program: &str) -> Result<PathBuf, Refusal> {
         if !self.allowed.iter().any(|allowed| allowed == program) {
+            // The name is the hook's own text and is shown to the user.
+            let program = shown(program);
             return Err(Refusal {
                 error: Error::NotAllowed(format!("`{program}` is not on this hook's process allowlist")),
-                denied: Some(DeniedCapability::Process {
-                    program: program.to_string(),
-                }),
+                denied: Some(DeniedCapability::Process { program }),
             });
         }
         if program.starts_with('/') {
@@ -140,7 +220,7 @@ impl ProcessPolicy {
                     "`{program}` has no working directory: name one inside a directory this hook is granted, and grant the hook one"
                 )),
                 denied: Some(DeniedCapability::ProcessDirectory {
-                    program: program.to_string(),
+                    program: shown(program),
                 }),
             });
         };
@@ -236,17 +316,69 @@ const RUNS_OTHER_CODE: &[&str] = &[
     "EDITOR",
     "VISUAL",
     "PAGER",
+    "MANPAGER",
+    "LESSOPEN",
+    "LESSCLOSE",
+    "BROWSER",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    // Where programs look for their own startup and configuration files,
+    // which name commands (`~/.gitconfig`, `~/.npmrc`, `~/.zshenv`).
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "ZDOTDIR",
+    // Libraries, modules and plugins loaded at start.
+    "GCONV_PATH",
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
+    "CLASSPATH",
+    "PYTHONPYCACHEPREFIX",
+    "GEM_HOME",
+    "GEM_PATH",
+    "BUNDLE_GEMFILE",
+    "DOTNET_STARTUP_HOOKS",
+    // Build tools: flags and programs they run.
+    "GOFLAGS",
+    "RUSTC",
+    "CARGO_HOME",
+    "CC",
+    "CXX",
+    "MAKEFLAGS",
+    // Where the program's traffic goes and whose certificates it trusts.
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
 ];
 
 /// Prefixes of variables a hook may not set: the dynamic loaders' (`LD_`,
 /// `DYLD_`), git's configuration (`GIT_CONFIG`, `GIT_CONFIG_COUNT`,
-/// `GIT_CONFIG_KEY_0`, …, which can name commands) and npm's.
-const RUNS_OTHER_CODE_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_CONFIG", "NPM_CONFIG_"];
+/// `GIT_CONFIG_KEY_0`, …, which can name commands), npm's, and functions
+/// exported to bash (`BASH_FUNC_name%%`). The list is best effort: a
+/// program may read a variable this does not know.
+const RUNS_OTHER_CODE_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_CONFIG", "NPM_CONFIG_", "BASH_FUNC_"];
+
+/// A program name as a hook gave it, fit to show: no control, escape or
+/// invisible character acts on the terminal, and it is not longer than a
+/// name needs to be.
+fn shown(program: &str) -> String {
+    const LONGEST: usize = 200;
+    let mut name: String = program.chars().take(LONGEST).collect();
+    if program.chars().count() > LONGEST {
+        name.push('…');
+    }
+    aw_data::visible(&name)
+}
 
 /// Whether setting `name` can make a program load or run other code.
 fn runs_other_code(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
-    RUNS_OTHER_CODE.contains(&name.as_str()) || RUNS_OTHER_CODE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+    RUNS_OTHER_CODE.contains(&name.as_str())
+        || RUNS_OTHER_CODE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        // Cargo runs `CARGO_TARGET_<TRIPLE>_RUNNER` and `_LINKER`.
+        || (name.starts_with("CARGO_TARGET_") && (name.ends_with("_RUNNER") || name.ends_with("_LINKER")))
 }
 
 /// `path` with `.` removed and `..` applied, if it is absolute.
@@ -300,12 +432,14 @@ pub struct Child {
 impl Child {
     /// Watches `child` from a task that kills it when asked or when the
     /// hook lets go of it.
-    fn watch(mut child: tokio::process::Child, deadline: Duration) -> Self {
+    fn watch(mut child: tokio::process::Child, deadline: Duration, live: Live) -> Self {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (status_sender, status) = watch::channel(None);
         let (ending, mut endings) = mpsc::unbounded_channel();
         tokio::spawn(async move {
+            // Counted until the child has ended.
+            let _live = live;
             let status = tokio::select! {
                 exited = child.wait() => match exited.ok().and_then(|status| status.code()) {
                     Some(code) => ExitStatus::Exited(code),
@@ -370,25 +504,31 @@ impl<T> process::HostWithStore<T> for HasSelf<HookCtx> {
             return Ok(Err(Error::SpawnFailed("the tool call was cancelled".into())));
         }
         let started = ctx.process.command(&command).and_then(|mut process| {
-            process
-                .spawn()
-                .map_err(|error| Refusal::spawn_failed(format!("could not start `{}`: {error}", command.program)))
+            let live = ctx.process.admit()?;
+            let child = process.spawn().map_err(|error| {
+                Refusal::spawn_failed(format!("could not start `{}`: {error}", shown(&command.program)))
+            })?;
+            Ok((child, live))
         });
-        let mut child = match started {
-            Ok(child) => child,
+        let (mut child, live) = match started {
+            Ok(started) => started,
             Err(refusal) => {
                 if let Some(capability) = refusal.denied {
-                    let _ = ctx.services.events.send(SessionEvent::Denied(Denial {
-                        hook: ctx.hook.clone(),
+                    report_denial(
+                        &mut ctx.spawn_denials,
+                        &ctx.services.events,
+                        &ctx.services.log,
+                        &ctx.hook,
                         capability,
-                    }));
+                        Instant::now(),
+                    );
                 }
                 stdin.close(&mut store)?;
                 return Ok(Err(refusal.error));
             }
         };
         let input = child.stdin.take();
-        let child = Child::watch(child, ctx.process.deadline);
+        let child = Child::watch(child, ctx.process.deadline, live);
         // Under the call into the hook that runs now, so cancelling that
         // call can kill what it started and no other call's.
         ctx.calls.track_child(child.kill_handle());
@@ -551,7 +691,54 @@ mod tests {
             }],
             default_cwd: Some(dir.join("work")),
             deadline: Duration::from_secs(1),
+            live: Arc::default(),
         }
+    }
+
+    #[test]
+    fn a_hook_hammering_denied_programs_is_reported_a_few_times_then_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (events, mut shown) = crate::events::channel();
+        let log = LogSink::new(
+            dir.path().join("log.jsonl"),
+            "s".into(),
+            LogLevel::Info,
+            LogLevel::Warn,
+            events.clone(),
+        );
+        let hook = HookRef {
+            name: "tools".into(),
+            location: None,
+        };
+        let denied = || DeniedCapability::Process { program: "rm".into() };
+        let mut burst = process_denials();
+        let start = Instant::now();
+        for _ in 0..10_000 {
+            report_denial(&mut burst, &events, &log, &hook, denied(), start);
+        }
+        let mut denials = 0;
+        let mut warnings = Vec::new();
+        while let Ok(event) = shown.try_recv() {
+            match event {
+                SessionEvent::Denied(_) => denials += 1,
+                SessionEvent::Log(record) => warnings.push(record.message),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(denials, DENIAL_BURST as usize);
+        assert_eq!(
+            warnings,
+            [
+                "hook `tools` was denied starting a process more than 5 times in a minute; its further denials are not shown until it stops"
+            ]
+        );
+        let file = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(file.lines().count(), 1, "the log has the one warning");
+
+        // After a quiet minute a denial is shown again.
+        report_denial(&mut burst, &events, &log, &hook, denied(), start + DENIAL_WINDOW);
+        assert!(matches!(shown.try_recv(), Ok(SessionEvent::Denied(_))));
+        assert!(shown.try_recv().is_err());
     }
 
     /// A `sleep` the host watches as it watches a hook's child.
@@ -565,7 +752,10 @@ mod tests {
             .kill_on_drop(true);
         let child = command.spawn().unwrap();
         let pid = child.id().unwrap();
-        (Child::watch(child, Duration::from_secs(60)), pid)
+        (
+            Child::watch(child, Duration::from_secs(60), Live(Arc::new(AtomicUsize::new(1)))),
+            pid,
+        )
     }
 
     async fn ended(child: &Child) -> ExitStatus {
@@ -733,15 +923,55 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_runs_only_so_many_children_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = policy(dir.path());
+        let running: Vec<Live> = (0..MAX_LIVE_CHILDREN).map(|_| policy.admit().unwrap()).collect();
+        let Err(refusal) = policy.admit() else {
+            panic!("one too many was admitted");
+        };
+        assert!(matches!(&refusal.error, Error::SpawnFailed(message) if message.contains("64 processes")));
+        // One ends: another may start.
+        drop(running);
+        assert!(policy.admit().is_ok());
+    }
+
+    #[test]
+    fn a_denied_program_is_named_without_its_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let refusal = policy(dir.path()).program("x\u{1b}]52;c;aGk=\u{7}").unwrap_err();
+        let Error::NotAllowed(message) = &refusal.error else {
+            panic!("not refused");
+        };
+        assert!(message.starts_with("`x\\u{1b}]52;c;aGk=\\u{7}`"), "{message}");
+        assert!(shown(&"a".repeat(500)).chars().count() == 201);
+    }
+
+    #[test]
     fn the_environment_is_the_grants_and_the_overlay() {
         let dir = tempfile::tempdir().unwrap();
         let policy = policy(dir.path());
-        let overlay = [("HOME".to_string(), "/tmp".to_string()), ("TOKEN".into(), "x".into())];
+        let overlay = [("LANG".to_string(), "C".to_string()), ("TOKEN".into(), "x".into())];
         assert_eq!(
             policy.env(&overlay).unwrap(),
-            [("HOME".to_string(), "/tmp".to_string()), ("TOKEN".into(), "x".into())]
+            [
+                ("HOME".to_string(), "/home/me".to_string()),
+                ("LANG".into(), "C".into()),
+                ("TOKEN".into(), "x".into())
+            ]
         );
         for name in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "ZDOTDIR",
+            "BASH_FUNC_ls%%",
+            "GIT_DIR",
+            "OPENSSL_CONF",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+            "https_proxy",
+            "SSL_CERT_FILE",
+            "LESSOPEN",
+            "CC",
             "LD_PRELOAD",
             "DYLD_INSERT_LIBRARIES",
             "BASH_ENV",

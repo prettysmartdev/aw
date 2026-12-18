@@ -470,7 +470,10 @@ fn changed(
         limits(out, &hook.name, &was.limits, &hook.limits, false);
     }
     if was.settings != hook.settings {
-        out.push(name, Class::Neutral, "settings changed");
+        // A gate's settings say whether its policy may change while the
+        // agent runs, so they are part of the policy.
+        let class = if gate { Class::Widening } else { Class::Neutral };
+        out.push(name, class, "settings changed");
     }
 
     if instance {
@@ -1747,6 +1750,17 @@ path = "second.wasm"
             .map(ToString::to_string)
             .collect();
         assert_eq!(deltas, ["llm changed", "cache added to model"]);
+    }
+
+    #[test]
+    fn a_gates_settings_are_its_policy() {
+        let gate = "[[hook]]\nname = \"audit\"\nkind = \"gate\"\npath = \"audit.wasm\"\nconfig = { mode = \"ask\" }\n";
+        check(vec![case(
+            "lock or unlock a gate's setting",
+            BASE.replacen(gate, &format!("{gate}settings.mode = {{ runtime = false }}\n"), 1),
+            Class::Widening,
+            "audit: settings changed",
+        )]);
     }
 
     #[test]

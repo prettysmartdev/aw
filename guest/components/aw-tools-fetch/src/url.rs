@@ -1,9 +1,19 @@
 //! A small absolute-URL type: enough to check, match and follow the URLs
 //! the tools fetch, without a full WHATWG parser.
+//!
+//! A parsed [`Url`] is canonical, so that one resource has one spelling:
+//! `allow` and `deny` are matched against that spelling and the request is
+//! sent with it, never with the text the model wrote. The scheme and host
+//! are lowercased, a trailing dot of the host and the scheme's default port
+//! are dropped, and in the path `.` and `..` segments are resolved, empty
+//! segments (`//`) are collapsed and `%XX` escapes of unreserved characters
+//! (letters, digits, `-`, `.`, `_`, `~`) are decoded; the other escapes
+//! stay, their hex digits uppercased. The path of a `file:` URL is decoded
+//! whole and then normalised: it is the path that is read.
 
 use std::fmt;
 
-/// An absolute URL, its scheme and host lowercased.
+/// An absolute URL in its canonical spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url {
     /// `https`, `http`, `file` or `data`, lowercased.
@@ -11,10 +21,11 @@ pub struct Url {
     /// The host, lowercased; empty for `file:` and `data:`. An IPv6
     /// address keeps its brackets.
     pub host: String,
-    /// The port as written, if any.
+    /// The port as written, when it is not the scheme's default.
     pub port: Option<u16>,
-    /// The path and query, starting with `/` for `http`, `https` and
-    /// `file`; everything after `data:` for `data`.
+    /// The canonical path and the query, starting with `/`, for `http` and
+    /// `https`; the decoded, normalised path for `file`; everything after
+    /// `data:` for `data`.
     pub rest: String,
 }
 
@@ -57,11 +68,18 @@ impl Url {
             if !authority.is_empty() && authority != "localhost" {
                 return Err(format!("`{text}` names a host; a file: URL is file:///path"));
             }
+            // The path that is read is the decoded one, so that is the one
+            // to check: a query means nothing for a file.
+            let path = rest.split('?').next().unwrap_or_default();
+            let path = String::from_utf8(crate::data::percent_decode(path)?)
+                .ok()
+                .filter(|path| !path.chars().any(char::is_control))
+                .ok_or_else(|| format!("`{text}` is not a valid path"))?;
             return Ok(Self {
                 scheme,
                 host: String::new(),
                 port: None,
-                rest,
+                rest: resolve(&path),
             });
         }
         if authority.contains('@') {
@@ -71,6 +89,9 @@ impl Url {
         }
         let (host, port) = split_port(authority).ok_or_else(|| format!("`{text}` has an invalid port"))?;
         let host = host.to_ascii_lowercase();
+        // `example.com.` is the same host as `example.com`.
+        let host = host.strip_suffix('.').unwrap_or(&host).to_string();
+        let port = port.filter(|port| *port != default_port(&scheme));
         let valid_host = !host.is_empty()
             && host
                 .chars()
@@ -84,13 +105,13 @@ impl Url {
             scheme,
             host,
             port,
-            rest,
+            rest: canonical(&rest),
         })
     }
 
     /// The port, written or the scheme's default.
     pub fn port_or_default(&self) -> u16 {
-        self.port.unwrap_or(if self.scheme == "http" { 80 } else { 443 })
+        self.port.unwrap_or(default_port(&self.scheme))
     }
 
     /// `host:port`, as grants name it.
@@ -98,8 +119,12 @@ impl Url {
         format!("{}:{}", self.host, self.port_or_default())
     }
 
-    /// The path without the query.
+    /// The path without the query. A `file:` URL's path is decoded, so a
+    /// `?` in it is part of a file name.
     pub fn path(&self) -> &str {
+        if self.scheme == "file" {
+            return &self.rest;
+        }
         self.rest.split('?').next().unwrap_or_default()
     }
 
@@ -121,7 +146,7 @@ impl Url {
         }
         let path = self.path();
         let dir = &path[..path.rfind('/').map_or(0, |index| index + 1)];
-        Self::parse(&format!("{origin}{}", normalize(&format!("{dir}{location}"))))
+        Self::parse(&format!("{origin}{dir}{location}"))
     }
 
     fn origin(&self) -> String {
@@ -167,36 +192,78 @@ fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
     }
 }
 
-/// `path` with `.` and `..` segments resolved.
-fn normalize(path: &str) -> String {
-    let (path, query) = match path.split_once('?') {
+fn default_port(scheme: &str) -> u16 {
+    if scheme == "http" { 80 } else { 443 }
+}
+
+/// The canonical form of a path and query: the path's unreserved escapes
+/// decoded, then its segments resolved; the query as written.
+fn canonical(rest: &str) -> String {
+    let (path, query) = match rest.split_once('?') {
         Some((path, query)) => (path, Some(query)),
-        None => (path, None),
+        None => (rest, None),
     };
-    let mut parts: Vec<&str> = Vec::new();
-    let segments: Vec<&str> = path.split('/').collect();
-    for (index, segment) in segments.iter().enumerate() {
-        match *segment {
-            "." => {}
-            ".." => {
-                if parts.len() > 1 {
-                    parts.pop();
-                }
-            }
-            _ => parts.push(segment),
-        }
-        let last = index + 1 == segments.len();
-        if last && matches!(*segment, "." | "..") {
-            parts.push("");
-        }
-    }
-    let mut out = parts.join("/");
-    if !out.starts_with('/') {
-        out.insert(0, '/');
-    }
+    // Decode first: `%2e%2e` is a `..` segment to every server.
+    let mut out = resolve(&decode_unreserved(path));
     if let Some(query) = query {
         out.push('?');
         out.push_str(query);
+    }
+    out
+}
+
+/// `path` with the `%XX` escapes of unreserved characters decoded and the
+/// hex digits of the others uppercased. An escape that is not valid stays
+/// as written.
+fn decode_unreserved(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let escape = rest
+            .get(at + 1..at + 3)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escape {
+            Some(byte) if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') => {
+                out.push(char::from(byte));
+                rest = &rest[at + 3..];
+            }
+            Some(byte) => {
+                out.push_str(&format!("%{byte:02X}"));
+                rest = &rest[at + 3..];
+            }
+            None => {
+                out.push('%');
+                rest = &rest[at + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `path` with `.` and `..` segments resolved and empty segments dropped,
+/// starting with `/`. A `..` at the root stays at the root. The path keeps
+/// a trailing `/`, and gets one when it ends in `.` or `..`.
+fn resolve(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            segment => parts.push(segment),
+        }
+    }
+    let mut out = String::with_capacity(path.len() + 1);
+    for part in &parts {
+        out.push('/');
+        out.push_str(part);
+    }
+    let directory = path.ends_with('/') || path.ends_with("/.") || path.ends_with("/..");
+    if out.is_empty() || directory {
+        out.push('/');
     }
     out
 }
@@ -230,6 +297,74 @@ mod tests {
     }
 
     #[test]
+    fn one_resource_has_one_spelling() {
+        let canon = |text: &str| Url::parse(text).unwrap().to_string();
+        for spelling in [
+            "https://h/private/x",
+            "HTTPS://H/private/x",
+            "https://h:443/private/x",
+            "https://h./private/x",
+            "https://h.:443/private/x",
+            "https://h//private/x",
+            "https://h/private//x",
+            "https://h/./private/x",
+            "https://h/public/../private/x",
+            "https://h/public/%2e%2e/private/x",
+            "https://h/public/.%2E/private/x",
+            "https://h/../../private/x",
+            "https://h/%70rivate/x",
+            "https://h/%70%72%69%76%61%74%65/%78",
+            "https://h/private/x#fragment",
+        ] {
+            assert_eq!(canon(spelling), "https://h/private/x", "{spelling}");
+        }
+        assert_eq!(canon("http://h:80/a"), "http://h/a");
+        assert_eq!(canon("http://h:443/a"), "http://h:443/a");
+        assert_eq!(canon("https://h:80/a"), "https://h:80/a");
+        assert_eq!(Url::parse("https://h:443/").unwrap().port, None);
+        assert_eq!(Url::parse("https://h:443/").unwrap().authority(), "h:443");
+        // A trailing slash, a query and reserved escapes keep their meaning.
+        assert_eq!(canon("https://h/a/b/"), "https://h/a/b/");
+        assert_eq!(canon("https://h/a/b/.."), "https://h/a/");
+        assert_eq!(canon("https://h/a/."), "https://h/a/");
+        assert_eq!(canon("https://h"), "https://h/");
+        assert_eq!(canon("https://h?q=a/../b//c%70"), "https://h/?q=a/../b//c%70");
+        assert_eq!(canon("https://h/a%2fb%3f%20c/%zz/%4"), "https://h/a%2Fb%3F%20c/%zz/%4");
+        assert_eq!(canon("https://h/%7Euser/a-b_c.d"), "https://h/~user/a-b_c.d");
+        assert!(Url::parse("https://./x").is_err());
+    }
+
+    #[test]
+    fn file_paths_are_decoded_and_normalised() {
+        let path = |text: &str| Url::parse(text).unwrap().rest;
+        for spelling in [
+            "file:///work/.env",
+            "file:///work/%2Eenv",
+            "file:///work/%2e%65nv",
+            "file:///work/x/../.env",
+            "file:///work/x/%2e%2e/.env",
+            "file:///work//./.env",
+            "file://localhost/work/.env",
+            "file:///work/.env?ignored",
+            "file:///work%2F.env",
+        ] {
+            assert_eq!(path(spelling), "/work/.env", "{spelling}");
+        }
+        assert_eq!(path("file:///work/my%20notes%3F.txt"), "/work/my notes?.txt");
+        let url = Url::parse("file:///work/my%20notes%3F.txt").unwrap();
+        assert_eq!(url.path(), "/work/my notes?.txt");
+        assert_eq!(url.to_string(), "file:///work/my notes?.txt");
+        for bad in [
+            "file:///work/%00",
+            "file:///work/a%0Ab",
+            "file:///work/%ff",
+            "file:///work/%4",
+        ] {
+            assert!(Url::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn joins() {
         let base = Url::parse("https://a.com/docs/x/page?q=1").unwrap();
         let join = |location: &str| base.join(location).unwrap().to_string();
@@ -240,5 +375,7 @@ mod tests {
         assert_eq!(join("../up?z"), "https://a.com/docs/up?z");
         assert_eq!(join("?p=2"), "https://a.com/docs/x/page?p=2");
         assert_eq!(join("../../../../top"), "https://a.com/top");
+        assert_eq!(join("/a/../b//c"), "https://a.com/b/c");
+        assert_eq!(join("https://b.com:443/%61"), "https://b.com/a");
     }
 }

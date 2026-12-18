@@ -217,7 +217,7 @@ fn always_allows_a_tool_for_the_rest_of_the_session() {
         Reply::fixture("write_answer"),
         Reply::fixture("done"),
     ]);
-    let terminal = ScriptedTerminal::chat(["write the answer", "again"]).keys([Key::Char('a')]);
+    let terminal = ScriptedTerminal::chat(["write the answer", "again"]).keys([Key::Char('a'), Key::Enter]);
     agent(&home, &fake, "", &terminal).outcome();
     assert_eq!(
         std::fs::read_to_string(home.work_dir().join("answer.txt")).unwrap(),
@@ -836,7 +836,7 @@ fn a_tools_hook_cannot_reach_the_gates_state_or_write_the_conversation() {
     let home = TestHome::new();
     let fake = FakeAnthropic::start([Reply::fixture("forge"), Reply::fixture("done")]);
     let sandbox = hook("sandbox", "tools", "sandbox", "");
-    let terminal = ScriptedTerminal::chat(["hi"]).keys([Key::Char('a'), Key::Char('y'), Key::Char('y')]);
+    let terminal = ScriptedTerminal::chat(["hi"]).keys([Key::Char('a'), Key::Enter, Key::Char('y'), Key::Char('y')]);
     let run = agent(&home, &fake, &sandbox, &terminal);
     let outcome = run.outcome();
 
@@ -857,10 +857,13 @@ fn a_tools_hook_cannot_reach_the_gates_state_or_write_the_conversation() {
         "{results:?}"
     );
 
-    assert_eq!(outcome.state("gate", "always").unwrap(), br#"["state_get"]"#);
     assert_eq!(
-        outcome.state("sandbox", "always").unwrap(),
-        br#"["conversation_append"]"#
+        outcome.state("gate", "always-by-origin").unwrap(),
+        br#"[{"tool":"state_get","origin":null,"spec":"85b4d9bb1b8e3eb60f6da2287857c378601fdca95bf957216bcd99532a2951f0"}]"#
+    );
+    assert_eq!(
+        outcome.state("sandbox", "always-by-origin").unwrap(),
+        br#"[{"tool":"conversation_append","origin":null}]"#
     );
     assert!(
         terminal.screen().contains("Allow conversation_append"),

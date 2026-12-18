@@ -251,7 +251,10 @@ fn secret_headers_go_only_to_their_host() {
     ]);
     let dir = tempfile::tempdir().unwrap();
     block(async {
-        let config = r#"headers = { "127.0.0.1" = { authorization = "Bearer s3cret" } }"#;
+        let config = &format!(
+            r#"headers = {{ "http://127.0.0.1:{}" = {{ authorization = "Bearer s3cret" }} }}"#,
+            web.port()
+        );
         let permissions = format!(
             "http = [\"{}\", \"localhost:{}\"]\nschemes = [\"http\"]",
             web.address(),
@@ -310,7 +313,10 @@ fn a_formatted_secret_header_reaches_only_its_host() {
     ]);
     let dir = tempfile::tempdir().unwrap();
     block(async {
-        let config = r#"headers = { "127.0.0.1" = { Authorization = { env = "FETCH_TOKEN", format = "Bearer {}" } }, "api.example.com" = { Authorization = { env = "OTHER_TOKEN" } } }"#;
+        let config = &format!(
+            r#"headers = {{ "http://127.0.0.1:{}" = {{ Authorization = {{ env = "FETCH_TOKEN", format = "Bearer {{}}" }} }}, "api.example.com" = {{ Authorization = {{ env = "OTHER_TOKEN" }} }} }}"#,
+            web.port()
+        );
         let permissions = format!(
             "http = [\"{}\", \"localhost:{}\"]\nschemes = [\"http\"]",
             web.address(),
@@ -359,7 +365,10 @@ fn a_secret_value_with_a_line_break_is_never_sent() {
     let dir = tempfile::tempdir().unwrap();
     let injected = "tok\r\nX-Injected: 1";
     block(async {
-        let config = r#"headers = { "127.0.0.1" = { Authorization = { env = "FETCH_TOKEN", format = "Bearer {}" } } }"#;
+        let config = &format!(
+            r#"headers = {{ "http://127.0.0.1:{}" = {{ Authorization = {{ env = "FETCH_TOKEN", format = "Bearer {{}}" }} }} }}"#,
+            web.port()
+        );
         let mut hook = try_fetch(config, &granted(&web), &[("FETCH_TOKEN", injected)], dir.path())
             .await
             .unwrap_or_else(|error| panic!("{error}"));

@@ -1,0 +1,29 @@
+# What `cargo deny` refuses, for the host workspace and, with
+# `--config ../deny.toml`, the guest's (aspec/devops/cicd.md). The release
+# workflow's `verify` job, the preflight of `make release` and the nightly
+# audit all run:
+#   cargo deny --locked check advisories bans sources
+
+[graph]
+all-features = true
+
+[advisories]
+# A known vulnerability is always refused. So is a yanked crate.
+yanked = "deny"
+# An unmaintained crate is refused only as a direct dependency.
+unmaintained = "workspace"
+# Advisories accepted for now, each with why. Remove one when it no longer
+# applies: an entry that matches nothing is reported.
+ignore = []
+
+[bans]
+# Nothing is banned by name. Duplicate versions are not a security matter.
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+# crates.io only: no git dependencies and no other registry.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

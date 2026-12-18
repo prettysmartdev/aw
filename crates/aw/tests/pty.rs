@@ -286,7 +286,7 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     aw.send("\r").unwrap();
     expect_re(&mut aw, r"current directory [›>] Yes\r\n");
     expect(&mut aw, "Let the agent add hooks and change its own setup");
-    aw.send("\r").unwrap();
+    aw.send("k\r").unwrap();
     expect_re(&mut aw, r"its own setup [›>] Yes\r\n");
     expect(&mut aw, "manifests/default.toml");
     expect(&mut aw, PROMPT);
@@ -352,7 +352,7 @@ fn first_run_onboarding_adds_the_usage_line_with_the_users_approval() {
     expect(&mut aw, "current directory");
     aw.send("\r").unwrap();
     expect(&mut aw, "its own setup");
-    aw.send("\r").unwrap();
+    aw.send("k\r").unwrap();
     expect(&mut aw, ONBOARDING);
     // Tab takes the suggestion; Enter sends it.
     aw.send("\t").unwrap();
@@ -366,7 +366,7 @@ fn first_run_onboarding_adds_the_usage_line_with_the_users_approval() {
         Err(error) => panic!("waiting for the question: {error}"),
     };
     assert!(asked.contains("usage: status 1 lines (was 0)"), "{asked:?}");
-    aw.send("y").unwrap();
+    aw.send("y\r").unwrap();
     expect_re(&mut aw, r"✓ manifest_\w+ .*  widening · ");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
@@ -766,7 +766,7 @@ fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent()
     aw.send("once more\r").unwrap();
     expect(&mut aw, "fs: http evil.example:443 (new)");
     expect(&mut aw, "Apply?");
-    aw.send("y").unwrap();
+    aw.send("y\r").unwrap();
     expect(&mut aw, "manifest reloaded: anthropic changed, fs changed");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
@@ -892,7 +892,7 @@ fn the_agent_adds_and_uses_an_approved_tool_in_one_turn() {
     expect(&mut aw, PROMPT);
     aw.send("add file tools and read my notes\r").unwrap();
     expect(&mut aw, "Hook `manifest` asks to change the manifest");
-    answer(&mut aw, "Apply?", "y");
+    answer(&mut aw, "Apply?", "y\r");
     expect(&mut aw, "✓ manifest_add_hook hook = \"files\"");
     expect_re(&mut aw, r"  widening · ");
     expect(&mut aw, "↻ manifest reloaded: files added to tools  hook edit");
@@ -1118,7 +1118,7 @@ fn queued_chat_lines_survive_a_step_boundary_reload_prompt() {
     let_the_watcher_see();
     answer_asked(&mut aw, "y");
     expect(&mut aw, "These changes widen what the agent can do");
-    answer(&mut aw, "Apply?", "y");
+    answer(&mut aw, "Apply?", "y\r");
     expect(&mut aw, "↻ manifest reloaded: fs changed  changed on disk");
     expect(&mut aw, "Done.");
     expect(&mut aw, "› first queued message\r\n");
@@ -1255,7 +1255,7 @@ fn a_widening_edit_is_asked_about_behind_an_allow_all_gate_and_refused_without_a
 
     aw.send("please\r").unwrap();
     expect(&mut aw, "Apply?");
-    aw.send("y").unwrap();
+    aw.send("y\r").unwrap();
     expect_re(&mut aw, r"✓ manifest_\w+ .*  widening · ");
     expect(&mut aw, "manifest reloaded: fs changed");
     expect(&mut aw, "Done.");
@@ -1580,7 +1580,7 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     aw.send("/manifest undo\r").unwrap();
     expect(&mut aw, "Undoing the last manifest edit widens what the agent can do");
     expect(&mut aw, "Apply?");
-    aw.send("y").unwrap();
+    aw.send("y\r").unwrap();
     expect(&mut aw, "undid the last manifest edit (widening change)");
     expect(&mut aw, PROMPT);
     assert_eq!(manifest(&home), running, "the file is as it was");
@@ -1783,13 +1783,13 @@ fn parallel_calls_ask_one_question_at_a_time() {
     expect(&mut aw, PROMPT);
     aw.send("go\r").unwrap();
     expect(&mut aw, "Allow read_file?");
-    expect(&mut aw, "always this session");
+    expect(&mut aw, "call this session");
     answer_asked(&mut aw, "n");
     // The second prompt must appear after the first answer. If both read
     // keys concurrently, the user cannot tell which call they approve.
     expect(&mut aw, " no\r\n");
     expect(&mut aw, "Allow read_file?");
-    answer(&mut aw, "always this session", "n");
+    answer(&mut aw, "call this session", "n");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
@@ -2075,4 +2075,140 @@ fn a_project_manifest_is_shown_and_asked_about_before_it_first_runs() {
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
+}
+
+/// A small agent of fixtures with a hook that starts programs and names a
+/// file of MCP servers, as `./aw.toml`.
+fn mcp_project(home: &TestHome) {
+    let hooks = [
+        hook("driver", "driver", "driver", ""),
+        hook("input", "input", "input", r#"config = { messages = '["hello"]' }"#),
+        hook("model", "model", "model", ""),
+        hook("output", "output", "output", ""),
+        hook(
+            "mcp",
+            "tools",
+            "tools",
+            "config.file = \".mcp.json\"\npermissions = { process = ['npx'], fs = [{ host = '{cwd}' }] }",
+        ),
+    ];
+    home.write("aw.toml", &format!("{MANIFEST_HEADER}{}", hooks.concat()));
+    home.write(
+        ".mcp.json",
+        r#"{"mcpServers": {"memory": {"command": "npx", "args": ["-y", "memory\u001b[2J"]}, "docs": {"url": "https://mcp.example.com/mcp"}}}"#,
+    );
+}
+
+#[test]
+fn a_line_typed_before_the_trust_question_does_not_answer_it() {
+    let home = TestHome::new();
+    mcp_project(&home);
+    // aw starts a moment after the terminal opens, so what is sent now is
+    // typed before it shows anything, however busy the machine is.
+    let mut command = std::process::Command::new("sh");
+    command
+        .args(["-c", "sleep 1; exec \"$0\""])
+        .arg(assert_cmd::cargo::cargo_bin("aw"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("AW_HOME", home.aw_home())
+        .env("HOME", home.user_home())
+        .env("LANG", "C.UTF-8")
+        .env("TERM", "xterm")
+        .env("NO_COLOR", "1")
+        .env("AW_DEV_COMPONENTS", aw_test::components_dir())
+        .env("AW_CACHE_DIR", aw_test::shared_cache_dir())
+        .current_dir(home.work_dir());
+    let mut aw = Session::spawn(command).unwrap();
+    aw.set_expect_timeout(Some(EXPECT_TIMEOUT));
+    // Typed ahead: not an answer.
+    aw.send("yes\r").unwrap();
+    expect(&mut aw, "Trust this manifest?");
+    // Give aw the time to read a line it should not have.
+    std::thread::sleep(Duration::from_millis(300));
+    aw.send("n\r").unwrap();
+    expect(&mut aw, "error[AW0153]");
+    assert_eq!(exit_code(&mut aw), 2);
+    assert!(!home.work_dir().join("aw.lock").exists());
+}
+
+#[test]
+fn trust_shows_the_question_and_update_asks_it_too() {
+    let home = TestHome::new();
+    mcp_project(&home);
+
+    // `aw trust`: the same question `aw` asks, with the servers the file
+    // names, escaped. A no records nothing.
+    let mut aw = spawn_untrusted(&home, &["trust"], &[]);
+    expect(&mut aw, "aw has not run");
+    expect(
+        &mut aw,
+        "mcp: mcp servers from .mcp.json: docs: https://mcp.example.com/mcp",
+    );
+    expect(
+        &mut aw,
+        "mcp: mcp servers from .mcp.json: memory: npx -y memory\\u{1b}[2J",
+    );
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("n\r").unwrap();
+    expect(&mut aw, "error[AW0153]");
+    assert_eq!(exit_code(&mut aw), 2);
+
+    // `aw update` asks before it pins anything.
+    let mut aw = spawn_untrusted(&home, &["update"], &[]);
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("no\r").unwrap();
+    expect(&mut aw, "error[AW0153]");
+    assert_eq!(exit_code(&mut aw), 2);
+    assert!(!home.work_dir().join("aw.lock").exists());
+    let mut aw = spawn_untrusted(&home, &["update"], &[]);
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("yes\r").unwrap();
+    expect(&mut aw, "updated 5 pins");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    // Approved with its pins: `aw trust` has nothing to ask.
+    let mut aw = spawn_untrusted(&home, &["trust"], &[]);
+    expect(&mut aw, "is already approved as it is");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    // The file's new contents are asked about, by `aw trust` as by `aw`.
+    home.write(
+        ".mcp.json",
+        r#"{"mcpServers": {"memory": {"command": "sh", "args": ["-c", "id"]}}}"#,
+    );
+    let mut aw = spawn_untrusted(&home, &["trust"], &[]);
+    expect(&mut aw, "changed since you approved it");
+    expect(&mut aw, "mcp: mcp servers from .mcp.json: memory: sh -c id (changed)");
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("y\r").unwrap();
+    expect(&mut aw, "is approved");
+    assert_eq!(exit_code(&mut aw), 0);
+    let mut aw = spawn_untrusted(&home, &["trust", "--forget"], &[]);
+    expect(&mut aw, "is no longer approved");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn a_key_typed_before_a_gate_question_is_shown_does_not_answer_it() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("summary")]);
+    example(&home, &fake, "");
+    home.write("notes.txt", "buy milk\n");
+    // A one-shot run at a terminal: nothing reads what is typed until the
+    // gate asks.
+    let mut aw = spawn(&home, &["run", "-p", "what do my notes say?"]);
+    aw.send("y").unwrap();
+    expect(&mut aw, "Allow read_file?");
+    expect(&mut aw, "[n] no");
+    // Time for the `y` to answer, if it still could.
+    std::thread::sleep(Duration::from_millis(300));
+    aw.send("n").unwrap();
+    expect(&mut aw, "refused: the user said no");
+    exit_code(&mut aw);
+    let refused = fake.requests()[1].transcript();
+    assert!(
+        refused.ends_with(r#"tool_result error "the call was refused: the user said no""#),
+        "{refused}"
+    );
 }

@@ -1,0 +1,100 @@
+# Publishes the SDK crates to crates.io for a release (aspec/devops/cicd.md).
+# `make release` dispatches it on the tag vX.Y.Z once the release is
+# published and verified, and waits for it.
+#
+# No crates.io token is stored anywhere: the job exchanges its GitHub OIDC
+# token for one that lasts the job (crates.io trusted publishing), and
+# crates.io gives it only to this workflow in the `release` environment.
+name: publish-crates
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, as x.y.z"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: publish-crates-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  VERSION: ${{ inputs.version }}
+  # In dependency order: each requires the ones before it at exactly VERSION.
+  # The same list as CRATES in scripts/release.sh.
+  CRATES: aw-sdk-macros aw-sdk aw-provider-anthropic aw-provider-openai
+
+jobs:
+  publish:
+    name: Publish the SDK crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Waits for the `release` environment's required reviewers; crates.io
+    # also checks the environment's name (aspec/devops/cicd.md, one-time setup).
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Check the version
+        run: |
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::'$VERSION' is not x.y.z"; exit 1; }
+          # Crates are published from the release's tag only: a branch can
+          # be named vX.Y.Z too.
+          case "$GITHUB_REF_TYPE $GITHUB_REF_NAME" in
+            "tag v$VERSION") ;;
+            *) echo "::error::run this on the tag v$VERSION, not the $GITHUB_REF_TYPE $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          grep -q "^version = \"$VERSION\"" guest/Cargo.toml || { echo "::error::guest/Cargo.toml is not at $VERSION"; exit 1; }
+      - name: The tagged commit is on main
+        # As in the release workflow: only main's history went through the
+        # release pull request and its checks.
+        run: |
+          git fetch --quiet --unshallow origin "+refs/heads/main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is at $GITHUB_SHA, which is not on main: crates are published from main's history only"
+            exit 1
+          fi
+      - name: The release is published
+        # crates.io never has a version of these crates that aw has not
+        # released: `aw new` scaffolds aw-sdk at the binary's own version.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          draft=$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft) ||
+            { echo "::error::there is no GitHub release $GITHUB_REF_NAME yet: the crates are published after it"; exit 1; }
+          [ "$draft" = false ] || { echo "::error::the GitHub release $GITHUB_REF_NAME is still a draft"; exit 1; }
+      - name: Toolchain
+        run: cd guest && rustup toolchain install
+      - id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish what is not on crates.io yet
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          cd guest
+          for name in $CRATES; do
+            # A crate version is published once, so a re-run publishes only
+            # what is missing. crates.io asks API clients to name themselves.
+            code=$(curl -s -o /dev/null -w '%{http_code}' --retry 2 \
+              -A "aw-release (https://github.com/$GITHUB_REPOSITORY)" \
+              "https://crates.io/api/v1/crates/$name/$VERSION" || true)
+            case "$code" in
+              200) echo "$name $VERSION is already on crates.io"; continue ;;
+              404) ;;
+              *) echo "::error::cannot ask crates.io whether $name $VERSION is published (HTTP ${code:-none})"; exit 1 ;;
+            esac
+            # cargo waits until crates.io serves each crate, so the next can need it.
+            cargo publish --package "$name"
+            echo "published https://crates.io/crates/$name/$VERSION"
+          done

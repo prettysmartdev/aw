@@ -75,7 +75,7 @@ pub fn status_line(status: &Status) -> Option<String> {
 
 fn record(level: LogLevel, hook: &str, message: &str, fields: Map<String, Value>) -> String {
     let line = json!({
-        "time": humantime::format_rfc3339_millis(SystemTime::now()).to_string(),
+        "time": aw_data::rfc3339_millis(SystemTime::now()),
         "level": level.as_str(),
         "hook": hook,
         "message": message,

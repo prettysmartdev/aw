@@ -5,16 +5,20 @@ ok {"Allow":{"id":"call-1","name":"shell","arguments":"{\"command\":\"git status
 command /git-help
 ok {"Submit":{"role":"User","parts":[{"Text":"Use the git-help skill."}]}}
 call check {"call":{"id":"call-1","name":"shell","arguments":"{\"command\":\"git status\"}"},"spec":null,"origin":null,"ext":[]}
+  > gate.check {"call":{"id":"call-1","name":"shell","arguments":"{\"command\":\"git status\"}"},"spec":null,"origin":null,"ext":[]}
+  < {"Ok":{"Allow":{"id":"call-1","name":"shell","arguments":"{\"command\":\"git status\"}"}}}
 ok {"Allow":{"id":"call-1","name":"shell","arguments":"{\"command\":\"git status\"}"}}
 call check {"call":{"id":"call-1","name":"shell","arguments":"{\"command\":\"git status; rm -rf /\"}"},"spec":null,"origin":null,"ext":[]}
   > gate.check {"call":{"id":"call-1","name":"shell","arguments":"{\"command\":\"git status; rm -rf /\"}"},"spec":null,"origin":null,"ext":[]}
   < {"Ok":{"Allow":{"id":"call-1","name":"shell","arguments":"{\"command\":\"git status; rm -rf /\"}"}}}
 ok {"Allow":{"id":"call-1","name":"shell","arguments":"{\"command\":\"git status; rm -rf /\"}"}}
 call check {"call":{"id":"call-1","name":"read_file","arguments":"{\"path\":\"x\"}"},"spec":null,"origin":null,"ext":[]}
+  > gate.check {"call":{"id":"call-1","name":"read_file","arguments":"{\"path\":\"x\"}"},"spec":null,"origin":null,"ext":[]}
+  < {"Ok":{"Allow":{"id":"call-1","name":"read_file","arguments":"{\"path\":\"x\"}"}}}
 ok {"Allow":{"id":"call-1","name":"read_file","arguments":"{\"path\":\"x\"}"}}
 call check {"call":{"id":"call-1","name":"write_file","arguments":"{\"path\":\"x\"}"},"spec":null,"origin":null,"ext":[]}
   > gate.check {"call":{"id":"call-1","name":"write_file","arguments":"{\"path\":\"x\"}"},"spec":null,"origin":null,"ext":[]}
   < {"Ok":{"Allow":{"id":"call-1","name":"write_file","arguments":"{\"path\":\"x\"}"}}}
 ok {"Allow":{"id":"call-1","name":"write_file","arguments":"{\"path\":\"x\"}"}}
 command /skills
-ok {"Done":"skills:\n● git-help  Helps with git.\ngit-help: allowed-tools ignored, no aw tool for: WebFetch"}
+ok {"Done":"skills:\n● git-help  Helps with git.\ngit-help: allowed-tools ignored, the skill is not in one of the hook's `trusted_dirs`"}

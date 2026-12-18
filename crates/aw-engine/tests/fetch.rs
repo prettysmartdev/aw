@@ -522,3 +522,48 @@ async fn a_registry_default_must_be_pinned_by_the_release() {
     );
     assert!(lock.pins().is_empty());
 }
+
+/// Several fetches of one component at once, as two aw processes sharing a
+/// cache or a reload during a fetch make them: one downloads, holding the
+/// partial file, and the others wait and then use what it fetched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_downloads_of_one_component_do_not_interleave() {
+    let home = TestHome::new();
+    let registry = FakeRegistry::start();
+    let digest = registry.publish("hooks/driver", "1", &driver_bytes());
+    // The first download is cut and resumes after a wait, with the others
+    // waiting for it all the while.
+    registry.fault(Fault::CutBlob { bytes: 1000 });
+    let source = registry.source("hooks/driver", "1");
+    let manifest = manifest(&home, &source, "");
+
+    let fetches = futures::future::join_all((0..4).map(|_| {
+        let manifest = manifest.clone();
+        async move { prepare(&manifest, &mut Lockfile::default()).await }
+    }))
+    .await;
+    let mut downloaded = 0;
+    for fetch in fetches {
+        let prepared = match fetch.result {
+            Ok(prepared) => prepared,
+            Err(error) => panic!("a concurrent fetch failed: {error} ({error:?}); {:?}", fetch.events),
+        };
+        downloaded += prepared.fetched();
+    }
+    assert_eq!(downloaded, 1, "one fetch downloads; the others find the blob");
+
+    let ranges: Vec<_> = registry
+        .requests()
+        .iter()
+        .filter(|request| request.path.contains("/blobs/"))
+        .map(|request| request.header("range").map(str::to_string))
+        .collect();
+    assert_eq!(
+        ranges,
+        [None, Some("bytes=1000-".to_string())],
+        "one download, resumed once: nobody else wrote the partial file"
+    );
+    let blobs = home.aw_home().join("cache/blobs/sha256");
+    assert_eq!(std::fs::read(blobs.join(digest.to_string())).unwrap(), driver_bytes());
+    assert!(!blobs.join(format!("{digest}.partial")).exists());
+}

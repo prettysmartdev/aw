@@ -1,0 +1,8 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw_untrusted(&home).args([\"trust\", \"--yes\"]))"
+---
+exit: 0
+--- stdout
+--- stderr
+aw.toml  is approved: aw runs it without asking until it widens
