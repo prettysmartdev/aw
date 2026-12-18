@@ -1,7 +1,7 @@
 //! Small filesystem helpers shared by the on-disk formats.
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Writes `bytes` to `path` through a temporary file in the same directory,
@@ -114,6 +114,35 @@ pub fn is_private_file(file: &Path) -> bool {
     #[cfg(not(unix))]
     {
         file.is_file()
+    }
+}
+
+/// `path` with symbolic links resolved, as [`Path::canonicalize`] gives it,
+/// when part of it does not exist yet: the deepest directory that exists is
+/// resolved and the rest, which holds no link, is added as written.
+pub(crate) fn resolve_missing(path: &Path) -> io::Result<PathBuf> {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    loop {
+        match existing.canonicalize() {
+            Ok(resolved) => {
+                return Ok(missing.iter().rev().fold(resolved, |path, part| path.join(part)));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // A link to nowhere exists as a link: it is not missing.
+                if existing.symlink_metadata().is_ok() {
+                    return Err(error);
+                }
+                match (existing.file_name(), existing.parent()) {
+                    (Some(name), Some(parent)) => {
+                        missing.push(name);
+                        existing = parent;
+                    }
+                    _ => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 

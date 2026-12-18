@@ -8,7 +8,7 @@ The sandboxing aspect is very important, and it was the initial reason I started
 
 ---
 
-    curl -s https://prettysmart.dev/install/aw.sh | sh
+    curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh
     export ANTHROPIC_API_KEY=...
     aw
 

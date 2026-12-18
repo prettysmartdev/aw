@@ -3,13 +3,15 @@
 # components the release-components workflow published, so everything here
 # builds from the tagged source alone:
 #
-#   verify -> binaries -> promote -> smoke -> publish -> install, verify-published
+#   verify -> binaries -> promote -> smoke -> attest -> publish -> install, verify-published
 #
 # Homebrew is not handled here: the tap repository updates itself from new
 # releases.
 # Nothing becomes public before the smoke tests pass, except the components'
 # x.y tags (promote), which `aw init` needs. Every job can be re-run: `make
-# release` re-runs the failed ones when it is run again.
+# release` re-runs the failed ones when it is run again. The jobs that can
+# write packages or the release (promote, publish) wait for the `release`
+# environment's required reviewers.
 name: release
 
 on:
@@ -69,9 +71,9 @@ jobs:
         run: |
           rustup toolchain install
           cd guest && rustup toolchain install
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-deny
+          tool: cargo-deny@0.22.3
       - name: Dependency audit
         # deny.toml: no known vulnerability or yanked crate in either lock
         # file, and no crate from outside crates.io. Nightly runs the same.
@@ -150,7 +152,7 @@ jobs:
           tar -czf "$archive" -C dist aw LICENSE README.md
           shasum -a 256 "$archive" > "$archive.sha256"
           ls -l "target/$TARGET/dist/aw" "$archive"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: aw-${{ matrix.target }}
           path: aw-*.tar.gz*
@@ -161,6 +163,9 @@ jobs:
     needs: [verify, binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Holds packages: write, so it waits for the `release` environment's
+    # required reviewers (aspec/devops/cicd.md, one-time setup).
+    environment: release
     permissions:
       contents: read
       packages: write
@@ -175,7 +180,7 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
-      - uses: oras-project/setup-oras@v1
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
       - name: Point x.y at x.y.z
         # x.y.z is a tag, and a tag on ghcr.io can be moved after `verify`
         # read it. So each manifest is resolved to its digest once, its one
@@ -223,7 +228,7 @@ jobs:
       VERSION: ${{ needs.verify.outputs.version }}
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: aw-${{ matrix.target }}
       - name: Unpack and check
@@ -243,11 +248,36 @@ jobs:
           grep -q "fetched" fetch.log
           "$GITHUB_WORKSPACE/aw" check
 
-  publish:
-    name: Publish the GitHub release
+  # Build provenance for the archives, before the release is public, so the
+  # install script and anyone else can check that a download was built by
+  # this workflow from the tagged source. `SHA256SUMS` sits beside the
+  # archives and shows corruption only. Its own job, so the signing
+  # permissions are not in a job that can write packages or the release.
+  attest:
+    name: Attest the archives
     needs: [verify, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: aw-*
+          path: artifacts
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: artifacts/*/aw-*.tar.gz
+
+  publish:
+    name: Publish the GitHub release
+    needs: [verify, smoke, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Holds contents: write, so it waits for the `release` environment's
+    # required reviewers (aspec/devops/cicd.md, one-time setup).
+    environment: release
     permissions:
       contents: write
     env:
@@ -261,7 +291,7 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: aw-*
           path: artifacts
@@ -355,6 +385,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      attestations: read
     env:
       VERSION: ${{ needs.verify.outputs.version }}
     steps:
@@ -373,6 +404,18 @@ jobs:
             curl -fsSL --retry 5 -o "aw-$VERSION-$target.tar.gz" "$base/aw-$VERSION-$target.tar.gz"
           done
           shasum -a 256 -c SHA256SUMS
+      - name: Build provenance of every archive
+        # Stricter than the documented `--repo` check: any workflow in the
+        # repository can attest, so this also requires this workflow, run
+        # for this tag.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for target in $TARGETS; do
+            gh attestation verify "aw-$VERSION-$target.tar.gz" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF"
+          done
       - name: Components, by version and series
         run: |
           {

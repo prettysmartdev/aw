@@ -21,7 +21,7 @@ use crate::host::{ConversationStore, LogRecord, LogSink, NoTerminal, StateStore,
 use crate::live::{LiveHook, LiveHooks};
 use crate::manifest::{ManifestAnswer, ManifestMessage, ManifestRefusal, ManifestRequest};
 use crate::runtime::Runtime;
-use crate::sandbox::Services;
+use crate::sandbox::{InstanceGuard, Services};
 
 /// Something that happened while a session ran, for the frontend to show.
 #[derive(Debug, Clone)]
@@ -238,7 +238,7 @@ impl Core {
 
 /// What the session's run loop listens to.
 struct Receivers {
-    events: mpsc::UnboundedReceiver<SessionEvent>,
+    events: crate::events::EventReceiver,
     aborts: mpsc::UnboundedReceiver<EngineError>,
     reloads: mpsc::UnboundedReceiver<ReloadRequest>,
     manifest: mpsc::UnboundedReceiver<ManifestMessage>,
@@ -266,6 +266,7 @@ pub struct SessionBuilder<'a> {
     ends: Arc<dyn StackEnds>,
     conversation: Vec<Message>,
     settings: Option<Settings>,
+    guard: Option<Arc<dyn InstanceGuard>>,
 }
 
 impl Session {
@@ -286,6 +287,7 @@ impl Session {
             ends: Arc::new(TerminalDefaults),
             conversation: Vec::new(),
             settings: None,
+            guard: None,
         }
     }
 
@@ -376,6 +378,14 @@ impl Session {
         let driver = driver.ok_or(EngineError::NoDriver)?;
         core.services.run();
         core.graph.spawn(&mut core.tasks);
+        // Before the driver runs: a tool name two hooks offer is refused
+        // rather than left to shadow one of them.
+        if let Err(error) = core.graph.check_tools().await {
+            let Core { graph, mut tasks, .. } = core;
+            drop(graph);
+            tasks.shutdown().await;
+            return Err(error);
+        }
         let handle = core
             .graph
             .handles()
@@ -388,7 +398,7 @@ impl Session {
         let result = loop {
             tokio::select! {
                 biased;
-                Some(event) = events.recv() => dispatch(frontend, &*core.services.terminal, &driver, event),
+                event = events.recv() => dispatch(frontend, &*core.services.terminal, &driver, event),
                 Some(error) = aborts.recv() => break Err(error),
                 Some(request) = reloads.recv() => {
                     while let Ok(event) = events.try_recv() {
@@ -528,6 +538,12 @@ impl SessionBuilder<'_> {
         self
     }
 
+    /// Asks `guard` before an instance is made while the session runs.
+    pub fn guard(mut self, guard: Arc<dyn InstanceGuard>) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
     /// Creates the session's state and log, and links its hooks.
     pub fn build(self) -> Result<Session, EngineError> {
         let settings = match self.settings {
@@ -554,7 +570,7 @@ impl SessionBuilder<'_> {
         let paths = manifest.paths();
         let log = manifest.log();
         let session_dir = paths.session_dir(&id);
-        let (sender, events) = mpsc::unbounded_channel();
+        let (sender, events) = crate::events::channel();
         let (abort_sender, aborts) = mpsc::unbounded_channel();
         let (manifest_sender, manifest_calls) = mpsc::unbounded_channel();
         let lock = session::SessionLock::acquire(&session_dir)?;
@@ -576,6 +592,7 @@ impl SessionBuilder<'_> {
             registry,
             manifest: manifest_sender,
             running: AtomicBool::new(false),
+            guard: self.guard,
         });
         let graph = Graph::link(
             self.runtime.engine(),

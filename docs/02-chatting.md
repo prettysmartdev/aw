@@ -212,9 +212,11 @@ Answer with one key; `a` also takes Enter.
 |---|---|
 | `y` | Runs this call. |
 | `n`, Enter, Esc | Refuses it. The model is told the call was refused and can carry on. |
-| `a`, then Enter | Runs it, and every later call of the same tool this session, whatever its arguments: `a` on `shell` allows every later command. Any key other than Enter goes back to the question. The answer covers calls from the same caller only (the agent itself, or the hook the prompt names); a call of the same tool from another hook is asked about again. |
+| `a`, then Enter | Runs it, and every later call of the same tool this session, whatever its arguments: `a` on `shell` allows every later command. Any key other than Enter goes back to the question. The answer covers calls from the same caller only (the agent itself, or the hook the prompt names); a call of the same tool from another hook is asked about again. It also covers the tool only as it was offered when you answered: if its description or input schema changes later, as when an MCP server changes the tool, you are asked again. |
 
 Only `a` needs Enter, because it reaches past the call you are looking at: a key you typed ahead for something else cannot give it.
+
+Keys typed before a question appeared never answer it. While a turn runs, what you type goes into the input row as the next message. Where there is no input row, as while aw starts or in a one-shot `aw run -p` at a terminal, aw discards what was typed each time the agent prints, so only keys pressed with the question on screen count; text typed ahead for your shell during such a run is lost.
 
 To allow tools without asking, give the gate an `allow` list:
 

@@ -268,9 +268,12 @@ pub fn has_skills(root: &Path) -> bool {
 
 /// The tree digest of a plugin: SHA-256 over every regular file and
 /// symbolic link under `root`, sorted by relative path, each as its path,
-/// its type and the SHA-256 of its bytes (a link's target). `.git` at the
-/// root is skipped and links are recorded, never followed, so the digest is the
-/// same wherever the plugin is and whatever order the directory lists in.
+/// its type and the SHA-256 of its bytes (a link's target). A file's type
+/// says whether it can be executed (`exec`, any execute bit set on Unix) or
+/// not (`file`), so making a file executable changes the digest as changing
+/// its bytes does. `.git` at the root is skipped and links are recorded,
+/// never followed, so the digest is the same wherever the plugin is and
+/// whatever order the directory lists in.
 pub fn tree_digest(root: &Path) -> std::io::Result<Digest> {
     let mut entries = BTreeMap::new();
     walk(root, root, &mut entries)?;
@@ -301,10 +304,32 @@ fn walk(root: &Path, dir: &Path, entries: &mut BTreeMap<String, (&'static str, D
         } else if kind.is_dir() {
             walk(root, &path, entries)?;
         } else if kind.is_file() {
-            entries.insert(relative, ("file", Digest::of(&std::fs::read(&path)?)));
+            let kind = if is_executable(&entry.metadata()?) {
+                "exec"
+            } else {
+                "file"
+            };
+            entries.insert(relative, (kind, Digest::of(&std::fs::read(&path)?)));
         }
     }
     Ok(())
+}
+
+/// Whether a regular file can be executed by anyone: any of its execute
+/// bits is set. Which of them is not recorded, as git does not record it
+/// either, so a checkout under another umask has the same digest. A
+/// platform without execute bits has no executable files.
+fn is_executable(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        false
+    }
 }
 
 #[cfg(test)]
@@ -429,5 +454,45 @@ mod tests {
         let digest = tree_digest(root.path()).unwrap();
         std::fs::write(outside.path().join("secret"), "2").unwrap();
         assert_eq!(digest, tree_digest(root.path()).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_executable_bit_changes_the_digest() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let tool = root.path().join("bin/tool");
+        std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        let mode = |mode: u32| std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o644);
+        let plain = tree_digest(root.path()).unwrap();
+        mode(0o600);
+        assert_eq!(
+            plain,
+            tree_digest(root.path()).unwrap(),
+            "who may read it does not count"
+        );
+        mode(0o755);
+        let executable = tree_digest(root.path()).unwrap();
+        assert_ne!(plain, executable, "a file made executable is a changed plugin");
+        // Any execute bit makes it executable; which one is not recorded.
+        for bits in [0o744, 0o654, 0o645, 0o700] {
+            mode(bits);
+            assert_eq!(executable, tree_digest(root.path()).unwrap(), "{bits:o}");
+        }
+        mode(0o644);
+        assert_eq!(plain, tree_digest(root.path()).unwrap());
+    }
+
+    /// The digest of a tree with no executable file is the one aw pinned
+    /// before it recorded execute bits, so only plugins that ship programs
+    /// are pinned again.
+    #[test]
+    fn a_tree_without_executables_keeps_its_earlier_digest() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("plugin.json"), "{}").unwrap();
+        let expected = Digest::of(format!("plugin.json\0file\0{}\n", Digest::of(b"{}")).as_bytes());
+        assert_eq!(tree_digest(root.path()).unwrap(), expected);
     }
 }

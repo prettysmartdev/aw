@@ -20,10 +20,12 @@
 mod actor;
 mod adapter;
 mod bridge;
+mod names;
 mod tools;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aw_data::{HookKind, ProcessEnv, ResolvedHook, ResolvedManifest, StackName};
 use futures::future::BoxFuture;
@@ -33,7 +35,7 @@ use wasmtime::component::{
     ComponentNamedList, ComponentType, HasSelf, Lift, Linker, LinkerInstance, Lower, StreamReader, TypedFunc,
 };
 
-use crate::bindings::types::{CheckRequest, Decision, Event, HookError, ModelEvent, Request, ToolActivity};
+use crate::bindings::types::{CheckRequest, Decision, Event, HookError, ModelEvent, Question, Request, ToolActivity};
 use crate::bindings::{commands, conversation, log, manifest, process, state, status, stdio, terminal, turn};
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
@@ -57,6 +59,26 @@ pub(crate) use tools::{Running, call_tool, start_tool};
 #[derive(Default)]
 pub(crate) struct Routes {
     table: std::sync::RwLock<Table>,
+    /// Which hook has each tool name, and what the log was told ([`names`]).
+    names: std::sync::Mutex<Names>,
+    /// Set while the host checks the tool names of a graph it is about to
+    /// run: the hooks' `tools.list` calls to each other are the host's
+    /// own check then, not calls of a turn.
+    checking: AtomicBool,
+}
+
+/// The hooks of one tools stack, head first.
+type ToolStack = Arc<Vec<HookHandle>>;
+
+/// What the host knows of the tool names of each tools stack.
+#[derive(Default)]
+struct Names {
+    /// By stack and tool name, the hook that has the name: from the last
+    /// check, and for a name that was duplicated since, as settled then.
+    owners: BTreeMap<(StackName, String), String>,
+    /// The names whose duplicates the log was told of since the last
+    /// check.
+    warned: BTreeSet<(StackName, String)>,
 }
 
 /// Every route of one graph.
@@ -70,6 +92,12 @@ struct Table {
     /// The head of the main output stack, which the host tells about
     /// tool calls it refused.
     output: Option<HookHandle>,
+    /// Every tools stack, by name.
+    tools: BTreeMap<StackName, ToolStack>,
+    /// By hook, the tools stack its `tools.list` and `tools.call` go to
+    /// and the place of the first hook that answers them: after itself
+    /// for a hook of the stack, the head for any other.
+    views: BTreeMap<String, (StackName, usize)>,
 }
 
 impl Routes {
@@ -92,9 +120,58 @@ impl Routes {
         self.read().output.clone()
     }
 
-    /// Replaces every route at once.
-    fn replace(&self, table: Table) {
-        *self.table.write().unwrap_or_else(std::sync::PoisonError::into_inner) = table;
+    /// Replaces every route at once, and returns those replaced.
+    fn replace(&self, table: Table) -> Table {
+        std::mem::replace(
+            &mut *self.table.write().unwrap_or_else(std::sync::PoisonError::into_inner),
+            table,
+        )
+    }
+
+    /// Every tools stack.
+    fn tool_stacks(&self) -> BTreeMap<StackName, ToolStack> {
+        self.read().tools.clone()
+    }
+
+    /// The tools stack `hook`'s tool calls go to, and the hooks of it that
+    /// answer them, head first; none when no hook does.
+    fn view(&self, hook: &str) -> Option<(StackName, Vec<HookHandle>)> {
+        let table = self.read();
+        let (stack, from) = table.views.get(hook)?;
+        let hooks = table.tools.get(stack)?.get(*from..)?.to_vec();
+        (!hooks.is_empty()).then(|| (stack.clone(), hooks))
+    }
+
+    fn names(&self) -> std::sync::MutexGuard<'_, Names> {
+        self.names.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The hook that has `tool` in `stack`, if the host knows one.
+    fn owner(&self, stack: &StackName, tool: &str) -> Option<String> {
+        self.names().owners.get(&(stack.clone(), tool.to_string())).cloned()
+    }
+
+    /// Remembers that `hook` has `tool` in `stack`.
+    fn own(&self, stack: &StackName, tool: &str, hook: String) {
+        self.names().owners.insert((stack.clone(), tool.to_string()), hook);
+    }
+
+    /// Whether the log was not yet told of the duplicates of `tool` in
+    /// `stack`; it is being told now.
+    fn warn_once(&self, stack: &StackName, tool: &str) -> bool {
+        self.names().warned.insert((stack.clone(), tool.to_string()))
+    }
+
+    /// The owners a check found, in place of everything known before.
+    fn checked(&self, owners: BTreeMap<(StackName, String), String>) {
+        *self.names() = Names {
+            owners,
+            warned: BTreeSet::new(),
+        };
+    }
+
+    fn checking(&self) -> bool {
+        self.checking.load(Ordering::SeqCst)
     }
 
     /// The routes of every hook of `manifest`, to the hooks in `handles`.
@@ -112,6 +189,30 @@ impl Routes {
             }
         }
         table.output = handle(manifest.stack(HookKind::Output, &StackName::main()).next());
+        let mut stacks: BTreeMap<StackName, Vec<HookHandle>> = BTreeMap::new();
+        for hook in manifest.hooks().iter().filter(|hook| hook.joins(HookKind::Tools)) {
+            if let Some(handle) = handles.get(&hook.name) {
+                stacks.entry(hook.stack.clone()).or_default().push(handle.clone());
+            }
+        }
+        for hook in manifest.hooks() {
+            let view = if hook.joins(HookKind::Tools) {
+                let place = stacks
+                    .get(&hook.stack)
+                    .and_then(|stack| stack.iter().position(|handle| handle.hook().name == hook.name));
+                place.map(|place| (hook.stack.clone(), place + 1))
+            } else {
+                let stack = hook.uses.get(&HookKind::Tools).cloned().unwrap_or_else(StackName::main);
+                Some((stack, 0))
+            };
+            if let Some(view) = view {
+                table.views.insert(hook.name.clone(), view);
+            }
+        }
+        table.tools = stacks
+            .into_iter()
+            .map(|(name, hooks)| (name, Arc::new(hooks)))
+            .collect();
         table
     }
 }
@@ -228,6 +329,7 @@ impl Graph {
                 lifecycle: lifecycle.clone().filter(|_| kind == HookKind::Output),
                 activity,
                 caller: (kind == HookKind::Tools).then(|| Arc::clone(&caller)),
+                asker: (kind == HookKind::Prompt).then(|| asker(hook)).flatten(),
             };
             link_kind(&mut linker, kind, route).map_err(link_error)?;
         }
@@ -255,13 +357,74 @@ impl Graph {
         }
     }
 
+    /// Makes sure no two hooks of a tools stack offer a tool of the same
+    /// name, and no hook offers one twice ([`names`]): asks each tools
+    /// hook, which must be started, for its list. Remembers which hook has
+    /// each name. A stack whose tools cannot be listed is not checked, and
+    /// the log says so: it offers no tool until it can be.
+    pub(crate) async fn check_tools(&self) -> Result<(), EngineError> {
+        let owners = self.tool_owners().await?;
+        self.routes.checked(owners);
+        Ok(())
+    }
+
+    /// The hook that has each tool name of the graph's routes, or the
+    /// first name that two have.
+    async fn tool_owners(&self) -> Result<BTreeMap<(StackName, String), String>, EngineError> {
+        let mut found = BTreeMap::new();
+        self.routes.checking.store(true, Ordering::SeqCst);
+        let checked = async {
+            for (stack, hooks) in self.routes.tool_stacks() {
+                let below = Arc::clone(&self.ends).list().await.unwrap_or_default();
+                let list_at = |index: usize| tools::list(Target::Hook(hooks[index].clone()));
+                let own = match names::attribute(hooks.len(), list_at, below).await {
+                    Ok(own) => own,
+                    Err(error) => {
+                        let mut record = crate::host::LogRecord::new(
+                            aw_data::LogLevel::Warn,
+                            crate::host::log::HOST,
+                            format!(
+                                "could not list the tools of the `{stack}` tools stack, so its tool names were not checked for duplicates: {}",
+                                crate::session::describe(&error)
+                            ),
+                        );
+                        record.fields.insert("stack".to_string(), stack.as_str().into());
+                        self.services.log.write(record);
+                        continue;
+                    }
+                };
+                match names::owners(&own) {
+                    Ok(owners) => found.extend(
+                        owners
+                            .into_iter()
+                            .map(|(tool, place)| ((stack.clone(), tool), hooks[place].hook().name.clone())),
+                    ),
+                    Err(duplicate) => {
+                        return Err(EngineError::DuplicateTool {
+                            tool: crate::host::text::sanitize(&duplicate.tool, crate::host::text::Keep::Plain),
+                            first: hooks[duplicate.first].hook().clone(),
+                            second: hooks[duplicate.second].hook().clone(),
+                        });
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+        self.routes.checking.store(false, Ordering::SeqCst);
+        checked.map(|()| found)
+    }
+
     /// Replaces the graph with `manifest`'s, whose components `prepared`
     /// holds: links and starts each hook that is new or whose component,
     /// config, grants, limits or kinds change, then swaps the routes and
     /// stops the instances of hooks removed or replaced, in one step.
     /// Hooks that stay as they were keep their instance and their linked
     /// component; only where their imports go changes. If anything fails
-    /// before the swap, the graph is untouched.
+    /// before the swap, the graph is untouched. After the swap the tool
+    /// names of the new graph are checked ([`check_tools`](Self::check_tools));
+    /// a duplicate swaps the routes back, stops the new instances and
+    /// fails the reload, so the graph runs on as it was.
     ///
     /// Call it at the turn boundary, or at a step boundary the driver
     /// offers (`aw:host/turn.step`) for a change that may apply mid-turn:
@@ -333,15 +496,27 @@ impl Graph {
             .filter(|hook| manifest.hook(&hook.name).is_none())
             .map(|hook| hook.name.clone())
             .collect();
-        self.routes.replace(Routes::of(manifest, &handles));
+        // The new hooks answer from here on: the tool names are checked
+        // on the new routes, with the hooks that stay as they are.
+        for (actor, ready) in started {
+            tasks.spawn(actor.run(Some(ready)));
+        }
+        let replaced = self.routes.replace(Routes::of(manifest, &handles));
+        match self.tool_owners().await {
+            Ok(owners) => self.routes.checked(owners),
+            Err(error) => {
+                // Back to the routes that ran. Dropping the new hooks'
+                // handles ends their tasks, and with them what they
+                // started.
+                self.routes.replace(replaced);
+                return Err(error);
+            }
+        }
         // Dropping the last handles of removed and replaced hooks ends
         // their tasks once their calls return.
         self.handles = handles;
         self.idle
             .retain(|actor| outcome.kept.contains(&actor.sandbox.hook().name));
-        for (actor, ready) in started {
-            tasks.spawn(actor.run(Some(ready)));
-        }
         self.manifest = manifest.clone();
         self.digests = digests;
         Ok(outcome)
@@ -417,11 +592,11 @@ fn link_kind(linker: &mut Linker<HookCtx>, kind: HookKind, route: Route) -> wasm
         }
         HookKind::Tools => {
             // Listing runs nothing, so it is not gated.
-            route.forward(&mut instance, "list", |ends, ()| ends.list())?;
+            route.list(&mut instance)?;
             route.tool_call(&mut instance, route.contract)
         }
         HookKind::Gate => route.check(&mut instance),
-        HookKind::Prompt => route.forward(&mut instance, "ask", |ends, (question,)| ends.ask(question)),
+        HookKind::Prompt => route.ask(&mut instance),
         HookKind::Output => {
             route.render(&mut instance)?;
             route.notify(&mut instance)
@@ -458,6 +633,22 @@ struct Route {
     /// Set on every `tools` route: the importing hook, as the host's
     /// gating of its `tools.call`s needs it.
     caller: Option<Arc<Caller>>,
+    /// Set on the `prompt` route of a hook whose questions the host
+    /// labels: the name shown as the question's `source`.
+    asker: Option<String>,
+}
+
+/// The name the host shows as the `source` of `hook`'s questions, or none
+/// when the hook's own `source` stands.
+///
+/// Every hook may ask the user through the prompt stack, so the host says
+/// who asks: a hook cannot pass its question off as a gate's or another
+/// hook's by writing a `source` of its choosing. Two kinds keep theirs. A
+/// gate asks about a call and names the hook the call came from, which the
+/// host gave it (`origin`). A prompt hook passes on a question it was
+/// given, with the `source` it came with.
+fn asker(hook: &ResolvedHook) -> Option<String> {
+    (!hook.joins(HookKind::Gate) && !hook.joins(HookKind::Prompt)).then(|| hook.name.clone())
 }
 
 /// The hook that answers a route, or the stack ends when there is none.
@@ -523,6 +714,31 @@ impl Route {
         })
     }
 
+    /// Defines `prompt.ask`. The host says who asks: the question of a hook
+    /// that is neither a gate nor a prompt hook carries that hook's name
+    /// as its `source`, whatever the hook wrote there ([`asker`]).
+    fn ask(&self, instance: &mut LinkerInstance<'_, HookCtx>) -> wasmtime::Result<()> {
+        let Some(asker) = self.asker.clone() else {
+            return self.forward(instance, "ask", |ends, (question,)| ends.ask(question));
+        };
+        let route = self.clone();
+        instance.func_wrap_concurrent("ask", move |_, (mut question,): (Question,)| {
+            let route = route.clone();
+            question.source = Some(asker.clone());
+            Box::pin(async move {
+                let _call = route.calls.read().await;
+                let result = match &route.target() {
+                    Target::End(ends) => Arc::clone(ends).ask(question).await,
+                    Target::Hook(target) => target
+                        .call::<(Question,), (Result<String, HookError>,)>(&route.interface, "ask", (question,))
+                        .await
+                        .map_or_else(|failure| Err(failed(&failure)), |(result,)| result),
+                };
+                Ok((result,))
+            })
+        })
+    }
+
     /// The hook that answers now, or the stack ends.
     fn target(&self) -> Target {
         match self.routes.get(&self.hook, self.kind) {
@@ -550,7 +766,14 @@ impl Route {
                 if let Some(refused) = route.refused() {
                     return Ok((Err(refused),));
                 }
-                let _call = route.calls.read().await;
+                // The host's check of a graph's tool names lists through
+                // the hooks at a boundary, where no call may start: its
+                // own `tools.list` calls are not calls of a turn.
+                let _call = if route.kind == HookKind::Tools && route.routes.checking() {
+                    None
+                } else {
+                    Some(route.calls.read().await)
+                };
                 let result = match &route.target() {
                     Target::End(ends) => end(Arc::clone(ends), params).await,
                     Target::Hook(target) => target
@@ -863,6 +1086,46 @@ mod tests {
             )"#
         );
         Component::new(engine, wat::parse_str(&wat).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_host_names_every_asker_but_a_gate_and_a_prompt_hook() {
+        let root = tempfile::tempdir().unwrap();
+        let env = aw_data::ProcessEnv::new(root.path().to_path_buf())
+            .with_var("AW_HOME", root.path().join("home").to_string_lossy())
+            .with_home_dir(root.path().join("user"));
+        let home = aw_data::AwHome::resolve(&env).unwrap();
+        let path = root.path().join("aw.toml");
+        std::fs::write(
+            &path,
+            "[aw]\nmanifest = 1\ndefaults = false\n\n[[hook]]\nname = 'fetch'\nkind = 'driver'\npath = './fetch.wasm'\n",
+        )
+        .unwrap();
+        let manifest = ResolvedManifest::builder(aw_data::Manifest::load(&path).unwrap(), &env, &home)
+            .defaults(aw_data::Defaults::default())
+            .build()
+            .unwrap();
+        let joining = |kinds: &[HookKind]| {
+            let mut hook = manifest.hook("fetch").unwrap().clone();
+            hook.kinds = kinds.to_vec();
+            asker(&hook)
+        };
+        // Its question is shown as its own, whatever `source` it wrote.
+        for kind in [
+            HookKind::Driver,
+            HookKind::Input,
+            HookKind::Context,
+            HookKind::Model,
+            HookKind::Tools,
+            HookKind::Output,
+        ] {
+            assert_eq!(joining(&[kind]).as_deref(), Some("fetch"), "{kind:?}");
+        }
+        // A gate asks for the hook whose call it judges; a prompt hook
+        // passes on the question it was given.
+        assert_eq!(joining(&[HookKind::Gate]), None);
+        assert_eq!(joining(&[HookKind::Prompt, HookKind::Output]), None);
+        assert_eq!(joining(&[HookKind::Context, HookKind::Tools, HookKind::Gate]), None);
     }
 
     #[test]

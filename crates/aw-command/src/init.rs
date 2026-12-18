@@ -430,11 +430,13 @@ mod tests {
         }
     }
 
-    /// Answers each question with its default, and records it.
+    /// Answers each question with its default, and records it. A question
+    /// whose text starts with `yes_to`, when set, is answered yes.
     #[derive(Default)]
     struct Accepts {
         questions: Vec<Question>,
         warnings: Vec<String>,
+        yes_to: Option<&'static str>,
     }
 
     impl Frontend for Accepts {
@@ -454,6 +456,9 @@ mod tests {
 
         fn ask(&mut self, question: &Question) -> Result<usize, AwError> {
             self.questions.push(question.clone());
+            if self.yes_to.is_some_and(|start| question.text.starts_with(start)) {
+                return Ok(0);
+            }
             Ok(question.default)
         }
     }
@@ -522,6 +527,71 @@ mod tests {
         let asked = asked.borrow();
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].hook.grants.len(), 1, "the grants it would be written with");
+    }
+
+    #[test]
+    fn a_component_given_with_model_is_run_to_list_models_only_after_a_yes() {
+        let env = ProcessEnv::new("/").with_var("ANTHROPIC_API_KEY", "sk");
+        let given = |init: &InitCommand| {
+            // As `--model <source>` offers it: its preset is its own.
+            let mut offers = block(init.offers(&mut Accepts::default())).unwrap();
+            offers.truncate(1);
+            offers[0].given = true;
+            offers
+        };
+        let texts = |frontend: &Accepts| -> Vec<String> {
+            frontend
+                .questions
+                .iter()
+                .map(|question| question.text.clone())
+                .collect()
+        };
+        const LIST: &str =
+            "Let `aw:model-anthropic@0.1` list its models? It contacts api.anthropic.com:443 with $ANTHROPIC_API_KEY";
+
+        // The default answer is no: the component is never run, and the
+        // models offered are the ones its preset names.
+        let catalog = Catalog {
+            models: Some(vec!["claude-new-6"]),
+            ..Catalog::default()
+        };
+        let asked = Rc::clone(&catalog.asked);
+        let init = command(env.clone(), catalog);
+        let mut frontend = Accepts::default();
+        let choices = block(init.ask(&mut frontend, given(&init))).unwrap();
+        assert_eq!(texts(&frontend)[0], LIST);
+        assert_eq!(frontend.questions[0].default, 1, "no is the default");
+        assert!(asked.borrow().is_empty(), "a no runs nothing");
+        assert_eq!(choices.model, "claude-fable-5-2");
+        assert_eq!(frontend.questions[1].options.len(), 4, "the preset's models");
+
+        // A yes runs it.
+        let catalog = Catalog {
+            models: Some(vec!["claude-new-6"]),
+            ..Catalog::default()
+        };
+        let asked = Rc::clone(&catalog.asked);
+        let init = command(env, catalog);
+        let mut frontend = Accepts {
+            yes_to: Some("Let `aw:model-anthropic@0.1` list its models"),
+            ..Accepts::default()
+        };
+        block(init.ask(&mut frontend, given(&init))).unwrap();
+        assert_eq!(asked.borrow().len(), 1);
+
+        // A starter component's preset is the release's: not asked about.
+        let catalog = Catalog {
+            models: Some(vec!["claude-new-6"]),
+            ..Catalog::default()
+        };
+        let asked = Rc::clone(&catalog.asked);
+        let init = command(ProcessEnv::new("/").with_var("ANTHROPIC_API_KEY", "sk"), catalog);
+        let mut frontend = Accepts::default();
+        let mut offers = block(init.offers(&mut frontend)).unwrap();
+        offers.truncate(1);
+        block(init.ask(&mut frontend, offers)).unwrap();
+        assert!(!texts(&frontend).iter().any(|text| text.contains("list its models")));
+        assert_eq!(asked.borrow().len(), 1);
     }
 
     #[test]

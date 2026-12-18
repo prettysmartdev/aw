@@ -8,9 +8,9 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use aw_data::{Preopen, ProcessEnv, ResolvedHook};
+use aw_data::{LogLevel, Preopen, ProcessEnv, ResolvedHook};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch};
@@ -21,7 +21,11 @@ use wasmtime::component::{
 };
 
 use crate::bindings::process::{self, Command, Error, ExitStatus};
-use crate::error::{Denial, DeniedCapability};
+use crate::error::{Denial, DeniedCapability, HookRef};
+use crate::events::EventSender;
+use crate::host::log::HOST;
+use crate::host::rate::{Admit, Burst};
+use crate::host::{LogRecord, LogSink};
 use crate::sandbox::HookCtx;
 use crate::session::SessionEvent;
 
@@ -47,6 +51,54 @@ pub(crate) struct ProcessPolicy {
     deadline: Duration,
     /// How many children the hook has running.
     live: Arc<AtomicUsize>,
+}
+
+/// How many denied process starts of one instance are shown to the user
+/// in each [`DENIAL_WINDOW`]. A hook that keeps starting what it was not
+/// granted is told so every time; the user and the log are told only of
+/// these, and once that the rest are left out.
+pub(crate) const DENIAL_BURST: u32 = 5;
+
+/// The window [`DENIAL_BURST`] is counted in.
+pub(crate) const DENIAL_WINDOW: Duration = Duration::from_secs(60);
+
+/// The limiter of one instance's denied process starts.
+pub(crate) const fn process_denials() -> Burst {
+    Burst::new(DENIAL_BURST, DENIAL_WINDOW)
+}
+
+/// Tells the user that `hook` was denied `capability` when starting a
+/// process, while its denials fit `burst` at `now`. The first one that
+/// does not fit is logged, once for its window; the rest cost a counter.
+fn report_denial(
+    burst: &mut Burst,
+    events: &EventSender,
+    log: &LogSink,
+    hook: &HookRef,
+    capability: DeniedCapability,
+    now: Instant,
+) {
+    match burst.admit(now) {
+        Admit::Pass { .. } => {
+            let _ = events.send(SessionEvent::Denied(Denial {
+                hook: hook.clone(),
+                capability,
+            }));
+        }
+        Admit::Hold { first: true } => {
+            let mut record = LogRecord::new(
+                LogLevel::Warn,
+                HOST,
+                format!(
+                    "hook `{}` was denied starting a process more than {DENIAL_BURST} times in a minute; its further denials are not shown until it stops",
+                    hook.name
+                ),
+            );
+            record.fields.insert("hook".to_string(), hook.name.clone().into());
+            log.write(record);
+        }
+        Admit::Hold { first: false } => {}
+    }
 }
 
 /// The most children one hook may have running at once.
@@ -462,10 +514,14 @@ impl<T> process::HostWithStore<T> for HasSelf<HookCtx> {
             Ok(started) => started,
             Err(refusal) => {
                 if let Some(capability) = refusal.denied {
-                    let _ = ctx.services.events.send(SessionEvent::Denied(Denial {
-                        hook: ctx.hook.clone(),
+                    report_denial(
+                        &mut ctx.spawn_denials,
+                        &ctx.services.events,
+                        &ctx.services.log,
+                        &ctx.hook,
                         capability,
-                    }));
+                        Instant::now(),
+                    );
                 }
                 stdin.close(&mut store)?;
                 return Ok(Err(refusal.error));
@@ -637,6 +693,52 @@ mod tests {
             deadline: Duration::from_secs(1),
             live: Arc::default(),
         }
+    }
+
+    #[test]
+    fn a_hook_hammering_denied_programs_is_reported_a_few_times_then_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (events, mut shown) = crate::events::channel();
+        let log = LogSink::new(
+            dir.path().join("log.jsonl"),
+            "s".into(),
+            LogLevel::Info,
+            LogLevel::Warn,
+            events.clone(),
+        );
+        let hook = HookRef {
+            name: "tools".into(),
+            location: None,
+        };
+        let denied = || DeniedCapability::Process { program: "rm".into() };
+        let mut burst = process_denials();
+        let start = Instant::now();
+        for _ in 0..10_000 {
+            report_denial(&mut burst, &events, &log, &hook, denied(), start);
+        }
+        let mut denials = 0;
+        let mut warnings = Vec::new();
+        while let Ok(event) = shown.try_recv() {
+            match event {
+                SessionEvent::Denied(_) => denials += 1,
+                SessionEvent::Log(record) => warnings.push(record.message),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(denials, DENIAL_BURST as usize);
+        assert_eq!(
+            warnings,
+            [
+                "hook `tools` was denied starting a process more than 5 times in a minute; its further denials are not shown until it stops"
+            ]
+        );
+        let file = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(file.lines().count(), 1, "the log has the one warning");
+
+        // After a quiet minute a denial is shown again.
+        report_denial(&mut burst, &events, &log, &hook, denied(), start + DENIAL_WINDOW);
+        assert!(matches!(shown.try_recv(), Ok(SessionEvent::Denied(_))));
+        assert!(shown.try_recv().is_err());
     }
 
     /// A `sleep` the host watches as it watches a hook's child.

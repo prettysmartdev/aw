@@ -45,9 +45,9 @@ jobs:
           git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
       - run: rustup toolchain install
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-bloat
+          tool: cargo-bloat@0.12.1
       - name: Report
         run: |
           cargo build --locked --profile dist -p aw --bin aw
@@ -77,9 +77,9 @@ jobs:
         run: |
           rustup toolchain install
           cd guest && rustup toolchain install
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-deny
+          tool: cargo-deny@0.22.3
       # The same audit as the release's `verify` job and `make release`'s
       # preflight, with deny.toml, so a release is not the first to see it fail.
       - run: cargo deny --locked check advisories bans sources

@@ -1,6 +1,12 @@
-# With `allowed_tools`, an active skill's `allowed-tools` allow matching
-# calls itself; anything else goes on to the gates below (a `> gate.check`
-# line in the golden file).
+# The untrusted, fail-closed path of `allowed_tools`: the skill is in the
+# project's granted directory and the hook has no `trusted_dirs`, so its
+# `allowed-tools` are ignored. Before and after `/git-help` activates it,
+# every call goes on to the gates below (a `> gate.check` line in the golden
+# file), and `/skills` says the rules were ignored. This case is the one that
+# covers `trusted_dirs`: a case's files are all in the one directory it
+# grants, the project, so the trusted path (rules honoured, and shown in the
+# activation question) is covered by the unit tests in `src/lib.rs` and
+# `src/discover.rs`.
 config = { allowed_tools = true }
 permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }
 

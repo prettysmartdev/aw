@@ -345,6 +345,45 @@ fn call(name: &str) -> Value {
 }
 
 /// The lines of `trace` that start with `prefix`.
+#[test]
+fn a_reload_that_adds_a_second_hook_with_a_tools_name_is_refused() {
+    let home = TestHome::new();
+    let extra = hook(
+        "same",
+        "tools",
+        "tools",
+        "config = { tool = \"same\", result = \"the first\" }",
+    );
+    let steps = json!([
+        // A second hook offering `same`, below the first, would never be
+        // called.
+        {"calls": [add_hook("twin", &tools_toml("same", "the twin"))], "step": "after"},
+        {"calls": [call("same")], "step": "after"},
+    ]);
+    let run = scripted(&home, &step_driver(steps), &["go"], &extra);
+    let trace = run.trace();
+    let failed = "hooks `same` and `twin` both offer a tool named `same`".to_string();
+    assert!(
+        matches!(run.offers.first(), Some(Offer { outcome: Offered::Failed(why), .. }) if *why == failed),
+        "{:#?}",
+        run.offers
+    );
+    // The hooks that ran before still run, and the tool is the first's.
+    assert!(
+        lines(&trace, "call same: ")
+            .iter()
+            .any(|line| line.contains("the first")),
+        "{trace:#?}"
+    );
+    assert_eq!(lines(&trace, "call same: "), ["call same: ok: the first"], "{trace:#?}");
+    assert!(
+        lines(&trace, "tools: ")
+            .iter()
+            .all(|tools| tools.matches("same").count() == 1),
+        "the tool is listed once: {trace:#?}"
+    );
+}
+
 fn lines<'a>(trace: &'a [String], prefix: &str) -> Vec<&'a str> {
     trace
         .iter()

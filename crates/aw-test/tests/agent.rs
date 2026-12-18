@@ -859,7 +859,7 @@ fn a_tools_hook_cannot_reach_the_gates_state_or_write_the_conversation() {
 
     assert_eq!(
         outcome.state("gate", "always-by-origin").unwrap(),
-        br#"[{"tool":"state_get","origin":null}]"#
+        br#"[{"tool":"state_get","origin":null,"spec":"85b4d9bb1b8e3eb60f6da2287857c378601fdca95bf957216bcd99532a2951f0"}]"#
     );
     assert_eq!(
         outcome.state("sandbox", "always-by-origin").unwrap(),

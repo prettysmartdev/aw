@@ -38,6 +38,7 @@ TABLE=crates/aw-data/src/published.rs
 NOTES=docs/releases/$TAG.md
 REQUIRED_CHECKS="ci"
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl"
+# The same list, in the same order, as .github/workflows/publish-crates.yml.
 CRATES="aw-sdk-macros aw-sdk aw-provider-anthropic aw-provider-openai"
 CRATES_IO=https://crates.io
 # crates.io asks API clients to name themselves.
@@ -47,7 +48,7 @@ ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 START=$(date +%s)
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"; git worktree prune 2> /dev/null || true' EXIT
+trap 'rm -rf "$TMP"' EXIT
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   BOLD=$'\033[1m' DIM=$'\033[2m' RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' RESET=$'\033[0m'
@@ -208,7 +209,9 @@ watch_run() {
       --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv' > "$cur" 2> /dev/null; then
       while IFS=$TAB read -r name status conclusion; do
         case "$status/$conclusion" in
-          queued/* | waiting/* | pending/*) say "${DIM}queued${RESET}  $name" ;;
+          queued/* | pending/*) say "${DIM}queued${RESET}  $name" ;;
+          # A job in the release environment waits for a required reviewer.
+          waiting/*) warn "$name waits for approval: a reviewer of the release environment approves it on the run's page" ;;
           in_progress/*) say "running $name" ;;
           completed/success) ok "$name" ;;
           completed/skipped) say "${DIM}skipped $name${RESET}" ;;
@@ -238,10 +241,16 @@ watch_run() {
   return 1
 }
 
-# Re-runs the failed jobs of run $1 and waits until it is running again.
+# Re-runs the failed jobs of run $1, or every job when $2 is `all`, and
+# waits until it is running again.
 rerun_failed() {
-  say "re-running the failed jobs of run $1"
-  gh run rerun "$1" -R "$REPO" --failed > /dev/null
+  if [ "${2:-}" = all ]; then
+    say "re-running run $1"
+    gh run rerun "$1" -R "$REPO" > /dev/null
+  else
+    say "re-running the failed jobs of run $1"
+    gh run rerun "$1" -R "$REPO" --failed > /dev/null
+  fi
   local i
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
     case $(run_state "$1") in completed*) sleep 5 ;; *) return 0 ;; esac
@@ -287,12 +296,15 @@ check_tools() {
 }
 
 check_github_setup() {
-  if gh api "repos/$REPO/contents/.github/workflows/release-components.yml" > /dev/null 2>&1; then
-    ok "the release workflows are on $REPO's default branch"
-  else
-    check_failed "the release-components workflow is not on $REPO's default branch, so it cannot be dispatched" \
-      "merge the release tooling into main first"
-  fi
+  local workflow missing=0
+  for workflow in release-components publish-crates; do
+    if ! gh api "repos/$REPO/contents/.github/workflows/$workflow.yml" > /dev/null 2>&1; then
+      missing=1
+      check_failed "the $workflow workflow is not on $REPO's default branch, so it cannot be dispatched" \
+        "merge the release tooling into main first"
+    fi
+  done
+  if [ "$missing" -eq 0 ]; then ok "the release workflows are on $REPO's default branch"; fi
   if curl -fsSIL --retry 2 -o /dev/null "$INSTALLER"; then
     ok "the install script is live at $INSTALLER"
   else
@@ -545,75 +557,10 @@ find_pending_crates() {
   PENDING=${PENDING# }
 }
 
-# The token `cargo login` saved, or nothing when cargo keeps it elsewhere.
-cargo_token() {
-  local home=${CARGO_HOME:-$HOME/.cargo} file
-  for file in "$home/credentials.toml" "$home/credentials"; do
-    [ -f "$file" ] || continue
-    sed -n '/^\[registry\]/,/^\[/s/^token *= *"\(.*\)"$/\1/p' "$file" | head -n 1
-    return
-  done
-}
-
-# Checks that cargo can publish the crates in PENDING: the `cargo login`
-# token still stands on crates.io, and its account owns those crates that
-# exist. A token cargo keeps in a credential provider cannot be read here,
-# so it is left to `cargo publish`.
-check_crates_auth() {
-  local token login name code
-  token=$(cargo_token)
-  if [ -z "$token" ]; then
-    warn "no token in ${CARGO_HOME:-$HOME/.cargo}/credentials.toml to check: publishing to crates.io at the end uses the login cargo has (run cargo login if it has none)"
-    return
-  fi
-  # The token goes to crates.io only, from a file rather than the command line.
-  (umask 077 && printf 'Authorization: %s\n' "$token" > "$TMP/crates-auth")
-  code=$(curl -s -o "$TMP/me" -w '%{http_code}' --retry 2 -A "$CRATES_UA" -H @"$TMP/crates-auth" \
-    "$CRATES_IO/api/v1/me" || true)
-  rm -f "$TMP/crates-auth"
-  # A token with endpoint scopes, such as publish-new and publish-update,
-  # authenticates but may not read /me: crates.io refuses it with a 403
-  # other than "authentication failed", which only a bad token gets.
-  case $code in
-    200) login=$(grep -o '"login":"[^"]*"' "$TMP/me" | head -n 1 | cut -d'"' -f4 || true) ;;
-    401 | 403)
-      if [ "$code" = 401 ] || grep -q '"authentication failed"' "$TMP/me"; then
-        check_failed "crates.io does not accept the token \`cargo login\` saved: it has expired or been revoked" \
-          "make a new one at $CRATES_IO/settings/tokens with the publish-new and publish-update scopes, then run: cargo login"
-        return
-      fi
-      login=""
-      ;;
-    *)
-      check_failed "cannot check your crates.io login (HTTP ${code:-none})" "check your connection, then run this again"
-      return
-      ;;
-  esac
-  if [ -z "$login" ]; then
-    ok "crates.io accepts the token \`cargo login\` saved, to publish ${PENDING// /, } at the end"
-    # A scoped token cannot say whose it is, so owners cannot be compared.
-    for name in $PENDING; do
-      code=$(curl -s -o /dev/null -w '%{http_code}' --retry 2 -A "$CRATES_UA" "$CRATES_IO/api/v1/crates/$name" || true)
-      if [ "$code" = 200 ]; then
-        warn "$name is on crates.io, and a scoped token cannot say whose it is: if you do not own it, cargo publish will refuse it at the end"
-      fi
-    done
-    return
-  fi
-  ok "cargo is logged in to crates.io as $login, to publish ${PENDING// /, } at the end"
-  for name in $PENDING; do
-    code=$(curl -s -o "$TMP/owners" -w '%{http_code}' --retry 2 -A "$CRATES_UA" \
-      "$CRATES_IO/api/v1/crates/$name/owner_user" || true)
-    # A crate not on crates.io yet is new: its first publish makes $login its owner.
-    if [ "$code" = 200 ] && ! grep -qF "\"login\":\"$login\"" "$TMP/owners"; then
-      check_failed "your crates.io account $login does not own $name, so it cannot publish it" \
-        "an owner adds you with: cargo owner --add $login $name"
-    elif [ "$code" != 200 ] && [ "$code" != 404 ]; then
-      check_failed "cannot read the owners of $name from crates.io (HTTP ${code:-none})" "run this again"
-    fi
-  done
-}
-
+# The crates are published by the publish-crates workflow, which gets a
+# short-lived token from crates.io for its GitHub identity (trusted
+# publishing): no crates.io token is on this machine. That only works for a
+# crate that exists, so a new one is caught here, before anything is changed.
 check_crates_io() {
   if ! find_pending_crates; then
     check_failed "cannot reach crates.io to see which crates are published" "check your connection, then run this again"
@@ -623,35 +570,60 @@ check_crates_io() {
     ok "${CRATES// /, } are already on crates.io at $VERSION"
     return
   fi
-  if ! command -v cargo > /dev/null; then
-    check_failed "cargo is not installed, so ${PENDING// /, } cannot be published to crates.io"
-    return
+  local name code failed=0
+  for name in $PENDING; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --retry 2 -A "$CRATES_UA" "$CRATES_IO/api/v1/crates/$name" || true)
+    case $code in
+      200) ;;
+      404)
+        failed=1
+        check_failed "$name is not on crates.io yet, and trusted publishing cannot create a crate" \
+          "an owner publishes its first version by hand, then adds the trusted publisher: see aspec/devops/cicd.md, one-time setup"
+        ;;
+      *)
+        failed=1
+        check_failed "cannot ask crates.io about $name (HTTP ${code:-none})" "run this again"
+        ;;
+    esac
+  done
+  if [ "$failed" -eq 0 ]; then
+    ok "the publish-crates workflow publishes ${PENDING// /, } at the end, with crates.io trusted publishing"
   fi
-  check_crates_auth
 }
 
-# Publishes the crates not yet on crates.io from the tagged source.
+# Has the publish-crates workflow publish, from the tag at commit $1, the
+# crates not yet on crates.io, and waits for it.
 publish_crates() {
-  local commit=$1 name tree="$TMP/crates"
+  local commit=$1 name run id rstatus conclusion
   find_pending_crates || stop "cannot reach crates.io to see which crates are published" \
     "check your connection, then run this again"
   for name in $CRATES; do
     case " $PENDING " in *" $name "*) ;; *) ok "$name $VERSION is already on crates.io" ;; esac
   done
   [ -n "$PENDING" ] || return 0
-  git worktree add --quiet --detach "$tree" "$commit"
-  for name in $PENDING; do
-    say "publishing $name $VERSION from $TAG"
-    # cargo waits until crates.io serves each crate, so the next can need it.
-    if ! (cd "$tree/guest" && cargo publish --quiet --package "$name"); then
-      git worktree remove --force "$tree"
-      stop "cargo publish failed for $name" \
-        "for an expired token, run cargo login; then run this again: published crates are skipped" \
-        "the tag cannot change: a problem in the tagged source is fixed on main and released as $SERIES.$((${VERSION##*.} + 1))"
-    fi
-    ok "published https://crates.io/crates/$name/$VERSION"
-  done
-  git worktree remove --force "$tree"
+  run=$(find_run publish-crates.yml workflow_dispatch "$TAG" "$commit")
+  if [ -z "$run" ]; then
+    say "dispatching publish-crates on $TAG"
+    gh workflow run publish-crates.yml -R "$REPO" --ref "$TAG" -f version="$VERSION" > /dev/null
+    run=$(await_run publish-crates.yml workflow_dispatch "$TAG" "$commit")
+    [ -n "$run" ] || stop "the publish-crates run did not start within two minutes" \
+      "see https://github.com/$REPO/actions/workflows/publish-crates.yml"
+  fi
+  IFS=$TAB read -r id rstatus conclusion <<< "$run"
+  # A finished run left crates unpublished, whatever it concluded: run its
+  # job again. It skips the crates already on crates.io.
+  if [ "$rstatus" = completed ]; then
+    if [ "$conclusion" = success ]; then rerun_failed "$id" all; else rerun_failed "$id"; fi
+  fi
+  watch_run "$id" "publish-crates" || stop "publishing the crates failed" \
+    "the release itself is out. Run this again to re-run the job: published crates are skipped" \
+    "if crates.io refused the workflow, check each crate's trusted publisher: aspec/devops/cicd.md, one-time setup" \
+    "the tag cannot change: a problem in the tagged source is fixed on main and released as $SERIES.$((${VERSION##*.} + 1))"
+  find_pending_crates || stop "cannot reach crates.io to see which crates are published" \
+    "check your connection, then run this again"
+  [ -z "$PENDING" ] || stop "the publish-crates run succeeded, but crates.io does not have ${PENDING// /, } at $VERSION" \
+    "see https://github.com/$REPO/actions/runs/$id"
+  for name in $CRATES; do ok "https://crates.io/crates/$name/$VERSION"; done
 }
 
 # --- run --------------------------------------------------------------------

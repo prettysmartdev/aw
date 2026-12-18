@@ -148,18 +148,30 @@ impl TestHome {
             return;
         };
         let text = manifest.file().text().to_string();
-        let plugins = match ResolvedManifest::builder(manifest, &env, &home).build() {
-            Ok(resolved) => resolved
-                .plugins()
-                .iter()
-                .map(|plugin| (plugin.name.clone(), plugin.digest.to_string()))
-                .collect(),
-            Err(_) => Default::default(),
-        };
+        let resolved = ResolvedManifest::builder(manifest, &env, &home).build().ok();
+        let plugins = resolved
+            .iter()
+            .flat_map(|resolved| resolved.plugins())
+            .map(|plugin| (plugin.name.clone(), plugin.digest.to_string()))
+            .collect();
+        // The files hooks' configs name (an `mcp.json`), as they are now.
+        let files = resolved
+            .iter()
+            .flat_map(|resolved| resolved.referenced_files())
+            .filter_map(|file| {
+                let host = file.host?;
+                let bytes = std::fs::read(&host).ok()?;
+                Some((
+                    host.to_string_lossy().into_owned(),
+                    aw_data::Digest::of(&bytes).to_string(),
+                ))
+            })
+            .collect();
         let approved = aw_data::Approved {
             manifest: text,
             lock: std::fs::read_to_string(aw_data::lock_path(&path)).ok(),
             plugins,
+            files,
             kinds: None,
         };
         aw_data::TrustStore::new(&home).approve(&path, &approved).unwrap();

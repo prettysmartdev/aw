@@ -46,6 +46,7 @@
 //! The host tells the output stack when each call of the driver's that the
 //! gates allowed starts and finishes, and times it ([`lifecycle`]).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,7 +58,7 @@ use wasmtime::component::{Accessor, FutureReader, Instance, LinkerInstance, Stre
 
 use super::actor::export;
 use super::bridge::{Bridged, channel, into_future, into_stream, relay_progress, settle};
-use super::{HookHandle, Route, Target, failed, notify};
+use super::{HookHandle, Route, Target, failed, names, notify};
 use crate::bindings::types::{
     CheckRequest, Decision, Event, HookError, ToolActivity, ToolCall, ToolProgress, ToolRefusal, ToolResult, ToolSpec,
 };
@@ -66,6 +67,7 @@ use crate::ends::StackEnds;
 use crate::error::HookFailure;
 use crate::host::LogRecord;
 use crate::host::log::HOST;
+use crate::host::text::{Keep, sanitize};
 use crate::sandbox::{HookCtx, Services};
 use crate::session::describe;
 use crate::wit::{self, Contract};
@@ -206,6 +208,14 @@ impl Refused {
     }
 }
 
+/// The tools a hook sees of its tools stack, each name once.
+struct Listed {
+    tools: Vec<ToolSpec>,
+    /// By name, why calls to a tool are refused: a hook above the one
+    /// that has the name lists it too, and would take the calls.
+    refused: BTreeMap<String, String>,
+}
+
 /// The reason a call to a tool the stack does not list is refused with.
 pub(crate) fn unlisted(call: &ToolCall) -> String {
     format!("there is no tool named `{}`", call.name)
@@ -304,7 +314,11 @@ impl Route {
         }
         let refused = |error| Refused::call(&caller.name, call, error);
         let listed = list(self.target()).await.map_err(refused)?;
-        let Some(spec) = listed.into_iter().find(|spec| spec.name == call.name) else {
+        let listed = self.unique(listed).await.map_err(refused)?;
+        if let Some(reason) = listed.refused.get(&call.name) {
+            return Err(refused(HookError::Denied(reason.clone())));
+        }
+        let Some(spec) = listed.tools.into_iter().find(|spec| spec.name == call.name) else {
             return Err(refused(HookError::Denied(unlisted(call))));
         };
         let request = CheckRequest {
@@ -325,6 +339,99 @@ impl Route {
                 arguments: allowed.arguments,
             }),
         }
+    }
+
+    /// Defines `tools.list`. Listing runs nothing, so it is not gated. A
+    /// tools hook gets the list of the hooks below it as they give it,
+    /// which is what the host's own check of the names reads; any other
+    /// hook gets the stack's list with each name once ([`names`]).
+    pub(super) fn list(&self, instance: &mut LinkerInstance<'_, HookCtx>) -> wasmtime::Result<()> {
+        if self.caller.as_ref().is_none_or(|caller| caller.joins_tools) {
+            return self.forward(instance, "list", |ends, ()| ends.list());
+        }
+        let route = self.clone();
+        instance.func_wrap_concurrent("list", move |_, (): ()| {
+            let route = route.clone();
+            Box::pin(async move {
+                let _call = route.calls.read().await;
+                let listed = match list(route.target()).await {
+                    Ok(listed) => route.unique(listed).await.map(|listed| listed.tools),
+                    Err(error) => Err(error),
+                };
+                Ok((listed,))
+            })
+        })
+    }
+
+    /// `listed`, the tools this route's hook sees, with each name once. A
+    /// name listed more than once stays with the hook that has it; the
+    /// other entries are dropped and the log is told once ([`names`]).
+    async fn unique(&self, listed: Vec<ToolSpec>) -> Result<Listed, HookError> {
+        if names::repeated(&listed).is_empty() {
+            return Ok(Listed {
+                tools: listed,
+                refused: BTreeMap::new(),
+            });
+        }
+        let Some((stack, hooks)) = self.routes.view(&self.hook) else {
+            // No hook answers: the end of the stack repeats itself.
+            let (tools, _) = names::settle(listed, &[], |_| None);
+            return Ok(Listed {
+                tools,
+                refused: BTreeMap::new(),
+            });
+        };
+        let below = Arc::clone(&self.ends).list().await.unwrap_or_default();
+        let list_at = |index: usize| list(Target::Hook(hooks[index].clone()));
+        let own = names::attribute(hooks.len(), list_at, below).await?;
+        let name_of = |place: usize| hooks[place].hook().name.clone();
+        let (tools, settled) = names::settle(listed, &own, |tool| {
+            let owner = self.routes.owner(&stack, tool)?;
+            hooks.iter().position(|hook| hook.hook().name == owner)
+        });
+        let mut refused = BTreeMap::new();
+        for name in settled {
+            let tool = sanitize(&name.tool, Keep::Plain);
+            let Some(owner) = name.owner else { continue };
+            self.routes.own(&stack, &name.tool, name_of(owner));
+            let taken = name.taken_by.map(|taker| {
+                format!(
+                    "the tool `{tool}` is hook `{}`'s, and hook `{}`, above it in the tools stack, now lists a tool of the same name; rename one of them or remove one of the hooks",
+                    name_of(owner),
+                    name_of(taker)
+                )
+            });
+            if self.routes.warn_once(&stack, &name.tool)
+                && let Some(caller) = &self.caller
+            {
+                let others: Vec<String> = name
+                    .dropped
+                    .iter()
+                    .map(|place| format!("`{}`", name_of(*place)))
+                    .collect();
+                let message = match (&taken, others.is_empty()) {
+                    (Some(taken), _) => format!("{taken}; calls to it are refused until then"),
+                    (None, true) => format!(
+                        "hook `{}` lists the tool `{tool}` more than once; one entry is used",
+                        name_of(owner)
+                    ),
+                    (None, false) => format!(
+                        "the tool `{tool}` is hook `{}`'s, and {} now list{} a tool of the same name; the later one is dropped: rename one of them or remove one of the hooks",
+                        name_of(owner),
+                        others.join(" and "),
+                        if others.len() == 1 { "s" } else { "" }
+                    ),
+                };
+                let mut record = LogRecord::new(LogLevel::Warn, HOST, message);
+                record.fields.insert("tool".to_string(), tool.clone().into());
+                record.fields.insert("hook".to_string(), name_of(owner).into());
+                (caller.log)(record);
+            }
+            if let Some(taken) = taken {
+                refused.insert(name.tool, taken);
+            }
+        }
+        Ok(Listed { tools, refused })
     }
 
     /// Logs a refusal of a hook's call and shows it to the user through the
@@ -563,7 +670,7 @@ fn track(
 }
 
 /// The tools `target` lists.
-async fn list(target: Target) -> Result<Vec<ToolSpec>, HookError> {
+pub(super) async fn list(target: Target) -> Result<Vec<ToolSpec>, HookError> {
     match target {
         Target::End(ends) => ends.list().await,
         Target::Hook(hook) => hook
@@ -684,6 +791,7 @@ mod tests {
             activity: None,
             lifecycle: None,
             caller: Some(Arc::new(caller)),
+            asker: None,
         }
     }
 

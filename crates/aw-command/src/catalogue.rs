@@ -26,6 +26,8 @@ pub enum CommandId {
     Inspect,
     /// `aw update`.
     Update,
+    /// `aw trust`.
+    Trust,
     /// `aw cache`.
     Cache,
     /// `aw explain`.
@@ -94,6 +96,8 @@ pub enum FlagId {
     Record,
     /// `-s, --stdio`.
     Stdio,
+    /// `--forget`.
+    Forget,
 }
 
 /// What a flag takes.
@@ -475,6 +479,34 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             )],
         },
         CommandSpec {
+            id: CommandId::Trust,
+            name: "trust",
+            about: "Read what a manifest allows and approve it, so aw runs it without asking until it widens; nothing of it is fetched or run.",
+            args: &[],
+            flags: &[
+                FlagSpec {
+                    short: Some('y'),
+                    ..switch(FlagId::Yes, "yes", "Approve the manifest as it is now without asking")
+                },
+                FlagSpec {
+                    conflicts: &[FlagId::Yes],
+                    ..switch(
+                        FlagId::Forget,
+                        "forget",
+                        "Forget the approval, so aw asks again before it runs the manifest",
+                    )
+                },
+            ],
+            examples: &[
+                ("aw trust", "read and approve ./aw.toml without running it"),
+                (
+                    "aw trust -m ci/agent.toml --yes",
+                    "approve a manifest from a script, where no one can be asked",
+                ),
+                ("aw trust --forget", "make aw ask about ./aw.toml again"),
+            ],
+        },
+        CommandSpec {
             id: CommandId::Cache,
             name: "cache",
             about: "Free space in the cache: `prune` removes compiled code no longer usable and unfinished downloads, `clean` removes everything.",
@@ -774,6 +806,7 @@ mod tests {
             CommandId::Test,
             CommandId::Inspect,
             CommandId::Update,
+            CommandId::Trust,
             CommandId::Cache,
             CommandId::Explain,
         ] {

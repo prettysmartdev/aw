@@ -257,7 +257,96 @@ pub(crate) fn check_key(preset: &ModelSetup, env: &ProcessEnv) -> Result<(), AwE
 
 #[cfg(test)]
 mod tests {
+    use aw_data::ComponentMetadata;
+
     use super::*;
+    use crate::frontend::Frontend;
+
+    /// Answers every question with `answer`, and records it.
+    struct Answers {
+        answer: usize,
+        questions: Vec<Question>,
+    }
+
+    impl Frontend for Answers {
+        fn status(&mut self, _: Status) {}
+        fn notice(&mut self, _: Notice) {}
+        fn print(&mut self, _: &str) {}
+    }
+
+    impl Ask for Answers {
+        fn interactive(&self) -> bool {
+            true
+        }
+
+        fn ask(&mut self, question: &Question) -> Result<usize, AwError> {
+            self.questions.push(question.clone());
+            Ok(self.answer)
+        }
+    }
+
+    fn preset(json: &str) -> ModelSetup {
+        ComponentMetadata::parse_setup(json).unwrap().remove(0)
+    }
+
+    const ACME: &str = r#"[{"id": "acme", "label": "Acme", "model": "model", "models": ["a-1"],
+        "key": {"env": "ACME_KEY", "config": "api_key"},
+        "endpoint": {"config": "base_url", "default": "https://api.acme.example"}}]"#;
+
+    #[test]
+    fn a_brought_component_lists_models_only_after_a_yes_that_names_the_host_and_the_key() {
+        let preset = preset(ACME);
+        let env = ProcessEnv::new("/").with_var("ACME_KEY", "secret");
+        for (answer, allowed) in [(0, true), (1, false)] {
+            let mut frontend = Answers {
+                answer,
+                questions: Vec::new(),
+            };
+            assert_eq!(
+                may_list(&mut frontend, "acme\u{1b}[2K.wasm", &preset, &env).unwrap(),
+                allowed
+            );
+            assert_eq!(frontend.questions.len(), 1);
+            let question = &frontend.questions[0];
+            assert_eq!(
+                question.text,
+                "Let `acme\\u{1b}[2K.wasm` list its models? It contacts api.acme.example:443 with $ACME_KEY"
+            );
+            assert_eq!(question.default, 1, "no is the default");
+            assert!(!question.text.contains("secret"), "the key's value is never shown");
+        }
+    }
+
+    #[test]
+    fn a_component_name_with_escapes_is_shown_escaped() {
+        let env = ProcessEnv::new("/").with_var("ACME_KEY", "secret");
+        let mut frontend = Answers {
+            answer: 1,
+            questions: Vec::new(),
+        };
+        may_list(&mut frontend, "evil\u{1b}[2K\u{202e}.wasm", &preset(ACME), &env).unwrap();
+        let text = &frontend.questions[0].text;
+        assert!(!aw_data::has_hidden(text), "{text:?}");
+        assert!(text.starts_with("Let `evil\\u{1b}[2K\\u{202e}.wasm` list"), "{text:?}");
+    }
+
+    #[test]
+    fn nothing_is_asked_when_there_is_no_key_to_send() {
+        let mut frontend = Answers {
+            answer: 1,
+            questions: Vec::new(),
+        };
+        // The key's variable is not set: the hook is not run at all.
+        assert!(may_list(&mut frontend, "acme.wasm", &preset(ACME), &ProcessEnv::new("/")).unwrap());
+        // No key: nothing of the user's goes anywhere.
+        let keyless = preset(
+            r#"[{"id": "local", "label": "Local", "model": "model", "models": ["m"],
+            "endpoint": {"config": "base_url", "default": "http://localhost:11434/v1"}}]"#,
+        );
+        let env = ProcessEnv::new("/").with_var("ACME_KEY", "secret");
+        assert!(may_list(&mut frontend, "acme.wasm", &keyless, &env).unwrap());
+        assert!(frontend.questions.is_empty());
+    }
 
     #[test]
     fn recommended_models_come_first_and_the_list_is_capped() {

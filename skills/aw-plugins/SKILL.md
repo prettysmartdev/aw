@@ -62,7 +62,7 @@ hooks.lint = { permissions = { fs = [{ host = "{cwd}", mode = "ro" }] } }
 
 - `permissions` are for the MCP servers: `http`, `env`, `process` only. `hooks.<name>` loads, grants and configures a shipped hook; one not named there is left out with a warning.
 - `skills = false` or `mcp = false` leaves a part out. Replace or remove a part by its full name: `[aw] remove = ["devtools:mcp"]`.
-- `aw.lock` pins the plugin's files. After changing the plugin, run `aw update` (else AW0325).
+- `aw.lock` pins the plugin's files and, on Unix, which of them are executable. After changing the plugin, or the executable bit of a file in it, run `aw update` (else AW0325).
 
 ## Test
 

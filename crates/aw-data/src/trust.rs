@@ -29,6 +29,13 @@ pub struct Approved {
     /// Each plugin it loads, by name, with the digest of its files.
     #[serde(default)]
     pub plugins: BTreeMap<String, String>,
+    /// The SHA-256 of each file a hook's config names and that decides
+    /// what runs outside the sandbox
+    /// ([`ResolvedManifest::referenced_files`](crate::ResolvedManifest::referenced_files)),
+    /// by its host path; a file that was not there has no entry. Empty in
+    /// a record written before aw kept them.
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
     /// The kinds each hook joined when aw last loaded it; none until a
     /// load has bound them.
     #[serde(default)]
@@ -36,10 +43,13 @@ pub struct Approved {
 }
 
 impl Approved {
-    /// Whether `other` is the same manifest, lock and plugins, whatever
-    /// kinds are known.
+    /// Whether `other` is the same manifest, lock, plugins and referenced
+    /// files, whatever kinds are known.
     pub fn same_files(&self, other: &Approved) -> bool {
-        self.manifest == other.manifest && self.lock == other.lock && self.plugins == other.plugins
+        self.manifest == other.manifest
+            && self.lock == other.lock
+            && self.plugins == other.plugins
+            && self.files == other.files
     }
 }
 
@@ -86,6 +96,16 @@ impl TrustStore {
         crate::fs::write_atomic_private(&self.file(&path), text.as_bytes())
     }
 
+    /// Forgets what was approved for the manifest at `path`. Whether
+    /// there was a record.
+    pub fn forget(&self, path: &Path) -> io::Result<bool> {
+        match std::fs::remove_file(self.file(&canonical(path))) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     fn file(&self, canonical: &Path) -> PathBuf {
         let key = Digest::of(canonical.to_string_lossy().as_bytes());
         self.dir.join(format!("{key}.json"))
@@ -113,6 +133,7 @@ mod tests {
             manifest: text.to_string(),
             lock: None,
             plugins: BTreeMap::new(),
+            files: BTreeMap::new(),
             kinds: None,
         }
     }
@@ -161,6 +182,46 @@ mod tests {
         let store = store(dir.path());
         store.approve(&link, &approved("x")).unwrap();
         assert_eq!(store.approved(&manifest), Some(approved("x")));
+    }
+
+    #[test]
+    fn a_forgotten_manifest_has_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("aw.toml");
+        std::fs::write(&manifest, "x").unwrap();
+        let store = store(dir.path());
+        assert!(!store.forget(&manifest).unwrap(), "nothing to forget");
+        store.approve(&manifest, &approved("x")).unwrap();
+        assert!(store.forget(&manifest).unwrap());
+        assert_eq!(store.approved(&manifest), None);
+    }
+
+    #[test]
+    fn a_record_without_files_still_loads_and_a_changed_file_is_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("aw.toml");
+        std::fs::write(&manifest, "x").unwrap();
+        let store = store(dir.path());
+        store.approve(&manifest, &approved("x")).unwrap();
+        // As a record written before `files` existed.
+        let file = std::fs::read_dir(dir.path().join("home/state/trust"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        record.as_object_mut().unwrap().remove("files").unwrap();
+        std::fs::write(&file, record.to_string()).unwrap();
+        let old = store.approved(&manifest).unwrap();
+        assert_eq!(old, approved("x"));
+
+        let mut with_file = approved("x");
+        with_file.files.insert("/work/.mcp.json".into(), "abc".into());
+        assert!(!old.same_files(&with_file), "a referenced file is new");
+        let mut changed = with_file.clone();
+        changed.files.insert("/work/.mcp.json".into(), "def".into());
+        assert!(!with_file.same_files(&changed), "its contents changed");
     }
 
     #[test]

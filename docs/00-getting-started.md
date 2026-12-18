@@ -12,6 +12,12 @@ The installer downloads the latest release for your platform, checks it against 
 
 Or download the archive for your platform from [Releases](https://github.com/prettysmartdev/aw/releases), check it against `SHA256SUMS`, and put `aw` on your `PATH`. Releases are built for Linux and macOS on x86_64 and aarch64. The Linux binaries are static; the macOS ones need only the system libraries.
 
+Every archive of a release after 0.1.0 has a build-provenance attestation, which shows that the release workflow of the aw repository built it. `SHA256SUMS` only shows that the download is intact. To verify an archive with the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify aw-<version>-<target>.tar.gz --repo prettysmartdev/aw
+```
+
 ## Start your first agent
 
 ```sh

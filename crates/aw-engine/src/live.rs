@@ -24,7 +24,7 @@ use crate::wit;
 pub struct LiveHooks {
     handles: BTreeMap<String, HookHandle>,
     tasks: JoinSet<()>,
-    events: mpsc::UnboundedReceiver<SessionEvent>,
+    events: crate::events::EventReceiver,
     aborts: mpsc::UnboundedReceiver<EngineError>,
     session_dir: PathBuf,
     services: Arc<Services>,
@@ -45,7 +45,7 @@ impl LiveHooks {
     pub(crate) fn new(
         handles: BTreeMap<String, HookHandle>,
         tasks: JoinSet<()>,
-        events: mpsc::UnboundedReceiver<SessionEvent>,
+        events: crate::events::EventReceiver,
         aborts: mpsc::UnboundedReceiver<EngineError>,
         session_dir: PathBuf,
         services: Arc<Services>,

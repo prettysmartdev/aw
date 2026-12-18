@@ -56,6 +56,7 @@ impl aw::Prompt for Remember {
 - Asking in the terminal needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant `read_key` and `write` fail with `TerminalError::Io` (AW0223).
 - `aw::terminal::read_key()` returns `Key::Char`, `Enter`, `Escape`, `Tab`, the arrows (`Up`, `Down`, `Left`, `Right`) and `Key::Named` for keys such as `page-up` or `f1` (`key.is_named("page-up")`). Match with a `_` arm: `Key` is `#[non_exhaustive]`.
 - Without a person to ask, return the default or `aw::Error::Unsupported`; never invent consent.
+- `question.source` says who asks. aw sets it to the asking hook's name for every hook but a gate, which names the hook whose call it asks about, so show it as it is and do not take a name from the question's text.
 
 ## Build, test and add
 

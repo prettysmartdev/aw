@@ -30,6 +30,7 @@ mod commands;
 mod component_store;
 mod ends;
 mod error;
+mod events;
 mod graph;
 pub mod harness;
 mod host;
@@ -64,6 +65,7 @@ pub use inspect::{ComponentInfo, ExportedHook, InspectError};
 pub use live::{HookCall, LiveHook, LiveHooks, RunningTool};
 pub use manifest::{AppliesAt, EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest};
 pub use runtime::Runtime;
+pub use sandbox::InstanceGuard;
 pub use session::{
     Activity, Rejection, Reload, ReloadAnswer, Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome,
 };

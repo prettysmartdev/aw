@@ -159,6 +159,54 @@ impl ResolvedHook {
     }
 }
 
+/// A file a hook's config names, whose contents decide what the hook runs
+/// outside the sandbox; see [`ResolvedManifest::referenced_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferencedFile {
+    /// The hook whose config names it.
+    pub hook: String,
+    /// The path as the config writes it.
+    pub written: String,
+    /// The file on the host; none when the path names no file the hook
+    /// can read.
+    pub host: Option<PathBuf>,
+}
+
+/// The host file a hook with the `fs` grants reads as `written`, as
+/// `aw-mcp` resolves its `file`.
+fn referenced_host(written: &str, fs: &[Preopen]) -> Option<PathBuf> {
+    if written.is_empty() || written.split('/').any(|part| part == "..") {
+        return None;
+    }
+    if !written.starts_with('/') {
+        return Some(fs.first()?.host.join(written));
+    }
+    // The grant whose guest path holds it; the longest when grants nest.
+    fs.iter()
+        .filter_map(|preopen| {
+            let guest = preopen.guest.trim_end_matches('/');
+            let rest = written.strip_prefix(guest)?;
+            (rest.is_empty() || rest.starts_with('/'))
+                .then(|| (guest.len(), preopen.host.join(rest.trim_start_matches('/'))))
+        })
+        .max_by_key(|(length, _)| *length)
+        .map(|(_, host)| host)
+}
+
+impl Grants {
+    /// The host file a hook with these grants reads as a `file` config
+    /// value of `written`, when the hook may start programs and so the
+    /// file's contents decide what runs outside the sandbox; see
+    /// [`ResolvedManifest::referenced_files`]. None for a hook with no
+    /// `process` grant and for a path that names no file it can read.
+    pub fn referenced_file(&self, written: &str) -> Option<PathBuf> {
+        if self.process.is_empty() {
+            return None;
+        }
+        referenced_host(written, &self.fs)
+    }
+}
+
 /// Where a resolved hook comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookOrigin {
@@ -432,10 +480,61 @@ impl ResolvedManifest {
         &self.warnings
     }
 
+    /// Creates each plugin's data directory, `<data>/plugins/<name>`,
+    /// which its hooks are granted. Resolving a manifest only names the
+    /// directory; it is made here, when the manifest's components are
+    /// loaded, which is after the user approved a manifest they did not
+    /// choose (`security.md` rule 26).
+    pub fn create_plugin_data(&self) -> Result<(), ManifestError> {
+        for plugin in &self.plugins {
+            let missing = || ManifestError::GrantPathMissing {
+                hook: format!("{}{NAMESPACE_SEPARATOR}mcp", plugin.name),
+                path: plugin.data.clone(),
+                location: plugin.location.clone(),
+            };
+            std::fs::create_dir_all(&plugin.data).map_err(|_| missing())?;
+            // The grant names the directory itself: one that is now a link
+            // to another place is not the one that was resolved.
+            if plugin.data.canonicalize().ok().as_deref() != Some(plugin.data.as_path()) {
+                return Err(missing());
+            }
+        }
+        Ok(())
+    }
+
+    /// The files hooks' configs name whose contents decide what runs
+    /// outside the sandbox: for every hook that holds a `process` grant
+    /// and has a string config key `file` (as `aw-mcp` does for its
+    /// `mcp.json`), that file. A relative path is in the host directory of
+    /// the hook's first `fs` grant; a path starting with `/` is a path as
+    /// the hook sees it, mapped through its `fs` grants. An empty path,
+    /// one with a `..` part and one no grant holds name no file the hook
+    /// can read: its `host` is none.
+    pub fn referenced_files(&self) -> Vec<ReferencedFile> {
+        self.hooks
+            .iter()
+            .filter(|hook| !hook.grants.process.is_empty())
+            .filter_map(|hook| {
+                let is_string = hook
+                    .config
+                    .shapes()
+                    .any(|(key, shape)| key == "file" && matches!(shape, crate::Shape::String(_)));
+                let written = hook.config.get("file").filter(|_| is_string)?;
+                Some(ReferencedFile {
+                    hook: hook.name.clone(),
+                    written: written.to_string(),
+                    host: referenced_host(written, &hook.grants.fs),
+                })
+            })
+            .collect()
+    }
+
     /// Checks each plugin's files against the tree digest `lock` pins
     /// (AW0325) when `verify`, and pins the digest of each plugin as it is
-    /// otherwise. Drops pins of plugins no longer loaded.
+    /// otherwise. Drops pins of plugins no longer loaded. Creates the
+    /// plugins' data directories first.
     pub fn check_plugins(&self, lock: &mut crate::Lockfile, verify: bool) -> Result<(), ManifestError> {
+        self.create_plugin_data()?;
         for plugin in &self.plugins {
             if verify
                 && let Some(pinned) = lock.plugin_pin(&plugin.name, &plugin.source)
@@ -721,8 +820,11 @@ impl ResolvedManifestBuilder<'_> {
             path: data.clone(),
             location: entry.location.clone(),
         };
-        std::fs::create_dir_all(&data).map_err(|_| data_missing())?;
-        let data = data.canonicalize().map_err(|_| data_missing())?;
+        // Named here and created when the manifest's components are
+        // loaded ([`ResolvedManifest::check_plugins`]): resolving a
+        // manifest, which happens before the user approves it, writes
+        // nothing.
+        let data = crate::fs::resolve_missing(&data).map_err(|_| data_missing())?;
 
         let components = self.defaults.components();
         let builtin = |hook: &str, component: &str, kinds: Vec<HookKind>, config: toml::Table, grants: Grants| {
@@ -1403,6 +1505,61 @@ mod tests {
     }
 
     #[test]
+    fn a_file_named_by_a_hook_that_starts_programs_is_referenced() {
+        let f = Fixture::new();
+        std::fs::create_dir(f.dir.path().join("data")).unwrap();
+        let dir = f.dir.path().canonicalize().unwrap();
+        let fs =
+            "permissions.fs = [{ host = \"{cwd}\", guest = \"/work\" }, { host = \"data\", guest = \"/work/data\" }]\n";
+        let mcp = |name: &str, file: &str, process: &str| {
+            format!(
+                "{}config.file = {file}\n{fs}permissions.process = [{process}]\n",
+                hook(name, "tools")
+            )
+        };
+        let text = [
+            hook("driver", "driver"),
+            mcp("relative", "\".mcp.json\"", "\"npx\""),
+            mcp("absolute", "\"/work/conf/mcp.json\"", "\"npx\""),
+            mcp("nested", "\"/work/data/mcp.json\"", "\"npx\""),
+            mcp("grant-itself", "\"/work\"", "\"npx\""),
+            mcp("outside", "\"/etc/mcp.json\"", "\"npx\""),
+            mcp("near-miss", "\"/workshop/mcp.json\"", "\"npx\""),
+            mcp("dots", "\"../mcp.json\"", "\"npx\""),
+            mcp("empty", "\"\"", "\"npx\""),
+            mcp("no-process", "\".mcp.json\"", ""),
+            mcp("not-a-string", "3", "\"npx\""),
+            format!(
+                "{}config.file = \"mcp.json\"\npermissions.process = [\"npx\"]\n",
+                hook("no-fs", "tools")
+            ),
+        ]
+        .concat();
+        let resolved = f.resolve(&text, Defaults::default()).unwrap();
+        let files: Vec<(String, Option<PathBuf>)> = resolved
+            .referenced_files()
+            .into_iter()
+            .map(|file| (file.hook, file.host))
+            .collect();
+        let at = |hook: &str, host: Option<PathBuf>| (hook.to_string(), host);
+        assert_eq!(
+            files,
+            [
+                at("relative", Some(dir.join(".mcp.json"))),
+                at("absolute", Some(dir.join("conf/mcp.json"))),
+                at("nested", Some(dir.join("data/mcp.json"))),
+                at("grant-itself", Some(dir.clone())),
+                at("outside", None),
+                at("near-miss", None),
+                at("dots", None),
+                at("empty", None),
+                at("no-fs", None),
+            ],
+            "only hooks with a process grant and a string `file`"
+        );
+    }
+
+    #[test]
     fn grants_resolve_cwd_and_relative_paths() {
         let f = Fixture::new();
         std::fs::create_dir(f.dir.path().join("data")).unwrap();
@@ -1651,11 +1808,26 @@ mod tests {
         );
         let plugin = &resolved.plugins()[0];
         assert_eq!((plugin.name.as_str(), &plugin.root), ("acme.tools", &root));
-        assert!(
-            plugin.data.ends_with("plugins/acme.tools") && plugin.data.is_dir(),
-            "{:?}",
-            plugin.data
+        assert!(plugin.data.ends_with("plugins/acme.tools"), "{:?}", plugin.data);
+        assert_eq!(
+            plugin.data,
+            f.home
+                .data_dir()
+                .parent()
+                .unwrap()
+                .canonicalize()
+                .map_or_else(|_| f.home.data_dir().to_path_buf(), |home| home.join("data"))
+                .join("plugins/acme.tools"),
+            "named with links resolved as far as it exists"
         );
+        assert!(
+            !f.home.data_dir().exists(),
+            "resolving a manifest, which comes before its approval, writes nothing"
+        );
+        // Loading its components makes the directory.
+        resolved.check_plugins(&mut crate::Lockfile::default(), true).unwrap();
+        assert!(plugin.data.is_dir());
+        assert_eq!(plugin.data.canonicalize().unwrap(), plugin.data);
         assert!(resolved.warnings().is_empty(), "{:?}", resolved.warnings());
 
         let skills = resolved.hook("acme.tools:skills").unwrap();

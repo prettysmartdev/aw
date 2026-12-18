@@ -7,7 +7,8 @@
 # aw-<name>:<version> it is never replaced, and it is reused only when its
 # bytes are the ones this commit builds, so a re-run after a failure gives
 # the same table. Any other bytes fail the run: a release never pins bytes
-# its source does not build.
+# its source does not build. A re-run therefore needs a byte-identical build;
+# when it is not, the remedy is a new patch version. There is no override.
 name: release-components
 
 on:
@@ -33,6 +34,9 @@ jobs:
     name: Publish components
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Holds packages: write, so it waits for the `release` environment's
+    # required reviewers (aspec/devops/cicd.md, one-time setup).
+    environment: release
     permissions:
       contents: read
       packages: write
@@ -64,7 +68,7 @@ jobs:
         # `make guest` with --locked: the published bytes come from the
         # committed guest/Cargo.lock, and are compared with ghcr.io's below.
         run: cd guest && cargo build --release --locked
-      - uses: oras-project/setup-oras@v1
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
       - name: Publish, or reuse what is published
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,8 +122,37 @@ jobs:
           echo "PUBLISHED_DIR=$published" >> "$GITHUB_ENV"
       - name: Write the published-components table
         run: cargo xtask published "$PUBLISHED_DIR"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: published-table
           path: crates/aw-data/src/published.rs
           if-no-files-found: error
+      # The published bytes, for the `attest` job.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: published-components
+          path: ${{ env.PUBLISHED_DIR }}/*.wasm
+          retention-days: 1
+          if-no-files-found: error
+
+  # Build provenance for each component file. The subject is the wasm file's
+  # SHA-256, which is the digest the table pins and aw checks, so
+  # `gh attestation verify <file>.wasm --repo <this repository>` holds for a
+  # component however it was fetched. Its own job, so the signing permissions
+  # are not in the job that can write packages, and the reverse.
+  attest:
+    name: Attest the components
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: published-components
+          path: published
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: published/*.wasm

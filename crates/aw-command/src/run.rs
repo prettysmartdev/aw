@@ -21,11 +21,12 @@ use crate::reload::{HostWrites, ReloadApproval, Reloader, check_watchable, watch
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 use crate::terminal_state::{SharedStates, TerminalSignal, TerminalStates};
+use crate::trust::TrustFrontend;
 use crate::usage::UsageError;
 
 /// What `aw run` shows while an agent runs, and how it asks the user to
 /// approve a reload that widens what the agent can do.
-pub trait RunFrontend: Frontend + ReloadApproval {
+pub trait RunFrontend: Frontend + ReloadApproval + TrustFrontend {
     /// The user's console, its line editor set up as `settings` say.
     fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console>;
 
@@ -34,16 +35,6 @@ pub trait RunFrontend: Frontend + ReloadApproval {
     /// terminal ignores it.
     fn terminal_state(&mut self, signal: &TerminalSignal) {
         let _ = signal;
-    }
-
-    /// Asks whether to trust a manifest the user did not choose, before
-    /// any of it runs: shows `request` as a reload's approval is shown and
-    /// reads a whole line, so only `y` or `yes` followed by Enter is a yes.
-    /// None when no person can be asked (input or output is not a
-    /// terminal), which is the default.
-    fn trust(&mut self, request: &crate::reload::ApprovalRequest) -> Option<bool> {
-        let _ = request;
-        None
     }
 
     /// From now on the run is in stdio mode: aw's own diagnostics go to
@@ -198,10 +189,13 @@ impl RunCommand {
             terminal.suggest(text);
         }
         let turns = terminal.turns();
-        let session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
+        let mut session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
             .settings(settings)
-            .terminal(Arc::new(terminal))
-            .build()?;
+            .terminal(Arc::new(terminal));
+        if let Some(guard) = crate::trust::guard(&self.env, &self.manifest) {
+            session = session.guard(guard);
+        }
+        let session = session.build()?;
         let boundary = session.reloads();
         let manifest_path = self.manifest.manifest_path().to_path_buf();
         if let Err(error) = check_watchable(&manifest_path) {

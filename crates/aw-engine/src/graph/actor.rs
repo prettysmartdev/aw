@@ -422,7 +422,7 @@ impl Actor {
             let mut pending: Vec<Arc<dyn PendingReply>> = first.iter().map(|job| Arc::clone(&job.reply)).collect();
             let (mut store, instance) = match live.take() {
                 Some(made) => made,
-                None => match self.instantiate(None).await {
+                None => match self.guarded(None).await {
                     Ok(made) => made,
                     Err(reason) => {
                         first = None;
@@ -451,6 +451,14 @@ impl Actor {
         self.instantiate(None).await
     }
 
+    /// A new instance made while the session runs, if its guard allows it.
+    async fn guarded(&self, config: Option<&[(String, String)]>) -> Result<(Store<HookCtx>, Instance), FailureReason> {
+        self.sandbox
+            .admitted(&self.services, config)
+            .map_err(|why| FailureReason::Refused { why })?;
+        self.instantiate(config).await
+    }
+
     /// A new store and instance, with `config` or the sandbox's own.
     async fn instantiate(
         &self,
@@ -475,7 +483,7 @@ impl Actor {
         if recreate.reply.is_closed() {
             return None;
         }
-        match self.instantiate(Some(&recreate.config)).await {
+        match self.guarded(Some(&recreate.config)).await {
             Ok(made) => {
                 self.sandbox.set_config(recreate.config);
                 let _ = recreate.reply.send(Ok(()));

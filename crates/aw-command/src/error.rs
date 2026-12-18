@@ -248,12 +248,16 @@ pub enum AwError {
     /// or changed in a way that widens what the agent can do since it was,
     /// and no one is at a terminal to ask. Nothing of it ran.
     #[error(
-        "{} is not a manifest you chose with -m, and you have not approved it as it is now, but aw cannot ask you here",
-        path.display()
+        "{}{}you have not approved it as it is now, but aw cannot ask you here",
+        path.display(),
+        if *chosen { ": " } else { " is not a manifest you chose with -m, and " }
     )]
     ManifestUntrusted {
         /// The manifest.
         path: PathBuf,
+        /// Whether the user named it (`aw trust -m <path>`), so only the
+        /// approval is missing.
+        chosen: bool,
     },
     /// The user answered no when asked whether to trust a manifest they
     /// did not choose with `-m`. Nothing of it ran.
@@ -582,6 +586,7 @@ impl AwError {
                         "fix what keeps the hook from starting, such as a granted directory that is gone, then change the setting again; run with -v to see why"
                             .to_string()
                     }
+                    FailureReason::Refused { .. } => format!("{REVIEW_FILE}\nthen change the setting again"),
                     _ => "raise the hook's limits, or change the setting back:\n/set".to_string(),
                 },
                 Rejection::Command { hook, .. } => {
@@ -608,12 +613,16 @@ impl AwError {
                 "wait for the changed file to reload, then make the edit again".to_string()
             }
             AwError::NothingToUndo { .. } => "edit the manifest file to change it back".to_string(),
+            AwError::ManifestUntrusted { chosen: true, .. } => {
+                "run `aw trust` in a terminal to read and approve it, or approve it unread with `aw trust --yes`"
+                    .to_string()
+            }
             AwError::ManifestUntrusted { .. } => {
-                "run aw in a terminal in that directory once to read and approve it, or name it yourself with -m <path>"
+                "run `aw trust` in a terminal in that directory to read and approve it (`aw trust --yes` approves it unread), or name it yourself with -m <path>"
                     .to_string()
             }
             AwError::ManifestDeclined { .. } => {
-                "read it with `aw check`, or run another manifest with -m <path> or `aw run <name>`".to_string()
+                "read it with `aw check` and approve it with `aw trust`, or run another manifest with -m <path> or `aw run <name>`".to_string()
             }
             AwError::Usage(error) => error.help(),
             AwError::Terminal(_) => {
@@ -847,7 +856,9 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
             FailureReason::Trap { .. } => ("AW0201", Runtime),
             FailureReason::MemoryLimit { .. } => ("AW0202", Runtime),
             FailureReason::Deadline { .. } => ("AW0203", Runtime),
+            FailureReason::Refused { .. } => ("AW0238", Runtime),
         },
+        EngineError::DuplicateTool { .. } => ("AW0154", Usage),
         EngineError::NoDriver => ("AW0112", Usage),
         EngineError::DriverFailed { .. } => ("AW0204", Runtime),
         EngineError::NeedsTerminal { .. } => ("AW0501", Usage),
@@ -1086,6 +1097,10 @@ fn locate_help(error: &LocateError) -> String {
     }
 }
 
+/// The fix for a hook that was not started because a file its config
+/// names is not as the user approved it (`security.md` rule 26).
+const REVIEW_FILE: &str = "read the file, then approve it as it is now (or put it back as it was):\n/reload";
+
 fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
     match error {
         EngineError::ComponentNotFound { hook, .. }
@@ -1105,6 +1120,7 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::NeedsTerminal { hook }
         | EngineError::UnpinnedDefault { hook } => Some(hook),
         EngineError::HookFailed(failure) | EngineError::Start(failure) => Some(&failure.hook),
+        EngineError::DuplicateTool { second, .. } => Some(second),
         EngineError::Fetch(error) => error.hook.as_ref(),
         EngineError::Runtime(_)
         | EngineError::Read { .. }
@@ -1214,7 +1230,12 @@ fn engine_help(error: &EngineError) -> Option<String> {
                 limit_ms.saturating_mul(2).min(3_600_000)
             ),
             FailureReason::Trap { .. } => "this is a bug in the component; run with -v to see the trap".to_string(),
+            FailureReason::Refused { .. } => REVIEW_FILE.to_string(),
         },
+        EngineError::DuplicateTool { .. } => {
+            "give one of the tools another name, if its hook has a setting for it, or remove one of the hooks; a tools stack offers each name once"
+                .to_string()
+        }
         EngineError::DriverFailed { .. } => "check the hooks the driver calls, or the session log".to_string(),
         EngineError::NeedsTerminal { .. } => {
             "run aw in a terminal, or give the hook's answers another way, such as a gate that allows the tools you trust"
@@ -1230,6 +1251,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
             FailureReason::Trap { .. } => {
                 "fix what keeps the hook from starting, then save the manifest again; run with -v to see why".to_string()
             }
+            FailureReason::Refused { .. } => REVIEW_FILE.to_string(),
             _ => "raise the hook's limits in the manifest, then save it again".to_string(),
         },
     };
@@ -1897,6 +1919,24 @@ mod tests {
                 "call_timeout_ms = 400",
             ),
             (
+                failure(FailureReason::Refused {
+                    why: "the contents of .mcp.json are not those you approved".into(),
+                }),
+                "AW0238",
+                Runtime,
+                "/reload",
+            ),
+            (
+                e(EngineError::DuplicateTool {
+                    tool: "lookup".into(),
+                    first: hook(),
+                    second: hook(),
+                }),
+                "AW0154",
+                Usage,
+                "offers each name once",
+            ),
+            (
                 e(EngineError::DriverFailed {
                     hook: hook(),
                     message: "boom".into(),
@@ -2194,10 +2234,22 @@ mod tests {
                 "edit the manifest file",
             ),
             (
-                AwError::ManifestUntrusted { path: "aw.toml".into() },
+                AwError::ManifestUntrusted {
+                    path: "aw.toml".into(),
+                    chosen: false,
+                },
                 "AW0152",
                 Usage,
-                "run aw in a terminal",
+                "aw trust",
+            ),
+            (
+                AwError::ManifestUntrusted {
+                    path: "aw.toml".into(),
+                    chosen: true,
+                },
+                "AW0152",
+                Usage,
+                "aw trust --yes",
             ),
             (
                 AwError::ManifestDeclined { path: "aw.toml".into() },
