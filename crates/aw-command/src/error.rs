@@ -691,7 +691,14 @@ impl AwError {
 /// `path` as the user knows it: relative under the working directory, `~/…`
 /// under the home directory, else absolute.
 pub(crate) fn display_path(path: &Path, env: &ProcessEnv) -> String {
-    if let Ok(relative) = path.strip_prefix(env.cwd()) {
+    // A path whose links were resolved (a grant's directory) is still under
+    // the working directory when that is itself reached through a link.
+    let real = env.cwd().canonicalize().ok();
+    let under_cwd = path
+        .strip_prefix(env.cwd())
+        .ok()
+        .or_else(|| path.strip_prefix(real.as_deref()?).ok());
+    if let Some(relative) = under_cwd {
         if relative.as_os_str().is_empty() {
             return ".".to_string();
         }
@@ -1334,6 +1341,21 @@ mod tests {
             name: "model".to_string(),
             location: Some(Box::new(location())),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resolved_path_is_shown_relative_to_a_linked_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let env = ProcessEnv::new(&link);
+        assert_eq!(display_path(&link.join(".mcp.json"), &env), ".mcp.json");
+        assert_eq!(display_path(&real.join(".mcp.json"), &env), ".mcp.json");
+        assert_eq!(display_path(&real, &env), ".");
+        assert_eq!(display_path(Path::new("/elsewhere/x"), &env), "/elsewhere/x");
     }
 
     fn io() -> io::Error {
