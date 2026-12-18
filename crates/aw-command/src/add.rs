@@ -12,7 +12,7 @@ use aw_engine::{ComponentInfo, EngineCatalog, ModelCatalog};
 use crate::component::ComponentArg;
 use crate::error::{AwError, display_path};
 use crate::frontend::{Ask, Notice, Question, Status, StatusKind};
-use crate::models::{ModelComponent, Readiness, check_key, offered_models, pick, pick_model};
+use crate::models::{ModelComponent, Readiness, check_key, may_list, offered_models, pick, pick_model};
 use crate::prepare::registry_auth;
 use crate::target::ManifestTarget;
 
@@ -165,13 +165,36 @@ impl AddCommand {
             }
             false => None,
         };
-        let (config, requests) = match &setup {
+        let (mut config, requests) = match &setup {
             Some((preset, model)) => (
                 preset.config(model, &self.env)?,
                 requested(&info, Some(preset), &self.env)?,
             ),
             None => (toml::Table::new(), requested(&info, None, &self.env)?),
         };
+        // Reading a variable is a grant like any other: the preset that
+        // names it is the component's own.
+        if let Some(key) = setup.as_ref().and_then(|(preset, _)| preset.key.as_ref()) {
+            let granted = self.grant_requested || {
+                frontend.interactive()
+                    && frontend.ask(&Question::yes_no(
+                        format!(
+                            "Let `{name}` read ${} as its `{}`",
+                            aw_data::visible(&key.env),
+                            aw_data::visible(&key.config)
+                        ),
+                        false,
+                    ))? == 0
+            };
+            if !granted {
+                config.remove(&key.config);
+                frontend.notice(Notice::Warning(format!(
+                    "`{name}` asks to read ${}, which was not granted; grant it with `aw add --yes` or set `{}` in its config",
+                    aw_data::visible(&key.env),
+                    aw_data::visible(&key.config)
+                )));
+            }
+        }
         let mut grants = Vec::new();
         for request in requests {
             if self.grant_requested || ask_grant(frontend, &name, &request)? {
@@ -248,7 +271,14 @@ impl AddCommand {
         })?;
         let model = match interactive {
             true => {
-                let models = offered_models(frontend, catalog, component, &preset, &self.env).await?;
+                // The preset is the component's own: it names the variable
+                // and the host, so running it to list models is asked about
+                // first (`security.md` rule 19).
+                let models = if may_list(frontend, &self.source.written(), &preset, &self.env)? {
+                    offered_models(frontend, catalog, component, &preset, &self.env).await?
+                } else {
+                    preset.models.clone()
+                };
                 pick_model(frontend, &preset, models)?
             }
             false => preset.models.first().cloned().unwrap_or_default(),

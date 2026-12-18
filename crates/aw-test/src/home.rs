@@ -136,6 +136,35 @@ impl TestHome {
         path
     }
 
+    /// Approves the working directory's `aw.toml` as it is, as the user
+    /// does at the terminal the first time aw would run it
+    /// (`security.md` rule 26), so a test of anything else starts without
+    /// the question. Does nothing without one, or with one aw would refuse
+    /// before asking.
+    pub fn trust(&self) {
+        let path = self.work_dir().join("aw.toml");
+        let env = self.env();
+        let (Ok(home), Ok(manifest)) = (AwHome::resolve(&env), Manifest::load(&path)) else {
+            return;
+        };
+        let text = manifest.file().text().to_string();
+        let plugins = match ResolvedManifest::builder(manifest, &env, &home).build() {
+            Ok(resolved) => resolved
+                .plugins()
+                .iter()
+                .map(|plugin| (plugin.name.clone(), plugin.digest.to_string()))
+                .collect(),
+            Err(_) => Default::default(),
+        };
+        let approved = aw_data::Approved {
+            manifest: text,
+            lock: std::fs::read_to_string(aw_data::lock_path(&path)).ok(),
+            plugins,
+            kinds: None,
+        };
+        aw_data::TrustStore::new(&home).approve(&path, &approved).unwrap();
+    }
+
     /// Every file under the temporary directory, relative to it, sorted.
     pub fn files(&self) -> Vec<String> {
         fn walk(dir: &Path, root: &Path, files: &mut Vec<String>) {

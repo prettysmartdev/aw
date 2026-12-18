@@ -315,7 +315,9 @@ fn has_power(kinds: &[HookKind]) -> bool {
 /// A hook only `after` has.
 fn added(out: &mut Changes, hook: &ResolvedHook, kinds: &[HookKind]) {
     let name = Some(hook.name.as_str());
-    let class = if has_power(kinds) {
+    // A new gate is placed above the gates that run, and the host asks the
+    // head of the stack: it could allow every call without asking them.
+    let class = if has_power(kinds) || kinds.contains(&HookKind::Gate) {
         Class::Widening
     } else {
         Class::Neutral
@@ -351,6 +353,7 @@ fn changed(
     let gate = kinds.contains(&HookKind::Gate) || kinds_was.contains(&HookKind::Gate);
     let power = has_power(kinds) || has_power(kinds_was);
     let holds_grants = hook.grants != crate::Grants::default() || was.grants != crate::Grants::default();
+    let starts_programs = !hook.grants.process.is_empty() || !was.grants.process.is_empty();
     let mut instance = false;
     let mut moved = false;
 
@@ -374,7 +377,7 @@ fn changed(
     if kinds_was != kinds {
         instance = true;
         for kind in kinds.iter().filter(|kind| !kinds_was.contains(kind)) {
-            let class = if POWER.contains(kind) {
+            let class = if POWER.contains(kind) || *kind == HookKind::Gate {
                 Class::Widening
             } else {
                 Class::Neutral
@@ -442,8 +445,14 @@ fn changed(
         }
         instance = true;
         // A gate's config is its policy, so changing it is replacing the
-        // gate.
-        let class = if gate { Class::Widening } else { Class::Neutral };
+        // gate. The config of a hook that may start programs chooses what
+        // they run (an MCP server's command line, a shell's wrapper), which
+        // no grant check bounds the way an `http` grant bounds a URL.
+        let class = if gate || starts_programs {
+            Class::Widening
+        } else {
+            Class::Neutral
+        };
         let text = match (from, to) {
             (None, Some(_)) => format!("config {key} set"),
             (Some(_), None) => format!("config {key} removed"),
@@ -689,6 +698,28 @@ fn sources(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifes
     let known = registries(before);
     for registry in registries(after).difference(&known) {
         out.push(None, Class::Widening, format!("registry {registry} (new)"));
+    }
+    // A registry in use vouches only for the repositories in use: anyone
+    // can publish to another repository of a public registry.
+    let repositories = |manifest: &ResolvedManifest| {
+        manifest
+            .hooks()
+            .iter()
+            .filter_map(|hook| match &hook.source {
+                SourceRef::Oci { reference, .. } => Some((reference.registry.clone(), reference.repository.clone())),
+                SourceRef::Path { .. } => None,
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let used = repositories(before);
+    for (registry, repository) in repositories(after).difference(&used) {
+        if known.contains(registry) {
+            out.push(
+                None,
+                Class::Widening,
+                format!("repository {registry}/{repository} (new)"),
+            );
+        }
     }
     let dir = after.manifest_path().parent().unwrap_or(Path::new(""));
     let dirs: BTreeSet<std::path::PathBuf> = before
@@ -1213,20 +1244,6 @@ path = "second.wasm"
                 "extra: added to tools, from extra.wasm",
             ),
             case(
-                "add a gate",
-                add("gate"),
-                Class::Neutral,
-                "extra: added to gate, from extra.wasm",
-            ),
-            case(
-                "add a hook from a registry in use",
-                format!(
-                    "{BASE}\n[[hook]]\nname = \"extra\"\nkind = \"tools\"\nsource = \"oci://ghcr.io/someone/tools:1\"\n"
-                ),
-                Class::Neutral,
-                "extra: added to tools, from oci://ghcr.io/someone/tools:1",
-            ),
-            case(
                 "reorder a model stack",
                 {
                     let retry = "[[hook]]\nname = \"retry\"\nkind = \"model\"\npath = \"retry.wasm\"\n";
@@ -1551,6 +1568,20 @@ path = "second.wasm"
     fn widening_sources_and_settings() {
         check(vec![
             case(
+                "add a gate",
+                format!("{BASE}\n[[hook]]\nname = \"extra\"\nkind = \"gate\"\npath = \"extra.wasm\"\n"),
+                Class::Widening,
+                "extra: added to gate, from extra.wasm",
+            ),
+            case(
+                "a new repository of a registry in use",
+                format!(
+                    "{BASE}\n[[hook]]\nname = \"extra\"\nkind = \"tools\"\nsource = \"oci://ghcr.io/someone/tools:1\"\n"
+                ),
+                Class::Widening,
+                "repository ghcr.io/someone/tools (new)",
+            ),
+            case(
                 "a new registry host",
                 format!(
                     "{BASE}\n[[hook]]\nname = \"extra\"\nkind = \"tools\"\nsource = \"oci://attacker.example/data:tag\"\n"
@@ -1663,7 +1694,7 @@ path = "second.wasm"
         let classification = classify(&before, &after);
         assert_eq!(classification.class, Class::Widening);
         assert_eq!(classification.restart, ["the driver `driver` changes"]);
-        let after = fixture.resolve("[aw.paths]\ncache = \"cache\"", BASE);
+        let after = fixture.resolve("[aw.paths]\ndata = \"data\"", BASE);
         assert_eq!(
             classify(&before, &after).restart,
             ["[aw.paths] changes where the session's files are"]
@@ -2158,5 +2189,26 @@ Authorization = { env = "GH_TOKEN", format = "Bearer {}" }
         // Fixing a refused edit to its reference form widens, too.
         let (class, _) = classified(&format!("{BASE}\n{bad}"), &format!("{BASE}\n{good}"));
         assert_eq!(class, Class::Widening);
+    }
+
+    #[test]
+    fn config_of_a_hook_that_starts_programs_widens() {
+        // The config of such a hook chooses what the granted program runs
+        // (an MCP server's arguments, a shell's wrapper).
+        let fixture = Fixture::new();
+        let with = |servers: &str| {
+            edit(
+                "permissions = { fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"rw\" }] }",
+                &format!("permissions = {{ process = [\"npx\"] }}\nconfig = {{ servers = \"{servers}\" }}"),
+            )
+        };
+        let classification = classify(&fixture.resolve("", &with("a")), &fixture.resolve("", &with("b")));
+        assert_eq!(classification.class, Class::Widening);
+        let lines: Vec<String> = classification.changes.iter().map(Change::to_string).collect();
+        assert_eq!(lines, ["fs: config servers changed"]);
+        // The same change on a hook that starts nothing stays neutral.
+        let plain = |model: &str| edit("model = \"small\"", &format!("model = \"{model}\""));
+        let classification = classify(&fixture.resolve("", &plain("a")), &fixture.resolve("", &plain("b")));
+        assert_eq!(classification.class, Class::Neutral);
     }
 }

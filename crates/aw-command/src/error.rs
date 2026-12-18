@@ -244,6 +244,24 @@ pub enum AwError {
         /// Why.
         cause: Box<AwError>,
     },
+    /// A manifest the user did not choose with `-m` has not been approved,
+    /// or changed in a way that widens what the agent can do since it was,
+    /// and no one is at a terminal to ask. Nothing of it ran.
+    #[error(
+        "{} is not a manifest you chose with -m, and you have not approved it as it is now, but aw cannot ask you here",
+        path.display()
+    )]
+    ManifestUntrusted {
+        /// The manifest.
+        path: PathBuf,
+    },
+    /// The user answered no when asked whether to trust a manifest they
+    /// did not choose with `-m`. Nothing of it ran.
+    #[error("{} was not trusted, so nothing of it ran", path.display())]
+    ManifestDeclined {
+        /// The manifest.
+        path: PathBuf,
+    },
     /// A hook asked to edit a manifest entry no hook may edit through
     /// `aw:host/manifest`: its own, or one that holds the `manifest`
     /// grant. Nothing changed.
@@ -433,6 +451,8 @@ impl AwError {
             AwError::ManifestEditDenied { .. } => ("AW0234", Runtime),
             AwError::ManifestConflict { .. } => ("AW0235", Runtime),
             AwError::NothingToUndo { .. } => ("AW0236", Runtime),
+            AwError::ManifestUntrusted { .. } => ("AW0152", Usage),
+            AwError::ManifestDeclined { .. } => ("AW0153", Usage),
             AwError::Usage(_) => ("AW0500", Usage),
             AwError::Terminal(_) => ("AW0226", Runtime),
             AwError::CurrentDir(_) => ("AW0210", Runtime),
@@ -588,6 +608,13 @@ impl AwError {
                 "wait for the changed file to reload, then make the edit again".to_string()
             }
             AwError::NothingToUndo { .. } => "edit the manifest file to change it back".to_string(),
+            AwError::ManifestUntrusted { .. } => {
+                "run aw in a terminal in that directory once to read and approve it, or name it yourself with -m <path>"
+                    .to_string()
+            }
+            AwError::ManifestDeclined { .. } => {
+                "read it with `aw check`, or run another manifest with -m <path> or `aw run <name>`".to_string()
+            }
             AwError::Usage(error) => error.help(),
             AwError::Terminal(_) => {
                 "run aw in a terminal it can read keys from, or give the manifest to use with -m <path>".to_string()
@@ -2165,6 +2192,18 @@ mod tests {
                 "AW0236",
                 Runtime,
                 "edit the manifest file",
+            ),
+            (
+                AwError::ManifestUntrusted { path: "aw.toml".into() },
+                "AW0152",
+                Usage,
+                "run aw in a terminal",
+            ),
+            (
+                AwError::ManifestDeclined { path: "aw.toml".into() },
+                "AW0153",
+                Usage,
+                "aw check",
             ),
             (
                 e(EngineError::DigestMismatch {

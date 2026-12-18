@@ -34,7 +34,7 @@ devtools/
 
 - Only `$schema`, `name`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` and `extensions` exist. `name` is lowercase letters, digits, `-` and `.`. A bad `plugin.json` stops aw (AW0323); check it by loading the plugin with `aw check`.
 - Each aw hook is a `[[hook]]` table in JSON. `path` is relative to `dev.prettysmart.aw/` and must stay in the plugin; registry `source`s are refused. Its hooks are named `<plugin>:<name>` (`devtools:lint`); `skills` and `mcp` are taken by the plugin's own parts.
-- Never put `{ "env": … }` in a hook's `config`, nor rely on `permissions` or `limits` there: aw ignores them (AW0322 for env). The user grants in the manifest. Declare what the component needs with `#[aw::hook(permissions(...))]`, so `aw check` shows what is missing.
+- Never put `{ "env": … }` in a hook's `config`, nor rely on `permissions`, `limits`, `stack` or `uses` there: aw ignores them (AW0322 for env), and a plugin's hook joins and calls the main stacks. A shipped hook loads only when the user's manifest names it under `hooks.<name>` (`hooks.lint = {}` is enough); tell users to add that line. The user grants in the manifest. Declare what the component needs with `#[aw::hook(permissions(...))]`, so `aw check` shows what is missing.
 
 ## mcp.json
 
@@ -60,7 +60,7 @@ permissions = { process = ["./bin/validator"], http = ["deploy.example.com:443"]
 hooks.lint = { permissions = { fs = [{ host = "{cwd}", mode = "ro" }] } }
 ```
 
-- `permissions` are for the MCP servers: `http`, `env`, `process` only. `hooks.<name>` grants and configures a shipped hook.
+- `permissions` are for the MCP servers: `http`, `env`, `process` only. `hooks.<name>` loads, grants and configures a shipped hook; one not named there is left out with a warning.
 - `skills = false` or `mcp = false` leaves a part out. Replace or remove a part by its full name: `[aw] remove = ["devtools:mcp"]`.
 - `aw.lock` pins the plugin's files. After changing the plugin, run `aw update` (else AW0325).
 

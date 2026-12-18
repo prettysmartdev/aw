@@ -78,6 +78,10 @@ pub struct Inspection {
     pub imports: Vec<String>,
     /// The permissions it asks for, one capability each.
     pub requested: Vec<String>,
+    /// Its setup presets, one each: what `aw add` and `aw init` would let
+    /// it contact and which variable it would read, as
+    /// `Anthropic: api.anthropic.com:443 with $ANTHROPIC_API_KEY`.
+    pub setup: Vec<String>,
     /// The tools it offers, when it is a tools hook that lists them without
     /// config.
     pub tools: Vec<InspectedTool>,
@@ -250,13 +254,17 @@ impl Inspection {
         } else {
             self.requested.join(", ")
         };
-        vec![
+        let mut fields = vec![
             ("sha256", self.sha256.clone()),
             ("size", format!("{} bytes", self.size)),
             ("world", self.world.clone()),
             ("hooks", hooks.join(", ")),
             ("requests", requested),
-        ]
+        ];
+        if !self.setup.is_empty() {
+            fields.push(("setup", self.setup.join("; ")));
+        }
+        fields
     }
 }
 
@@ -300,6 +308,18 @@ impl InspectCommand {
                 .collect(),
             imports: info.imports.clone(),
             requested: info.metadata.permissions.iter().map(ToString::to_string).collect(),
+            setup: info
+                .metadata
+                .setup
+                .iter()
+                .map(|preset| {
+                    format!(
+                        "{}: {}",
+                        aw_data::visible(&preset.label),
+                        crate::models::reach(preset, &self.env)
+                    )
+                })
+                .collect(),
             tools,
             settings: info
                 .metadata

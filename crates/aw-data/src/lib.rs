@@ -25,6 +25,8 @@ pub mod session;
 pub mod settings;
 mod setup;
 mod source;
+mod text;
+mod trust;
 pub mod vars;
 mod version;
 
@@ -40,7 +42,7 @@ pub use defaults::{
 };
 pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;
-pub use fs::{create_private_dir, write_atomic};
+pub use fs::{create_private_dir, is_private_file, write_atomic};
 pub use home::{AwHome, HomeError};
 pub use locate::{
     DEFAULT_MANIFEST, DEV_MANIFEST, LocateError, LocatedManifest, ManifestLocator, default_manifest_name,
@@ -64,4 +66,6 @@ pub use settings::{
 };
 pub use setup::{CommandDecl, Endpoint, InvalidEndpoint, ModelSetup, SetupEndpoint, SetupKey};
 pub use source::{Location, SourceFile};
+pub use text::{has_hidden, is_hidden, visible, visible_lines};
+pub use trust::{Approved, TrustStore};
 pub use version::{AW_VERSION, RequiresError, check_requires};

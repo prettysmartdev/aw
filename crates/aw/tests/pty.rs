@@ -27,6 +27,13 @@ fn spawn(home: &TestHome, args: &[&str]) -> Session {
 /// `aw args` in a pseudo-terminal, without colour, with `vars` set over
 /// the test's environment.
 fn spawn_with(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> Session {
+    // The working directory's `aw.toml` is the test's own.
+    home.trust();
+    spawn_untrusted(home, args, vars)
+}
+
+/// [`spawn_with`], without approving the working directory's `aw.toml`.
+fn spawn_untrusted(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> Session {
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("aw"));
     command
         .args(args)
@@ -2034,4 +2041,38 @@ fn ctrl_c_during_a_shell_call_kills_the_command_and_ends_the_turn() {
         resumed.ends_with("tool_result error \"[interrupted by the user]\"\nuser: text \"go on\""),
         "{resumed}"
     );
+}
+
+#[test]
+fn a_project_manifest_is_shown_and_asked_about_before_it_first_runs() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("hello")]);
+    example(&home, &fake, "");
+
+    // No: nothing of it runs, and nothing is remembered.
+    let mut aw = spawn_untrusted(&home, &[], &[]);
+    expect(&mut aw, "aw has not run");
+    expect(&mut aw, "aw.toml before");
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("n\r").unwrap();
+    expect(&mut aw, "error[AW0153]");
+    assert_eq!(exit_code(&mut aw), 2);
+    assert!(!home.work_dir().join("aw.lock").exists());
+
+    // A bare `y` does not answer: the whole line does.
+    let mut aw = spawn_untrusted(&home, &[], &[]);
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("y").unwrap();
+    aw.send("es\r").unwrap();
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    // Approved as it is: the next start does not ask.
+    let mut aw = spawn_untrusted(&home, &[], &[]);
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
 }

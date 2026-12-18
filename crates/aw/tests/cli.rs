@@ -10,7 +10,7 @@ use std::path::Path;
 
 use assert_cmd::Command;
 use aw_test::{MANIFEST_HEADER, TestHome, fixture, hook};
-use common::{aw, transcript};
+use common::{aw, aw_untrusted, transcript};
 
 fn manifest(hooks: &[String]) -> String {
     format!("{MANIFEST_HEADER}{}", hooks.concat())
@@ -303,8 +303,75 @@ fn role_directories_move_by_flag_then_variable_then_manifest() {
         .success();
     trace(&work.join("from-flag"));
     assert!(std::fs::read_dir(work.join("cache/compiled")).unwrap().next().is_some());
-    assert!(
-        !home.aw_home().join("state").exists(),
-        "the default state dir was never used"
+    // The home's state holds only what was approved (`trust/`), which a
+    // manifest never moves.
+    let in_home: Vec<_> = std::fs::read_dir(home.aw_home().join("state"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(in_home, ["trust"], "the default state dir was never used for a session");
+}
+
+#[test]
+fn a_project_manifest_nobody_approved_is_refused_without_a_terminal_and_leaves_nothing() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+
+    // `./aw.toml`, found without being named: nobody can be asked here.
+    let output = aw_untrusted(&home).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("error[AW0152]"), "{stderr}");
+    assert!(stderr.contains("-m <path>"), "{stderr}");
+    assert_eq!(
+        home.files(),
+        ["work/aw.toml"],
+        "nothing was fetched, compiled, pinned or written"
     );
+
+    // A path in `$AW_MANIFEST` is not the user's choice of this file either.
+    let output = aw_untrusted(&home).env("AW_MANIFEST", "aw.toml").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(home.files(), ["work/aw.toml"]);
+
+    // Named with -m, it is.
+    aw_untrusted(&home).args(["-m", "aw.toml"]).assert().success();
+    // And that approved nothing for the next bare run.
+    let output = aw_untrusted(&home).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn an_approved_manifest_is_asked_about_again_only_when_it_widens() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    // Approved, then run: the lock aw pins is part of what is remembered.
+    aw(&home).assert().success();
+    aw_untrusted(&home).assert().success();
+
+    // A neutral change (config) loads without a question.
+    home.write("aw.toml", &agent().replace(r#"["hello"]"#, r#"["again"]"#));
+    aw_untrusted(&home).assert().success();
+    assert_eq!(
+        trace(&home.aw_home().join("state")),
+        "input: again\nsystem: \nassistant: again"
+    );
+
+    // A new grant does not.
+    let widened = agent().replace(
+        r#"config = { messages = '["hello"]' }"#,
+        r#"config = { messages = '["hello"]' }
+permissions = { env = ["HOME"] }"#,
+    );
+    home.write("aw.toml", &widened);
+    let output = aw_untrusted(&home).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("error[AW0152]"), "{stderr}");
+
+    // A new gate does not either, grants or none.
+    let gated = format!("{}{}", agent(), hook("extra", "gate", "gate", ""));
+    home.write("aw.toml", &gated);
+    let output = aw_untrusted(&home).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
 }

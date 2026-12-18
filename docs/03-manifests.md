@@ -39,7 +39,7 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 | `defaults` | `false` drops the release's default hooks. Default `true`. |
 | `remove` | Names of hooks from the layers below to drop, such as `remove = ["gate"]` to run without the default gate. See [Layers](#layers). |
 | `log` | `{ level, stderr, file }`: the lowest level written to the session log (default `info`), the lowest level also shown on stderr (default `warn`), and a log file replacing the default one. Levels are `trace`, `debug`, `info`, `warn`, `error`. |
-| `paths` | `{ state, data, cache }`: move these directories for this manifest. See [Files and locations](07-command-reference.md#files-and-locations). |
+| `paths` | `{ state, data }`: move these directories for this manifest. The cache is not a manifest's to move, because aw runs the compiled code in it natively: use `--cache-dir` or `AW_CACHE_DIR`. A path may not hold control or invisible characters. See [Files and locations](07-command-reference.md#files-and-locations). |
 | `aliases` | `[aw.aliases]`: which hook owns a flag or command name that several claim. See [`settings` and flags](#settings-and-flags). |
 | `terminal` | `[aw.terminal]`: progress and title sent to the terminal. See [`[aw.terminal]`](#awterminal). |
 
@@ -357,7 +357,7 @@ hooks.lint = { permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }, config 
 |---|---|
 | `path` or `name` | The plugin's directory: a path relative to the manifest, or a directory in `plugins/` of your aw config. Exactly one ([AW0171](08-error-reference.md#aw0171)); it must exist ([AW0408](08-error-reference.md#aw0408)). |
 | `permissions` | What the plugin's MCP servers may use: `http`, `schemes`, `env` and `process` only. A `process` entry starting with `./` is a program in the plugin ([AW0170](08-error-reference.md#aw0170) if it is not). |
-| `hooks.<name>` | `permissions` and `config` for an aw hook the plugin ships ([AW0172](08-error-reference.md#aw0172) if it ships none of that name). A plugin's hook gets these grants and no others. |
+| `hooks.<name>` | `permissions` and `config` for an aw hook the plugin ships ([AW0172](08-error-reference.md#aw0172) if it ships none of that name). A plugin's hook gets these grants and no others, and loads only when it is named here: `hooks.lint = {}` loads one that needs nothing. A hook the plugin ships that you do not name is left out with a warning ([AW0322](08-error-reference.md#aw0322)), so a plugin listed for its skills never brings a gate, an input or any other hook you did not ask for. |
 | `skills`, `mcp` | `false` leaves the plugin's skills or MCP servers out. |
 
 ### What a plugin becomes
@@ -368,7 +368,7 @@ aw reads the plugin when it loads the manifest and adds one hook for each part i
 |---|---|---|---|
 | `skills/*/SKILL.md` | `<plugin>:skills` | `aw-skills`, its context and tools only (no `allowed-tools` gate) | read-only: the plugin's `skills/` |
 | `mcp.json` | `<plugin>:mcp` | `aw-mcp` | the entry's `permissions`; read-only: the plugin; read-write: its data directory |
-| `extensions["dev.prettysmart.aw"].hooks` | `<plugin>:<name>` | the plugin's own `.wasm` | only `hooks.<name>.permissions` from the manifest |
+| `extensions["dev.prettysmart.aw"].hooks` | `<plugin>:<name>` | the plugin's own `.wasm`, when the manifest names it under `hooks.<name>` | only `hooks.<name>.permissions` from the manifest |
 
 `aw check` shows each with `(plugin <name>)`. The manifest replaces or removes a plugin's hook by its full name, as any hook below it.
 
@@ -408,7 +408,7 @@ List them under aw's extension namespace in `plugin.json`, as `[[hook]]` tables 
 }
 ```
 
-Other clients ignore the namespace and load the plugin's skills and MCP servers as usual. Only `path` sources inside the plugin are allowed. A hook's `config` may not read environment variables, and `permissions` and `limits` in the plugin are not applied: the user grants them in the manifest, under `hooks.<name>`. The permissions the component itself asks for are shown by `aw check` and `aw inspect`, as for any component.
+Other clients ignore the namespace and load the plugin's skills and MCP servers as usual. Only `path` sources inside the plugin are allowed. A hook's `config` may not read environment variables, and `permissions`, `limits`, `stack` and `uses` in the plugin are not applied: the user grants them in the manifest, under `hooks.<name>`, and a plugin's hook joins and calls the main stacks. A hook loads only when the manifest names it there. The permissions the component itself asks for are shown by `aw check` and `aw inspect`, as for any component.
 
 ### Security
 
@@ -441,9 +441,9 @@ Hooks whose component, config, grants, limits or kinds changed start again, new 
 
 Each reload is compared with what runs now, hook by hook, after the defaults and `[aw] remove` are merged:
 
-- **Narrowing or neutral** changes apply with one line, such as `↻ manifest reloaded: retry added to model`, followed by what started the reload (`changed on disk`, `/reload`, `SIGHUP` or `hook edit`): config values, removing a tools or model hook, a narrower grant, a lower limit, a new context, model, tools or gate hook with no grants from a place already in use, a different order of hooks other than gates.
+- **Narrowing or neutral** changes apply with one line, such as `↻ manifest reloaded: retry added to model`, followed by what started the reload (`changed on disk`, `/reload`, `SIGHUP` or `hook edit`): config values, removing a tools or model hook, a narrower grant, a lower limit, a new context, model or tools hook with no grants from a place already in use (the manifest's directory, or a registry repository a hook already comes from), a different order of hooks other than gates.
 - **No change** to what the agent runs, such as a comment, or an edit a reload already applied, is still shown: `↻ manifest reloaded: no changes  changed on disk`.
-- **Widening** changes are shown with the file's diff and asked about first, `Apply? [y/N]`: a new or wider grant, a secret reference at a new path or reading a new variable (so moving one to another host or header widens, while changing only its `format`, or removing it, does not), a higher limit, adding, replacing, removing or moving an input, prompt or output hook, removing, reordering or changing a gate, new code for a hook that has grants, a registry or a directory outside the manifest's not used before, `defaults = false` or a new name in `[aw] remove`, `[aw.paths]`, `[aw.log] file` and `requires`. Only `y` applies the change. aw draws this prompt directly. A prompt hook, a gate or a remembered “always” cannot approve a reload. A question between tool steps keeps your queued chat lines. Ctrl-C declines the reload and stops the turn. If you decline, the agent runs on as it was and the file stays as you or the agent left it; the next change is compared with what runs.
+- **Widening** changes are shown with the file's diff and asked about first, `Apply? [y/N]`: a new or wider grant, a secret reference at a new path or reading a new variable (so moving one to another host or header widens, while changing only its `format`, or removing it, does not), a higher limit, adding, replacing, removing or moving an input, prompt or output hook, adding, removing, reordering or changing a gate (a new gate goes above the others and could allow every call), any config change on a hook that holds a `process` grant (its config chooses what the granted program runs), new code for a hook that has grants, a registry, a repository of a registry or a directory outside the manifest's not used before, `defaults = false` or a new name in `[aw] remove`, `[aw.paths]`, `[aw.log] file` and `requires`. Only `y` applies the change. aw draws this prompt directly, and writes any control, escape or invisible character in the changes or the diff as its escape (`\u{1b}`), so what you are asked is what is there. A prompt hook, a gate or a remembered “always” cannot approve a reload. A question between tool steps keeps your queued chat lines. Ctrl-C declines the reload and stops the turn. If you decline, the agent runs on as it was and the file stays as you or the agent left it; the next change is compared with what runs.
 
 Without a chat (`aw run -p`, piped input) nobody can answer, so widening changes are refused ([AW0230](08-error-reference.md#aw0230)); restart aw to load them. A manifest that does not parse or resolve, a component that cannot be fetched or started, and changes to the driver, `[aw.paths]` or `[aw.log]`, which need a restart, leave the agent as it was and say why ([AW0231](08-error-reference.md#aw0231)).
 

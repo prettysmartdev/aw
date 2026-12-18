@@ -87,7 +87,7 @@ struct RawAw {
 struct RawLog {
     level: Option<Spanned<String>>,
     stderr: Option<Spanned<String>>,
-    file: Option<String>,
+    file: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -100,9 +100,9 @@ struct RawTerminal {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPaths {
-    state: Option<String>,
-    data: Option<String>,
-    cache: Option<String>,
+    state: Option<Spanned<String>>,
+    data: Option<Spanned<String>>,
+    cache: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -230,7 +230,12 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         doc: doc.as_ref(),
     };
     let log = parser.log(raw.aw.log)?;
-    let paths = raw.aw.paths.map(|paths| parser.paths(paths)).unwrap_or_default();
+    let paths = raw
+        .aw
+        .paths
+        .map(|paths| parser.paths(paths))
+        .transpose()?
+        .unwrap_or_default();
     let terminal = parser.terminal(raw.aw.terminal)?;
     let remove = raw
         .aw
@@ -360,6 +365,22 @@ impl Parser<'_> {
         }
     }
 
+    /// Refuses a path that holds a control or other hidden character: a
+    /// path is shown in errors, `aw check` and the approval prompts, where
+    /// an escape sequence could redraw what the user is asked.
+    fn plain_path(&self, field: &str, path: &str, span: Range<usize>) -> Result<(), ManifestError> {
+        if crate::text::has_hidden(path) {
+            return Err(self.invalid(
+                format!(
+                    "{field} `{}` holds a control or invisible character, which a path here may not",
+                    crate::text::visible(path)
+                ),
+                span,
+            ));
+        }
+        Ok(())
+    }
+
     fn log(&self, raw: Option<RawLog>) -> Result<LogSettings, ManifestError> {
         let mut log = LogSettings::default();
         let Some(raw) = raw else { return Ok(log) };
@@ -369,7 +390,10 @@ impl Parser<'_> {
         if let Some(stderr) = raw.stderr {
             log.stderr = stderr.get_ref().parse().map_err(|e| self.invalid(e, stderr.span()))?;
         }
-        log.file = raw.file.map(|file| self.dir().join(file));
+        if let Some(file) = raw.file {
+            self.plain_path("log file", file.get_ref(), file.span())?;
+            log.file = Some(self.dir().join(file.into_inner()));
+        }
         Ok(log)
     }
 
@@ -389,13 +413,29 @@ impl Parser<'_> {
         Ok(terminal)
     }
 
-    fn paths(&self, raw: RawPaths) -> ManifestPaths {
-        let resolve = |path: Option<String>| path.map(|path| self.dir().join(path));
-        ManifestPaths {
-            state: resolve(raw.state),
-            data: resolve(raw.data),
-            cache: resolve(raw.cache),
+    fn paths(&self, raw: RawPaths) -> Result<ManifestPaths, ManifestError> {
+        // aw runs the compiled code in its cache natively, outside the
+        // sandbox. A manifest can come from anywhere (a cloned repository),
+        // so it never chooses where that code is read from.
+        if let Some(cache) = raw.cache {
+            return Err(self.invalid(
+                "a manifest cannot move the cache, because aw runs the compiled code in it natively; \
+                 use `--cache-dir` or `AW_CACHE_DIR`"
+                    .to_string(),
+                cache.span(),
+            ));
         }
+        let resolve = |path: Option<Spanned<String>>| {
+            path.map(|path| {
+                self.plain_path("path", path.get_ref(), path.span())?;
+                Ok(self.dir().join(path.into_inner()))
+            })
+            .transpose()
+        };
+        Ok(ManifestPaths {
+            state: resolve(raw.state)?,
+            data: resolve(raw.data)?,
+        })
     }
 
     fn hook(&self, index: usize, raw: Spanned<RawHook>) -> Result<HookEntry, ManifestError> {
@@ -411,7 +451,10 @@ impl Parser<'_> {
             .transpose()?
             .unwrap_or_default();
         let source = match (raw.path, raw.source) {
-            (Some(path), None) => SourceRef::path(path.into_inner(), self.dir()),
+            (Some(path), None) => {
+                self.plain_path("path", path.get_ref(), path.span())?;
+                SourceRef::path(path.into_inner(), self.dir())
+            }
             (None, Some(source)) => {
                 SourceRef::oci(source.get_ref().as_str()).map_err(|InvalidReference(message)| {
                     ManifestError::InvalidSource {
@@ -503,10 +546,13 @@ impl Parser<'_> {
         let raw = raw.into_inner();
         let location = self.file.location(header.start..header.start + "[[plugin]]".len());
         let source = match (raw.path, raw.name) {
-            (Some(path), None) => PluginSource::Path {
-                resolved: self.dir().join(path.get_ref()),
-                written: path.into_inner(),
-            },
+            (Some(path), None) => {
+                self.plain_path("path", path.get_ref(), path.span())?;
+                PluginSource::Path {
+                    resolved: self.dir().join(path.get_ref()),
+                    written: path.into_inner(),
+                }
+            }
             (None, Some(name)) => {
                 if !crate::plugin::valid_plugin_name(name.get_ref()) {
                     return Err(ManifestError::InvalidName {
@@ -807,6 +853,20 @@ impl Parser<'_> {
                 }
                 if grant.host.is_empty() {
                     return Err(invalid("fs host path is empty".to_string(), span));
+                }
+                for path in [Some(grant.host.as_str()), grant.guest.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if crate::text::has_hidden(path) {
+                        return Err(invalid(
+                            format!(
+                                "fs path `{}` holds a control or invisible character, which a path here may not",
+                                crate::text::visible(path)
+                            ),
+                            span,
+                        ));
+                    }
                 }
                 if let Some(placeholder) = unknown_placeholder(&grant.host) {
                     return Err(ManifestError::UnknownPlaceholder {
@@ -1420,6 +1480,36 @@ permissions.terminal = true
         assert_eq!(manifest.remove[0].location.line, 3);
         let (error, _) = error_line("[aw]\nmanifest = 1\nremove = [\"Bad Name\"]\n");
         assert!(matches!(error, ManifestError::InvalidName { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_manifest_cannot_move_the_cache() {
+        let error = parse_text("[aw]\nmanifest = 1\n[aw.paths]\ncache = \".aw/cache\"\n").unwrap_err();
+        let ManifestError::Invalid { message, .. } = error else {
+            panic!("{error:?}");
+        };
+        assert!(message.contains("--cache-dir"), "{message}");
+        assert!(message.contains("AW_CACHE_DIR"), "{message}");
+    }
+
+    #[test]
+    fn paths_with_control_or_invisible_characters_are_rejected() {
+        let hook = |field: &str| format!("[aw]\nmanifest = 1\n[[hook]]\nname = \"x\"\nkind = \"tools\"\n{field}\n");
+        let cases = [
+            hook("path = \"a\\u001b[2J.wasm\""),
+            hook("path = \"a\\u202e.wasm\""),
+            hook("path = \"a.wasm\"\npermissions = { fs = [{ host = \"d\\u001b[1A\" }] }"),
+            hook("path = \"a.wasm\"\npermissions = { fs = [{ host = \"d\", guest = \"/w\\rk\" }] }"),
+            "[aw]\nmanifest = 1\n[aw.paths]\nstate = \"s\\u0007\"\n".to_string(),
+            "[aw]\nmanifest = 1\nlog = { file = \"l\\u001b]0;t\\u0007\" }\n".to_string(),
+            "[aw]\nmanifest = 1\n[[plugin]]\npath = \"p\\u001b[2K\"\n".to_string(),
+        ];
+        for text in cases {
+            let error = parse_text(&text).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("control or invisible character"), "{text}: {message}");
+            assert!(!crate::text::has_hidden(&message), "{text}: the message echoes it raw");
+        }
     }
 
     #[test]

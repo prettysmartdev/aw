@@ -262,7 +262,20 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - The aw home is `$AW_HOME`, else `~/.aw` if it exists, else the XDG base directories (`config`, `cache`, `data`, `state`).
 - Named manifests live in `manifests/<name>.toml` with `<name>.lock` beside them. A project's `aw.toml` keeps its `aw.lock` beside it.
 - Manifest selection, first match wins: `-m, --manifest <path>` → `aw run <name>` → `$AW_MANIFEST` (path or name) → `./aw.toml` → `manifests/default.toml`.
-- Session state, logs, plugin data (`<data>/plugins/<name>`) and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest.
+- Session state, logs, plugin data (`<data>/plugins/<name>`) and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest, except the cache: a manifest cannot move it (`[aw.paths] cache` is AW0102), because aw runs the compiled code in it natively.
+- A manifest aw picked up without being told to (`./aw.toml`, or a path in `$AW_MANIFEST`) is approved before anything of it is fetched, written or run. The first time, aw prints what it adds to the defaults and its text, and asks:
+  ```
+  ? aw has not run ./aw.toml before. It is not one you chose with -m, and it decides what the agent can do:
+    ▲ shell: process sh (new)
+      notes: joins context (new)
+
+  +[[hook]]
+  +name = "shell"
+  ...
+
+  ? Trust this manifest?  [y/N]
+  ```
+  The answer is a whole line: `y` or `yes` approves, anything else declines with AW0153 (exit 2). An approved manifest is not asked about again until it changes in a way a reload would call widening (`./aw.toml changed since you approved it. These changes widen what the agent can do:`). Without a terminal (`-p` with piped input, `--stdio`) an unapproved one is AW0152 (exit 2) and nothing runs. `-m`, `aw run <name>` and the default manifest never ask. Control, escape and invisible characters in this prompt and in the reload prompt are written as escapes (`\u{1b}`).
 - Nothing is written next to a manifest except its lock file.
 - A manifest may say which aw it needs with `[aw] requires = ">=0.2"`. An aw that does not meet it, or that does not know the file's `manifest` version, stops with one error saying to update aw (AW0117, AW0103) before it reports any field it does not know.
 

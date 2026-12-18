@@ -166,6 +166,54 @@ pub(crate) fn pick_model(frontend: &mut dyn Ask, preset: &ModelSetup, models: Ve
     .map(Option::unwrap_or_default)
 }
 
+/// What `preset` would contact and read to list its models: `api.x:443
+/// with $X_KEY`. A preset comes from the component, so it is escaped.
+pub(crate) fn reach(preset: &ModelSetup, env: &ProcessEnv) -> String {
+    let hosts: Vec<String> = preset
+        .grants(env)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|grant| match grant {
+            aw_data::PermissionRequest::Http(http) => Some(http.to_string()),
+            _ => None,
+        })
+        .collect();
+    let hosts = if hosts.is_empty() {
+        "no host".to_string()
+    } else {
+        hosts.join(", ")
+    };
+    let text = match &preset.key {
+        Some(key) => format!("{hosts} with ${}", key.env),
+        None => hosts,
+    };
+    aw_data::visible(&text)
+}
+
+/// Asks whether a component the user brought may be run to list its
+/// models, which sends the key its own preset names to the host its own
+/// preset names. Not asked, and yes, when there is nothing to send: no key,
+/// or its variable is unset, in which case the hook is not asked at all.
+pub(crate) fn may_list(
+    frontend: &mut dyn Ask,
+    component: &str,
+    preset: &ModelSetup,
+    env: &ProcessEnv,
+) -> Result<bool, AwError> {
+    if !matches!(Readiness::of(preset, env), Readiness::KeyFound(_)) {
+        return Ok(true);
+    }
+    let question = Question::yes_no(
+        format!(
+            "Let `{}` list its models? It contacts {}",
+            aw_data::visible(component),
+            reach(preset, env)
+        ),
+        false,
+    );
+    Ok(frontend.ask(&question)? == 0)
+}
+
 /// The option of `options` the user picks, without asking when there is
 /// only one; `None` when there are none.
 pub(crate) fn pick<T>(

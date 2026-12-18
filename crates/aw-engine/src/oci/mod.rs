@@ -147,6 +147,11 @@ impl OciClient {
         report: &dyn Report,
     ) -> Result<(), Attempt> {
         let partial = self.cache.partial(digest);
+        // A link planted at this name would send the download into the file
+        // it points to: drop anything that is not a regular file.
+        if std::fs::symlink_metadata(&partial).is_ok_and(|metadata| !metadata.is_file()) {
+            let _ = std::fs::remove_file(&partial);
+        }
         let limit = download_limit(size)?;
         let mut offset = std::fs::metadata(&partial).map_or(0, |metadata| metadata.len());
         if offset > limit {

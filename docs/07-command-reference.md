@@ -301,6 +301,8 @@ The first match wins:
 4. `./aw.toml`
 5. `manifests/default.toml` in the aw home
 
+A manifest you did not name (`./aw.toml`, or a path in `$AW_MANIFEST`) could have come with a cloned repository, and it decides which hooks run and what they may do. Before aw fetches, writes or runs anything of it, it shows what the manifest adds to the defaults and asks `Trust this manifest? [y/N]`; type `y` or `yes` and Enter to approve. aw asks again only when the file, its lock or its plugins change in a way that widens what the agent can do (the same test as for a [reload](03-manifests.md#reloading)). Without a terminal to ask, aw stops with [AW0152](08-error-reference.md#aw0152); a no is [AW0153](08-error-reference.md#aw0153). What you approved is kept in the state directory under `trust/`. A manifest named with `-m` or `aw run <NAME>`, and the default manifest, are never asked about.
+
 ### The aw home
 
 `$AW_HOME` if set; else `~/.aw` if it exists; else the XDG base directories (`$XDG_CONFIG_HOME/aw`, `$XDG_CACHE_HOME/aw`, `$XDG_DATA_HOME/aw`, `$XDG_STATE_HOME/aw`).
@@ -312,7 +314,7 @@ The first match wins:
 | data | `data/` | data components keep across sessions |
 | state | `state/` | `sessions/<id>/`, each session: its conversation (`conversation.jsonl`, its blobs in `blobs/`), each hook's `aw:host/state` values (`hooks/<hook>/<key>`) and the `lock` the running aw holds; `logs/<manifest>/<id>.jsonl`, its log; `history/<manifest>-<hash>`, the chat's line history |
 
-Each of state, data and cache moves with its flag, then its `AW_*` variable, then `[aw.paths]` in the manifest. The log file moves with `--log-file`, then `AW_LOG_FILE`, then `file` in the manifest's `[aw.log]`. Apart from its lock file, aw writes nothing next to a manifest.
+Each of state, data and cache moves with its flag, then its `AW_*` variable; state and data also with `[aw.paths]` in the manifest. A manifest cannot move the cache, because aw runs the compiled code in it natively. The log file moves with `--log-file`, then `AW_LOG_FILE`, then `file` in the manifest's `[aw.log]`. Apart from its lock file, aw writes nothing next to a manifest.
 
 Never share the compiled cache or put it in a synced folder: aw runs the code in it natively, outside the sandbox, so anyone who can write to it can run code as you. aw keeps `compiled/` readable and writable by you only.
 

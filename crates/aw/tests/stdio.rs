@@ -50,6 +50,8 @@ struct Client {
 
 impl Client {
     fn start(home: &TestHome) -> Self {
+        // The working directory's `aw.toml` is the test's own.
+        home.trust();
         let mut command = Command::new(assert_cmd::cargo::cargo_bin("aw"));
         command
             .arg("-s")

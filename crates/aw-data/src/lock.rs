@@ -104,6 +104,11 @@ impl Lockfile {
         Self::parse(&SourceFile::new(path, text))
     }
 
+    /// Reads `text` as the lock file at `path`.
+    pub fn parse_text(path: &Path, text: impl Into<String>) -> Result<Self, LockError> {
+        Self::parse(&SourceFile::new(path, text.into()))
+    }
+
     fn parse(file: &SourceFile) -> Result<Self, LockError> {
         let invalid = |message: String, span| LockError::Invalid {
             message,

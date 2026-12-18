@@ -36,6 +36,16 @@ pub trait RunFrontend: Frontend + ReloadApproval {
         let _ = signal;
     }
 
+    /// Asks whether to trust a manifest the user did not choose, before
+    /// any of it runs: shows `request` as a reload's approval is shown and
+    /// reads a whole line, so only `y` or `yes` followed by Enter is a yes.
+    /// None when no person can be asked (input or output is not a
+    /// terminal), which is the default.
+    fn trust(&mut self, request: &crate::reload::ApprovalRequest) -> Option<bool> {
+        let _ = request;
+        None
+    }
+
     /// From now on the run is in stdio mode: aw's own diagnostics go to
     /// stderr as JSON lines ([`notice_line`](crate::notice_line),
     /// [`status_line`](crate::status_line), [`error_line`](crate::error_line)),
@@ -109,6 +119,17 @@ impl RunCommand {
         if self.stdio {
             frontend.stdio_mode();
         }
+        // Before anything of a manifest the user did not choose is
+        // fetched, compiled, written or run. In stdio mode stdin is a
+        // protocol, never a person.
+        crate::trust::ensure(
+            &self.env,
+            &self.target,
+            &self.defaults,
+            &self.manifest,
+            !self.stdio,
+            frontend,
+        )?;
         let runtime = Runtime::new()?;
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;
@@ -152,6 +173,8 @@ impl RunCommand {
             stdio: self.stdio,
         });
         self.manifest.pin(&lock);
+        // With the lock aw just wrote and the kinds its hooks have.
+        crate::trust::remember(&self.env, &self.manifest);
         let settings = settings_of(&self.manifest, &prepared, &self.flags)?;
         let chat = !self.stdio && self.prompt.is_none() && console.info().input_terminal;
         let states = TerminalStates::new(

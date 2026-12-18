@@ -417,15 +417,21 @@ impl ComponentStore {
             path: self.compiled_dir.clone(),
             source,
         })?;
-        if cached.is_file() {
+        // Only a file the user alone could have written is loaded: not a
+        // link, not another account's, not group- or world-writable. Any
+        // other is compiled again and replaced.
+        if aw_data::is_private_file(&cached) {
             // SAFETY: deserializing runs the file's native code outside the
             // sandbox, unchecked: a crafted file runs anything as the user,
             // and failing to deserialize protects against nothing. The
             // invariant is that only the user can write the compiled cache,
             // so whoever could plant a file could already run code as the
-            // user. aw keeps the directory owner-only (0700 on Unix); a cache
-            // on a shared or synced location, or one another account can
-            // write, breaks the invariant. The file name carries the digest
+            // user. aw keeps the directory owner-only (0700 on Unix), refuses
+            // one that is a link or another account's, loads only files the
+            // user owns that nobody else can write, and never takes the
+            // cache's location from a manifest (only a flag or the
+            // environment move it); a cache on a shared or synced location
+            // still breaks the invariant. The file name carries the digest
             // and the engine hash, so aw only loads code it compiled from
             // these bytes with this configuration. Rejected alternative:
             // compiling every component on every start, which costs seconds

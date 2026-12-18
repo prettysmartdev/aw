@@ -9,7 +9,7 @@
 | `defaults` | `false` drops the release's default hooks. Default `true`. |
 | `remove` | Names of hooks from lower layers (today the defaults) to drop, e.g. `["gate"]`. A name no lower layer has is AW0119. |
 | `log` | `{ level, stderr, file }`: session log level (default `info`), the level also shown on stderr (default `warn`), a log file. |
-| `paths` | `{ state, data, cache }`: move these directories for this manifest. |
+| `paths` | `{ state, data }`: move these directories for this manifest. `cache` is refused: only `--cache-dir` or `AW_CACHE_DIR` moves the cache. |
 | `aliases` | `[aw.aliases]`: `name = "hook.key"` gives a setting's flag and command `name`; `name = "hook:command"` gives a hook's command `/name`. Resolves collisions (AW0134). |
 
 ## `[[hook]]`

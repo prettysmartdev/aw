@@ -80,11 +80,13 @@ impl ApprovalRequest {
                 .changes
                 .iter()
                 .map(|change| ApprovalLine {
-                    text: change.to_string(),
+                    // What is asked must be what is there: a path or a
+                    // line of the file may hold escape sequences.
+                    text: aw_data::visible(&change.to_string()),
                     widening: change.class == Class::Widening,
                 })
                 .collect(),
-            diff: classification.diff.clone(),
+            diff: aw_data::visible_lines(&classification.diff),
             question: "Apply?".to_string(),
         }
     }
@@ -517,6 +519,9 @@ impl<'r> Reloader<'r> {
                         .borrow_mut()
                         .reconfigure(manifest.terminal(), manifest.label(), frontend);
                     self.running = manifest;
+                    // What the user allowed while it ran is not asked
+                    // about again at the next start.
+                    crate::trust::remember(&self.env, &self.running);
                     frontend.status(reloaded(&summary, trigger));
                 }
             }

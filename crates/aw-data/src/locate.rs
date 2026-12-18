@@ -27,6 +27,12 @@ pub struct LocatedManifest {
     pub path: PathBuf,
     /// The name, for named manifests in the aw home.
     pub name: Option<String>,
+    /// Whether the user did not choose it: it is the `aw.toml` of the
+    /// directory aw started in, or a path from `$AW_MANIFEST`. Such a
+    /// manifest runs only once the user approves it (`security.md` rule
+    /// 26). One named with `-m`, or kept in the aw home, is the user's own
+    /// choice.
+    pub needs_approval: bool,
 }
 
 /// No manifest could be found.
@@ -102,7 +108,10 @@ impl ManifestLocator {
         }
         if let Some(value) = env.var(vars::AW_MANIFEST) {
             return if value.contains('/') || value.ends_with(".toml") {
-                existing(env.absolute(value), None)
+                existing(env.absolute(value), None).map(|mut located| {
+                    located.needs_approval = true;
+                    located
+                })
             } else {
                 named(value, home)
             };
@@ -112,6 +121,7 @@ impl ManifestLocator {
             return Ok(LocatedManifest {
                 path: project,
                 name: None,
+                needs_approval: true,
             });
         }
         let name = default_manifest_name(env);
@@ -120,6 +130,7 @@ impl ManifestLocator {
             return Ok(LocatedManifest {
                 path: default,
                 name: Some(name.to_string()),
+                needs_approval: false,
             });
         }
         Err(LocateError::NoManifest {
@@ -130,7 +141,11 @@ impl ManifestLocator {
 
 fn existing(path: PathBuf, name: Option<String>) -> Result<LocatedManifest, LocateError> {
     if path.is_file() {
-        Ok(LocatedManifest { path, name })
+        Ok(LocatedManifest {
+            path,
+            name,
+            needs_approval: false,
+        })
     } else {
         Err(LocateError::NotFound { path })
     }
@@ -143,6 +158,7 @@ fn named(name: &str, home: &AwHome) -> Result<LocatedManifest, LocateError> {
         return Ok(LocatedManifest {
             path,
             name: Some(name.to_string()),
+            needs_approval: false,
         });
     }
     Err(LocateError::NamedNotFound {
