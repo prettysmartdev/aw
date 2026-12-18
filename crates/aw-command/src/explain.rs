@@ -579,6 +579,16 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
         explanation: r#"`aw:host/stdio` works only in stdio mode (`aw -s`), where stdin and stdout belong to the hook's protocol. In a chat or a one-shot run they belong to the terminal, so the call fails inside the hook. Run the agent with `aw -s`, or use a hook that talks to the terminal."#,
     },
     ErrorDoc {
+        code: "AW0242",
+        summary: "a hook passed too much to the host in one call",
+        explanation: r#"What a hook passes in one call, to aw or to another hook, is copied out of the hook's memory into aw's, where the hook's memory cap does not count it. So one call, one result and one write to a stream carry at most as much as the hook's memory cap (`limits.memory_mb`), never less than 32 MiB and never more than 128 MiB. The hook passed more and was stopped as for a trap: the call fails and the next call gets a fresh instance. Have the hook pass the data in smaller pieces, or raise its memory cap if that is below 128."#,
+    },
+    ErrorDoc {
+        code: "AW0243",
+        summary: "a hook held too many handles at once",
+        explanation: r#"aw keeps a record of every file, HTTP request, set of headers, body, child process, stream, future and call in flight a hook holds, in its own memory, where the hook's memory cap does not count it. One instance of a hook holds at most 4096 of them at once. The hook asked for more and was stopped as for a trap: the call fails and the next call gets a fresh instance. This is a bug in the component: it opens such things without closing them. No limit raises this bound."#,
+    },
+    ErrorDoc {
         code: "AW0270",
         summary: "a hook's request resolved to an address that is not public",
         explanation: r#"A hook sent an HTTP request to a host its grants allow through a pattern, such as `*:443`, and the host's name resolved to an address that is not public: loopback, private, shared, link-local (where cloud metadata services live), multicast or unspecified, in IPv4 or IPv6 form. aw resolves the name itself, checks every address, and connects only to one it checked, so a name cannot be re-pointed after the check. The request fails inside the hook and the session continues. If the hook should reach that host, grant it by name:

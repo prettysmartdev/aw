@@ -74,6 +74,21 @@ What the hook does with the value is then up to the hook, such as passing it to 
 
 `memory_mb` caps the component's linear memories and tables together. `call_timeout_ms` caps the time the component itself computes during one call; time spent waiting on other hooks, the network or the user does not count. Calls into one component can overlap, and each is charged with everything the component computes while it runs, so other calls never give a long one more time. A hook that breaks a limit fails that call ([AW0202](08-error-reference.md#aw0202), [AW0203](08-error-reference.md#aw0203)) and the next call gets a fresh instance; the session continues unless the hook was the driver. It also bounds waiting for a program the hook started, which is then killed. A hook can read that bound from the program it started (`time-limit` in `aw:host/process`) and report it with the call's progress, as `aw-tools-shell` does; in a chat the tool line then shows how long is left during the last fifth of it, such as `4m 05s · 55s left` (see [Live tool output](02-chatting.md#live-tool-output)).
 
+What a hook passes to aw or to another hook is copied out of its memory into aw's, where `memory_mb` does not count it. So aw also bounds what it holds for one instance of a hook, with no setting other than `memory_mb`:
+
+| What | Bound | Past it |
+|---|---|---|
+| One call, one result or one write to a stream | the hook's `memory_mb`, at least 32 MiB and at most 128 MiB | the hook is stopped as for a trap ([AW0242](08-error-reference.md#aw0242)) |
+| Handles held at once: files, HTTP requests, sets of headers, bodies, child processes, streams, futures, calls in flight | 4096 | the hook is stopped as for a trap ([AW0243](08-error-reference.md#aw0243)) |
+| One set of HTTP headers the hook builds | 32 KiB, names, values and bookkeeping together | the header is refused (`size-exceeded`) |
+| Calls to other hooks in flight | 256, with arguments of twice one call's bound together | the call fails at once with `failed`; it is not queued |
+| One model event passed between hooks | 4 MiB | the reader gets an `error` event and the stream ends |
+| Model events waiting to be read by other hooks | 128 MiB | as above |
+| `read-line` calls waiting for the user | 32, each with 16 KiB of prompt | the call fails with `io`; a longer prompt is cut |
+| A live line, a status line | 4 KiB, 1 KiB of text | cut, marked with `…` |
+
+A hook that stays within its memory cap and closes what it opens does not meet these. State, the log and tool progress have bounds of their own (see [Writing hooks](05-writing-hooks.md)).
+
 ## Fetching
 
 A component from a registry is checked before it is cached or compiled: its bytes must hash to the digest it was fetched by. A download is at most 256 MiB; a component the registry declares larger is refused before it is fetched ([AW0317](08-error-reference.md#aw0317)). aw tries a download up to three times, resuming from the bytes it already has.

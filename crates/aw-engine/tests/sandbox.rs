@@ -241,6 +241,91 @@ fn a_hook_that_computes_past_its_deadline_fails_and_is_replaced() {
     assert_eq!(failure(&run.events), &FailureReason::Deadline { limit_ms: 200 });
 }
 
+#[test]
+fn a_hook_that_holds_too_many_resources_fails_and_is_replaced() {
+    let home = TestHome::new();
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "fields", "arguments": {"n": 2000}}, {"name": "fields", "arguments": {"n": 5000}}, {"name": "ping"}]"#,
+        &[limits("")],
+    ));
+    let run = home.run(&manifest);
+    assert_eq!(
+        run.trace(),
+        [
+            "call fields: ok: held 2000",
+            "call fields: hook-error: failed: hook `limits` held more than 4096 handles at once",
+            "call ping: ok: pong",
+        ]
+    );
+    assert_eq!(failure(&run.events), &FailureReason::HandleLimit { limit: 4096 });
+}
+
+#[test]
+fn one_set_of_http_headers_takes_a_bounded_amount_of_host_memory() {
+    let home = TestHome::new();
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "header", "arguments": {"bytes": 16000}}, {"name": "header", "arguments": {"bytes": 40000}}]"#,
+        &[limits("")],
+    ));
+    let run = home.run(&manifest);
+    assert_eq!(
+        run.trace(),
+        [
+            "call header: ok: set",
+            "call header: ok: refused: HeaderError::SizeExceeded"
+        ]
+    );
+    assert!(run.events.is_empty(), "the call fails, not the hook: {:?}", run.events);
+}
+
+#[test]
+fn a_hook_that_passes_more_in_one_call_than_its_memory_limit_fails_and_is_replaced() {
+    let home = TestHome::new();
+    // An empty string takes less of the hook's memory than of the host's,
+    // so a list of them is larger there than the hook's whole memory.
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "lines", "arguments": {"n": 1000}}, {"name": "lines", "arguments": {"n": 4200000}}, {"name": "ping"}]"#,
+        &[limits("limits = { memory_mb = 96 }")],
+    ));
+    let run = home.run(&manifest);
+    assert_eq!(
+        run.trace(),
+        [
+            "call lines: ok: not shown",
+            "call lines: hook-error: failed: hook `limits` passed more than 96 MiB to the host in one call",
+            "call ping: ok: pong",
+        ]
+    );
+    let failed: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::HookFailed(failure) => Some(&failure.reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, [&FailureReason::TransferLimit { limit_mb: 96 }]);
+}
+
+#[test]
+fn a_hook_has_a_bounded_number_of_calls_to_other_hooks_in_flight() {
+    let home = TestHome::new();
+    let manifest = home.resolve(&calls(
+        r#"[{"name": "checks", "arguments": {"n": 256}}, {"name": "checks", "arguments": {"n": 300}}, {"name": "checks", "arguments": {"n": 10}}]"#,
+        &[limits("")],
+    ));
+    let run = home.run(&manifest);
+    assert_eq!(
+        run.trace(),
+        [
+            "call checks: ok: 256 answered",
+            "call checks: ok: 256 answered; HookError::Failed(\"hook `limits` has 256 calls to other hooks in flight, the most a hook may have at once\")",
+            "call checks: ok: 10 answered",
+        ]
+    );
+    assert!(run.events.is_empty(), "the calls fail, not the hook: {:?}", run.events);
+}
+
 /// A `run` call of the sandbox fixture.
 fn run(program: &str, args: &[&str], extra: &str) -> String {
     let args = serde_json::to_string(args).unwrap();

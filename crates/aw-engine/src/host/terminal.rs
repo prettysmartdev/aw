@@ -8,7 +8,7 @@ use wasmtime::component::{Accessor, HasSelf};
 
 use crate::bindings::terminal::{self, Error, Info, Key as WitKey, StreamInfo as WitStreamInfo};
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
-use crate::host::text::{Keep, sanitize};
+use crate::host::text::{Keep, cut, sanitize};
 use crate::host::{StatusLine, StdioError};
 use crate::sandbox::{HookCtx, Services};
 use crate::session::{Activity, SessionEvent};
@@ -440,6 +440,22 @@ pub(crate) fn suggestion(text: &str) -> String {
 
 const MAX_LIVE_LINES: usize = 20;
 
+/// The most of one live line the host looks at, in bytes: the terminal
+/// keeps a hook's live lines until the hook replaces them.
+const MAX_LIVE_LINE: usize = 4 << 10;
+
+/// The most of a prompt (`read-line`) the host keeps, in bytes, styles
+/// included: a prompt waits with its read for as long as the user takes.
+pub(crate) const MAX_PROMPT: usize = 16 << 10;
+
+/// `prompt` as it is shown: at most [`MAX_PROMPT`] bytes of it, the cut
+/// marked with `…`, and only what styles text in place. It is cut first,
+/// so an escape sequence the cut falls in is dropped whole.
+fn shown_prompt(mut prompt: String) -> String {
+    cut(&mut prompt, MAX_PROMPT);
+    sanitize(&prompt, Keep::Styled)
+}
+
 /// Keeps printable text and complete SGR sequences. String controls such as
 /// OSC and DCS are discarded along with their payloads, including in C1 form.
 fn live_line(line: &str) -> String {
@@ -557,7 +573,10 @@ impl terminal::Host for HookCtx {
             let lines = lines
                 .into_iter()
                 .take(MAX_LIVE_LINES)
-                .map(|line| live_line(&line))
+                .map(|mut line| {
+                    cut(&mut line, MAX_LIVE_LINE);
+                    live_line(&line)
+                })
                 .collect();
             terminal.live_lines(&self.hook.name, self.live_instance(), lines);
         }
@@ -592,7 +611,13 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
     /// suggestion or a one-shot prompt, which stay for the input hook.
     async fn read_line(accessor: &Accessor<T, Self>, prompt: String) -> Result<Option<String>, Error> {
         let (terminal, hook, services) = terminal_of(accessor)?;
-        let prompt = sanitize(&prompt, Keep::Styled);
+        // Each read waits with its prompt for as long as the user takes,
+        // so an instance has a bounded number of them, each with a
+        // bounded prompt.
+        let _waiting = accessor
+            .with(|mut access| access.get().held.question())
+            .map_err(Error::Io)?;
+        let prompt = shown_prompt(prompt);
         if accessor.with(|mut access| access.get().reads_input) {
             terminal.commands(services.registry.list(&hook.name).await);
             let _ = services.events.send(SessionEvent::Activity(Activity::Reading));
@@ -935,6 +960,88 @@ mod tests {
             assert_eq!(read.unwrap().as_deref(), Some("typed for the question"), "{kind}");
             assert_eq!(activity, [Activity::Asking, Activity::Answered], "{kind}");
         }
+    }
+
+    /// A terminal nobody answers at, which keeps the prompts it was given.
+    #[derive(Default)]
+    struct Unanswered {
+        prompts: Mutex<Vec<String>>,
+    }
+
+    impl Terminal for Unanswered {
+        fn info(&self) -> TerminalInfo {
+            NoTerminal.info()
+        }
+
+        fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+            self.prompts.lock().unwrap().push(prompt);
+            Box::pin(std::future::pending())
+        }
+
+        fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
+            NoTerminal.read_key()
+        }
+
+        fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+            NoTerminal.write(stream, text)
+        }
+
+        fn interrupted(&self) -> BoxFuture<'static, ()> {
+            NoTerminal.interrupted()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_instance_has_a_bounded_number_of_reads_waiting_each_with_a_bounded_prompt() {
+        use futures::FutureExt;
+        use futures::future::join_all;
+
+        use crate::held::MAX_QUESTIONS;
+
+        let home = tempfile::tempdir().unwrap();
+        let terminal = Arc::new(Unanswered::default());
+        let (mut store, _events) = store_of(home.path(), terminal.clone(), "tools", true);
+        let prompts = terminal.clone();
+        store
+            .run_concurrent(async |accessor| {
+                let read = |prompt: String| {
+                    <HasSelf<HookCtx> as terminal::HostWithStore<HookCtx>>::read_line(accessor, prompt)
+                };
+                let long = format!("\x1b[1m{}", "é".repeat(MAX_PROMPT));
+                let mut waiting: Vec<_> = (0..MAX_QUESTIONS).map(|_| Box::pin(read(long.clone()))).collect();
+                for read in &mut waiting {
+                    assert!(read.now_or_never().is_none(), "nobody answers");
+                }
+                let refused = read("one more? ".into()).await;
+                assert!(
+                    matches!(&refused, Err(Error::Io(message)) if message
+                        == "hook `driver` has 32 questions waiting for the user, the most a hook may have at once"),
+                    "{refused:?}"
+                );
+                {
+                    let prompts = prompts.prompts.lock().unwrap();
+                    assert_eq!(
+                        prompts.len(),
+                        MAX_QUESTIONS,
+                        "the refused read never reached the terminal"
+                    );
+                    for prompt in prompts.iter() {
+                        assert!(prompt.len() <= MAX_PROMPT, "{}", prompt.len());
+                        assert!(
+                            prompt.starts_with("\x1b[1mé") && prompt.ends_with("é…"),
+                            "cut and marked"
+                        );
+                    }
+                }
+                // A read the hook gave up no longer counts.
+                waiting.pop();
+                let mut again = Box::pin(read("? ".into()));
+                assert!(again.as_mut().now_or_never().is_none(), "it waits for the user");
+                drop(again);
+                drop(join_all(waiting));
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

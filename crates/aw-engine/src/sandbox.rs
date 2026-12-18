@@ -18,9 +18,10 @@ use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView,
 
 use crate::calls::Calls;
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
+use crate::held::Held;
 use crate::host::rate::Burst;
 use crate::host::{ConversationStore, LogSink, ProcessPolicy, StateStore, StatusBoard, Terminal};
-use crate::limits::{ComputeBudget, LimitExceeded, MemoryCap};
+use crate::limits::{self, ComputeBudget, LimitExceeded, MemoryCap};
 use crate::net::{self, Resolve, SystemResolver};
 use crate::session::SessionEvent;
 
@@ -91,6 +92,9 @@ pub(crate) struct HookCtx {
     /// What each call in flight into the hook started: the child processes
     /// and tool calls a cancelled call is ended with.
     pub(crate) calls: Calls,
+    /// What the host holds for this instance outside its memory cap, each
+    /// kind within its bound.
+    pub(crate) held: Arc<Held>,
     /// Whether the hook may append to and replace the conversation.
     pub(crate) writes_conversation: bool,
     /// The most status lines the hook may show; 0 for none.
@@ -223,13 +227,17 @@ impl Sandbox {
         config: Option<&[(String, String)]>,
     ) -> Result<Store<HookCtx>, EngineError> {
         let calls = Calls::default();
+        let mut table = ResourceTable::new();
+        table.set_max_capacity(limits::MAX_HOST_RESOURCES);
+        let mut http = WasiHttpCtx::new();
+        http.set_field_size_limit(limits::MAX_HTTP_FIELDS);
         let ctx = HookCtx {
             hook: self.hook.clone(),
             budget: ComputeBudget::new(self.limits.call_timeout_ms),
             memory: MemoryCap::new(self.limits.memory_mb),
             wasi: self.wasi_ctx()?,
-            table: ResourceTable::new(),
-            http: WasiHttpCtx::new(),
+            table,
+            http,
             http_policy: HttpPolicy {
                 hook: self.hook.clone(),
                 allowed: self.grants.http.clone(),
@@ -239,6 +247,7 @@ impl Sandbox {
             },
             process: self.process.clone(),
             calls: calls.clone(),
+            held: Held::new(&self.hook.name, &self.limits),
             writes_conversation: self.writes_conversation,
             status_lines: self.grants.status,
             terminal: self.grants.terminal,
@@ -256,6 +265,14 @@ impl Sandbox {
         };
         let mut store = Store::new(engine, ctx);
         store.limiter(|ctx| &mut ctx.memory);
+        // What `memory_mb` does not count is bounded here: what one call
+        // copies into the host, and how many resources, streams, futures
+        // and tasks the host keeps for the instance.
+        store.set_hostcall_fuel(limits::transfer_bytes(&self.limits));
+        store.set_max_component_handles(limits::MAX_HANDLES);
+        if let Some(table) = store.concurrent_resource_table() {
+            table.set_max_capacity(limits::MAX_ASYNC_ENTRIES);
+        }
         store.task_group_hook(calls.hook());
         store.call_hook(|mut ctx, transition| {
             ctx.data_mut().budget.observe(transition);

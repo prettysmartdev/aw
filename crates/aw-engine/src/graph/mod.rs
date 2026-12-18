@@ -32,7 +32,7 @@ use futures::future::BoxFuture;
 use tokio::task::JoinSet;
 use wasmtime::Engine;
 use wasmtime::component::{
-    ComponentNamedList, ComponentType, HasSelf, Lift, Linker, LinkerInstance, Lower, StreamReader, TypedFunc,
+    Accessor, ComponentNamedList, ComponentType, HasSelf, Lift, Linker, LinkerInstance, Lower, StreamReader, TypedFunc,
 };
 
 use crate::bindings::types::{CheckRequest, Decision, Event, HookError, ModelEvent, Question, Request, ToolActivity};
@@ -40,6 +40,7 @@ use crate::bindings::{commands, conversation, log, manifest, process, state, sta
 use crate::component_store::Prepared;
 use crate::ends::{StackEnds, TerminalDefaults};
 use crate::error::{EngineError, HookFailure, HookRef};
+use crate::held::Holding;
 use crate::sandbox::{HookCtx, Sandbox, Services};
 use crate::session::{Activity, SessionEvent};
 use crate::wit::{self, Contract};
@@ -47,7 +48,7 @@ use crate::wit::{self, Contract};
 pub(crate) use actor::HookHandle;
 use actor::{Actor, export};
 use adapter::EventV01;
-pub(crate) use bridge::Bridged;
+pub(crate) use bridge::{Bridged, MAX_COLLECTED};
 use bridge::{bridge, into_stream};
 use tools::{Caller, Lifecycle, Reporter};
 pub(crate) use tools::{Running, call_tool, start_tool};
@@ -664,6 +665,16 @@ type EndCall<P, T> = fn(Arc<dyn StackEnds>, P) -> BoxFuture<'static, Result<T, H
 /// How the stack ends answer a function without parameters.
 type AddedCall<T> = fn(Arc<dyn StackEnds>) -> BoxFuture<'static, Result<T, HookError>>;
 
+/// Counts a call the hook of `accessor`'s store makes to another hook, with
+/// `params`, as in flight until what is returned drops; or says why the
+/// call is refused: the hook has as many in flight as it may
+/// ([`crate::held`]).
+fn in_flight<P: serde::Serialize>(accessor: &Accessor<HookCtx>, params: &P) -> Result<Holding, HookError> {
+    accessor
+        .with(|mut store| Arc::clone(&store.data_mut().held))
+        .call(params)
+}
+
 /// The error a caller sees when the hook it called failed.
 fn failed(failure: &HookFailure) -> HookError {
     HookError::Failed(failure.to_string())
@@ -697,10 +708,14 @@ impl Route {
         }
         let hook = self.hook.clone();
         let route = self.clone();
-        instance.func_wrap_concurrent("check", move |_, (mut request,): (CheckRequest,)| {
+        instance.func_wrap_concurrent("check", move |accessor, (mut request,): (CheckRequest,)| {
             let route = route.clone();
             request.origin = Some(hook.clone());
             Box::pin(async move {
+                let _flight = match in_flight(accessor, &request) {
+                    Ok(flight) => flight,
+                    Err(refused) => return Ok((Err(refused),)),
+                };
                 let _call = route.calls.read().await;
                 let result = match &route.target() {
                     Target::End(ends) => Arc::clone(ends).check(request).await,
@@ -722,10 +737,14 @@ impl Route {
             return self.forward(instance, "ask", |ends, (question,)| ends.ask(question));
         };
         let route = self.clone();
-        instance.func_wrap_concurrent("ask", move |_, (mut question,): (Question,)| {
+        instance.func_wrap_concurrent("ask", move |accessor, (mut question,): (Question,)| {
             let route = route.clone();
             question.source = Some(asker.clone());
             Box::pin(async move {
+                let _flight = match in_flight(accessor, &question) {
+                    Ok(flight) => flight,
+                    Err(refused) => return Ok((Err(refused),)),
+                };
                 let _call = route.calls.read().await;
                 let result = match &route.target() {
                     Target::End(ends) => Arc::clone(ends).ask(question).await,
@@ -756,7 +775,7 @@ impl Route {
         end: EndCall<P, T>,
     ) -> wasmtime::Result<()>
     where
-        P: ComponentNamedList + Lift + Lower + Send + Sync + 'static,
+        P: ComponentNamedList + Lift + Lower + serde::Serialize + Send + Sync + 'static,
         T: ComponentType + Lift + Lower + Send + Sync + 'static,
     {
         let route = self.clone();
@@ -766,6 +785,10 @@ impl Route {
                 if let Some(refused) = route.refused() {
                     return Ok((Err(refused),));
                 }
+                let _flight = match in_flight(accessor, &params) {
+                    Ok(flight) => flight,
+                    Err(refused) => return Ok((Err(refused),)),
+                };
                 // The host's check of a graph's tool names lists through
                 // the hooks at a boundary, where no call may start: its
                 // own `tools.list` calls are not calls of a turn.
@@ -813,12 +836,16 @@ impl Route {
         T: ComponentType + Lift + Lower + Send + Sync + 'static,
     {
         let route = self.clone();
-        instance.func_wrap_concurrent(function, move |_, (): ()| {
+        instance.func_wrap_concurrent(function, move |accessor, (): ()| {
             let route = route.clone();
             Box::pin(async move {
                 if let Some(refused) = route.refused() {
                     return Ok((Err(refused),));
                 }
+                let _flight = match in_flight(accessor, &()) {
+                    Ok(flight) => flight,
+                    Err(refused) => return Ok((Err(refused),)),
+                };
                 let _call = route.calls.read().await;
                 let result = match route.target() {
                     Target::End(ends) => end(ends).await,
@@ -849,6 +876,10 @@ impl Route {
                     if let Some(refused) = route.refused() {
                         return Ok((Err(refused),));
                     }
+                    let _flight = match in_flight(accessor, &event) {
+                        Ok(flight) => flight,
+                        Err(refused) => return Ok((Err(refused),)),
+                    };
                     let event = match event {
                         Event::Tool(ToolActivity::Progress(mut update)) => {
                             // Tools must send progress up their own stream through
@@ -873,13 +904,22 @@ impl Route {
                     Ok((route.forward_event(event).await,))
                 })
             }),
-            Contract::Adapted => instance.func_wrap_concurrent("notify", move |_, (event,): (EventV01,)| {
+            Contract::Adapted => instance.func_wrap_concurrent("notify", move |accessor, (event,): (EventV01,)| {
                 let refused = route.refused();
-                let forwarding = route.clone().forward_event(event.into());
+                let event = Event::from(event);
+                let flight = in_flight(accessor, &event);
+                let forwarding = match (&refused, &flight) {
+                    (None, Ok(_)) => Some(route.clone().forward_event(event)),
+                    _ => None,
+                };
                 Box::pin(async move {
-                    match refused {
-                        Some(refused) => Ok((Err(refused),)),
-                        None => Ok((forwarding.await,)),
+                    let _flight = match (refused, flight) {
+                        (Some(refused), _) | (None, Err(refused)) => return Ok((Err(refused),)),
+                        (None, Ok(flight)) => flight,
+                    };
+                    match forwarding {
+                        Some(forwarding) => Ok((forwarding.await,)),
+                        None => Ok((Ok(()),)),
                     }
                 })
             }),
@@ -942,6 +982,15 @@ impl Route {
         instance.func_wrap_concurrent("complete", move |accessor, (request,): (Request,)| {
             let route = route.clone();
             Box::pin(async move {
+                // The call lasts until its stream is over, and counts as
+                // in flight that long.
+                let flight = match in_flight(accessor, &request) {
+                    Ok(flight) => flight,
+                    Err(refused) => {
+                        let events = Bridged::from_items(vec![ModelEvent::Error(refused)]);
+                        return Ok((into_stream(accessor, events, ())?,));
+                    }
+                };
                 let call = Arc::clone(&route.calls).read_owned().await;
                 let events = match route.target() {
                     Target::End(ends) => Bridged::from_items(ends.complete(request).await),
@@ -949,7 +998,7 @@ impl Route {
                         .await
                         .unwrap_or_else(|failure| Bridged::from_items(vec![ModelEvent::Error(failed(&failure))])),
                 };
-                Ok((into_stream(accessor, events, Some(call))?,))
+                Ok((into_stream(accessor, events, (call, flight))?,))
             })
         })
     }
@@ -964,6 +1013,10 @@ impl Route {
                 if let Some(refused) = route.refused() {
                     return Ok((Err(refused),));
                 }
+                let _flight = match in_flight(accessor, &()) {
+                    Ok(flight) => flight,
+                    Err(refused) => return Ok((Err(refused),)),
+                };
                 let _call = route.calls.read().await;
                 let mut events = bridge(accessor, events)?;
                 if let Some(activity) = route.activity.clone() {
@@ -977,7 +1030,17 @@ impl Route {
                     });
                 }
                 let shown = match route.target() {
-                    Target::End(ends) => ends.render(events.collect().await).await,
+                    // Ends that show nothing are not given the events,
+                    // which could be any number: the stream is read to
+                    // its end and nothing of it is kept.
+                    Target::End(ends) if !ends.keeps_rendered() => {
+                        events.drain().await;
+                        ends.render(Vec::new()).await
+                    }
+                    Target::End(ends) => match events.collect_within(bridge::MAX_COLLECTED).await {
+                        Ok(events) => ends.render(events).await,
+                        Err((_, too_much)) => Err(too_much.error()),
+                    },
                     Target::Hook(target) => render(&target, route.interface, events)
                         .await
                         .unwrap_or_else(|failure| Err(failed(&failure))),
@@ -1065,7 +1128,7 @@ pub(crate) async fn render(
     target
         .run(move |accessor, instance| {
             Box::pin(async move {
-                let events = into_stream(accessor, events, None)?;
+                let events = into_stream(accessor, events, ())?;
                 let render: Render = export(accessor, instance, &interface, "render")?;
                 Ok(render.call_concurrent(accessor, (events,)).await?.0)
             })

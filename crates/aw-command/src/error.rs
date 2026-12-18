@@ -856,6 +856,8 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
             FailureReason::Trap { .. } => ("AW0201", Runtime),
             FailureReason::MemoryLimit { .. } => ("AW0202", Runtime),
             FailureReason::Deadline { .. } => ("AW0203", Runtime),
+            FailureReason::TransferLimit { .. } => ("AW0242", Runtime),
+            FailureReason::HandleLimit { .. } => ("AW0243", Runtime),
             FailureReason::Refused { .. } => ("AW0238", Runtime),
         },
         EngineError::DuplicateTool { .. } => ("AW0154", Usage),
@@ -1229,6 +1231,18 @@ fn engine_help(error: &EngineError) -> Option<String> {
                 "raise the hook's deadline:\nlimits = {{ call_timeout_ms = {} }}",
                 limit_ms.saturating_mul(2).min(3_600_000)
             ),
+            // One call passes as much as the memory cap, up to 128 MiB.
+            FailureReason::TransferLimit { limit_mb } if limit_mb < 128 => format!(
+                "have the hook pass less in one call, or raise its memory cap, which bounds one call too:\nlimits = {{ memory_mb = {} }}",
+                limit_mb.saturating_mul(2).min(128)
+            ),
+            FailureReason::TransferLimit { .. } => {
+                "have the hook pass the data in smaller pieces; no limit raises this bound".to_string()
+            }
+            FailureReason::HandleLimit { .. } => {
+                "this is a bug in the component: it keeps files, requests, streams or calls open without closing them"
+                    .to_string()
+            }
             FailureReason::Trap { .. } => "this is a bug in the component; run with -v to see the trap".to_string(),
             FailureReason::Refused { .. } => REVIEW_FILE.to_string(),
         },
@@ -1917,6 +1931,24 @@ mod tests {
                 "AW0203",
                 Runtime,
                 "call_timeout_ms = 400",
+            ),
+            (
+                failure(FailureReason::TransferLimit { limit_mb: 32 }),
+                "AW0242",
+                Runtime,
+                "memory_mb = 64",
+            ),
+            (
+                failure(FailureReason::TransferLimit { limit_mb: 128 }),
+                "AW0242",
+                Runtime,
+                "smaller pieces",
+            ),
+            (
+                failure(FailureReason::HandleLimit { limit: 4096 }),
+                "AW0243",
+                Runtime,
+                "without closing them",
             ),
             (
                 failure(FailureReason::Refused {

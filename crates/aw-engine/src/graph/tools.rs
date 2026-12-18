@@ -239,13 +239,21 @@ impl Route {
                 Box::pin(async move {
                     // Held until the call's future settles, so no step
                     // boundary falls while the call is still in flight.
+                    let flight = match super::in_flight(accessor, &call) {
+                        Ok(flight) => flight,
+                        Err(refused) => {
+                            let progress = into_stream(accessor, Bridged::from_items(Vec::new()), ())?;
+                            let outcome = into_future(accessor, async move { Err(refused) })?;
+                            return Ok(((progress, outcome),));
+                        }
+                    };
                     let held = Arc::clone(&route.calls).read_owned().await;
                     let within = Within::now(accessor);
                     let Running { progress, outcome, .. } = route.run_tool(call, &within).await;
-                    let progress = into_stream(accessor, progress, None)?;
+                    let progress = into_stream(accessor, progress, ())?;
                     let outcome = into_future(accessor, async move {
                         let result = outcome.await.unwrap_or_else(|failure| Err(failed(&failure)));
-                        drop(held);
+                        drop((held, flight));
                         result
                     })?;
                     Ok(((progress, outcome),))
@@ -256,6 +264,10 @@ impl Route {
             Contract::Adapted => instance.func_wrap_concurrent("call", move |accessor, (call,): (ToolCall,)| {
                 let route = route.clone();
                 Box::pin(async move {
+                    let _flight = match super::in_flight(accessor, &call) {
+                        Ok(flight) => flight,
+                        Err(refused) => return Ok((Err(refused),)),
+                    };
                     let _call = route.calls.read().await;
                     let within = Within::now(accessor);
                     let running = route.run_tool(call, &within).await;
@@ -350,9 +362,13 @@ impl Route {
             return self.forward(instance, "list", |ends, ()| ends.list());
         }
         let route = self.clone();
-        instance.func_wrap_concurrent("list", move |_, (): ()| {
+        instance.func_wrap_concurrent("list", move |accessor, (): ()| {
             let route = route.clone();
             Box::pin(async move {
+                let _flight = match super::in_flight(accessor, &()) {
+                    Ok(flight) => flight,
+                    Err(refused) => return Ok((Err(refused),)),
+                };
                 let _call = route.calls.read().await;
                 let listed = match list(route.target()).await {
                     Ok(listed) => route.unique(listed).await.map(|listed| listed.tools),

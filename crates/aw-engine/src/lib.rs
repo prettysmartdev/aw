@@ -33,6 +33,7 @@ mod error;
 mod events;
 mod graph;
 pub mod harness;
+mod held;
 mod host;
 mod inspect;
 mod limits;
@@ -43,6 +44,7 @@ mod oci;
 mod runtime;
 mod sandbox;
 mod session;
+mod weight;
 mod wit;
 
 /// The values of the `aw:hooks` contracts, as hooks send and receive them.

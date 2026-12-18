@@ -388,6 +388,17 @@ pub enum FailureReason {
         /// The deadline in milliseconds.
         limit_ms: u64,
     },
+    /// The hook passed more to the host in one call than it may.
+    TransferLimit {
+        /// The most one call passes, in MiB.
+        limit_mb: u32,
+    },
+    /// The hook held more handles at once than it may: resources, streams,
+    /// futures and calls in flight.
+    HandleLimit {
+        /// The most handles one instance holds.
+        limit: usize,
+    },
     /// The hook trapped.
     Trap {
         /// Wasmtime's description, for verbose output.
@@ -427,6 +438,12 @@ impl fmt::Display for FailureReason {
             }
             FailureReason::Deadline { limit_ms } => {
                 write!(f, "exceeded its call deadline of {limit_ms} ms")
+            }
+            FailureReason::TransferLimit { limit_mb } => {
+                write!(f, "passed more than {limit_mb} MiB to the host in one call")
+            }
+            FailureReason::HandleLimit { limit } => {
+                write!(f, "held more than {limit} handles at once")
             }
             FailureReason::Trap { .. } => f.write_str("trapped"),
             FailureReason::Refused { why } => write!(f, "was not started: {why}"),

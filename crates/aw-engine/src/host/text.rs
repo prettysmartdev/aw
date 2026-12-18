@@ -21,6 +21,24 @@ pub(crate) enum Keep {
 
 const ESC: char = '\u{1b}';
 
+/// Cuts `text` to at most `max` bytes, at a character boundary, and marks
+/// the cut with `…`; text that fits is left as it is.
+pub(crate) fn cut(text: &mut String, max: usize) {
+    const MARK: &str = "…";
+    if text.len() <= max {
+        return;
+    }
+    let mut end = max.saturating_sub(MARK.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    if max >= MARK.len() {
+        text.push_str(MARK);
+    }
+    text.shrink_to_fit();
+}
+
 /// `text` without the control characters and escape sequences `keep` does
 /// not allow. A sequence that is not allowed is removed whole, so none of
 /// its bytes reach the terminal as text either.
@@ -119,6 +137,23 @@ fn conceals(body: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_keeps_whole_characters_within_the_bound_and_is_marked() {
+        let mut short = "fits".to_string();
+        cut(&mut short, 4);
+        assert_eq!(short, "fits");
+        for max in 3..20 {
+            let mut text = "é".repeat(40);
+            cut(&mut text, max);
+            assert!(text.len() <= max, "{max}: {}", text.len());
+            assert!(text.len() + 2 > max, "{max}: only a partial character is lost");
+            assert!(text.ends_with('…') && text.trim_end_matches('…').chars().all(|c| c == 'é'));
+        }
+        let mut tiny = "abcdef".to_string();
+        cut(&mut tiny, 2);
+        assert_eq!(tiny, "", "no room for the mark");
+    }
 
     #[test]
     fn styling_and_line_redraws_stay() {
