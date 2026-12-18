@@ -6,9 +6,9 @@
 //! `#[aw::tools(permissions(manifest))]`. The host makes each edit with the
 //! file's comments and order kept and hands the result to the same reload
 //! as any other change: it is classified, the user approves it at the
-//! terminal when it widens what the agent can do, and it takes effect at
-//! the next turn. No hook can edit its own entry, or any entry that holds
-//! `manifest`.
+//! terminal when it widens what the agent can do, and [`Summary::applies`]
+//! says when it can take effect. No hook can edit its own entry, or any
+//! entry that holds `manifest`.
 //!
 //! ```no_run
 //! use aw::manifest::{self, Edit, Position};
@@ -202,17 +202,36 @@ impl fmt::Display for Class {
     }
 }
 
+/// When a batch of manifest edits can take effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum AppliesAt {
+    /// At the next step boundary if the driver calls [`crate::turn::step`],
+    /// otherwise at the next turn.
+    NextStep,
+    /// At the next turn boundary.
+    NextTurn,
+    /// Only when aw restarts.
+    Restart,
+}
+
 /// What a batch of edits changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct Preview {
+pub struct Summary {
     /// How it changes what the agent can do.
     pub class: Class,
+    /// When the change can take effect.
+    pub applies: AppliesAt,
     /// The manifest file's unified diff, without colour.
     pub diff: String,
     /// One line per capability gained or lost, and per other change.
     pub changes: Vec<String>,
 }
+
+/// The summary returned by [`preview`].
+pub type Preview = Summary;
 
 /// One of aw's published components, as [`available`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,7 +273,7 @@ pub struct ConfigKey {
 }
 
 /// One key of a `[[hook]]` table, of its `permissions` or of its `limits`,
-/// as [`reference`] lists it.
+/// as [`reference()`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ManifestKey {
@@ -273,7 +292,7 @@ pub struct ManifestKey {
 }
 
 /// Every key the running aw reads in a `[[hook]]` table, its
-/// `permissions` and its `limits`, as [`reference`] lists them.
+/// `permissions` and its `limits`, as [`reference()`] lists them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct HookReference {
@@ -379,12 +398,17 @@ fn to_wit(edit: &Edit) -> host::Edit {
     }
 }
 
-fn preview_of(summary: host::Summary) -> Preview {
-    Preview {
+fn summary_of(summary: host::Summary) -> Summary {
+    Summary {
         class: match summary.class {
             host::Class::Narrowing => Class::Narrowing,
             host::Class::Neutral => Class::Neutral,
             host::Class::Widening => Class::Widening,
+        },
+        applies: match summary.applies {
+            host::AppliesAt::NextStep => AppliesAt::NextStep,
+            host::AppliesAt::NextTurn => AppliesAt::NextTurn,
+            host::AppliesAt::Restart => AppliesAt::Restart,
         },
         diff: summary.diff,
         changes: summary.changes,
@@ -452,28 +476,46 @@ pub async fn current() -> Result<String, ManifestError> {
 pub async fn preview(edits: &[Edit]) -> Result<Preview, ManifestError> {
     host::preview(edits.iter().map(to_wit).collect())
         .await
-        .map(preview_of)
+        .map(summary_of)
         .map_err(error)
 }
 
 /// Applies `edits`, all or nothing, asking the user first when they widen
-/// what the agent can do. They take effect at the next turn.
-pub async fn apply(edits: &[Edit]) -> Result<Preview, ManifestError> {
+/// what the agent can do. [`Summary::applies`] says when the reload can
+/// take effect.
+pub async fn apply(edits: &[Edit]) -> Result<Summary, ManifestError> {
     host::apply(edits.iter().map(to_wit).collect())
         .await
-        .map(preview_of)
+        .map(summary_of)
         .map_err(error)
 }
 
 /// Restores the manifest file as it was before the last batch applied,
 /// asking the user first when that widens what the agent can do.
-pub async fn undo() -> Result<Preview, ManifestError> {
-    host::undo().await.map(preview_of).map_err(error)
+pub async fn undo() -> Result<Summary, ManifestError> {
+    host::undo().await.map(summary_of).map_err(error)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summaries_preserve_when_the_change_can_apply() {
+        for (applies, expected) in [
+            (host::AppliesAt::NextStep, AppliesAt::NextStep),
+            (host::AppliesAt::NextTurn, AppliesAt::NextTurn),
+            (host::AppliesAt::Restart, AppliesAt::Restart),
+        ] {
+            let preview: Preview = summary_of(host::Summary {
+                class: host::Class::Neutral,
+                applies,
+                diff: String::new(),
+                changes: Vec::new(),
+            });
+            assert_eq!(preview.applies, expected);
+        }
+    }
 
     #[test]
     fn edits_convert_to_the_contract() {

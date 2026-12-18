@@ -25,6 +25,13 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 
+# Dependencies (wasmtime and cranelift above all) dominate the debug info of
+# every test binary that links the engine; full debug info for them made
+# parallel test links run out of memory. Line tables keep backtraces useful.
+# Workspace crates keep full debug info.
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
 # Release binaries: `cargo build --profile dist`.
 [profile.dist]
 inherits = "release"

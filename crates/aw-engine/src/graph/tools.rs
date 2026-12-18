@@ -13,33 +13,131 @@
 //! Every other call it makes is gated with the hook as `origin`, so the
 //! gates run once per call, not once per layer.
 //!
-//! The host also tells the output stack when the driver's calls run
-//! (`wit.md` rule 12): `started` once the gates allowed a call, just before
-//! it is forwarded, and `finished` with the time the host measured when it
-//! returns, or `finished` as interrupted when the driver stops waiting for
-//! it. Only the host knows when the gates answered, so only it can report
-//! the start of a run and time it. See [`Lifecycle`].
+//! A call answers with a stream of its progress and a future of its result
+//! ([`Running`]). The gating runs before either exists: a refused call has
+//! an empty stream and a future already settled with `denied`. A call is in
+//! flight in the hook it was forwarded into until its future settles. The
+//! progress goes up hook by hook, each item cut to its bounds on the way,
+//! and the host reads nothing in it.
+//!
+//! # Cancelling
+//!
+//! A call nobody waits for any more is cancelled: the caller dropped both
+//! the stream and the future (dropping the stream alone only means nobody
+//! shows the progress). Wasmtime cannot cancel the guest's task, so the
+//! host ends the call from outside, in two steps:
+//!
+//! 1. It tells the hook: every write to the progress stream is answered
+//!    `dropped` from then on, also the zero-length write a hook keeps
+//!    pending to learn of it. A hook that then drops its work lets go of
+//!    its child processes, which the host kills as it always does, and of
+//!    the calls it made further down, which are cancelled the same way.
+//!    Those calls are cancelled at once in any case, since nothing waits
+//!    for them either.
+//! 2. After [`CANCEL_GRACE`] the host kills any child the cancelled call
+//!    still holds. Settling during cleanup does not exempt a retained child.
+//!    Other groups, including servers started during tools.list, are untouched.
+//!
+//! A hook built against `aw:hooks@0.1.0` cannot be told, so its call's
+//! child processes are killed at once.
+//!
+//! # Reporting the driver's calls
+//!
+//! The host tells the output stack when each call of the driver's that the
+//! gates allowed starts and finishes, and times it ([`lifecycle`]).
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::Duration;
 
 use aw_data::{HookKind, LogLevel, ResolvedHook};
-use tokio::task::JoinHandle;
-use wasmtime::component::LinkerInstance;
+use futures::FutureExt;
+use futures::channel::mpsc;
+use futures::future::BoxFuture;
+use wasmtime::component::{Accessor, FutureReader, Instance, LinkerInstance, StreamReader, TypedFunc};
 
-use super::actor::InFlight;
-use super::{HookHandle, Route, Routes, Target, failed};
+use super::actor::export;
+use super::bridge::{Bridged, channel, into_future, into_stream, relay_progress, settle};
+use super::{HookHandle, Route, Target, failed, notify};
 use crate::bindings::types::{
-    CheckRequest, Decision, Event, HookError, ResultPart, ToolActivity, ToolCall, ToolRefusal, ToolResult, ToolRun,
-    ToolSpec,
+    CheckRequest, Decision, Event, HookError, ToolActivity, ToolCall, ToolProgress, ToolRefusal, ToolResult, ToolSpec,
 };
+use crate::calls::{CallGroup, Cancelled, Canceller, Forwarded, Listening, Stop, stop};
 use crate::ends::StackEnds;
+use crate::error::HookFailure;
 use crate::host::LogRecord;
 use crate::host::log::HOST;
 use crate::sandbox::{HookCtx, Services};
 use crate::session::describe;
-use crate::wit;
+use crate::wit::{self, Contract};
+
+mod lifecycle;
+
+pub(super) use lifecycle::{Lifecycle, Reporter};
+
+/// How long a hook has to end a cancelled call itself before the host
+/// kills the child processes the call started. Long enough for a hook to
+/// see the cancellation and drop its work (under a millisecond in
+/// practice), short enough that a process is dead well within a second of
+/// the cancellation even through a stack of hooks that ignore it.
+pub(crate) const CANCEL_GRACE: Duration = Duration::from_millis(250);
+
+/// What a tool call's result future settles with.
+type ToolOutcome = Result<ToolResult, HookError>;
+
+/// A tool call the host started or answered: its progress while it runs,
+/// and its result. Dropping both cancels the call.
+pub(crate) struct Running {
+    /// Ends no later than `outcome` resolves.
+    pub(crate) progress: Bridged<ToolProgress>,
+    /// The hook's own answer, or how the hook failed.
+    pub(crate) outcome: BoxFuture<'static, Result<ToolOutcome, HookFailure>>,
+    /// Cancels the call; none for a call that was answered at once.
+    canceller: Option<Arc<Canceller>>,
+}
+
+impl Running {
+    /// A call answered without running anything further: no progress, and
+    /// the outcome already known.
+    fn settled(outcome: ToolOutcome) -> Self {
+        Self {
+            progress: Bridged::from_items(Vec::new()),
+            outcome: std::future::ready(Ok(outcome)).boxed(),
+            canceller: None,
+        }
+    }
+
+    /// The call's result, as the hook that made the call sees it, without
+    /// its progress: a failed hook is a failed call.
+    async fn result(self) -> ToolOutcome {
+        let Self { progress, outcome, .. } = self;
+        drop(progress);
+        outcome.await.unwrap_or_else(|failure| Err(failed(&failure)))
+    }
+}
+
+/// The call into the calling hook during which it calls a tool: what a
+/// cancellation of that call must reach.
+struct Within {
+    group: Option<CallGroup>,
+}
+
+impl Within {
+    /// The call whose code runs now in `accessor`'s store. Ask before
+    /// anything is awaited: afterwards another call's code may run.
+    fn now(accessor: &Accessor<HookCtx>) -> Self {
+        Self {
+            group: accessor.with(|mut store| store.data_mut().calls.current()),
+        }
+    }
+
+    /// Records `running` as made by the call, so cancelling the call
+    /// cancels `running` too.
+    fn track(&self, running: &Running) {
+        if let (Some(group), Some(canceller)) = (&self.group, &running.canceller) {
+            group.track_call(canceller);
+        }
+    }
+}
 
 /// The hook calling `tools.call` through a route, as the gating needs it.
 pub(super) struct Caller {
@@ -51,9 +149,8 @@ pub(super) struct Caller {
     joins_tools: bool,
     /// Refused every `tools.call` outright.
     barred: bool,
-    /// The calls the host forwarded into this hook and still has in flight.
-    in_flight: Arc<InFlight>,
-    services: Arc<Services>,
+    /// Writes a record to the session's log.
+    log: Arc<dyn Fn(LogRecord) + Send + Sync>,
     /// Set for the driver: the host reports its calls' runs.
     lifecycle: Option<Arc<Lifecycle>>,
 }
@@ -61,294 +158,16 @@ pub(super) struct Caller {
 impl Caller {
     /// `lifecycle` is the driver's, shared with its `output` route; `None`
     /// for every other hook.
-    pub(super) fn of(
-        hook: &ResolvedHook,
-        in_flight: Arc<InFlight>,
-        services: Arc<Services>,
-        lifecycle: Option<Arc<Lifecycle>>,
-    ) -> Self {
+    pub(super) fn of(hook: &ResolvedHook, services: Arc<Services>, lifecycle: Option<Arc<Lifecycle>>) -> Self {
         Self {
             name: hook.name.clone(),
             driver: hook.joins(HookKind::Driver),
             joins_tools: hook.joins(HookKind::Tools),
             barred: barred(hook),
-            in_flight,
-            services,
+            log: Arc::new(move |record| services.log.write(record)),
             lifecycle,
         }
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Where the host reports tool activity: the hook the driver's `output`
-/// import goes to, so the reports reach the hook that would have seen the
-/// driver's own. Only other hooks' refusals go to the main output stack.
-#[derive(Clone)]
-pub(super) struct Reporter {
-    routes: Arc<Routes>,
-    ends: Arc<dyn StackEnds>,
-    /// The hook whose `output` route to use, if any.
-    hook: Option<String>,
-}
-
-impl Reporter {
-    pub(super) fn new(routes: Arc<Routes>, ends: Arc<dyn StackEnds>, hook: Option<String>) -> Self {
-        Self { routes, ends, hook }
-    }
-
-    /// Tells the output stack about `event`. What it answers changes
-    /// nothing: the call goes on whether it was shown or not.
-    pub(super) async fn notify(&self, event: Event) {
-        let output = match &self.hook {
-            Some(hook) => self.routes.get(hook, HookKind::Output),
-            None => self.routes.output(),
-        };
-        match output {
-            Some(output) => {
-                let _ = output
-                    .call::<(Event,), (Result<(), HookError>,)>(&wit::interface(HookKind::Output), "notify", (event,))
-                    .await;
-            }
-            None => {
-                let _ = Arc::clone(&self.ends).notify(event).await;
-            }
-        }
-    }
-}
-
-/// The driver's tool calls as the host reports them to the output stack.
-///
-/// - Every call the gates allow is reported `started` right before it is
-///   forwarded, and `finished` exactly once after it: with its result and the
-///   time from forwarding to returning, or as interrupted when the driver
-///   stops waiting for it (its `tools.call` is dropped) or ends the turn with
-///   it still running. A refused call is never `started`.
-/// - A driver built before the host reported runs sends `started` itself
-///   before it calls. Such a call is not reported by the host, so its own
-///   `started` and `finished` stand and nothing is shown twice: the adapter
-///   that keeps older drivers' output unchanged (`wit.md` rule 2).
-/// - Before the driver's next event reaches the output stack, every report
-///   of an abandoned call has been delivered, so an interrupted call's line
-///   ends before the turn does.
-#[derive(Default)]
-pub(super) struct Lifecycle {
-    state: Mutex<LifecycleState>,
-}
-
-#[derive(Default)]
-struct LifecycleState {
-    /// An approval still pending when a turn ends must never start a call
-    /// in a later turn.
-    turn: u64,
-    /// The ids of calls the driver reported `started` itself and has not
-    /// ended.
-    self_reported: HashSet<String>,
-    /// The calls reported `started` and not yet `finished`, each with its
-    /// token and when it was forwarded.
-    running: Vec<(u64, ToolCall, Instant)>,
-    next: u64,
-    /// The reports of abandoned calls, still being delivered.
-    sending: Vec<JoinHandle<()>>,
-}
-
-impl Lifecycle {
-    /// Notes what the driver tells the output stack, before it is
-    /// forwarded: the `started` it reports itself marks a call the host
-    /// must not report; its `finished` or `refused` ends that, and so does
-    /// the end of the turn.
-    pub(super) fn observe(&self, event: &Event) {
-        let mut state = lock(&self.state);
-        match event {
-            Event::Tool(ToolActivity::Started(call)) => {
-                state.self_reported.insert(call.id.clone());
-            }
-            Event::Tool(ToolActivity::Finished(run)) => {
-                state.self_reported.remove(&run.call.id);
-            }
-            Event::Tool(ToolActivity::Refused(refusal)) => {
-                state.self_reported.remove(&refusal.call.id);
-            }
-            Event::TurnEnd | Event::Error(_) | Event::SessionEnd => {
-                state.turn = state.turn.wrapping_add(1);
-                state.self_reported.clear();
-            }
-            _ => {}
-        }
-    }
-
-    /// Discard a decision if the driver stopped waiting during the check.
-    async fn in_turn<T>(driver: Option<&Self>, check: impl Future<Output = T>) -> Option<T> {
-        let turn = || driver.map(|lifecycle| lock(&lifecycle.state).turn);
-        let requested = turn();
-        let decision = check.await;
-        (turn() == requested).then_some(decision)
-    }
-
-    /// Whether the driver reported `started` for call `id` itself.
-    fn reported_by_driver(&self, id: &str) -> bool {
-        lock(&self.state).self_reported.contains(id)
-    }
-
-    /// Records `call` as running from now until the returned guard ends it.
-    fn start(self: &Arc<Self>, call: ToolCall, reporter: Reporter) -> Running {
-        let mut state = lock(&self.state);
-        let token = state.next;
-        state.next += 1;
-        state.running.push((token, call, Instant::now()));
-        Running {
-            lifecycle: Arc::clone(self),
-            token,
-            reporter,
-        }
-    }
-
-    /// Restarts the clock unless the turn ended during the start report.
-    fn restart(&self, token: u64) -> bool {
-        if let Some(entry) = lock(&self.state)
-            .running
-            .iter_mut()
-            .find(|(running, _, _)| *running == token)
-        {
-            entry.2 = Instant::now();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Ends the run `token`, if it has not ended: the call and when it
-    /// started. A run ends once, so it is reported `finished` once.
-    fn end(&self, token: u64) -> Option<(ToolCall, Instant)> {
-        let mut state = lock(&self.state);
-        let at = state.running.iter().position(|(running, _, _)| *running == token)?;
-        let (_, call, started) = state.running.remove(at);
-        Some((call, started))
-    }
-
-    /// Delivers what must reach the output stack before the driver's
-    /// `event`: the reports of calls it abandoned, and, when `event` ends
-    /// the turn or the session, `finished` as interrupted for every call
-    /// still running, which the driver no longer waits for.
-    pub(super) async fn settle(&self, event: &Event, reporter: &Reporter) {
-        let sending = std::mem::take(&mut lock(&self.state).sending);
-        for report in sending {
-            let _ = report.await;
-        }
-        if !matches!(event, Event::TurnEnd | Event::Error(_) | Event::SessionEnd) {
-            return;
-        }
-        let left = std::mem::take(&mut lock(&self.state).running);
-        for (_, call, started) in left {
-            let result = interrupted(&call.id);
-            reporter.notify(finished(call, result, started)).await;
-        }
-    }
-}
-
-/// One running call of the driver's, from `started` until its `finished`.
-/// Dropped before it is finished, when the driver stops waiting for the
-/// call, it reports the call as interrupted.
-struct Running {
-    lifecycle: Arc<Lifecycle>,
-    token: u64,
-    reporter: Reporter,
-}
-
-impl Running {
-    /// Reports the call `finished` with `result`, unless it already ended.
-    async fn finish(self, result: ToolResult) {
-        if let Some((call, started)) = self.lifecycle.end(self.token) {
-            self.reporter.notify(finished(call, result, started)).await;
-        }
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        // Dropping cannot wait, so a task delivers the report; the driver's
-        // next event waits for it (`Lifecycle::settle`). Without a runtime
-        // the call stays running, and the end of the turn reports it.
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let Some((call, started)) = self.lifecycle.end(self.token) else {
-            return;
-        };
-        let event = finished(call.clone(), interrupted(&call.id), started);
-        let reporter = self.reporter.clone();
-        let report = runtime.spawn(async move { reporter.notify(event).await });
-        lock(&self.lifecycle.state).sending.push(report);
-    }
-}
-
-/// `finished` for `call`, which ran from `started` until now.
-fn finished(call: ToolCall, result: ToolResult, started: Instant) -> Event {
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Event::Tool(ToolActivity::Finished(ToolRun {
-        call,
-        result,
-        duration_ms,
-    }))
-}
-
-/// The extension marking an interrupted call's result (`aw.interrupted`).
-pub(crate) const INTERRUPTED_EXT: &str = "aw.interrupted";
-
-/// The result of a call the user interrupted before it returned: failed,
-/// with the status `interrupted` and `aw.interrupted`, as
-/// `aw::ToolResult::interrupted` makes it for a driver.
-pub(crate) fn interrupted(call_id: &str) -> ToolResult {
-    ToolResult {
-        call_id: call_id.to_string(),
-        content: vec![ResultPart::Text("the call was interrupted by the user".to_string())],
-        is_error: true,
-        status: Some("interrupted".to_string()),
-        ext: vec![(INTERRUPTED_EXT.to_string(), "true".to_string())],
-    }
-}
-
-/// The result shown for a call whose tools hook failed with `error` rather
-/// than returning a result: failed, saying why.
-fn failed_result(call_id: &str, error: &HookError) -> ToolResult {
-    ToolResult {
-        call_id: call_id.to_string(),
-        content: vec![ResultPart::Text(describe(error))],
-        is_error: true,
-        status: None,
-        ext: Vec::new(),
-    }
-}
-
-/// Runs `call` through `forward`, reporting it to `reporter` as it runs:
-/// `started` first, then `finished` with its result and the time the host
-/// measured, or as interrupted when the returned future is dropped first.
-/// What `forward` returns is returned unchanged; a hook error is shown as
-/// a failed result.
-async fn run_reported(
-    lifecycle: &Arc<Lifecycle>,
-    reporter: Reporter,
-    call: ToolCall,
-    forward: impl Future<Output = Result<ToolResult, HookError>>,
-) -> Result<ToolResult, HookError> {
-    let call_id = call.id.clone();
-    // Running before `started` is sent, so a drop while it is sent still
-    // ends the call.
-    let running = lifecycle.start(call.clone(), reporter.clone());
-    reporter.notify(Event::Tool(ToolActivity::Started(call))).await;
-    // The clock runs from here: the call is forwarded now.
-    if !lifecycle.restart(running.token) {
-        return Ok(interrupted(&call_id));
-    }
-    let outcome = forward.await;
-    let result = match &outcome {
-        Ok(result) => result.clone(),
-        Err(error) => failed_result(&call_id, error),
-    };
-    running.finish(result).await;
-    outcome
 }
 
 /// Whether `hook` is refused every `tools.call` outright: it joins `gate`,
@@ -396,28 +215,61 @@ pub(crate) fn unlisted(call: &ToolCall) -> String {
 pub(crate) const RETARGETED: &str = "the gate rewrote the call to another tool";
 
 impl Route {
-    /// Defines `tools.call` through the host's gating.
-    pub(super) fn tool_call(&self, instance: &mut LinkerInstance<'_, HookCtx>) -> wasmtime::Result<()> {
+    /// Defines `tools.call` through the host's gating, as a hook of
+    /// `contract` imports it.
+    pub(super) fn tool_call(
+        &self,
+        instance: &mut LinkerInstance<'_, HookCtx>,
+        contract: Contract,
+    ) -> wasmtime::Result<()> {
         let route = self.clone();
-        instance.func_wrap_concurrent("call", move |_, (call,): (ToolCall,)| {
-            let route = route.clone();
-            Box::pin(async move { Ok((route.call_tool(call).await,)) })
-        })
+        match contract {
+            Contract::Current => instance.func_wrap_concurrent("call", move |accessor, (call,): (ToolCall,)| {
+                let route = route.clone();
+                Box::pin(async move {
+                    // Held until the call's future settles, so no step
+                    // boundary falls while the call is still in flight.
+                    let held = Arc::clone(&route.calls).read_owned().await;
+                    let within = Within::now(accessor);
+                    let Running { progress, outcome, .. } = route.run_tool(call, &within).await;
+                    let progress = into_stream(accessor, progress, None)?;
+                    let outcome = into_future(accessor, async move {
+                        let result = outcome.await.unwrap_or_else(|failure| Err(failed(&failure)));
+                        drop(held);
+                        result
+                    })?;
+                    Ok(((progress, outcome),))
+                })
+            }),
+            // `aw:hooks@0.1.0`: the call returns its result, so the host
+            // waits for it here and the progress is dropped unread.
+            Contract::Adapted => instance.func_wrap_concurrent("call", move |accessor, (call,): (ToolCall,)| {
+                let route = route.clone();
+                Box::pin(async move {
+                    let _call = route.calls.read().await;
+                    let within = Within::now(accessor);
+                    let running = route.run_tool(call, &within).await;
+                    Ok((running.result().await,))
+                })
+            }),
+        }
     }
 
-    /// Runs `call` if the gates allow it, else refuses it.
-    async fn call_tool(&self, call: ToolCall) -> Result<ToolResult, HookError> {
+    /// Starts `call` if the gates allow it, else answers it refused. The
+    /// gating is over before anything of a call is handed out.
+    async fn run_tool(&self, call: ToolCall, within: &Within) -> Running {
         let Some(caller) = self.caller.clone() else {
             // Only `tools` routes are linked through here, and each has
             // its caller; refuse rather than run a call ungated.
-            return Err(HookError::Denied(Refused::barred(&self.hook).shown));
+            return Running::settled(Err(HookError::Denied(Refused::barred(&self.hook).shown)));
         };
-        if caller.joins_tools && caller.in_flight.contains(&call) {
-            return forward(self.target(), call).await;
+        if caller.joins_tools && within.group.as_ref().is_some_and(|group| group.contains(&call)) {
+            return forward(self.target(), call, within).await;
         }
+        // A decision that comes after the driver's turn ended starts nothing.
         let check = self.gate(&caller, &call);
         let Some(decision) = Lifecycle::in_turn(caller.lifecycle.as_deref(), check).await else {
-            return Ok(interrupted(&call.id));
+            return Running::settled(Ok(lifecycle::interrupted(&call.id)));
         };
         match decision {
             Ok(allowed) => match caller
@@ -426,16 +278,21 @@ impl Route {
                 .filter(|lifecycle| !lifecycle.reported_by_driver(&allowed.id))
             {
                 Some(lifecycle) => {
-                    let forwarded = forward(self.target(), allowed.clone());
-                    run_reported(lifecycle, self.reporter(&caller), allowed, forwarded).await
+                    let reporter = Reporter::new(
+                        Arc::clone(&self.routes),
+                        Arc::clone(&self.ends),
+                        Some(caller.name.clone()),
+                    );
+                    let target = self.target();
+                    lifecycle::run_reported(lifecycle, reporter, allowed, |call| forward(target, call, within)).await
                 }
-                None => forward(self.target(), allowed).await,
+                None => forward(self.target(), allowed, within).await,
             },
             Err(refused) => {
                 if !caller.driver {
                     self.report(&caller, &call, refused.shown).await;
                 }
-                Err(refused.error)
+                Running::settled(Err(refused.error))
             }
         }
     }
@@ -477,56 +334,232 @@ impl Route {
         record.fields.insert("hook".to_string(), caller.name.clone().into());
         record.fields.insert("tool".to_string(), call.name.clone().into());
         record.fields.insert("reason".to_string(), reason.clone().into());
-        caller.services.log.write(record);
+        (caller.log)(record);
         let event = Event::Tool(ToolActivity::Refused(ToolRefusal {
             call: call.clone(),
             reason,
         }));
-        // Another hook's calls go to the head of the main output stack.
-        Reporter::new(Arc::clone(&self.routes), Arc::clone(&self.ends), None)
-            .notify(event)
-            .await;
-    }
-
-    /// Where the host reports `caller`'s tool activity.
-    fn reporter(&self, caller: &Caller) -> Reporter {
-        Reporter::new(
-            Arc::clone(&self.routes),
-            Arc::clone(&self.ends),
-            Some(caller.name.clone()),
-        )
+        match self.routes.output() {
+            Some(output) => {
+                let _ = notify(&output, event).await;
+            }
+            None => {
+                let _ = Arc::clone(&self.ends).notify(event).await;
+            }
+        }
     }
 }
 
 /// Forwards `call` to `target`, the next hook of the tools stack or its end.
-async fn forward(target: Target, call: ToolCall) -> Result<ToolResult, HookError> {
+/// The end reports no progress: its answer is the whole call.
+async fn forward(target: Target, call: ToolCall, within: &Within) -> Running {
+    if within.group.as_ref().is_some_and(CallGroup::cancelled) {
+        return Running::settled(Err(cancelled()));
+    }
     match target {
-        Target::End(ends) => ends.call(call).await,
-        Target::Hook(hook) => call_tool(&hook, call)
-            .await
-            .unwrap_or_else(|failure| Err(failed(&failure))),
+        Target::End(ends) => Running::settled(ends.call(call).await),
+        Target::Hook(hook) => {
+            let running = start_tool(&hook, call);
+            within.track(&running);
+            running
+        }
     }
 }
 
-/// Calls `tools.call` on `target`, holding the call in flight there while
-/// it runs, so the hook may pass it down ungated. When the caller stops
-/// waiting (the user interrupted the turn), the hook stops serving the
-/// call, so it no longer counts as in flight. Wasmtime does not cancel the
-/// hook's task: a program it started runs until it exits or the hook's
-/// `call_timeout_ms` ends it.
-pub(crate) async fn call_tool(
-    target: &HookHandle,
+/// Calls `tools.call` on `target` and waits for its result, without its
+/// progress. Dropping the returned future cancels the call.
+pub(crate) async fn call_tool(target: &HookHandle, call: ToolCall) -> Result<ToolOutcome, HookFailure> {
+    let Running { progress, outcome, .. } = start_tool(target, call);
+    drop(progress);
+    outcome.await
+}
+
+/// Calls `tools.call` on `target`. The call is handed to the hook now and
+/// runs whether or not the answer is polled; it is in flight there, so the
+/// hook may pass it down ungated, until its result future settles or the
+/// call is cancelled.
+pub(crate) fn start_tool(target: &HookHandle, call: ToolCall) -> Running {
+    let (canceller, cancelled) = Canceller::new();
+    let listening = Listening::to(&canceller);
+    let (sender, receiver) = channel();
+    let (stop, stopped) = stop();
+    let serving = Serving {
+        canceller: Arc::clone(&canceller),
+        stop,
+        stopped: stopped.clone(),
+        cancelled,
+        sender,
+    };
+    let interface = target.named(&wit::interface(HookKind::Tools));
+    let contract = target.contract();
+    let reply = target.submit(move |accessor, instance| {
+        Box::pin(async move {
+            match contract {
+                Contract::Current => serve(accessor, instance, &interface, call, serving).await,
+                Contract::Adapted => serve_adapted(accessor, instance, &interface, call, serving).await,
+            }
+        })
+    });
+    let awaited = Arc::clone(&listening);
+    Running {
+        progress: Bridged::relayed(receiver, stopped, listening),
+        outcome: async move {
+            let _awaited = awaited;
+            reply.await
+        }
+        .boxed(),
+        canceller: Some(canceller),
+    }
+}
+
+/// What serving one call in the target's store holds.
+struct Serving {
+    canceller: Arc<Canceller>,
+    /// Dropped when the call is over or cancelled: ends the progress.
+    stop: Stop,
+    stopped: Cancelled,
+    /// Fires when nobody waits for the call any more.
+    cancelled: Cancelled,
+    /// Where the call's progress goes.
+    sender: mpsc::Sender<ToolProgress>,
+}
+
+/// The error of a call nobody waits for any more. Nobody sees it.
+fn cancelled() -> HookError {
+    HookError::Failed("the call was cancelled".to_string())
+}
+
+/// Makes the call in the target's store and waits for its future to
+/// settle, or for the call to be cancelled.
+async fn serve(
+    accessor: &Accessor<HookCtx>,
+    instance: Instance,
+    interface: &str,
     call: ToolCall,
-) -> Result<Result<ToolResult, HookError>, crate::error::HookFailure> {
-    let _in_flight = target.in_flight().enter(call.clone());
-    target
-        .call_cancellable::<(ToolCall,), (Result<ToolResult, HookError>,)>(
-            &wit::interface(HookKind::Tools),
-            "call",
-            (call,),
+    serving: Serving,
+) -> wasmtime::Result<ToolOutcome> {
+    type Call = TypedFunc<(ToolCall,), ((StreamReader<ToolProgress>, FutureReader<ToolOutcome>),)>;
+    let Serving {
+        canceller,
+        stop,
+        stopped,
+        mut cancelled,
+        sender,
+    } = serving;
+    let func: Call = export(accessor, instance, interface, "call")?;
+    let forwarded = call.clone();
+    let staged = accessor.with(|mut store| func.start_call_concurrent(&mut store, (call,)))?;
+    let in_flight = track(accessor, staged.group(), forwarded, stop, &canceller, CANCEL_GRACE)?;
+    let returned = tokio::select! {
+        biased;
+        returned = func.finish_call_concurrent(accessor, staged) => Some(returned?),
+        () = cancelled.fired() => None,
+    };
+    let Some(((progress, outcome),)) = returned else {
+        // Cancelled before the hook handed out anything to tell it by.
+        return Ok(Err(self::cancelled()));
+    };
+    relay_progress(accessor, progress, sender, stopped)?;
+    let mut settled = settle(accessor, outcome, in_flight)?;
+    tokio::select! {
+        biased;
+        outcome = &mut settled => {
+            // A hook that drops its future unsettled answered nothing.
+            return Ok(outcome.unwrap_or_else(|_| {
+                Err(HookError::Failed(
+                    "the tools hook ended the call without a result".to_string(),
+                ))
+            }));
+        }
+        () = cancelled.fired() => {}
+    }
+    // Cancellation has already stopped the stream and armed the fallback.
+    // Allow cooperative work to finish under the same compute budget.
+    let _ = tokio::time::timeout(CANCEL_GRACE, &mut settled).await;
+    Ok(Err(self::cancelled()))
+}
+
+/// As [`serve`], for a target built against `aw:hooks@0.1.0`: its
+/// `tools.call` returns the result, so the call has no progress, and a
+/// cancellation cannot be told to it.
+async fn serve_adapted(
+    accessor: &Accessor<HookCtx>,
+    instance: Instance,
+    interface: &str,
+    call: ToolCall,
+    serving: Serving,
+) -> wasmtime::Result<ToolOutcome> {
+    type Call = TypedFunc<(ToolCall,), (ToolOutcome,)>;
+    let Serving {
+        canceller,
+        mut cancelled,
+        sender,
+        stop,
+        ..
+    } = serving;
+    // No progress: the stream ends at once.
+    drop(sender);
+    let func: Call = export(accessor, instance, interface, "call")?;
+    let forwarded = call.clone();
+    let staged = accessor.with(|mut store| func.start_call_concurrent(&mut store, (call,)))?;
+    let _in_flight = track(accessor, staged.group(), forwarded, stop, &canceller, Duration::ZERO)?;
+    tokio::select! {
+        biased;
+        returned = func.finish_call_concurrent(accessor, staged) => Ok(returned?.0),
+        () = cancelled.fired() => {
+            Ok(Err(self::cancelled()))
+        }
+    }
+}
+
+/// Register the call before the guest starts. Cancellation revokes
+/// pass-through immediately, independently of the target store's event loop.
+fn track(
+    accessor: &Accessor<HookCtx>,
+    id: wasmtime::component::TaskGroupId,
+    call: ToolCall,
+    stop: Stop,
+    canceller: &Canceller,
+    grace: Duration,
+) -> wasmtime::Result<Forwarded> {
+    let (group, hook, services) = accessor.with(|mut store| {
+        let ctx = store.data_mut();
+        (
+            ctx.calls.group(id),
+            ctx.hook.name.clone(),
+            Arc::downgrade(&ctx.services),
         )
-        .await
-        .map(|(result,)| result)
+    });
+    let group = group.ok_or_else(|| wasmtime::format_err!("missing task group for tool call"))?;
+    let forwarded = group.enter(call, stop);
+    // A host-side RunningTool may be dropped outside the runtime.
+    let runtime = tokio::runtime::Handle::current();
+    canceller.on_cancel(Box::new(move || {
+        let Some(children) = group.cancel() else { return };
+        if children.is_empty() {
+            return;
+        }
+        // Keep only weak kill handles. No process or session is kept alive.
+        runtime.spawn(async move {
+            if !grace.is_zero() {
+                tokio::time::sleep(grace).await;
+            }
+            let killed = children.iter().filter(|child| child.kill()).count();
+            if killed > 0
+                && let Some(services) = services.upgrade()
+            {
+                let mut record = LogRecord::new(
+                    LogLevel::Info,
+                    HOST,
+                    format!("killed {killed} child process(es) of a cancelled tool call in hook `{hook}`"),
+                );
+                record.fields.insert("hook".to_string(), hook.into());
+                record.fields.insert("killed".to_string(), killed.into());
+                services.log.write(record);
+            }
+        });
+    }));
+    Ok(forwarded)
 }
 
 /// The tools `target` lists.
@@ -561,298 +594,276 @@ async fn check(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::sync::Mutex;
 
     use futures::future::BoxFuture;
 
+    use super::super::Routes;
     use super::*;
+    use crate::bindings::types::ResultPart;
 
-    /// The end of the output stack, recording each event in order.
-    #[derive(Default)]
-    struct Shown {
-        events: Mutex<Vec<Event>>,
+    /// The ends of every stack, scripted: one tool, `lookup`, and a gate
+    /// that does as told. Records what reached them, in order.
+    struct Ends {
+        decide: fn(ToolCall) -> Decision,
+        seen: Mutex<Vec<String>>,
     }
 
-    impl StackEnds for Shown {
+    impl Ends {
+        fn deciding(decide: fn(ToolCall) -> Decision) -> Arc<Self> {
+            Arc::new(Self {
+                decide,
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn saw(&self, what: String) {
+            self.seen.lock().unwrap().push(what);
+        }
+
+        fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl StackEnds for Ends {
+        fn list(self: Arc<Self>) -> BoxFuture<'static, Result<Vec<ToolSpec>, HookError>> {
+            Box::pin(async {
+                Ok(vec![ToolSpec {
+                    name: "lookup".to_string(),
+                    description: String::new(),
+                    input_schema: "{}".to_string(),
+                    ext: Vec::new(),
+                }])
+            })
+        }
+
+        fn check(self: Arc<Self>, request: CheckRequest) -> BoxFuture<'static, Result<Decision, HookError>> {
+            Box::pin(async move {
+                self.saw(format!("check {} from {:?}", request.call.arguments, request.origin));
+                Ok((self.decide)(request.call))
+            })
+        }
+
+        fn call(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, ToolOutcome> {
+            Box::pin(async move {
+                self.saw(format!("call {}", call.arguments));
+                Ok(ToolResult {
+                    call_id: call.id,
+                    content: vec![ResultPart::Text("found".to_string())],
+                    is_error: false,
+                    status: None,
+                    ext: Vec::new(),
+                })
+            })
+        }
+
         fn notify(self: Arc<Self>, event: Event) -> BoxFuture<'static, Result<(), HookError>> {
-            lock(&self.events).push(event);
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    /// What `shown` saw, one line per event: `started <id>`, `finished
-    /// <id> ok|failed|interrupted`, or the event's kind.
-    fn lines(shown: &Shown) -> Vec<String> {
-        lock(&shown.events)
-            .iter()
-            .map(|event| match event {
-                Event::Tool(ToolActivity::Started(call)) => format!("started {}", call.id),
-                Event::Tool(ToolActivity::Finished(run)) => {
-                    let interrupted = run
-                        .result
-                        .ext
-                        .iter()
-                        .any(|(key, value)| key == INTERRUPTED_EXT && value == "true");
-                    let state = match (interrupted, run.result.is_error) {
-                        (true, _) => "interrupted",
-                        (false, true) => "failed",
-                        (false, false) => "ok",
-                    };
-                    format!("finished {} {state}", run.call.id)
+            Box::pin(async move {
+                if let Event::Tool(ToolActivity::Refused(refusal)) = event {
+                    self.saw(format!("refused {}", refusal.reason));
                 }
-                Event::Tool(ToolActivity::Refused(refusal)) => format!("refused {}", refusal.call.id),
-                Event::TurnEnd => "turn-end".to_string(),
-                _ => "other".to_string(),
+                Ok(())
             })
-            .collect()
+        }
     }
 
-    fn durations(shown: &Shown) -> Vec<(String, u64)> {
-        lock(&shown.events)
-            .iter()
-            .filter_map(|event| match event {
-                Event::Tool(ToolActivity::Finished(run)) => Some((run.call.id.clone(), run.duration_ms)),
-                _ => None,
-            })
-            .collect()
+    /// The `tools` route of a hook named `caller`, with no other hook in
+    /// the graph: every call ends at `ends`.
+    fn route(ends: &Arc<Ends>, caller: Caller) -> Route {
+        Route {
+            calls: Arc::default(),
+            interface: wit::interface(HookKind::Tools),
+            contract: Contract::Current,
+            hook: caller.name.clone(),
+            kind: HookKind::Tools,
+            routes: Arc::new(Routes::default()),
+            ends: Arc::clone(ends) as Arc<dyn StackEnds>,
+            turn: None,
+            activity: None,
+            lifecycle: None,
+            caller: Some(Arc::new(caller)),
+        }
     }
 
-    fn setup() -> (Arc<Lifecycle>, Reporter, Arc<Shown>) {
-        let shown = Arc::new(Shown::default());
-        let reporter = Reporter::new(
-            Arc::new(Routes::default()),
-            Arc::clone(&shown) as Arc<dyn StackEnds>,
-            Some("driver".to_string()),
-        );
-        (Arc::new(Lifecycle::default()), reporter, shown)
+    fn caller(name: &str) -> Caller {
+        Caller {
+            name: name.to_string(),
+            driver: false,
+            joins_tools: false,
+            barred: false,
+            log: Arc::new(|_| {}),
+            lifecycle: None,
+        }
     }
 
-    fn call(id: &str) -> ToolCall {
+    fn driver() -> Caller {
+        Caller {
+            driver: true,
+            ..caller("driver")
+        }
+    }
+
+    fn lookup(arguments: &str) -> ToolCall {
         ToolCall {
-            id: id.to_string(),
-            name: "shell".to_string(),
-            arguments: r#"{"command":"sleep 1"}"#.to_string(),
+            id: "1".to_string(),
+            name: "lookup".to_string(),
+            arguments: arguments.to_string(),
         }
     }
 
-    fn ok(id: &str) -> ToolResult {
-        ToolResult {
-            call_id: id.to_string(),
-            content: vec![ResultPart::Text("done".to_string())],
-            is_error: false,
-            status: None,
-            ext: Vec::new(),
+    fn outside() -> Within {
+        Within { group: None }
+    }
+
+    /// The outcome of a call that is settled already, and its progress.
+    async fn settled(running: Running) -> (Vec<ToolProgress>, ToolOutcome) {
+        let Running { progress, outcome, .. } = running;
+        let outcome = outcome
+            .now_or_never()
+            .expect("the call was settled when it was handed out")
+            .expect("no hook failed");
+        (progress.collect().await, outcome)
+    }
+
+    fn denied(outcome: ToolOutcome) -> String {
+        match outcome {
+            Err(HookError::Denied(reason)) => reason,
+            other => panic!("not denied: {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn a_driver_at_the_end_of_its_output_stack_does_not_report_to_another_stack() {
-        let (_, reporter, shown) = setup();
-        let hook = crate::error::HookRef {
-            name: "main".into(),
-            location: None,
-        };
-        let (main, inbox) = HookHandle::new(hook, Arc::new(InFlight::default()));
-        drop(inbox);
-        reporter.routes.replace(super::super::Table {
-            output: Some(main),
-            ..Default::default()
+    async fn an_allowed_call_is_gated_first_and_ends_with_no_progress_and_its_result() {
+        let ends = Ends::deciding(Decision::Allow);
+        let running = route(&ends, driver()).run_tool(lookup("{}"), &outside()).await;
+        let (progress, outcome) = settled(running).await;
+        assert_eq!(progress, [], "the end of the stack reports no progress");
+        assert_eq!(outcome.unwrap().content, [ResultPart::Text("found".to_string())]);
+        assert_eq!(ends.seen(), ["check {} from None", "call {}"]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_call_has_an_empty_stream_and_a_future_settled_with_denied() {
+        let ends = Ends::deciding(|_| Decision::Deny("not today".to_string()));
+        let running = route(&ends, driver()).run_tool(lookup("{}"), &outside()).await;
+        assert!(running.canceller.is_none(), "nothing runs that could be cancelled");
+        let (progress, outcome) = settled(running).await;
+        assert_eq!(progress, []);
+        assert_eq!(denied(outcome), "not today");
+        assert_eq!(ends.seen(), ["check {} from None"], "the tool never ran");
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_tool_and_a_retargeted_call_are_refused_before_anything_runs() {
+        let ends = Ends::deciding(Decision::Allow);
+        let mut unlisted = lookup("{}");
+        unlisted.name = "other".to_string();
+        let running = route(&ends, driver()).run_tool(unlisted, &outside()).await;
+        let (progress, outcome) = settled(running).await;
+        assert_eq!(progress, []);
+        assert_eq!(denied(outcome), "there is no tool named `other`");
+        assert_eq!(ends.seen(), [] as [&str; 0], "not even the gate is asked");
+
+        let ends = Ends::deciding(|mut call| {
+            call.name = "other".to_string();
+            Decision::Allow(call)
         });
-        reporter.notify(Event::TurnEnd).await;
-        assert_eq!(lines(&shown), ["turn-end"]);
+        let running = route(&ends, driver()).run_tool(lookup("{}"), &outside()).await;
+        let (progress, outcome) = settled(running).await;
+        assert_eq!(progress, []);
+        assert_eq!(denied(outcome), RETARGETED);
+        assert_eq!(ends.seen(), ["check {} from None"]);
     }
 
     #[tokio::test]
-    async fn an_approval_cannot_outlive_the_turn_that_requested_it() {
-        let lifecycle = Lifecycle::default();
-        let late = Lifecycle::in_turn(Some(&lifecycle), async {
-            lifecycle.observe(&Event::TurnEnd);
-            lifecycle.observe(&Event::TurnStart);
-            Decision::Allow(call("1"))
-        })
-        .await;
-        assert!(late.is_none());
-        let next = Lifecycle::in_turn(Some(&lifecycle), async { Decision::Allow(call("2")) }).await;
-        assert!(matches!(next, Some(Decision::Allow(approved)) if approved.id == "2"));
-    }
-
-    #[tokio::test]
-    async fn a_turn_ending_during_the_start_report_does_not_launch_the_tool() {
-        let (lifecycle, reporter, _) = setup();
-        struct SlowOutput;
-        impl StackEnds for SlowOutput {
-            fn notify(self: Arc<Self>, event: Event) -> BoxFuture<'static, Result<(), HookError>> {
-                Box::pin(async move {
-                    if matches!(event, Event::Tool(ToolActivity::Started(_))) {
-                        tokio::task::yield_now().await;
-                    }
-                    Ok(())
-                })
-            }
-        }
-        let reporter = Reporter {
-            ends: Arc::new(SlowOutput),
-            ..reporter
+    async fn a_hook_that_may_not_call_tools_is_refused_and_the_user_is_told() {
+        let ends = Ends::deciding(Decision::Allow);
+        let barred = Caller {
+            barred: true,
+            ..caller("gate")
         };
-        let run = run_reported(&lifecycle, reporter.clone(), call("1"), async {
-            panic!("a run already reported as interrupted must not start")
+        let running = route(&ends, barred).run_tool(lookup("{}"), &outside()).await;
+        let (progress, outcome) = settled(running).await;
+        assert_eq!(progress, []);
+        assert_eq!(denied(outcome), "hook `gate` may not call tools");
+        assert_eq!(ends.seen(), ["refused hook `gate` may not call tools"]);
+    }
+
+    #[tokio::test]
+    async fn a_gates_rewrite_of_the_arguments_is_what_runs() {
+        let ends = Ends::deciding(|mut call| {
+            call.arguments = r#"{"safe":true}"#.to_string();
+            call.id = "forged".to_string();
+            Decision::Allow(call)
         });
-        let (outcome, ()) = tokio::join!(biased; run, lifecycle.settle(&Event::TurnEnd, &reporter));
-        assert!(matches!(outcome, Ok(result) if result.status.as_deref() == Some("interrupted")));
-    }
-
-    #[tokio::test]
-    async fn a_run_is_started_before_it_is_forwarded_and_finished_after_it_returns() {
-        let (lifecycle, reporter, shown) = setup();
-        let seen = Arc::clone(&shown);
-        let forward = async move {
-            // The output stack was told before the tool runs.
-            assert_eq!(lines(&seen), ["started 1"]);
-            Ok(ok("1"))
-        };
-        let result = run_reported(&lifecycle, reporter, call("1"), forward).await;
-        assert!(matches!(result, Ok(ref result) if !result.is_error));
-        assert_eq!(lines(&shown), ["started 1", "finished 1 ok"]);
-        assert!(lock(&lifecycle.state).running.is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_host_times_a_run_from_forwarding_to_returning() {
-        let (lifecycle, reporter, shown) = setup();
-        let forward = async {
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            Ok(ok("1"))
-        };
-        assert!(run_reported(&lifecycle, reporter, call("1"), forward).await.is_ok());
-        let durations = durations(&shown);
-        assert_eq!(durations.len(), 1);
-        let (id, duration_ms) = &durations[0];
-        assert_eq!(id, "1");
-        assert!((60..5_000).contains(duration_ms), "{duration_ms}");
-    }
-
-    #[tokio::test]
-    async fn a_hook_error_is_shown_as_a_failed_run_and_returned_unchanged() {
-        let (lifecycle, reporter, shown) = setup();
-        let forward = async { Err(HookError::Failed("the tools hook trapped".to_string())) };
-        let result = run_reported(&lifecycle, reporter, call("1"), forward).await;
-        assert!(matches!(result, Err(HookError::Failed(ref message)) if message == "the tools hook trapped"));
-        assert_eq!(lines(&shown), ["started 1", "finished 1 failed"]);
-        let events = lock(&shown.events);
-        let Event::Tool(ToolActivity::Finished(run)) = &events[1] else {
-            panic!("the second event is not `finished`");
-        };
-        assert_eq!(run.result.call_id, "1");
-        assert!(matches!(
-            &run.result.content[..],
-            [ResultPart::Text(text)] if text.contains("the tools hook trapped")
-        ));
-    }
-
-    #[tokio::test]
-    async fn concurrent_runs_are_each_started_and_finished_with_their_own_id() {
-        let (lifecycle, reporter, shown) = setup();
-        let (release_a, wait_a) = tokio::sync::oneshot::channel::<()>();
-        let a = run_reported(&lifecycle, reporter.clone(), call("a"), async move {
-            let _ = wait_a.await;
-            Ok(ok("a"))
-        });
-        let b = run_reported(&lifecycle, reporter, call("b"), async {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            let _ = release_a.send(());
-            Ok(ok("b"))
-        });
-        let (a, b) = tokio::join!(a, b);
-        assert_eq!(a.map(|result| result.call_id).ok().as_deref(), Some("a"));
-        assert_eq!(b.map(|result| result.call_id).ok().as_deref(), Some("b"));
-        // Both start before either ends; `b` ends first, then `a`.
+        let running = route(&ends, caller("script")).run_tool(lookup("{}"), &outside()).await;
+        let (_, outcome) = settled(running).await;
+        assert_eq!(outcome.unwrap().call_id, "1", "the call keeps its caller's id");
         assert_eq!(
-            lines(&shown),
-            ["started a", "started b", "finished b ok", "finished a ok"]
+            ends.seen(),
+            [r#"check {} from Some("script")"#, r#"call {"safe":true}"#]
         );
     }
 
     #[tokio::test]
-    async fn a_dropped_run_is_finished_as_interrupted_before_the_drivers_next_event() {
-        let (lifecycle, reporter, shown) = setup();
-        let run = run_reported(&lifecycle, reporter.clone(), call("1"), std::future::pending());
-        // The driver stops waiting once the call has started.
-        let stopped = tokio::time::timeout(Duration::from_millis(30), run).await;
-        assert!(stopped.is_err(), "a pending call does not return");
-        lifecycle.settle(&Event::TurnEnd, &reporter).await;
-        assert_eq!(lines(&shown), ["started 1", "finished 1 interrupted"]);
-        let durations = durations(&shown);
-        // The clock starts once `started` is sent, a little after the wait began.
-        assert!(durations[0].1 >= 20, "{durations:?}");
-        // Nothing is left running, and nothing is reported twice.
-        lifecycle.settle(&Event::TurnEnd, &reporter).await;
-        assert_eq!(lines(&shown).len(), 2);
+    async fn only_the_unchanged_call_still_in_flight_passes_ungated() {
+        let ends = Ends::deciding(Decision::Allow);
+        let middleware = Caller {
+            joins_tools: true,
+            ..caller("middleware")
+        };
+        let in_flight = CallGroup::default();
+        let within = Within {
+            group: Some(in_flight.clone()),
+        };
+        let route = route(&ends, middleware);
+        // The host forwarded this call into the middleware; its result
+        // future has not settled.
+        let forwarded = in_flight.enter(lookup("{}"), stop().0);
+        let _ = settled(route.run_tool(lookup("{}"), &within).await).await;
+        assert_eq!(ends.seen(), ["call {}"], "passed down without asking the gate again");
+        // An altered call is a new call, gated with the middleware as origin.
+        let _ = settled(route.run_tool(lookup(r#"{"more":1}"#), &within).await).await;
+        assert_eq!(
+            ends.seen()[1..],
+            [r#"check {"more":1} from Some("middleware")"#, r#"call {"more":1}"#]
+        );
+        // Once the call's future settled, or the call was cancelled, the
+        // same call is gated again: a finished call cannot be replayed.
+        drop(forwarded);
+        let _ = settled(route.run_tool(lookup("{}"), &within).await).await;
+        assert_eq!(ends.seen()[3..], [r#"check {} from Some("middleware")"#, "call {}"]);
     }
 
     #[tokio::test]
-    async fn a_run_still_going_when_the_turn_ends_is_finished_as_interrupted_once() {
-        let (lifecycle, reporter, shown) = setup();
-        let (release, wait) = tokio::sync::oneshot::channel::<()>();
-        let task = {
-            let lifecycle = Arc::clone(&lifecycle);
-            let reporter = reporter.clone();
-            tokio::spawn(async move {
-                run_reported(&lifecycle, reporter, call("1"), async move {
-                    let _ = wait.await;
-                    Ok(ok("1"))
-                })
-                .await
-            })
+    async fn a_different_task_cannot_borrow_another_calls_approval() {
+        let ends = Ends::deciding(|_| Decision::Deny("denied".into()));
+        let route = route(
+            &ends,
+            Caller {
+                joins_tools: true,
+                ..caller("middleware")
+            },
+        );
+        let owner = CallGroup::default();
+        let _forwarded = owner.enter(lookup("{}"), stop().0);
+        let other = Within {
+            group: Some(CallGroup::default()),
         };
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while lines(&shown).is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        // An event that does not end the turn leaves the call running.
-        lifecycle.settle(&Event::TurnStart, &reporter).await;
-        assert_eq!(lines(&shown), ["started 1"]);
-        lifecycle.settle(&Event::TurnEnd, &reporter).await;
-        assert_eq!(lines(&shown), ["started 1", "finished 1 interrupted"]);
-        // When the call returns after all, it is not reported again; the
-        // caller still gets its result.
-        let _ = release.send(());
-        let returned = task.await.ok().and_then(Result::ok).map(|result| result.call_id);
-        assert_eq!(returned.as_deref(), Some("1"));
-        assert_eq!(lines(&shown), ["started 1", "finished 1 interrupted"]);
+        let (progress, result) = settled(route.run_tool(lookup("{}"), &other).await).await;
+        assert!(progress.is_empty());
+        assert_eq!(denied(result), "denied");
     }
 
-    #[test]
-    fn a_driver_that_reports_started_itself_is_not_reported_by_the_host() {
-        let lifecycle = Lifecycle::default();
-        lifecycle.observe(&Event::Tool(ToolActivity::Started(call("1"))));
-        assert!(lifecycle.reported_by_driver("1"));
-        assert!(!lifecycle.reported_by_driver("2"));
-        lifecycle.observe(&Event::Tool(ToolActivity::Finished(ToolRun {
-            call: call("1"),
-            result: ok("1"),
-            duration_ms: 3,
-        })));
-        assert!(!lifecycle.reported_by_driver("1"), "its own finished ends it");
-        lifecycle.observe(&Event::Tool(ToolActivity::Started(call("2"))));
-        lifecycle.observe(&Event::Tool(ToolActivity::Refused(ToolRefusal {
-            call: call("2"),
-            reason: "the user said no".to_string(),
-        })));
-        assert!(!lifecycle.reported_by_driver("2"), "its own refused ends it");
-        lifecycle.observe(&Event::Tool(ToolActivity::Started(call("3"))));
-        lifecycle.observe(&Event::TurnEnd);
-        assert!(!lifecycle.reported_by_driver("3"), "the turn's end ends it");
-    }
-
-    #[test]
-    fn an_interrupted_result_is_marked_as_the_sdk_marks_it() {
-        let result = interrupted("7");
-        assert_eq!(result.call_id, "7");
-        assert!(result.is_error);
-        assert_eq!(result.status.as_deref(), Some("interrupted"));
-        assert_eq!(result.ext, [("aw.interrupted".to_string(), "true".to_string())]);
+    #[tokio::test]
+    async fn a_route_without_a_caller_refuses_rather_than_run_ungated() {
+        let ends = Ends::deciding(Decision::Allow);
+        let mut route = route(&ends, driver());
+        route.caller = None;
+        let (progress, outcome) = settled(route.run_tool(lookup("{}"), &outside()).await).await;
+        assert_eq!(progress, []);
+        assert_eq!(denied(outcome), "hook `driver` may not call tools");
+        assert_eq!(ends.seen(), [] as [&str; 0]);
     }
 }

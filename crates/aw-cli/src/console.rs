@@ -322,11 +322,15 @@ impl Console for ChatConsole {
         self.block.set(lines);
     }
 
-    fn live(&self, hook: &str, lines: Vec<String>) {
+    fn live_order(&self, hooks: Vec<String>) {
+        self.block.set_live_order(hooks);
+    }
+
+    fn live_lines(&self, hook: &str, lines: Vec<String>) {
         self.block.set_live(hook, lines);
     }
 
-    fn clear_live(&self) {
+    fn clear_live_lines(&self) {
         self.block.clear_live();
     }
 

@@ -57,6 +57,9 @@ pub trait StackEnds: Send + Sync + 'static {
     /// `tools.call`: refused, since no hook has the tool. A call reaches
     /// here only after the host's gating (or as a middleware's in-flight
     /// call passed down), so the end itself runs nothing.
+    ///
+    /// The end reports no progress: the caller gets an empty progress
+    /// stream, and this answer as the call's result future.
     fn call(self: Arc<Self>, call: ToolCall) -> BoxFuture<'static, Result<ToolResult, HookError>> {
         Box::pin(async move { Err(unknown_tool(&call)) })
     }

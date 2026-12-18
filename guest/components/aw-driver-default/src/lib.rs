@@ -8,30 +8,32 @@
 //! refused result and the loop goes on. A failed turn ends; in a one-shot run
 //! it ends the run with the error.
 //!
-//! The output stack sees each completion as it streams and hears
-//! `session-start`, `turn-start` and `turn-end` around each turn, `refused`
-//! for each call that did not run, `error` for a failure that ended a turn
-//! other than the completion's own (which it saw in the stream), and
-//! `session-end`, also when the session ends with an error. The host, not
-//! the driver, reports a call `started` once the gates allow it and
-//! `finished` when it returns, timing it.
+//! Ctrl-C during a tool call stops it: its result is `[interrupted by the
+//! user]`, the later calls of the same message are recorded as not run
+//! without starting, and the turn ends as an interrupted completion does.
+//! Live progress goes to the output stack only, never into the conversation.
 //!
-//! Ctrl-C while a call runs stops waiting for it: that call and the step's
-//! calls not yet run get an interrupted result, the results are recorded
-//! and the turn ends without another completion. The host reports the
-//! running call as interrupted.
+//! The output stack sees each completion as it streams and hears
+//! `session-start`, `turn-start` and `turn-end` around each turn, each tool
+//! call's progress, `refused` for each call that did not run, `error` for
+//! a failure that ended a turn other than the completion's own (which it saw
+//! in the stream), and `session-end`, also when the session ends with an
+//! error. The host, not the driver, reports a call `started` once the gates
+//! allow it and `finished` when it returns or is interrupted, timing it.
 //!
 //! `queued = "between-steps"` (the default) takes waiting user messages
 //! after tool results, before the next completion. `queued = "next-turn"`
-//! leaves them for later turns. Set this in the manifest: the host currently
-//! keeps driver settings fixed for the session. Slash commands are never
-//! taken into a running turn.
+//! leaves them for later turns. Slash commands always wait for a later turn.
+//!
+//! Independently, `reload = "next-step"` (the default) lets the host apply
+//! eligible manifest changes after tool results and any waiting messages,
+//! before the next completion. `reload = "next-turn"` leaves all reloads
+//! for the turn boundary. The driver reads both settings once per turn.
 
-use std::pin::pin;
-use std::task::Poll;
+use std::ops::ControlFlow;
 
 use aw::prelude::*;
-use aw::{Conversation, ToolRefusal, context, driver, input, model, output, terminal, tools};
+use aw::{Conversation, ToolOutcome, ToolRefusal, context, driver, input, model, output, terminal, tools};
 use serde::Deserialize;
 
 /// The driver's config.
@@ -48,6 +50,19 @@ struct Loop {
     #[config(one_of = ["between-steps", "next-turn"], default = "between-steps")]
     #[setting(runtime, command, one_of = ["between-steps", "next-turn"], default = "between-steps")]
     queued: Queued,
+    /// Allow eligible manifest changes between tool steps or wait for the next turn.
+    #[serde(default)]
+    #[config(one_of = ["next-step", "next-turn"], default = "next-step")]
+    #[setting(runtime, one_of = ["next-step", "next-turn"], default = "next-step")]
+    reload: Reload,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Reload {
+    #[default]
+    NextStep,
+    NextTurn,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -131,12 +146,11 @@ impl Loop {
     async fn turns(&self) -> Result<(), Failure> {
         while let Some(message) = input::next().await? {
             // The driver instance lives for the session. Read its runtime
-            // policy after the host applies changes at the input boundary,
-            // then keep that policy fixed for the whole turn.
-            let queued = aw::config::<Self>()?.queued;
+            // settings at the input boundary and keep them for the whole turn.
+            let Self { queued, reload, .. } = aw::config::<Self>()?;
             Conversation::append(&message)?;
             output::notify(Event::TurnStart).await?;
-            let turn = match self.turn(queued).await {
+            let turn = match self.turn(queued, reload).await {
                 Ok(()) => None,
                 Err(failure) => Some(failure.show().await),
             };
@@ -151,7 +165,7 @@ impl Loop {
     }
 
     /// Completes and runs tools until the model answers without tool calls.
-    async fn turn(&self, queued: Queued) -> Result<(), Failure> {
+    async fn turn(&self, queued: Queued, reload: Reload) -> Result<(), Failure> {
         for _ in 0..self.max_steps {
             let req = request().await?;
             let completion = driver::render(complete(req.clone())).await.map_err(|error| Failure {
@@ -162,33 +176,56 @@ impl Loop {
             if !completion.message.is_empty() {
                 Conversation::append(&completion.message)?;
             }
-            if completion.calls.is_empty() {
+            let (results, interrupted) = run_calls(completion.calls, |call| run_tool(call, &req)).await?;
+            if interrupted {
+                // Like a completion the user interrupted: the turn ends
+                // here, and messages still queued stay with the user.
+                Conversation::append(&Message::tool_results(results))?;
                 return Ok(());
             }
-            let mut results = Vec::with_capacity(completion.calls.len());
-            let mut calls = completion.calls.into_iter();
-            while let Some(call) = calls.next() {
-                match run_tool(call, &req).await? {
-                    Ran::Done(result) => results.push(result),
-                    Ran::Interrupted(result) => {
-                        // Every call the model made needs a result; the
-                        // ones not run were interrupted too.
-                        results.push(result);
-                        results.extend(calls.map(|call| ToolResult::interrupted(&call.id)));
-                        Conversation::append(&Message::tool_results(results))?;
-                        return Ok(());
-                    }
-                }
+            let flow = finish_completion(
+                results,
+                queued,
+                reload,
+                Conversation::append,
+                input::take_waiting,
+                aw::turn::step,
+            )
+            .await?;
+            if flow.is_break() {
+                return Ok(());
             }
-            queued
-                .finish_step(results, Conversation::append, input::take_waiting)
-                .await?;
         }
         Err(Failure::new(aw::Error::Backend(format!(
             "the model called tools {} times in one turn, so the turn was stopped; raise `max_steps` in the driver's config to allow more",
             self.max_steps
         ))))
     }
+}
+
+/// Each tool call produces one result, including refusals. A completion
+/// without calls ends the turn without offering a step boundary.
+async fn finish_completion<W, S>(
+    results: Vec<ToolResult>,
+    queued: Queued,
+    reload: Reload,
+    append: impl FnMut(&Message) -> aw::Result<()>,
+    take_waiting: impl FnOnce() -> W,
+    step: impl FnOnce() -> S,
+) -> aw::Result<ControlFlow<()>>
+where
+    W: Future<Output = aw::Result<Vec<Message>>>,
+    S: Future<Output = aw::Result<aw::turn::StepOutcome>>,
+{
+    if results.is_empty() {
+        return Ok(ControlFlow::Break(()));
+    }
+    queued.finish_step(results, append, take_waiting).await?;
+    if reload == Reload::NextStep {
+        // request() lists tools again regardless of the outcome.
+        step().await?;
+    }
+    Ok(ControlFlow::Continue(()))
 }
 
 /// The request for the next completion: the conversation and the tools on
@@ -213,48 +250,64 @@ fn complete(req: Request) -> Events {
     events
 }
 
-/// What running one call gave the model.
+/// Runs `call` if it was offered, and returns what the model is told and
+/// whether the user interrupted it. The host consults the gates on the
+/// call; a call they deny is reported as refused. The call's live progress
+/// goes to the output stack only, never into the conversation.
+async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<Ran> {
+    if let Some(reason) = unoffered(&call, req) {
+        return Ok(Ran::Done(refuse(call, reason).await?));
+    }
+    match driver::run_tool(call.clone()).await? {
+        ToolOutcome::Ran(result) => Ok(Ran::Done(result)),
+        ToolOutcome::Refused(reason) => Ok(Ran::Done(refusal(call, reason).0)),
+        // The host reports the call finished as interrupted.
+        ToolOutcome::Interrupted { .. } => Ok(Ran::Interrupted(ToolResult::interrupted(&call.id))),
+        // An outcome this driver does not know: the model sees it failed.
+        _ => Ok(Ran::Done(ToolResult::error(
+            &call.id,
+            "the tool call ended in a way the driver does not know",
+        ))),
+    }
+}
+
+/// How one tool call of a step ended, for the step.
 #[derive(Debug, PartialEq)]
 enum Ran {
-    /// The call ran, failed or was refused: its result.
+    /// The call is over: the model is told this result.
     Done(ToolResult),
-    /// The user interrupted the turn while the call ran.
+    /// The user interrupted the call: this result is recorded and the turn
+    /// ends.
     Interrupted(ToolResult),
 }
 
-/// Runs `call` if it was offered, and returns what the model is told. The
-/// host consults the gates on `tools::call` and tells the output stack when
-/// an allowed call starts and finishes; a call they deny comes back as
-/// `denied` and is reported here as refused. Ctrl-C stops waiting for the
-/// call.
-async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<Ran> {
-    if let Some(reason) = unoffered(&call, req) {
-        return refuse(call, reason).await.map(Ran::Done);
+/// Runs the calls of one assistant message in order with `run`. When the
+/// user interrupts one, every call after it is recorded as not run, and
+/// none of them starts. Returns a result for every call, so each tool use
+/// keeps its result, and whether the step was interrupted.
+async fn run_calls<F: std::future::Future<Output = aw::Result<Ran>>>(
+    calls: Vec<ToolCall>,
+    mut run: impl FnMut(ToolCall) -> F,
+) -> aw::Result<(Vec<ToolResult>, bool)> {
+    let mut results = Vec::with_capacity(calls.len());
+    let mut calls = calls.into_iter();
+    for call in calls.by_ref() {
+        match run(call).await? {
+            Ran::Done(result) => results.push(result),
+            Ran::Interrupted(result) => {
+                results.push(result);
+                results.extend(calls.map(|call| not_run(&call)));
+                return Ok((results, true));
+            }
+        }
     }
-    let Some(returned) = unless_interrupted(tools::call(call.clone()), terminal::interrupted()).await else {
-        return Ok(Ran::Interrupted(ToolResult::interrupted(&call.id)));
-    };
-    match outcome(&call, returned) {
-        Outcome::Ran(result) => Ok(Ran::Done(result)),
-        Outcome::Refused(reason) => refuse(call, reason).await.map(Ran::Done),
-    }
+    Ok((results, false))
 }
 
-/// What `work` returns, or `None` when `interrupt` completes first, which
-/// drops `work`. Checks `interrupt` first each time.
-async fn unless_interrupted<T>(
-    work: impl std::future::Future<Output = T>,
-    interrupt: impl std::future::Future<Output = ()>,
-) -> Option<T> {
-    let mut work = pin!(work);
-    let mut interrupt = pin!(interrupt);
-    std::future::poll_fn(move |cx| {
-        if interrupt.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(None);
-        }
-        work.as_mut().poll(cx).map(Some)
-    })
-    .await
+/// The result of a call that never started because the turn was
+/// interrupted before it.
+fn not_run(call: &ToolCall) -> ToolResult {
+    ToolResult::error(&call.id, "not run: the turn was interrupted")
 }
 
 /// Why `call` is refused before it reaches the host: it names a tool that
@@ -265,24 +318,6 @@ fn unoffered(call: &ToolCall, req: &Request) -> Option<String> {
         None
     } else {
         Some(format!("there is no tool named `{}`", call.name))
-    }
-}
-
-/// How a call to the tools stack ended.
-#[derive(Debug, PartialEq)]
-enum Outcome {
-    /// The call ran, successfully or not: the model is told its result.
-    Ran(ToolResult),
-    /// The gates, or the host, refused the call for this reason.
-    Refused(String),
-}
-
-/// What `tools::call` returning `result` means for `call`.
-fn outcome(call: &ToolCall, result: aw::Result<ToolResult>) -> Outcome {
-    match result {
-        Ok(result) => Outcome::Ran(result),
-        Err(aw::Error::Denied(reason)) => Outcome::Refused(reason),
-        Err(error) => Outcome::Ran(ToolResult::error(&call.id, error.to_string())),
     }
 }
 
@@ -348,6 +383,91 @@ mod tests {
     }
 
     #[test]
+    fn reload_config_defaults_and_accepts_both_policies() {
+        let default: Loop = serde_json::from_str("{}").unwrap();
+        assert_eq!(default.reload, Reload::NextStep);
+        for (text, expected) in [("next-step", Reload::NextStep), ("next-turn", Reload::NextTurn)] {
+            let config: Loop = serde_json::from_value(serde_json::json!({"reload": text})).unwrap();
+            assert_eq!(config.reload, expected);
+        }
+    }
+
+    #[test]
+    fn invalid_reload_config_is_an_invalid_input_error() {
+        let result: aw::Result<Loop> = serde_json::from_str(r#"{"reload":"immediately"}"#).map_err(Into::into);
+        let error = result.unwrap_err();
+        assert!(matches!(error, aw::Error::InvalidInput(_)));
+        let message = error.to_string();
+        assert!(message.starts_with("invalid input:"), "{message}");
+        assert!(
+            message.contains("next-step") && message.contains("next-turn"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn reload_follows_tool_results_and_any_waiting_messages_independently_of_queued() {
+        let cases: &[(Queued, Reload, &[&str])] = &[
+            (
+                Queued::BetweenSteps,
+                Reload::NextStep,
+                &["tools", "take-waiting", "user", "step"],
+            ),
+            (
+                Queued::BetweenSteps,
+                Reload::NextTurn,
+                &["tools", "take-waiting", "user"],
+            ),
+            (Queued::NextTurn, Reload::NextStep, &["tools", "step"]),
+            (Queued::NextTurn, Reload::NextTurn, &["tools"]),
+        ];
+        for &(queued, reload, expected) in cases {
+            let calls = RefCell::new(Vec::new());
+            let results = vec![ToolResult::ok("first", "one"), ToolResult::ok("second", "two")];
+            let flow = finish(finish_completion(
+                results.clone(),
+                queued,
+                reload,
+                |message| {
+                    if message.role == Role::Tool {
+                        assert_eq!(*message, Message::tool_results(results.clone()));
+                        calls.borrow_mut().push("tools");
+                    } else {
+                        assert_eq!(*message, Message::user("waiting"));
+                        calls.borrow_mut().push("user");
+                    }
+                    Ok(())
+                },
+                || {
+                    calls.borrow_mut().push("take-waiting");
+                    ready(Ok(vec![Message::user("waiting")]))
+                },
+                || {
+                    calls.borrow_mut().push("step");
+                    ready(Ok(aw::turn::StepOutcome::Reloaded))
+                },
+            ))
+            .unwrap();
+            assert!(flow.is_continue());
+            assert_eq!(*calls.borrow(), expected, "{queued:?}, {reload:?}");
+        }
+    }
+
+    #[test]
+    fn a_turn_without_tool_calls_ends_without_a_step_boundary() {
+        let flow = finish(finish_completion(
+            Vec::new(),
+            Queued::BetweenSteps,
+            Reload::NextStep,
+            |_| panic!("no tool results to append"),
+            || async { panic!("waiting messages belong to the next turn") },
+            || async { panic!("no step boundary without tool calls") },
+        ))
+        .unwrap();
+        assert!(flow.is_break());
+    }
+
+    #[test]
     fn between_steps_takes_messages_after_appending_tool_results() {
         let messages = RefCell::new(Vec::new());
         let calls = RefCell::new(Vec::new());
@@ -409,13 +529,16 @@ mod tests {
     fn a_queue_failure_propagates_after_tool_results_are_saved() {
         let mut messages = Vec::new();
         let error = aw::Error::Backend("input failed".to_string());
-        let result = finish(Queued::BetweenSteps.finish_step(
+        let result = finish(finish_completion(
             vec![ToolResult::ok("call", "done")],
+            Queued::BetweenSteps,
+            Reload::NextStep,
             |message| {
                 messages.push(message.clone());
                 Ok(())
             },
             || ready(Err(error.clone())),
+            || async { panic!("a failed step must not offer a reload") },
         ));
         assert_eq!(result, Err(error));
         assert_eq!(messages.len(), 1);
@@ -450,8 +573,6 @@ mod tests {
 
     #[test]
     fn a_call_the_gates_deny_is_refused_with_their_reason() {
-        let denied = outcome(&call("read_file"), Err(aw::Error::Denied("the user said no".into())));
-        assert_eq!(denied, Outcome::Refused("the user said no".into()));
         let (result, activity) = refusal(call("read_file"), "the user said no".into());
         assert_eq!(result.call_id, "call_1");
         assert!(result.is_error);
@@ -460,6 +581,14 @@ mod tests {
             activity,
             ToolActivity::Refused(ToolRefusal::new(call("read_file"), "the user said no"))
         );
+    }
+
+    #[test]
+    fn an_interrupted_call_is_recorded_as_interrupted() {
+        let result = ToolResult::interrupted("call_1");
+        assert!(result.is_error && result.is_interrupted());
+        assert_eq!(result.text(), "[interrupted by the user]");
+        assert_eq!(result.status.as_deref(), Some("interrupted"));
     }
 
     #[test]
@@ -478,31 +607,56 @@ mod tests {
     }
 
     #[test]
-    fn a_call_that_returns_first_gives_its_result() {
-        let returned = finish(unless_interrupted(ready(7), std::future::pending::<()>()));
-        assert_eq!(returned, Some(7));
+    fn calls_after_an_interrupted_one_never_start_and_are_recorded_as_not_run() {
+        let calls = vec![
+            ToolCall::new("a", "read_file", "{}"),
+            ToolCall::new("b", "shell", "{}"),
+            ToolCall::new("c", "shell", "{}"),
+            ToolCall::new("d", "read_file", "{}"),
+        ];
+        let started = RefCell::new(Vec::new());
+        let (results, interrupted_step) = finish(run_calls(calls, |call| {
+            started.borrow_mut().push(call.id.clone());
+            ready(Ok(if call.id == "b" {
+                Ran::Interrupted(ToolResult::interrupted(&call.id))
+            } else {
+                Ran::Done(ToolResult::ok(&call.id, "done"))
+            }))
+        }))
+        .unwrap();
+        assert!(interrupted_step, "the turn must end as interrupted");
+        assert_eq!(*started.borrow(), ["a", "b"]);
+        let ids: Vec<_> = results.iter().map(|result| result.call_id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d"], "every tool use keeps its result, in order");
+        assert_eq!(results[0], ToolResult::ok("a", "done"));
+        assert_eq!(results[1].text(), "[interrupted by the user]");
+        for result in &results[2..] {
+            assert!(result.is_error);
+            assert_eq!(result.text(), "not run: the turn was interrupted");
+        }
     }
 
     #[test]
-    fn an_interrupt_stops_waiting_for_the_call() {
-        let returned = finish(unless_interrupted(std::future::pending::<u32>(), ready(())));
-        assert_eq!(returned, None);
-        // The interrupt wins when both are ready: the user asked to stop.
-        assert_eq!(finish(unless_interrupted(ready(7), ready(()))), None);
+    fn a_step_without_an_interrupt_runs_every_call() {
+        let calls = vec![ToolCall::new("a", "read_file", "{}"), ToolCall::new("b", "shell", "{}")];
+        let (results, interrupted_step) = finish(run_calls(calls, |call| {
+            ready(Ok(Ran::Done(ToolResult::ok(&call.id, "done"))))
+        }))
+        .unwrap();
+        assert!(!interrupted_step);
+        assert_eq!(results, [ToolResult::ok("a", "done"), ToolResult::ok("b", "done")]);
     }
 
     #[test]
-    fn an_interrupted_call_gets_an_interrupted_result() {
-        let result = ToolResult::interrupted("call_1");
-        assert!(result.is_error && result.is_interrupted());
-        assert_eq!(result.call_id, "call_1");
-    }
-
-    #[test]
-    fn other_failures_are_results_the_model_sees() {
-        let ran = outcome(&call("read_file"), Err(aw::Error::Backend("disk on fire".into())));
-        assert_eq!(ran, Outcome::Ran(ToolResult::error("call_1", "disk on fire")));
-        let ok = ToolResult::ok("call_1", "contents");
-        assert_eq!(outcome(&call("read_file"), Ok(ok.clone())), Outcome::Ran(ok));
+    fn a_failed_call_stops_the_step_without_starting_the_rest() {
+        let calls = vec![ToolCall::new("a", "read_file", "{}"), ToolCall::new("b", "shell", "{}")];
+        let mut started = 0;
+        let error = aw::Error::Backend("output failed".into());
+        let result = finish(run_calls(calls, |_| {
+            started += 1;
+            ready(Err(error.clone()))
+        }));
+        assert_eq!(result, Err(error));
+        assert_eq!(started, 1);
     }
 }

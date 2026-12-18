@@ -1,0 +1,20 @@
+call call {"id":"call-1","name":"delete_file","arguments":"{\"path\":\"finished/issue-draft.md\"}"}
+ok {"call_id":"call-1","content":[{"Text":"deleted /work/finished/issue-draft.md"}],"is_error":false,"status":null,"ext":[]}
+call call {"id":"call-1","name":"read_file","arguments":"{\"path\":\"finished/issue-draft.md\"}"}
+ok {"call_id":"call-1","content":[{"Text":"could not read /work/finished/issue-draft.md: it does not exist"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"delete_file","arguments":"{\"path\":\"finished/issue-draft.md\"}"}
+ok {"call_id":"call-1","content":[{"Text":"could not delete /work/finished/issue-draft.md: it does not exist"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"delete_file","arguments":"{\"path\":\"finished\"}"}
+ok {"call_id":"call-1","content":[{"Text":"could not delete /work/finished: it is a directory; `delete_file` deletes only files"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"list_dir","arguments":"{\"path\":\"finished\"}"}
+ok {"call_id":"call-1","content":[{"Text":"/work/finished is empty"}],"is_error":false,"status":null,"ext":[]}
+call call {"id":"call-1","name":"delete_file","arguments":"{\"path\":\"drafts\"}"}
+ok {"call_id":"call-1","content":[{"Text":"could not delete /work/drafts: it is a directory; `delete_file` deletes only files"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"delete_file","arguments":"{\"path\":\".\"}"}
+ok {"call_id":"call-1","content":[{"Text":"could not delete /work/.: it is a directory; `delete_file` deletes only files"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"read_file","arguments":"{\"path\":\"drafts/keep.md\"}"}
+ok {"call_id":"call-1","content":[{"Text":"keep\n"}],"is_error":false,"status":null,"ext":[]}
+call call {"id":"call-1","name":"delete_file","arguments":"{\"path\":\"/ungranted/outside.txt\"}"}
+ok {"call_id":"call-1","content":[{"Text":"could not delete /ungranted/outside.txt: it is outside the directories this hook may use"}],"is_error":true,"status":null,"ext":[]}
+call call {"id":"call-1","name":"delete_file","arguments":"{\"path\":\"../outside.txt\"}"}
+ok {"call_id":"call-1","content":[{"Text":"could not delete /work/../outside.txt: it is outside the directories this hook may use, or read-only; symbolic links do not lead out of them"}],"is_error":true,"status":null,"ext":[]}

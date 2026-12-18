@@ -197,6 +197,11 @@ async fn read_all(pipe: Option<Pipe>) -> Vec<u8> {
 }
 
 impl Child {
+    /// The time limit in milliseconds that [`Child::wait`] applies.
+    pub fn time_limit(&self) -> u64 {
+        self.child.time_limit()
+    }
+
     /// Closes the program's input and waits for it to end, at most the
     /// hook's `limits.call_timeout_ms` from now: then the program is killed.
     /// Read its output while waiting, or a program that fills its output

@@ -242,14 +242,17 @@ fn a_line_shows_while_the_call_runs_and_ends_with_a_mark_and_its_time() {
     let terminal = ScriptedTerminal::chat(["go"]).color(false);
     agent(&home, &fake, &allow_probe(), &terminal).outcome();
     let screen = terminal.screen();
-    // While each call ran, its line was live, with a spinner.
+    // While each call ran, its line was live, with a spinner and its time.
     let live: Vec<String> = terminal
         .live_history()
         .into_iter()
         .filter(|(hook, _)| hook == "ui")
         .flat_map(|(_, lines)| lines)
         .collect();
-    assert!(live.iter().any(|line| line.ends_with(" probe ms = 400")), "{live:?}");
+    assert!(
+        live.iter().any(|line| line.ends_with(" probe ms = 400  0s")),
+        "{live:?}"
+    );
     assert!(live.iter().any(|line| line.contains(" probe fail = ")), "{live:?}");
     assert!(
         terminal.live_now().is_empty(),
@@ -280,8 +283,8 @@ fn calls_running_at_once_keep_their_own_lines_and_end_independently() {
         .filter(|(hook, _)| hook == "ui")
         .map(|(_, lines)| lines)
         .collect();
-    let slow = |line: &String| line.ends_with(" probe ms = 1500");
-    let fast = |line: &String| line.ends_with(" probe ms = 200");
+    let slow = |line: &String| line.contains(" probe ms = 1500  ");
+    let fast = |line: &String| line.contains(" probe ms = 200  ");
     // Both were live at once, each on its own line.
     let both = live
         .iter()

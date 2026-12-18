@@ -67,50 +67,66 @@ impl exports::aw::hooks::tools::Guest for Sandbox {
         .collect())
     }
 
-    async fn call(call: ToolCall) -> Result<ToolResult, HookError> {
-        let args: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
-        let arg = |name: &str| args[name].as_str().unwrap_or_default().to_string();
-        let outcome = match call.name.as_str() {
-            "read_file" => std::fs::read_to_string(arg("path")).map_err(|e| e.to_string()),
-            "write_file" => std::fs::write(arg("path"), arg("content"))
-                .map(|()| "written".to_string())
-                .map_err(|e| e.to_string()),
-            "env" => std::env::var(arg("name")).map_err(|e| e.to_string()),
-            "http_get" => http_get(&arg("url")).await,
-            "run" => run(&args).await,
-            "state_get" => aw::host::state::get(&arg("key"))
-                .map(|value| value.map_or("none".to_string(), |bytes| String::from_utf8_lossy(&bytes).into_owned()))
-                .map_err(|e| format!("{e:?}")),
-            "state_set" => aw::host::state::set(&arg("key"), arg("value").as_bytes())
-                .map(|()| "set".to_string())
-                .map_err(|e| format!("{e:?}")),
-            "state_keys" => aw::host::state::keys("")
-                .map(|keys| format!("[{}]", keys.join(", ")))
-                .map_err(|e| format!("{e:?}")),
-            "conversation_append" => {
-                let message = Message {
-                    role: Role::User,
-                    parts: vec![Part::Text(arg("text"))],
-                };
-                aw::host::conversation::append(&message)
-                    .map(|()| "appended".to_string())
-                    .map_err(|e| format!("{e:?}"))
-            }
-            "conversation_length" => Ok(aw::host::conversation::length().to_string()),
-            _ => return Err(HookError::InvalidInput(format!("no tool named `{}`", call.name))),
-        };
-        let (content, is_error) = match outcome {
-            Ok(content) => (content, false),
-            Err(error) => (error, true),
-        };
-        Ok(ToolResult {
-            call_id: call.id,
-            content: vec![ResultPart::Text(content)],
-            is_error,
-            status: None,
-            ext: Vec::new(),
-        })
+    async fn call(
+        call: ToolCall,
+    ) -> (
+        wit_bindgen::StreamReader<aw::hooks::types::ToolProgress>,
+        wit_bindgen::FutureReader<Result<ToolResult, HookError>>,
+    ) {
+        let (_, stream) = wit_stream::new();
+        let (settle, result) = wit_future::new(|| Err(HookError::Backend("call cancelled".into())));
+
+        wit_bindgen::spawn_local(async move {
+            let outcome = run_tool(call).await;
+            let _ = settle.write(outcome).await;
+        });
+        (stream, result)
     }
+}
+
+async fn run_tool(call: ToolCall) -> Result<ToolResult, HookError> {
+    let args: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+    let arg = |name: &str| args[name].as_str().unwrap_or_default().to_string();
+    let outcome = match call.name.as_str() {
+        "read_file" => std::fs::read_to_string(arg("path")).map_err(|e| e.to_string()),
+        "write_file" => std::fs::write(arg("path"), arg("content"))
+            .map(|()| "written".to_string())
+            .map_err(|e| e.to_string()),
+        "env" => std::env::var(arg("name")).map_err(|e| e.to_string()),
+        "http_get" => http_get(&arg("url")).await,
+        "run" => run(&args).await,
+        "state_get" => aw::host::state::get(&arg("key"))
+            .map(|value| value.map_or("none".to_string(), |bytes| String::from_utf8_lossy(&bytes).into_owned()))
+            .map_err(|e| format!("{e:?}")),
+        "state_set" => aw::host::state::set(&arg("key"), arg("value").as_bytes())
+            .map(|()| "set".to_string())
+            .map_err(|e| format!("{e:?}")),
+        "state_keys" => aw::host::state::keys("")
+            .map(|keys| format!("[{}]", keys.join(", ")))
+            .map_err(|e| format!("{e:?}")),
+        "conversation_append" => {
+            let message = Message {
+                role: Role::User,
+                parts: vec![Part::Text(arg("text"))],
+            };
+            aw::host::conversation::append(&message)
+                .map(|()| "appended".to_string())
+                .map_err(|e| format!("{e:?}"))
+        }
+        "conversation_length" => Ok(aw::host::conversation::length().to_string()),
+        _ => return Err(HookError::InvalidInput(format!("no tool named `{}`", call.name))),
+    };
+    let (content, is_error) = match outcome {
+        Ok(content) => (content, false),
+        Err(error) => (error, true),
+    };
+    Ok(ToolResult {
+        call_id: call.id,
+        content: vec![ResultPart::Text(content)],
+        is_error,
+        status: None,
+        ext: Vec::new(),
+    })
 }
 
 async fn http_get(url: &str) -> Result<String, String> {

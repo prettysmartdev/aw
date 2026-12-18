@@ -129,7 +129,7 @@ impl aw::Input for Line {
 }
 ```
 
-- `take_waiting` and `waiting` are **not** turn boundaries: no setting change or reload applies when they return. So never take a slash command there: leave it, and everything after it, queued for `next` to read and dispatch at the boundary. Peek with `queued()`, then `take_queued(count)`: lines queued between the two calls stay queued behind the ones you take.
+- `take_waiting` and `waiting` leave setting changes and manifest reloads queued. Leave slash commands and everything after them queued for `next` to read and dispatch at the turn boundary. Peek with `queued()`, then `take_queued(count)`: lines queued between the two calls stay queued behind the ones you take.
 - `take_waiting` returns at once, with an empty list when nothing can be taken. `waiting` completes only when `take_waiting` would return something; the driver races it against other work and drops it at the end of the turn.
 - The queue functions need the terminal grant like `read_line`, but have no error: without it, or outside a chat (`-p`, piped stdin, `aw -s`), `queued` and `take_queued` return nothing and `line_queued` never completes.
 - A hook that does not queue (it reads from somewhere else, or one request is in flight at a time, as with Open Responses) leaves both out. The defaults take nothing and never complete, so the driver gets every message from `next`.

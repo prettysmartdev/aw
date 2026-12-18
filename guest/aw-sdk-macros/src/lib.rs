@@ -476,6 +476,8 @@ fn takes_next(method: &ImplItemFn) -> bool {
 /// - it takes `&self` and, if the tool has arguments, one value whose type
 ///   implements `Deserialize` and `JsonSchema`, which is the schema the model
 ///   sees (field doc comments included);
+/// - an optional final `progress: aw::Progress` receives the call's live
+///   progress handle and stays out of the schema;
 /// - it returns a `Result` whose value and error implement `Display`: the
 ///   value is the tool's result and the error a failed result the model reads.
 ///
@@ -501,6 +503,7 @@ struct Tool {
     method: syn::Ident,
     description: String,
     args: Option<Type>,
+    progress: bool,
     is_async: bool,
     span: Span,
 }
@@ -553,21 +556,24 @@ fn expand_tools(item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
             name,
             method,
             args,
+            progress,
             is_async,
             span,
             ..
         } = tool;
         let wait = is_async.then(|| quote!(.await));
+        let handle = progress.then(|| quote!(call.progress()));
+        let extra = progress.then(|| quote!(, #handle));
         let run = match args {
             Some(args) => quote_spanned! {*span=>
                 match call.args::<#args>() {
-                    ::core::result::Result::Ok(args) => self.#method(args) #wait,
+                    ::core::result::Result::Ok(args) => self.#method(args #extra) #wait,
                     ::core::result::Result::Err(error) => {
                         return ::core::result::Result::Ok(::aw::tools::export::invalid_args(&call, &error));
                     }
                 }
             },
-            None => quote_spanned!(*span=> self.#method() #wait),
+            None => quote_spanned!(*span=> self.#method(#handle) #wait),
         };
         quote! {
             #name => ::core::result::Result::Ok(::aw::tools::export::outcome(&call, #run)),
@@ -610,6 +616,11 @@ fn tool(method: &ImplItemFn) -> syn::Result<Tool> {
             ));
         }
     }
+    let progress = matches!(sig.inputs.last(), Some(FnArg::Typed(arg))
+        if matches!(&*arg.ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "Progress")));
+    if progress {
+        inputs.next_back();
+    }
     let args = match inputs.next() {
         None => None,
         Some(FnArg::Typed(arg)) if matches!(*arg.pat, Pat::Ident(_) | Pat::Wild(_)) => Some((*arg.ty).clone()),
@@ -645,6 +656,7 @@ fn tool(method: &ImplItemFn) -> syn::Result<Tool> {
         method: sig.ident.clone(),
         description,
         args,
+        progress,
         is_async: sig.asyncness.is_some(),
         span: sig.span(),
     })

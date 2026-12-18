@@ -4,7 +4,7 @@
 //! session can go on.
 
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use aw_data::LogLevel;
@@ -13,13 +13,13 @@ use tokio::sync::{mpsc, oneshot};
 use wasmtime::component::{Accessor, ComponentNamedList, Instance, InstancePre, Lift, Lower, TypedFunc};
 use wasmtime::{Engine, Store};
 
-use crate::bindings::types::ToolCall;
 use crate::error::{FailureReason, HookFailure, HookRef};
 use crate::host::LogRecord;
 use crate::host::log::HOST;
 use crate::limits::failure_reason;
 use crate::sandbox::{HookCtx, Sandbox, Services};
 use crate::session::SessionEvent;
+use crate::wit::Contract;
 
 type JobFuture<'a> = Pin<Box<dyn Future<Output = wasmtime::Result<()>> + Send + 'a>>;
 type RunJob = Box<dyn for<'a> FnOnce(&'a Accessor<HookCtx>, Instance) -> JobFuture<'a> + Send>;
@@ -66,7 +66,10 @@ impl Job {
     /// `cancel`, the job ends without an answer once `cancel` resolves: its
     /// sender, held by the caller, was dropped because the caller stopped
     /// waiting.
-    fn new<T, F>(body: F, cancel: Option<oneshot::Receiver<()>>) -> (Self, Reply<T>)
+    ///
+    /// `serving` counts the call as one its hook serves until the job ends:
+    /// it returned, was cancelled, was lost to a trap or was never run.
+    fn new<T, F>(body: F, cancel: Option<oneshot::Receiver<()>>, serving: Serving) -> (Self, Reply<T>)
     where
         T: Send + 'static,
         F: for<'a> FnOnce(&'a Accessor<HookCtx>, Instance) -> BodyFuture<'a, T> + Send + 'static,
@@ -84,6 +87,9 @@ impl Job {
                         _ = cancel => return Ok(()),
                     },
                 };
+                // A caller awakened on another thread can offer a step
+                // immediately on receipt of this reply.
+                drop(serving);
                 if let Some(sender) = lock(&slot).take() {
                     let _ = sender.send(Ok(value));
                 }
@@ -106,46 +112,36 @@ pub(crate) struct HookHandle {
     hook: HookRef,
     inbox: mpsc::UnboundedSender<Job>,
     control: mpsc::UnboundedSender<Recreate>,
-    in_flight: Arc<InFlight>,
+    /// The `aw:hooks` contract the hook's component was built against.
+    contract: Contract,
+    calls: Arc<Calls>,
 }
 
-/// The `tools.call`s the host forwarded into one hook that have not
-/// returned yet: the only calls the hook may pass down its tools stack
-/// ungated. Two identical calls in flight at once are two entries, and
-/// each leaves when its own forward returns or is dropped.
+/// How many calls one hook is serving: those sent to it that have not
+/// ended. At a step boundary the driver serves one, its own `run`, and
+/// every other hook none (`wit.md` rule 10).
 #[derive(Default)]
-pub(crate) struct InFlight {
-    calls: Mutex<Vec<(u64, ToolCall)>>,
-    next: AtomicU64,
-}
+pub(crate) struct Calls(AtomicUsize);
 
-impl InFlight {
-    /// Whether `call`, with the same id, tool and arguments, is in flight.
-    pub(crate) fn contains(&self, call: &ToolCall) -> bool {
-        lock(&self.calls).iter().any(|(_, entry)| entry == call)
+impl Calls {
+    /// The calls being served now.
+    pub(crate) fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
     }
 
-    /// Records `call` as in flight until the returned guard drops.
-    pub(crate) fn enter(self: &Arc<Self>, call: ToolCall) -> Forwarded {
-        let token = self.next.fetch_add(1, Ordering::Relaxed);
-        lock(&self.calls).push((token, call));
-        Forwarded {
-            in_flight: Arc::clone(self),
-            token,
-        }
+    /// Counts one more call until the returned guard drops.
+    fn enter(self: &Arc<Self>) -> Serving {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Serving(Arc::clone(self))
     }
 }
 
-/// A forwarded call in flight; dropping it ends that, also when the
-/// forward is cancelled.
-pub(crate) struct Forwarded {
-    in_flight: Arc<InFlight>,
-    token: u64,
-}
+/// A call being served; dropping it ends that, however the call ended.
+pub(crate) struct Serving(Arc<Calls>);
 
-impl Drop for Forwarded {
+impl Drop for Serving {
     fn drop(&mut self) {
-        lock(&self.in_flight.calls).retain(|(token, _)| *token != self.token);
+        self.0.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -156,7 +152,7 @@ pub(crate) struct Inbox {
 }
 
 impl HookHandle {
-    pub(crate) fn new(hook: HookRef, in_flight: Arc<InFlight>) -> (Self, Inbox) {
+    pub(crate) fn new(hook: HookRef, contract: Contract) -> (Self, Inbox) {
         let (inbox, jobs) = mpsc::unbounded_channel();
         let (control, control_receiver) = mpsc::unbounded_channel();
         (
@@ -164,7 +160,8 @@ impl HookHandle {
                 hook,
                 inbox,
                 control,
-                in_flight,
+                contract,
+                calls: Arc::new(Calls::default()),
             },
             Inbox {
                 jobs,
@@ -178,9 +175,9 @@ impl HookHandle {
         &self.hook
     }
 
-    /// The `tools.call`s forwarded into the hook and still in flight.
-    pub(crate) fn in_flight(&self) -> &Arc<InFlight> {
-        &self.in_flight
+    /// How many calls the hook is serving now, queued ones included.
+    pub(crate) fn serving(&self) -> usize {
+        self.calls.count()
     }
 
     /// Replaces the hook's instance with a fresh one whose `wasi:config`
@@ -197,21 +194,52 @@ impl HookHandle {
         receiver.await.unwrap_or_else(|_| Err(gone()))
     }
 
+    /// The `aw:hooks` contract the hook's component was built against.
+    pub(crate) fn contract(&self) -> Contract {
+        self.contract
+    }
+
+    /// `interface`, an `aw:hooks` interface, as the hook's component
+    /// exports it.
+    pub(crate) fn named(&self, interface: &str) -> String {
+        self.contract.named(interface)
+    }
+
     /// Runs `body` in the hook's store and waits for its result.
     pub(crate) async fn run<T, F>(&self, body: F) -> Result<T, HookFailure>
     where
         T: Send + 'static,
         F: for<'a> FnOnce(&'a Accessor<HookCtx>, Instance) -> BodyFuture<'a, T> + Send + 'static,
     {
-        let gone = || HookFailure {
-            hook: self.hook.clone(),
+        self.submit(body).await
+    }
+
+    /// Like [`run`](Self::run), but `body` is handed to the hook now, not
+    /// when the returned future is first polled: it runs whether or not
+    /// anyone waits for its result.
+    pub(crate) fn submit<T, F>(
+        &self,
+        body: F,
+    ) -> impl Future<Output = Result<T, HookFailure>> + Send + 'static + use<T, F>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(&'a Accessor<HookCtx>, Instance) -> BodyFuture<'a, T> + Send + 'static,
+    {
+        let hook = self.hook.clone();
+        let gone = move || HookFailure {
+            hook,
             reason: FailureReason::Trap {
                 detail: "the hook is no longer running".to_string(),
             },
         };
-        let (job, reply) = Job::new(body, None);
-        self.inbox.send(job).map_err(|_| gone())?;
-        reply.await.unwrap_or_else(|_| Err(gone()))
+        let (job, reply) = Job::new(body, None, self.calls.enter());
+        let sent = self.inbox.send(job).is_ok();
+        async move {
+            if !sent {
+                return Err(gone());
+            }
+            reply.await.unwrap_or_else(|_| Err(gone()))
+        }
     }
 
     /// Like [`run`](Self::run), but the call stops being served when the
@@ -234,7 +262,7 @@ impl HookHandle {
         };
         // Dropped with this future, which ends the job.
         let (_waiting, cancel) = oneshot::channel::<()>();
-        let (job, reply) = Job::new(body, Some(cancel));
+        let (job, reply) = Job::new(body, Some(cancel), self.calls.enter());
         self.inbox.send(job).map_err(|_| gone())?;
         reply.await.unwrap_or_else(|_| Err(gone()))
     }
@@ -245,31 +273,8 @@ impl HookHandle {
         P: ComponentNamedList + Lower + Send + Sync + 'static,
         R: ComponentNamedList + Lift + Send + Sync + 'static,
     {
-        let interface = interface.to_string();
+        let interface = self.contract.named(interface);
         self.run(move |accessor, instance| {
-            Box::pin(async move {
-                let func: TypedFunc<P, R> = export(accessor, instance, &interface, function)?;
-                func.call_concurrent(accessor, params).await
-            })
-        })
-        .await
-    }
-
-    /// Like [`call`](Self::call), but the call stops being served when the
-    /// caller stops waiting for it, as with
-    /// [`run_cancellable`](Self::run_cancellable).
-    pub(crate) async fn call_cancellable<P, R>(
-        &self,
-        interface: &str,
-        function: &'static str,
-        params: P,
-    ) -> Result<R, HookFailure>
-    where
-        P: ComponentNamedList + Lower + Send + Sync + 'static,
-        R: ComponentNamedList + Lift + Send + Sync + 'static,
-    {
-        let interface = interface.to_string();
-        self.run_cancellable(move |accessor, instance| {
             Box::pin(async move {
                 let func: TypedFunc<P, R> = export(accessor, instance, &interface, function)?;
                 func.call_concurrent(accessor, params).await
@@ -293,7 +298,7 @@ impl HookHandle {
         P: ComponentNamedList + Lower + Send + Sync + 'static,
         R: ComponentNamedList + Lift + Send + Sync + 'static,
     {
-        let interface = interface.to_string();
+        let interface = self.contract.named(interface);
         if cancellable {
             self.run_cancellable(move |accessor, instance| {
                 Box::pin(call_optional(accessor, instance, interface, function, params))
@@ -433,9 +438,6 @@ impl Actor {
                     live = Some(self.recreate(recreate).await.unwrap_or((store, instance)));
                 }
                 Err(error) => {
-                    if store.data().terminal {
-                        self.services.terminal.live(&self.sandbox.hook().name, Vec::new());
-                    }
                     let reason = failure_reason(&error, self.sandbox.limits());
                     self.fail(&pending, reason);
                 }
@@ -557,43 +559,29 @@ async fn serve(
 mod tests {
     use super::*;
 
-    fn call(id: &str, arguments: &str) -> ToolCall {
-        ToolCall {
-            id: id.to_string(),
-            name: "lookup".to_string(),
-            arguments: arguments.to_string(),
-        }
-    }
+    #[tokio::test]
+    async fn a_hook_serves_a_call_from_when_it_is_sent_until_it_ends() {
+        let hook = HookRef {
+            name: "tools".to_string(),
+            location: None,
+        };
+        let (handle, mut inbox) = HookHandle::new(hook, Contract::Current);
+        assert_eq!(handle.serving(), 0);
 
-    #[test]
-    fn a_call_is_in_flight_only_unchanged_and_until_its_forward_ends() {
-        let in_flight = Arc::new(InFlight::default());
-        let forwarded = in_flight.enter(call("1", "{}"));
-        assert!(in_flight.contains(&call("1", "{}")));
-        assert!(
-            !in_flight.contains(&call("1", r#"{"changed":true}"#)),
-            "changed arguments"
-        );
-        assert!(!in_flight.contains(&call("2", "{}")), "another id");
-        let mut renamed = call("1", "{}");
-        renamed.name = "other".to_string();
-        assert!(!in_flight.contains(&renamed), "another tool");
-        drop(forwarded);
-        assert!(!in_flight.contains(&call("1", "{}")), "no longer in flight");
-    }
+        // Queued, not yet run: it already counts.
+        let caller = handle.clone();
+        let call = tokio::spawn(async move { caller.run(|_, _| Box::pin(async { Ok(()) })).await });
+        let job = inbox.jobs.recv().await.expect("the call was sent");
+        assert_eq!(handle.serving(), 1);
 
-    #[test]
-    fn identical_calls_in_flight_at_once_leave_one_at_a_time() {
-        let in_flight = Arc::new(InFlight::default());
-        let first = in_flight.enter(call("1", "{}"));
-        let second = in_flight.enter(call("1", "{}"));
-        let other = in_flight.enter(call("2", "{}"));
-        drop(first);
-        assert!(in_flight.contains(&call("1", "{}")), "the second is still in flight");
-        drop(second);
-        assert!(!in_flight.contains(&call("1", "{}")));
-        assert!(in_flight.contains(&call("2", "{}")));
-        drop(other);
-        assert!(lock(&in_flight.calls).is_empty());
+        // A call the hook never ran, because it stopped, no longer counts.
+        drop(job);
+        assert!(call.await.unwrap().is_err(), "the hook is gone");
+        assert_eq!(handle.serving(), 0);
+
+        // Nor does one whose hook is no longer there to take it.
+        drop(inbox);
+        assert!(handle.run(|_, _| Box::pin(async { Ok(()) })).await.is_err());
+        assert_eq!(handle.serving(), 0);
     }
 }

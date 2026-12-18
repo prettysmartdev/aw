@@ -1,0 +1,34 @@
+# Files are deleted one at a time, only in the granted directory; a missing
+# file and a directory are errors.
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }] }
+files = { "finished/issue-draft.md" = "# Draft\n", "drafts/keep.md" = "keep\n" }
+
+[[call]]
+call = { name = "delete_file", arguments = '{"path":"finished/issue-draft.md"}' }
+
+[[call]]
+call = { name = "read_file", arguments = '{"path":"finished/issue-draft.md"}' }
+
+[[call]]
+call = { name = "delete_file", arguments = '{"path":"finished/issue-draft.md"}' }
+
+[[call]]
+call = { name = "delete_file", arguments = '{"path":"finished"}' }
+
+[[call]]
+call = { name = "list_dir", arguments = '{"path":"finished"}' }
+
+[[call]]
+call = { name = "delete_file", arguments = '{"path":"drafts"}' }
+
+[[call]]
+call = { name = "delete_file", arguments = '{"path":"."}' }
+
+[[call]]
+call = { name = "read_file", arguments = '{"path":"drafts/keep.md"}' }
+
+[[call]]
+call = { name = "delete_file", arguments = '{"path":"/ungranted/outside.txt"}' }
+
+[[call]]
+call = { name = "delete_file", arguments = '{"path":"../outside.txt"}' }

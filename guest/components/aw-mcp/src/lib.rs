@@ -111,11 +111,13 @@ impl Tools for Mcp {
             Ok(arguments) => arguments,
             Err(error) => return Ok(ToolResult::error(&call.id, error.to_string())),
         };
-        Ok(match client.lock().await.call(&name, arguments).await {
-            Ok(answer) if answer.is_error => ToolResult::new(&call.id, answer.content).failed(),
-            Ok(answer) => ToolResult::new(&call.id, answer.content),
-            Err(error) => ToolResult::error(&call.id, error),
-        })
+        Ok(
+            match client.lock().await.call(&name, arguments, call.progress()).await {
+                Ok(answer) if answer.is_error => ToolResult::new(&call.id, answer.content).failed(),
+                Ok(answer) => ToolResult::new(&call.id, answer.content),
+                Err(error) => ToolResult::error(&call.id, error),
+            },
+        )
     }
 }
 

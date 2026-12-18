@@ -13,7 +13,8 @@
 /// return nothing and `line-queued` never completes. Written
 /// text keeps only newlines, tabs, carriage returns,
 /// styling (`ESC [ ... m`) and erase-line (`ESC [ 2K`); the host removes
-/// every other control character and escape sequence.
+/// every other control character and escape sequence. Live lines
+/// (`set-live`) keep styling only.
 interface terminal {
     /// How text written to one stream may be decorated.
     record stream-info {
@@ -108,25 +109,23 @@ interface terminal {
     /// Writes text to standard error, for progress and status.
     write-status: async func(text: string) -> result<_, error>;
 
-    /// Shows `lines` as this hook's live lines, in place of those it showed
-    /// before; an empty list removes them. Live lines are progress that is
-    /// redrawn in place, such as a line with a spinner per running tool
-    /// call: the host keeps them under everything written with `write` and
-    /// `write-status`, which scrolls above them, and above the turn's input
-    /// row and the status lines. They are not part of the scrollback: a hook
-    /// writes a line's final form with `write-status` and removes it here.
+    /// Replaces the calling hook's live lines: lines the host draws directly
+    /// under the cursor's line while something runs, and redraws around
+    /// everything else written, such as a spinner per running tool call or
+    /// the last lines a running tool printed. An empty list removes them.
+    /// Each hook has its own lines, so no hook draws into another's. They
+    /// are not part of the scrollback: a hook writes a line's final form
+    /// with `write-status` and removes it here.
     ///
-    /// Only the host can draw them, since written text may not move the
-    /// cursor. Each line keeps styling (`ESC [ ... m`) only: every other
-    /// control character and escape sequence, line breaks included, is
-    /// removed. A line wider than the terminal wraps, and when the lines do
-    /// not fit the screen the host shows the last rows that do. The host
-    /// hides them while a question reads keys, and removes them when the
-    /// turn ends. Each hook has its own lines.
-    ///
-    /// When standard error is not a terminal (see `info.status.terminal`)
-    /// nothing is drawn and the call returns ok: a hook writes plain lines
-    /// with `write-status` instead.
+    /// Each line keeps only styling (`ESC [ ... m`): the host removes
+    /// carriage returns, erase-line, newlines and every other control
+    /// character and escape sequence. A line wider than the terminal wraps,
+    /// so nothing in it is hidden; when the lines do not fit the screen the
+    /// host shows the first rows that do. Lines past the 20th are dropped.
+    /// The host hides them while a question is asked. The host removes a hook's
+    /// lines when its instance ends and at the end of every turn. When
+    /// standard error is not a terminal (see `info.status`) nothing is
+    /// drawn and the call succeeds.
     set-live: func(lines: list<string>) -> result<_, error>;
 
     /// Suggests the user's next message: the next `read-line` shows `text`

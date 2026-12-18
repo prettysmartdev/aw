@@ -33,7 +33,7 @@ pub struct StreamInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Info {
-    /// Standard output, where [`write`] goes.
+    /// Standard output, where [`write()`] goes.
     pub output: StreamInfo,
     /// Standard error, where [`write_status`] goes.
     pub status: StreamInfo,
@@ -244,13 +244,15 @@ pub async fn write_status(text: &str) -> Result<(), TerminalError> {
 /// as a line with a spinner per running tool call: the host keeps them under
 /// everything written with [`write`] and [`write_status`] and above the
 /// turn's input row and the status lines, wraps a line wider than the
-/// terminal, hides them while a question reads keys and removes them when
-/// the turn ends. They are not part of the scrollback: write a line's final
-/// form with [`write_status`] and leave it out of the next call.
+/// terminal, shows at most 20 lines, hides them while a question reads keys
+/// and removes them when the turn ends. They are not part of the
+/// scrollback: write a line's final form with [`write_status`] and leave it
+/// out of the next call.
 ///
-/// Each line keeps styling only; line breaks and every other control
-/// character are removed. When standard error is not a terminal
-/// ([`Info::status`]) nothing is drawn: write plain lines instead.
+/// It needs the `terminal` grant. Each line keeps styling only; line breaks
+/// and every other control character are removed. When standard error is
+/// not a terminal ([`Info::status`]) nothing is drawn: write plain lines
+/// instead.
 ///
 /// ```no_run
 /// # async fn demo() -> Result<(), aw::terminal::TerminalError> {

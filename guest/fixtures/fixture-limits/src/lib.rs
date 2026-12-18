@@ -51,26 +51,41 @@ impl exports::aw::hooks::tools::Guest for Limits {
             .collect())
     }
 
-    async fn call(call: ToolCall) -> Result<ToolResult, HookError> {
-        let content = match call.name.as_str() {
-            "spin" => spin(),
-            "grow" => {
-                let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
-                let megabytes = args["mb"].as_u64().unwrap_or(1) as usize;
-                let buffer = vec![1u8; megabytes * 1024 * 1024];
-                format!("grew {}", std::hint::black_box(buffer).len())
-            }
-            "ping" => "pong".to_string(),
-            _ => return Err(HookError::InvalidInput(format!("no tool named `{}`", call.name))),
-        };
-        Ok(ToolResult {
-            call_id: call.id,
-            content: vec![ResultPart::Text(content)],
-            is_error: false,
-            status: None,
-            ext: Vec::new(),
-        })
+    async fn call(
+        call: ToolCall,
+    ) -> (
+        wit_bindgen::StreamReader<aw::hooks::types::ToolProgress>,
+        wit_bindgen::FutureReader<Result<ToolResult, HookError>>,
+    ) {
+        let (_, stream) = wit_stream::new();
+        let (settle, result) = wit_future::new(|| Err(HookError::Backend("call cancelled".into())));
+        let outcome = run_tool(call);
+        wit_bindgen::spawn_local(async move {
+            let _ = settle.write(outcome).await;
+        });
+        (stream, result)
     }
+}
+
+fn run_tool(call: ToolCall) -> Result<ToolResult, HookError> {
+    let content = match call.name.as_str() {
+        "spin" => spin(),
+        "grow" => {
+            let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+            let megabytes = args["mb"].as_u64().unwrap_or(1) as usize;
+            let buffer = vec![1u8; megabytes * 1024 * 1024];
+            format!("grew {}", std::hint::black_box(buffer).len())
+        }
+        "ping" => "pong".to_string(),
+        _ => return Err(HookError::InvalidInput(format!("no tool named `{}`", call.name))),
+    };
+    Ok(ToolResult {
+        call_id: call.id,
+        content: vec![ResultPart::Text(content)],
+        is_error: false,
+        status: None,
+        ext: Vec::new(),
+    })
 }
 
 fn spin() -> String {

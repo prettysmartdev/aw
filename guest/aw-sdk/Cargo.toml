@@ -17,7 +17,7 @@ futures = "0.3"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
-wit-bindgen.workspace = true
+wit-bindgen = { workspace = true, features = ["futures-stream"] }
 
 [lints]
 workspace = true

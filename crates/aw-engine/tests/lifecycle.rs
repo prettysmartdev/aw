@@ -114,7 +114,12 @@ fn the_duration_is_the_calls_own_and_leaves_out_the_gates_time() {
     assert!(durations[0] < 400, "the gate's time is not the call's: {durations:?}");
 
     // The tool takes 300 ms.
-    let run = self::run(&[driver(), gate("decision = 'allow'"), tools("wait_ms = '300'"), output()]);
+    let run = self::run(&[
+        driver(),
+        gate("decision = 'allow'"),
+        tools("sleep_ms = '300'"),
+        output(),
+    ]);
     let (_, durations) = split(&reported(&run));
     assert!(durations[0] >= 300, "{durations:?}");
 }
@@ -133,8 +138,8 @@ fn a_failed_result_is_reported_finished_as_failed() {
 #[test]
 fn a_driver_that_reports_its_calls_itself_is_not_reported_twice() {
     // A driver built before the host reported calls: it sends `started`
-    // and `finished` (7 ms) itself; the host adds nothing.
-    let driver = hook("driver", "driver", "driver", r#"config = { report = "true" }"#);
+    // and `finished` (0 ms) itself; the host adds nothing.
+    let driver = hook("driver", "driver", "driver", r#"config = { activity = "true" }"#);
     let turn = [
         hook("input", "input", "input", r#"config = { messages = '["hi"]' }"#),
         hook("model", "model", "model", "config = { tool_call = 'lookup' }"),
@@ -147,7 +152,7 @@ fn a_driver_that_reports_its_calls_itself_is_not_reported_twice() {
         tools("result = '42'"),
         output(),
     ]);
-    assert_eq!(reported(&run), ["started lookup call-1", "finished lookup call-1 ok 7"]);
+    assert_eq!(reported(&run), ["started lookup call-1", "finished lookup call-1 ok 0"]);
 }
 
 #[test]
@@ -160,7 +165,7 @@ fn a_driver_that_does_not_report_its_calls_gets_them_reported_by_the_host() {
     let run = run(&[
         turn.concat(),
         gate("decision = 'allow'"),
-        tools("wait_ms = '50'"),
+        tools("sleep_ms = '50'"),
         output(),
     ]);
     let (lines, durations) = split(&reported(&run));

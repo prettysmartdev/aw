@@ -1,5 +1,8 @@
 //! Driver hooks: the agent loop itself.
 
+mod tool;
+pub use tool::{ToolOutcome, run_tool};
+
 use std::mem;
 
 use futures::{FutureExt, pin_mut, select_biased};
@@ -11,6 +14,9 @@ use crate::{Events, Message, ModelEvent, Part, Result, Role, StopReason, Thinkin
 /// [`mod@crate::tools`] and [`crate::output`]. It does not call the gates: the
 /// host asks them about every [`crate::tools::call`], and a call they deny
 /// fails with [`Error::Denied`](crate::Error::Denied).
+///
+/// A driver can call [`crate::turn::step`] between tool steps to let the
+/// host apply eligible manifest changes before the next completion.
 ///
 /// ```
 /// use aw::prelude::*;

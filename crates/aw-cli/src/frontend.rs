@@ -6,7 +6,7 @@ use std::sync::Arc;
 use aw_command::{
     AddFrontend, ApprovalRequest, Ask, AwError, CheckFrontend, CheckReport, Console, ConsoleSettings, Frontend,
     InitFrontend, InspectFrontend, Inspection, Key, LsFrontend, ManifestList, Notice, ProcessEnv, Question,
-    ReloadApproval, RunFrontend, Status, StatusKind, TerminalSignal, UpdateFrontend,
+    ReloadApproval, RunFrontend, Status, StatusKind, TerminalError, TerminalSignal, UpdateFrontend,
 };
 use futures::future::LocalBoxFuture;
 
@@ -157,11 +157,11 @@ impl<O: Write, E: Write> InspectFrontend for Terminal<O, E> {
 }
 
 impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
-    fn approve<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, bool> {
+    fn approve<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Result<bool, TerminalError>> {
         Box::pin(async move {
             self.end_live();
             let Some(console) = self.console.clone() else {
-                return false;
+                return Ok(false);
             };
             // A hook may be drawing a tool call's line: it waits, and the
             // prompt starts on a clean line.
@@ -173,12 +173,12 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
                 text.insert_str(0, "\r\x1b[2K");
             }
             self.err(&text);
-            let yes = matches!(console.read_key().await, Ok(Key::Char('y' | 'Y')));
-            self.err(if yes { "yes\n" } else { "no\n" });
+            let answer = console.read_key().await.map(|key| matches!(key, Key::Char('y' | 'Y')));
+            self.err(if matches!(answer, Ok(true)) { "yes\n" } else { "no\n" });
             if let Some(block) = &self.block {
                 block.hold(false);
             }
-            yes
+            answer
         })
     }
 }

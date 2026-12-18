@@ -1,16 +1,18 @@
-//! The hook supplies one logical line per call. The host pins these below
-//! ordinary writes and above the input row, and does all cursor movement.
+//! The hook supplies one logical line per call, followed by the last lines
+//! of the call's output. The host pins these below ordinary writes and above
+//! the input row, and does all cursor movement.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use aw::{ToolActivity, ToolCall, terminal};
+use aw::{Deadline, ToolActivity, ToolCall, ToolProgress, ToolUpdate, terminal};
 use futures::future::{AbortHandle, abortable};
 use futures::{FutureExt, pin_mut, select_biased};
 
 use crate::activity::Line;
 use crate::style::Style;
+use crate::tail::{self, Tail};
 
 const GRACE: Duration = Duration::from_millis(80);
 const TICK: Duration = Duration::from_millis(100);
@@ -19,13 +21,57 @@ struct Running {
     call: ToolCall,
     line: Line,
     since: Instant,
+    progress: Progress,
+}
+
+/// What a running call reported, as its live lines show it.
+#[derive(Default)]
+struct Progress {
+    status: Option<String>,
+    done: Option<f64>,
+    /// The last deadline, and when it arrived.
+    deadline: Option<(Instant, Deadline)>,
+    /// The last lines of its output, at most `live_lines`.
+    tail: Tail,
+}
+
+impl Progress {
+    fn update(&mut self, progress: ToolProgress, live_lines: usize, now: Instant) {
+        if let Some(status) = progress.status {
+            let line = status
+                .split(['\r', '\n', '\u{2028}', '\u{2029}'])
+                .next()
+                .unwrap_or_default();
+            self.status = Some(tail::plain(line));
+        }
+        if let Some(done) = progress.done.filter(|done| !done.is_nan()) {
+            self.done = Some(done.clamp(0.0, 1.0));
+        }
+        if let Some(deadline) = progress.deadline {
+            self.deadline = Some((now, deadline));
+        }
+        for chunk in progress.output {
+            self.tail.push(chunk, live_lines);
+        }
+    }
+
+    /// How long the call has before it is killed, once that is a fifth of
+    /// its limit or less, counted from when the deadline arrived.
+    fn left(&self, now: Instant) -> Option<Duration> {
+        let (received, deadline) = self.deadline?;
+        let left = Duration::from_millis(deadline.left_ms).saturating_sub(now.saturating_duration_since(received));
+        (left <= Duration::from_millis(deadline.limit_ms) / 5).then_some(left)
+    }
 }
 
 #[derive(Default)]
 struct Lines {
     /// Keep the order of starts, even when finishes come in another order.
     running: Vec<Running>,
+    style: Style,
     live: bool,
+    /// The terminal's width at the last redraw, to cut output lines to.
+    width: Option<usize>,
     visible: bool,
     asking: usize,
     /// A call may finish while another asks a question. Write its final
@@ -41,14 +87,27 @@ impl Lines {
         Some(self.running.remove(at))
     }
 
-    fn update(&mut self, activity: ToolActivity, style: Style, live: bool, now: Instant) {
+    fn update(&mut self, activity: ToolActivity, style: Style, live: bool, live_lines: usize, now: Instant) {
         self.live = live;
+        self.style = style;
         let text = match activity {
             ToolActivity::Started(call) => {
                 let line = Line::new(&call, style, live);
                 let text = line.started();
-                self.running.push(Running { call, line, since: now });
+                self.running.push(Running {
+                    call,
+                    line,
+                    since: now,
+                    progress: Progress::default(),
+                });
                 text
+            }
+            ToolActivity::Progress(ToolUpdate { call_id, progress, .. }) => {
+                // Without live lines there is nowhere to show it.
+                if live && let Some(entry) = self.running.iter_mut().find(|entry| entry.call.id == call_id) {
+                    entry.progress.update(progress, live_lines, now);
+                }
+                return;
             }
             ToolActivity::Finished(run) => {
                 // Ignore a late result after the interrupt backstop fired.
@@ -81,7 +140,15 @@ impl Lines {
             for entry in &self.running {
                 if let Some(elapsed) = now.duration_since(entry.since).checked_sub(GRACE) {
                     let tick = elapsed.as_millis() / TICK.as_millis();
-                    lines.push(entry.line.frame(tick as usize));
+                    let progress = &entry.progress;
+                    let detail = entry.line.progress(
+                        now.duration_since(entry.since),
+                        progress.left(now),
+                        progress.status.as_deref(),
+                        progress.done,
+                    );
+                    lines.push(format!("{}{detail}", entry.line.frame(tick as usize)));
+                    lines.extend(progress.tail.render(self.style, self.width));
                 }
             }
         }
@@ -123,9 +190,19 @@ pub struct Ticker {
 }
 
 impl Ticker {
-    pub async fn show(&self, activity: ToolActivity, style: Style, live: bool) -> aw::Result<()> {
+    pub async fn show(
+        &self,
+        activity: ToolActivity,
+        style: Style,
+        live: bool,
+        live_lines: usize,
+        width: Option<usize>,
+    ) -> aw::Result<()> {
+        self.lines.borrow_mut().width = width;
         let started = matches!(activity, ToolActivity::Started(_));
-        self.lines.borrow_mut().update(activity, style, live, Instant::now());
+        self.lines
+            .borrow_mut()
+            .update(activity, style, live, live_lines, Instant::now());
         if self.lines.borrow().running.is_empty() {
             self.stop();
         } else if started {
@@ -186,7 +263,11 @@ async fn watch(lines: &RefCell<Lines>, live: bool) -> aw::Result<()> {
             pin_mut!(tick);
             select_biased! {
                 () = interrupted => break,
-                () = tick => lines.borrow_mut().redraw()?,
+                () = tick => {
+                    let mut lines = lines.borrow_mut();
+                    lines.width = terminal::info().status.columns.map(usize::from);
+                    lines.redraw()?;
+                }
             }
         }
     } else {
@@ -213,7 +294,7 @@ async fn flush(lines: &RefCell<Lines>) -> aw::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use aw::{ToolCall, ToolRefusal, ToolResult, ToolRun};
+    use aw::{OutputStream, ToolCall, ToolRefusal, ToolResult, ToolRun};
 
     use super::*;
 
@@ -238,10 +319,10 @@ mod tests {
     fn fast_calls_never_publish_a_spinner() {
         let mut lines = Lines::default();
         let now = Instant::now();
-        lines.update(start("list"), STYLE, true, now);
+        lines.update(start("list"), STYLE, true, 5, now);
         assert_eq!(lines.take_output(), "");
         assert_eq!(lines.frames(now + Duration::from_millis(79)), None);
-        lines.update(finish("list", 50), STYLE, true, now + GRACE);
+        lines.update(finish("list", 50), STYLE, true, 5, now + GRACE);
         assert_eq!(lines.frames(now + TICK), None);
         assert_eq!(lines.take_output(), "✓ list  0.0s\n");
     }
@@ -251,18 +332,18 @@ mod tests {
         let mut lines = Lines::default();
         let now = Instant::now();
         let later = now + Duration::from_millis(50);
-        lines.update(start("first"), STYLE, true, now);
-        lines.update(start("second"), STYLE, true, later);
+        lines.update(start("first"), STYLE, true, 5, now);
+        lines.update(start("second"), STYLE, true, 5, later);
         assert_eq!(lines.next_tick(later), Duration::from_millis(30));
-        assert_eq!(lines.frames(now + GRACE).unwrap(), ["⠋ first"]);
+        assert_eq!(lines.frames(now + GRACE).unwrap(), ["⠋ first  0s"]);
         assert_eq!(lines.next_tick(now + GRACE), Duration::from_millis(50));
-        assert_eq!(lines.frames(later + GRACE).unwrap(), ["⠋ first", "⠋ second"]);
+        assert_eq!(lines.frames(later + GRACE).unwrap(), ["⠋ first  0s", "⠋ second  0s"]);
         let tick = now + GRACE + TICK;
-        assert_eq!(lines.frames(tick).unwrap(), ["⠙ first", "⠋ second"]);
-        lines.update(finish("second", 1250), STYLE, true, tick);
-        assert_eq!(lines.frames(tick).unwrap(), ["⠙ first"]);
+        assert_eq!(lines.frames(tick).unwrap(), ["⠙ first  0s", "⠋ second  0s"]);
+        lines.update(finish("second", 1250), STYLE, true, 5, tick);
+        assert_eq!(lines.frames(tick).unwrap(), ["⠙ first  0s"]);
         assert_eq!(lines.take_output(), "✓ second  1.2s\n");
-        lines.update(finish("first", 4000), STYLE, true, tick + TICK);
+        lines.update(finish("first", 4000), STYLE, true, 5, tick + TICK);
         assert_eq!(lines.frames(tick + TICK), Some(Vec::new()));
         assert_eq!(lines.take_output(), "✓ first  4.0s\n");
     }
@@ -271,10 +352,10 @@ mod tests {
     fn no_terminal_never_publishes_a_frame() {
         let mut lines = Lines::default();
         let now = Instant::now();
-        lines.update(start("list"), STYLE, false, now);
+        lines.update(start("list"), STYLE, false, 5, now);
         assert_eq!(lines.take_output(), "list: started\n");
         assert_eq!(lines.frames(now + TICK), None);
-        lines.update(finish("list", 6000), STYLE, false, now + TICK);
+        lines.update(finish("list", 6000), STYLE, false, 5, now + TICK);
         assert_eq!(lines.take_output(), "list: ok (6.0s)\n");
         assert_eq!(lines.frames(now + TICK), None);
     }
@@ -283,24 +364,24 @@ mod tests {
     fn refusals_need_no_start_and_do_not_clear_other_calls() {
         let mut lines = Lines::default();
         let now = Instant::now();
-        lines.update(start("other"), STYLE, true, now);
+        lines.update(start("other"), STYLE, true, 5, now);
         let denied = ToolRefusal::new(ToolCall::new("1", "write", r#"{"path":"a"}"#), "no");
-        lines.update(ToolActivity::Refused(denied), STYLE, true, now);
+        lines.update(ToolActivity::Refused(denied), STYLE, true, 5, now);
         assert_eq!(lines.take_output(), "✗ write path = \"a\"  refused: no\n");
-        assert_eq!(lines.frames(now + TICK).unwrap(), ["⠋ other"]);
+        assert_eq!(lines.frames(now + TICK).unwrap(), ["⠋ other  0s"]);
     }
 
     #[test]
     fn a_refused_rewrite_does_not_end_the_original_call() {
         let mut lines = Lines::default();
         let now = Instant::now();
-        lines.update(start("probe"), STYLE, true, now);
+        lines.update(start("probe"), STYLE, true, 5, now);
         let rewrite = ToolCall::new("probe", "probe", r#"{"n":2}"#);
         let refusal = ToolActivity::Refused(ToolRefusal::new(rewrite, "no"));
-        lines.update(refusal, STYLE, true, now);
+        lines.update(refusal, STYLE, true, 5, now);
         assert_eq!(lines.take_output(), "✗ probe n = 2  refused: no\n");
-        assert_eq!(lines.frames(now + TICK).unwrap(), ["⠋ probe"]);
-        lines.update(finish("probe", 200), STYLE, true, now + TICK * 2);
+        assert_eq!(lines.frames(now + TICK).unwrap(), ["⠋ probe  0s"]);
+        lines.update(finish("probe", 200), STYLE, true, 5, now + TICK * 2);
         assert_eq!(lines.take_output(), "✓ probe  0.2s\n");
     }
 
@@ -310,11 +391,11 @@ mod tests {
         let now = Instant::now();
         let first = ToolCall::new("1", "shell", r#"{"command":"pwd"}"#);
         let second = ToolCall::new("2", "shell", r#"{"command":"ls"}"#);
-        lines.update(ToolActivity::Started(first.clone()), STYLE, true, now);
-        lines.update(ToolActivity::Started(second), STYLE, true, now);
+        lines.update(ToolActivity::Started(first.clone()), STYLE, true, 5, now);
+        lines.update(ToolActivity::Started(second), STYLE, true, 5, now);
         let refusal = ToolActivity::Refused(ToolRefusal::new(first, "no"));
-        lines.update(refusal, STYLE, true, now);
-        assert_eq!(lines.frames(now + TICK).unwrap(), ["⠋ shell ls"]);
+        lines.update(refusal, STYLE, true, 5, now);
+        assert_eq!(lines.frames(now + TICK).unwrap(), ["⠋ shell ls  0s"]);
         assert_eq!(lines.take_output(), "✗ shell pwd  refused: no\n");
     }
 
@@ -322,11 +403,11 @@ mod tests {
     fn turn_cleanup_discards_unfinished_calls_and_late_results() {
         let ticker = Ticker::default();
         let now = Instant::now();
-        ticker.lines.borrow_mut().update(start("stale"), STYLE, true, now);
+        ticker.lines.borrow_mut().update(start("stale"), STYLE, true, 5, now);
         futures::executor::block_on(ticker.clear()).unwrap();
         let mut lines = ticker.lines.borrow_mut();
         assert_eq!(lines.frames(now + TICK), None);
-        lines.update(finish("stale", 500), STYLE, true, now + TICK);
+        lines.update(finish("stale", 500), STYLE, true, 5, now + TICK);
         assert_eq!(lines.take_output(), "");
     }
 
@@ -334,45 +415,74 @@ mod tests {
     fn a_prompt_hides_frames_and_defers_results_until_the_answer() {
         let ticker = Ticker::default();
         let now = Instant::now();
-        ticker.lines.borrow_mut().update(start("first"), STYLE, true, now);
-        ticker.lines.borrow_mut().update(start("second"), STYLE, true, now);
+        ticker.lines.borrow_mut().update(start("first"), STYLE, true, 5, now);
+        ticker.lines.borrow_mut().update(start("second"), STYLE, true, 5, now);
         let pause = ticker.pause().unwrap();
         {
             let mut lines = ticker.lines.borrow_mut();
             assert_eq!(lines.frames(now + TICK), None);
-            lines.update(finish("first", 1200), STYLE, true, now + TICK);
+            lines.update(finish("first", 1200), STYLE, true, 5, now + TICK);
             assert_eq!(lines.take_output(), "");
             assert_eq!(lines.frames(now + TICK * 2), None);
         }
         drop(pause);
         let mut lines = ticker.lines.borrow_mut();
         assert_eq!(lines.take_output(), "✓ first  1.2s\n");
-        assert_eq!(lines.frames(now + TICK * 2).unwrap(), ["⠙ second"]);
+        assert_eq!(lines.frames(now + TICK * 2).unwrap(), ["⠙ second  0s"]);
         lines.asking += 1;
         assert_eq!(lines.frames(now + TICK * 3), Some(Vec::new()));
         assert_eq!(lines.frames(now + TICK * 4), None);
     }
 
     #[test]
+    fn progress_draws_beneath_its_own_call_and_only_while_it_runs() {
+        let mut lines = Lines::default();
+        let now = Instant::now();
+        lines.update(start("first"), STYLE, true, 2, now);
+        lines.update(start("second"), STYLE, true, 2, now);
+        let progress = ToolProgress::new()
+            .with_status("3/4 tests")
+            .with_done(0.5)
+            .with_deadline(Deadline::new(1_000, 300_000))
+            .with_output(OutputStream::Stdout, "one\ntwo\nthree\n");
+        let update = |id: &str| ToolActivity::Progress(ToolUpdate::new(id, progress.clone()));
+        lines.update(update("first"), STYLE, true, 2, now);
+        lines.update(update("unknown"), STYLE, true, 2, now);
+        assert_eq!(
+            lines.frames(now + TICK).unwrap(),
+            [
+                "⠋ first  0s · 1s left · 3/4 tests · 50%",
+                "  │ two",
+                "  │ three",
+                "⠋ second  0s"
+            ]
+        );
+        lines.update(finish("first", 300), STYLE, true, 2, now + TICK);
+        assert_eq!(lines.frames(now + TICK).unwrap(), ["⠋ second  0s"]);
+        lines.update(update("first"), STYLE, true, 2, now + TICK);
+        assert_eq!(lines.frames(now + TICK).unwrap(), ["⠋ second  0s"]);
+    }
+
+    #[test]
     fn interrupt_backstop_ends_only_unfinished_calls_once() {
         let now = Instant::now();
         let mut lines = Lines::default();
-        lines.update(start("first"), STYLE, true, now);
-        lines.update(start("second"), STYLE, true, now + TICK);
+        lines.update(start("first"), STYLE, true, 5, now);
+        lines.update(start("second"), STYLE, true, 5, now + TICK);
         assert_eq!(lines.frames(now + TICK * 2).unwrap().len(), 2);
         let run = ToolRun::new(
             ToolCall::new("first", "first", "{}"),
             ToolResult::interrupted("first"),
             700,
         );
-        lines.update(ToolActivity::Finished(run), STYLE, true, now + TICK * 4);
+        lines.update(ToolActivity::Finished(run), STYLE, true, 5, now + TICK * 4);
         lines.interrupt(now + TICK * 4);
         assert_eq!(
             lines.take_output(),
             "✗ first  interrupted · 0.7s\n✗ second  interrupted · 0.3s\n"
         );
         assert_eq!(lines.frames(now + TICK * 5), Some(Vec::new()));
-        lines.update(finish("second", 6000), STYLE, true, now + TICK * 6);
+        lines.update(finish("second", 6000), STYLE, true, 5, now + TICK * 6);
         assert_eq!(lines.take_output(), "");
     }
 }

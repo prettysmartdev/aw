@@ -330,6 +330,30 @@ impl Child {
             ending,
         }
     }
+
+    /// A way to kill the child that does not keep it alive.
+    fn kill_handle(&self) -> KillHandle {
+        KillHandle(self.ending.downgrade())
+    }
+}
+
+/// Kills one child process, for the host to end what a cancelled call
+/// started. It does not hold the child: when the hook lets go of the
+/// resource the child is killed as before, and the handle is gone.
+pub(crate) struct KillHandle(mpsc::WeakUnboundedSender<Ending>);
+
+impl KillHandle {
+    /// Whether the child ended or the hook let go of it.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.0.upgrade().is_none_or(|ending| ending.is_closed())
+    }
+
+    /// Kills the child. Returns whether it was still running.
+    pub(crate) fn kill(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|ending| ending.send(Ending::Killed).is_ok())
+    }
 }
 
 impl process::Host for HookCtx {}
@@ -341,6 +365,10 @@ impl<T> process::HostWithStore<T> for HasSelf<HookCtx> {
         mut stdin: StreamReader<u8>,
     ) -> wasmtime::Result<Result<Resource<Child>, Error>> {
         let ctx = store.get();
+        if ctx.calls.current().is_some_and(|group| group.cancelled()) {
+            stdin.close(&mut store)?;
+            return Ok(Err(Error::SpawnFailed("the tool call was cancelled".into())));
+        }
         let started = ctx.process.command(&command).and_then(|mut process| {
             process
                 .spawn()
@@ -361,6 +389,9 @@ impl<T> process::HostWithStore<T> for HasSelf<HookCtx> {
         };
         let input = child.stdin.take();
         let child = Child::watch(child, ctx.process.deadline);
+        // Under the call into the hook that runs now, so cancelling that
+        // call can kill what it started and no other call's.
+        ctx.calls.track_child(child.kill_handle());
         let child = ctx.table.push(child)?;
         match input {
             Some(input) => stdin.pipe(&mut store, PipeConsumer(input))?,
@@ -374,6 +405,12 @@ impl process::HostChild for HookCtx {
     fn kill(&mut self, child: Resource<Child>) -> wasmtime::Result<()> {
         let _ = self.table.get(&child)?.ending.send(Ending::Killed);
         Ok(())
+    }
+
+    /// The deadline `wait` applies: the hook's `call_timeout_ms`.
+    fn time_limit(&mut self, child: Resource<Child>) -> wasmtime::Result<u64> {
+        self.table.get(&child)?;
+        Ok(u64::try_from(self.process.deadline.as_millis()).unwrap_or(u64::MAX))
     }
 
     fn drop(&mut self, child: Resource<Child>) -> wasmtime::Result<()> {
@@ -515,6 +552,61 @@ mod tests {
             default_cwd: Some(dir.join("work")),
             deadline: Duration::from_secs(1),
         }
+    }
+
+    /// A `sleep` the host watches as it watches a hook's child.
+    fn sleeper() -> (Child, u32) {
+        let mut command = tokio::process::Command::new("sleep");
+        command
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let child = command.spawn().unwrap();
+        let pid = child.id().unwrap();
+        (Child::watch(child, Duration::from_secs(60)), pid)
+    }
+
+    async fn ended(child: &Child) -> ExitStatus {
+        let mut status = child.status.clone();
+        let waited = tokio::time::timeout(Duration::from_secs(1), status.wait_for(Option::is_some)).await;
+        waited.expect("the child is dead within a second").unwrap().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kill_handle_kills_its_child_and_no_other() {
+        let (child, _) = sleeper();
+        let (other, _) = sleeper();
+        let handle = child.kill_handle();
+        assert!(!handle.is_gone());
+        assert!(handle.kill(), "it was running");
+        assert_eq!(ended(&child).await, ExitStatus::Killed);
+        assert!(other.status.borrow().is_none(), "another child is untouched");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(handle.is_gone(), "nothing is left to kill");
+        assert!(!handle.kill());
+        assert!(other.status.borrow().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kill_handle_does_not_keep_a_child_the_hook_let_go_of() {
+        let (child, pid) = sleeper();
+        let handle = child.kill_handle();
+        let mut status = child.status.clone();
+        // The hook drops the resource: the child is killed as it always
+        // was, though the handle is still held.
+        drop(child);
+        let waited = tokio::time::timeout(Duration::from_secs(1), status.wait_for(Option::is_some)).await;
+        assert_eq!(
+            *waited.expect("killed with the resource").unwrap(),
+            Some(ExitStatus::Killed)
+        );
+        assert!(handle.is_gone());
+        assert!(!handle.kill());
+        assert!(!Path::new("/proc").join(pid.to_string()).exists() || !cfg!(target_os = "linux"));
     }
 
     #[test]

@@ -130,9 +130,10 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Pickers read single keys: characters, Enter, Escape, Tab, the arrows, and named keys such as `page-up` or `f1`. A question whose answers have one-character keys takes the key; a longer list is one line, `? The model to use.  ‹ Claude Opus 5.5 (current) ›  2/4  ↑↓ enter`, the setting's doc as the question, that the arrows and Tab move through, Enter picks and Escape cancels.
 
 ### Reloads
-- aw watches the manifest it runs and its lock. A change, `/reload` or `SIGHUP` reloads it before the next message is sent; nothing changes mid-turn. `/reload` answers `the manifest reloads before your next message`.
+- aw watches the manifest it runs and its lock. A change, `/reload` or `SIGHUP` queues a reload. A batch that only changes model, context, tools or gate hooks can apply between tool steps when the driver calls `aw:host/turn.step`. Other reloads wait for the turn boundary, or require a restart. `/reload` answers `the manifest reloads when the current driver allows, or next turn`.
 - A reload that narrows or keeps what the agent can do applies with one line: `↻ manifest reloaded: retry added to model` (`~` without Unicode), followed, dim, by what started it: `changed on disk`, `/reload`, `SIGHUP` or `hook edit`. A reload that finds nothing to change says so the same way, `↻ manifest reloaded: no changes  changed on disk`, so no reload is ever silent.
-- A reload that widens it asks first, drawn by aw itself:
+- When a reload applies between steps, its usual line appears between the tool output and the next completion, for example `↻ manifest reloaded: gh added to tools  hook edit`. If the batch must wait for the turn boundary, aw shows a dim line once per queued change, for example `manifest change waits for the end of the turn: ui changed (output)`. At the turn boundary it shows the usual reload line if the change applies. A driver that never calls `step` processes queued reloads at the turn boundary and skips the deferral line.
+- A reload that widens what the agent can do asks first, drawn by aw itself:
   ```
   ? The manifest changed. These changes widen what the agent can do:
     ▲ fs: http evil.example:443 (new)
@@ -146,9 +147,9 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 
   ? Apply?  [y/N]
   ```
-  Widening lines are marked, removals red, additions green. `y` applies; any other key, Enter included, declines with `manifest reload declined; the agent runs as before`. The file is not changed back.
+  Widening lines are marked, removals red, additions green. `y` applies; any other key, Enter included, declines with `manifest reload declined; the agent runs as before`. The file stays as edited. At a step boundary the question opens between completions and the chat input keeps its queued lines while the question is open. Ctrl-C declines the reload and interrupts the turn.
 - Without a chat (`-p`, piped input) a widening reload is refused with AW0230; a manifest that cannot be read, resolved, fetched or started, or a change the session cannot take (the driver, `[aw.paths]`, `[aw.log]`), is AW0231. Both keep the agent as it was. A manifest that cannot be watched is the warning AW0232.
-- A hook granted `manifest = true` (such as `aw-tools-manifest`) changes the manifest through aw, which writes the file and reloads it before the next message with the same line. When the edit widens what the agent can do, the same prompt opens with `? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:` and declining answers `manifest edit declined; nothing changed`; the file is written only after `y`, and the reload that follows does not ask again. Without a chat the edit is refused with AW0230 and the file is not touched. An edit of the hook's own entry or of an entry holding `manifest` (AW0234), over a file changed on disk (AW0235),, naming a hook the file lacks (AW0142), or giving a hook config its component does not read (AW0146) is shown as an error and nothing changes; the hook is told the error and its fix, so a bad edit never breaks the next turn. `/manifest` shows the file and the default hooks below it; `/manifest undo` restores the file as it was before the last edit a hook made, asking first when that widens (`? Undoing the last manifest edit widens what the agent can do:`), and answers `undid the last manifest edit (narrowing change)` with the diff, or AW0236 when there is nothing to undo.
+- A hook granted `manifest = true` (such as `aw-tools-manifest`) changes the manifest through aw. After writing the file, aw reloads it at the next boundary that may take the batch and shows the usual line. `aw-tools-manifest` reports the timing from `summary.applies`. It says `It takes effect when the current driver allows, or next turn.` for `next-step`, `It takes effect at the next turn.` for `next-turn` and `aw must restart to load it.` for `restart`. When the edit widens what the agent can do, the same prompt opens with ``? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:`` and declining answers `manifest edit declined; nothing changed`; the file is written only after `y`, and the reload that follows does not ask again. Without a chat the edit is refused with AW0230 and the file is not touched. An edit of the hook's own entry or of an entry holding `manifest` (AW0234), over a file changed on disk (AW0235), naming a hook the file lacks (AW0142), or giving a hook config its component does not read (AW0146) is shown as an error and nothing changes; the hook is told the error and its fix, so the model can fix it. `/manifest` shows the file and the default hooks below it; `/manifest undo` restores the file as it was before the last edit a hook made, asking first when that widens (`? Undoing the last manifest edit widens what the agent can do:`), and answers `undid the last manifest edit (narrowing change)` with the diff, or AW0236 when there is nothing to undo.
 
 ### Status lines
 - Hooks granted `status = N` keep up to N lines each on screen, for example usage, cost and context fill updated after each turn. Each hook has its own slot; slots are drawn in manifest order.
@@ -174,7 +175,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   | done | every way out: exit, an error, Ctrl-C twice, a panic | `9;4;0;0` | restored |
 
 - Sequences end with `ST` (`ESC \`). The title aw replaces is saved with `CSI 22;0t` before its first title and restored with `CSI 23;0t` when it is done; titles are written only to terminals known to keep that stack, elsewhere aw sends progress alone. Desktop notifications are not sent.
-- `[aw.terminal]` sets it: `osc = "auto"` (default), `"on"` or `"off"`, and `title`, a template using `{state}` (`working`, `needs you`, `error`, nothing when idle; a separator next to an empty `{state}` goes with it) and `{manifest}` (the manifest's name); `title = ""` leaves the title alone. An unknown mode or placeholder is AW0145. The title is stripped of control characters and cut to 80 characters. Changing the table is a neutral reload, applied from the next state.
+- `[aw.terminal]` sets it: `osc = "auto"` (default), `"on"` or `"off"`, and `title`, a template using `{state}` (`working`, `needs you`, `error`, nothing when idle; a separator next to an empty `{state}` goes with it) and `{manifest}` (the manifest's name); `title = ""` leaves the title alone. An unknown mode or placeholder is AW0145. The title is stripped of control characters and cut to 80 characters. Changing the table is a neutral reload that applies at the turn boundary. The next terminal state uses the new settings.
 - `auto` writes only when the run is a chat (no `-p` or `-s`, stdin a terminal), stderr is a terminal, `TERM` is not `dumb`, and the environment names a terminal aw knows: `WT_SESSION` (Windows Terminal); `TERM` `xterm-kitty` or `xterm-ghostty`, or `KITTY_WINDOW_ID`; `TERM_PROGRAM` `ghostty` or `WezTerm`; `TERM_PROGRAM=vscode` (progress only); `TERM_PROGRAM=iTerm.app` (title, and progress when `TERM_FEATURES` has `P`); `VTE_VERSION` 5000 or later. `on` skips the terminal check and sends progress alone to a terminal aw does not know; `off` never writes. `NO_COLOR` does not turn it off. aw sends no query to the terminal.
 - Components cannot write these sequences: the sanitizer still removes them. The state comes from what the host observes: the driver's calls to the output stack and key reads.
 
@@ -184,7 +185,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Thinking text is hidden by default and summarised as `thought for 6s`; the `ui` hook's `show_thinking` config shows it dim.
 - After gates allow a driver call, its name and argument summary appear with a live spinner; calls finishing within 80 ms go straight to their final line. Duration runs from after approval to the tool's return, excluding the wait for approval:
   ```
-  ⠼ shell cargo test
+  ⠼ shell cargo test  3s
   ✓ read_file path = "src/main.rs"  0.1s
   ✓ manifest_add_hook name = "retry"  neutral · 0.1s
   ✗ shell cargo test  exit 101 · 4.2s
@@ -193,12 +194,24 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   Up to three nonblank lines of a failing result are shown dim beneath it; successful results stay collapsed. Live lines wrap above the input row, hide during questions and update independently for concurrent calls. ASCII terminals use an ASCII spinner, `+` and `x`; `NO_COLOR` removes colour without removing marks.
   A call the gates or the host refused shows as refused, with the reason. A refused call made by a hook other than the driver (`security.md` rule 9) is shown the same way, its reason naming the hook (``hook `ctx` may not call tools``), and is logged at warn.
   A result's status, when the tool gives one, sits before the duration: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`). In one-shot or non-terminal output, stderr instead gets plain `name arguments: started` and `name arguments: ok (1.3s)`, `failed (status, duration)` or `interrupted (duration)` lines; an unstarted refusal gets only `name arguments: refused: reason`.
+- While a call runs, in a chat whose stderr is a terminal, its line shows the elapsed time and what the tool reports (a status and the percentage done), and the tool's latest output shows under it as live lines (`aw:host/terminal.set-live`), five by default (the `ui` hook's `live_lines`, 0 to 20):
+  ```
+  ⠼ shell cargo test  48s · 31/40 tests
+    │    Compiling aw-engine v0.1.0
+    │ test graph::tools::gates_every_call ... ok
+    │ test graph::tools::refuses_unlisted ... ok
+    │ warning: unused variable `x`
+    │ test graph::bridge::futures_bridge ... ok
+  › and then commit█
+  ```
+  Time reads `48s`, then `4m 05s`. When the tool reported its deadline (`aw-tools-shell` does, from `call_timeout_ms` through `child.time-limit`), the last 20% of it adds the time left and turns the time warning-coloured: `⠼ shell cargo test  4m 05s · 55s left`. Live lines sit directly under the cursor's line, above the queued lines, the turn's input row and the status lines, and are redrawn with them. stdout lines are dim and stderr lines warning-coloured; a carriage return rewrites the line it ends, as a progress bar does. Each output line is cut to the terminal's width with `…`, also after a resize; the call's own line wraps. With colour off nothing is coloured; without Unicode the gutter is `  | ` and the cut mark `~`. A question about the call hides its live lines until it is answered. When the call ends, the live lines vanish and only the line with its result stays, as above, with the first lines of a failure dim beneath it. A call that times out ends `✗ shell sleep 600  timed out after 300s · 5m 00s`. `-p`, piped output and `-s` show no live lines and no ticking line; plain-mode tool lines on stderr are unchanged.
+- Progress is never part of the conversation: the model sees a tool's result exactly as it would without live output.
 - Errors inside the session (provider error, component trap, timeout) are shown inline in the standard error shape, and the prompt returns.
 
 #### Typing during a turn
 - In a chat whose stdin and stderr are terminals, the input line stays open while a turn runs: a row with the prompt marker under the streamed text and tool lines and above the status lines, redrawn with them, so output never lands inside it. The row draws its own cursor (reverse video) and the terminal's cursor is hidden until the row goes. `-p`, piped stdin and `-s` have no row.
   ```
-  ⠼ shell cargo test
+  ⠼ shell cargo test  3s
   queued · run the tests again
   queued · /quit  end the chat
   › and then commit█
@@ -222,7 +235,11 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - The default gate includes the call's arguments and, for a hook call, its source. Program arguments are shell-quoted, shell commands shown as commands, other arguments as named values; controls and invisible characters are escaped. Long values and nested structures are truncated. An interactive truncated preview offers `e` to expand unless that key is already a choice; binary-like values remain summarized in the full view. Only call name and arguments are displayed, not configuration, environment or host-resolved secrets; arguments may themselves contain sensitive data.
 
 ### Interrupts and exit
-- Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt. The driver stops waiting for a running call and records interrupted results for it and any remaining calls from the same reply. A program already launched may continue until it exits or times out. With the turn's input row open, Ctrl-C with text in the row only clears the text and the turn goes on; Ctrl-C at an empty row, or at a question, stops the turn. A second Ctrl-C within two seconds of the one that stopped the turn exits; no `Press Ctrl-C again` hint is shown during a turn.
+- Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt. With the turn's input row open, Ctrl-C with text in the row only clears the text and the turn goes on; Ctrl-C at an empty row, or at a question, stops the turn. A second Ctrl-C within two seconds of the one that stopped the turn exits; no `Press Ctrl-C again` hint is shown during a turn.
+- Ctrl-C during a tool call stops the call at once: its live lines vanish, its line ends `✗ interrupted` with the time it ran, the host kills the processes the call started (`security.md` rule 5), and the turn stops without asking the model again. The default driver records the call's result as `[interrupted by the user]` and each later call of the same model message as `not run: the turn was interrupted`, none of them started. Queued messages come back to the input line as below.
+  ```
+  ✗ shell cargo test  interrupted · 12s
+  ```
 - When Ctrl-C stops a turn, or the turn fails, the messages still queued come back into the input line as editable text: the next prompt starts with the text typed and not sent, then each queued message, oldest first, on lines of its own, then anything sent after the stop, the cursor at the end. From the stop on, the driver can no longer take them, and nothing more goes out until the user presses Enter, which sends the whole line as one message. Messages the driver already took are part of the conversation and do not come back. The restored text takes the place of any suggestion.
 - Ctrl-C on an empty prompt shows `Press Ctrl-C again to exit`; a second within two seconds exits. Ctrl-D exits.
 - On exit, one dim line with the session id, so the session can be found in the aw home.

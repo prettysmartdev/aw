@@ -35,13 +35,17 @@
 //! hook's `limits.call_timeout_ms`.
 
 use std::path::Path;
+use std::time::Instant;
 
+use aw::OutputStream;
 use aw::prelude::*;
 use aw::process::{Command, ExitStatus};
 use futures::StreamExt;
 use futures::stream;
 use schemars::JsonSchema;
 use serde::Deserialize;
+
+mod live;
 
 /// The most bytes of output the model sees: the start and the end of
 /// longer output, where errors usually are.
@@ -181,7 +185,7 @@ impl Tools for Shell {
                 .map(|run| Command::new(program).args(args).args(run.args)),
         };
         Ok(match command {
-            Ok(command) => self.run(&call.id, command).await,
+            Ok(command) => self.run(&call, command).await,
             Err(error) => ToolResult::error(&call.id, format!("invalid arguments for {}: {error}", self.name)),
         })
     }
@@ -214,40 +218,63 @@ impl Shell {
         self.cwd.clone().or_else(|| aw::fs::granted_dirs().into_iter().next())
     }
 
-    async fn run(&self, call_id: &str, mut command: Command) -> ToolResult {
+    async fn run(&self, call: &ToolCall, mut command: Command) -> ToolResult {
         if let Some(dir) = self.cwd() {
             command = command.cwd(dir);
         }
         let mut child = match command.spawn() {
             Ok(child) => child,
-            Err(error) => return ToolResult::error(call_id, error.to_string()),
+            Err(error) => return ToolResult::error(&call.id, error.to_string()),
         };
         child.stdin = None;
-        let pipes = [child.stdout.take(), child.stderr.take()]
-            .into_iter()
-            .flatten()
-            .map(|pipe| {
-                stream::unfold(pipe, |mut pipe| async move { Some((pipe.chunk().await?, pipe)) }).boxed_local()
-            });
-        let read = stream::select_all(pipes).concat();
-        let (output, status) = futures::join!(read, child.wait());
-        let output = truncate(&String::from_utf8_lossy(&output));
-        match status {
-            ExitStatus::Exited(0) => ToolResult::ok(call_id, if output.is_empty() { "(no output)" } else { &output }),
-            ExitStatus::Exited(code) => {
-                ToolResult::error(call_id, format!("{output}\n[exit code {code}]")).with_status(status.to_string())
-            }
-            ExitStatus::TimedOut(_) => ToolResult::error(
-                call_id,
-                format!(
-                    "{output}\n[{status}: the command was killed; the hook's `limits.call_timeout_ms` in the \
-                     agent's manifest sets how long a command may run]"
-                ),
+        let pipes = [
+            child.stdout.take().map(|pipe| (OutputStream::Stdout, pipe)),
+            child.stderr.take().map(|pipe| (OutputStream::Stderr, pipe)),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(tag, pipe)| {
+            stream::unfold(
+                pipe,
+                move |mut pipe| async move { Some(((tag, pipe.chunk().await?), pipe)) },
             )
-            .with_status(status.to_string()),
-            _ => ToolResult::error(call_id, format!("{output}\n[{status}: the command was killed]"))
-                .with_status(status.to_string()),
+            .boxed_local()
+        });
+        let progress = call.progress();
+        let epoch = Instant::now();
+        let read = live::read(
+            stream::select_all(pipes),
+            child.time_limit(),
+            |report| match report {
+                live::Report::Deadline(deadline) => progress.deadline(deadline),
+                live::Report::Output(tag, text) => progress.output(tag, text),
+            },
+            || epoch.elapsed(),
+            aw::sleep,
+        );
+        let (output, status) = futures::join!(read, child.wait());
+        result(&call.id, &output, status)
+    }
+}
+
+/// What the model is told about a command that wrote `output`, both pipes
+/// merged, and ended with `status`.
+fn result(call_id: &str, output: &str, status: ExitStatus) -> ToolResult {
+    match status {
+        ExitStatus::Exited(0) => ToolResult::ok(call_id, if output.is_empty() { "(no output)" } else { output }),
+        ExitStatus::Exited(code) => {
+            ToolResult::error(call_id, format!("{output}\n[exit code {code}]")).with_status(status.to_string())
         }
+        ExitStatus::TimedOut(_) => ToolResult::error(
+            call_id,
+            format!(
+                "{output}\n[{status}: the command was killed; the hook's `limits.call_timeout_ms` in the \
+                     agent's manifest sets how long a command may run]"
+            ),
+        )
+        .with_status(status.to_string()),
+        _ => ToolResult::error(call_id, format!("{output}\n[{status}: the command was killed]"))
+            .with_status(status.to_string()),
     }
 }
 
@@ -261,6 +288,7 @@ fn join(program: &str, args: &[String]) -> String {
 
 /// `output` without trailing whitespace, and with the middle left out when
 /// it is longer than [`MAX_OUTPUT`].
+#[cfg(test)]
 fn truncate(output: &str) -> String {
     let output = output.trim_end();
     if output.len() <= MAX_OUTPUT {
@@ -277,11 +305,13 @@ fn truncate(output: &str) -> String {
 }
 
 /// The char boundary at or before `index`.
+#[cfg(test)]
 fn floor(text: &str, index: usize) -> usize {
     (0..=index).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0)
 }
 
 /// The char boundary at or after `index`.
+#[cfg(test)]
 fn ceil(text: &str, index: usize) -> usize {
     (index..=text.len())
         .find(|&i| text.is_char_boundary(i))
@@ -342,6 +372,94 @@ mod tests {
                 .unwrap()
                 .contains("not a tool name")
         );
+    }
+
+    /// The model's result for each way a command can end, and for output
+    /// long enough to be cut, byte for byte.
+    #[test]
+    fn the_models_result_is_unchanged() {
+        let long_a = format!("{}{}", "a".repeat(MAX_OUTPUT), "é".repeat(MAX_OUTPUT));
+        let long_b = format!("x{}c\n\n", "é".repeat(20_000));
+        /// Output, how the command ended, whether it is an error, the text
+        /// and the status the user sees.
+        type Case = (Vec<u8>, ExitStatus, bool, String, Option<&'static str>);
+        let cases: Vec<Case> = vec![
+            (b"hi\n".to_vec(), ExitStatus::Exited(0), false, "hi".into(), None),
+            (Vec::new(), ExitStatus::Exited(0), false, "(no output)".into(), None),
+            (
+                b"  \n\t\n".to_vec(),
+                ExitStatus::Exited(0),
+                false,
+                "(no output)".into(),
+                None,
+            ),
+            (
+                b"bad \xff\n".to_vec(),
+                ExitStatus::Exited(0),
+                false,
+                "bad \u{fffd}".into(),
+                None,
+            ),
+            (
+                b"no such test\n".to_vec(),
+                ExitStatus::Exited(101),
+                true,
+                "no such test\n[exit code 101]".into(),
+                Some("exit 101"),
+            ),
+            (
+                b"started\n".to_vec(),
+                ExitStatus::TimedOut(200),
+                true,
+                "started\n[timed out after 200ms: the command was killed; the hook's `limits.call_timeout_ms` in \
+                 the agent's manifest sets how long a command may run]"
+                    .into(),
+                Some("timed out after 200ms"),
+            ),
+            (
+                Vec::new(),
+                ExitStatus::Killed,
+                true,
+                "\n[killed: the command was killed]".into(),
+                Some("killed"),
+            ),
+            (
+                long_a.into_bytes(),
+                ExitStatus::Exited(0),
+                false,
+                format!(
+                    "{}\n[… 60000 bytes left out …]\n{}",
+                    "a".repeat(10_000),
+                    "é".repeat(10_000)
+                ),
+                None,
+            ),
+            (
+                long_b.into_bytes(),
+                ExitStatus::Exited(2),
+                true,
+                format!(
+                    "x{}\n[… 10002 bytes left out …]\n{}c\n[exit code 2]",
+                    "é".repeat(4_999),
+                    "é".repeat(10_000)
+                ),
+                Some("exit 2"),
+            ),
+        ];
+        for (output, status, is_error, text, shown) in cases {
+            let mut merged = live::Output::default();
+            merged.push(&output);
+            let got = result("call_1", &merged.finish(), status);
+            let mut expected = if is_error {
+                ToolResult::error("call_1", text)
+            } else {
+                ToolResult::ok("call_1", text)
+            };
+            if let Some(shown) = shown {
+                expected = expected.with_status(shown);
+            }
+            assert_eq!(got, expected, "{status}");
+        }
     }
 
     #[test]

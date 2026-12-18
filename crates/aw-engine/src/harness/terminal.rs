@@ -331,7 +331,7 @@ impl Terminal for ScriptedTerminal {
             .push(lines);
     }
 
-    fn live(&self, hook: &str, lines: Vec<String>) {
+    fn live_lines(&self, hook: &str, _instance: usize, lines: Vec<String>) {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -339,9 +339,9 @@ impl Terminal for ScriptedTerminal {
             .push((hook.to_string(), lines));
     }
 
-    fn clear_live(&self) {
+    fn turn_ended(&self) {
         for (hook, _) in self.live_now() {
-            self.live(&hook, Vec::new());
+            self.live_lines(&hook, 0, Vec::new());
         }
     }
 
@@ -417,9 +417,9 @@ mod tests {
     #[test]
     fn live_lines_are_recorded_per_hook() {
         let terminal = ScriptedTerminal::chat(Vec::<String>::new());
-        Terminal::live(&terminal, "ui", vec!["⠋ gh issue list".to_string()]);
-        Terminal::live(&terminal, "other", vec!["working".to_string()]);
-        Terminal::live(&terminal, "ui", Vec::new());
+        Terminal::live_lines(&terminal, "ui", 0, vec!["⠋ gh issue list".to_string()]);
+        Terminal::live_lines(&terminal, "other", 0, vec!["working".to_string()]);
+        Terminal::live_lines(&terminal, "ui", 0, Vec::new());
         assert_eq!(terminal.live_history().len(), 3);
         assert_eq!(
             terminal.live_now(),

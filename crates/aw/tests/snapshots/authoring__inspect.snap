@@ -7,21 +7,22 @@ exit: 0
 [REPO]/crates/aw-test/../../target/wasm32-wasip3/release/aw_tools_fs.wasm
   sha256     [DIGEST]
   size       [SIZE] bytes
-  world      aw:hooks@0.1.1
+  world      aw:hooks@0.2.0
   hooks      tools (middleware)
   requests   fs a directory (read-write)
   tools
-    read_file   Reads a text file.
-    write_file  Creates or replaces a file with the given content, creating its directory if needed.
-    list_dir    Lists a directory: one entry per line, directories ending in `/`.
-    edit_file   Replaces one exact piece of text in a file.
+    read_file    Reads a text file.
+    write_file   Creates or replaces a file with the given content, creating its directory if needed.
+    list_dir     Lists a directory: one entry per line, directories ending in `/`.
+    edit_file    Replaces one exact piece of text in a file.
+    delete_file  Deletes one file.
   config
     root  a string  The directory relative paths are in, as the hook sees it; by default the first granted directory.
   imports
     wasi:clocks/types@0.3.0
     wasi:config/store@0.2.0-rc.1
-    aw:hooks/types@0.1.1
-    aw:hooks/tools@0.1.1
+    aw:hooks/types@0.2.0
+    aw:hooks/tools@0.2.0
     wasi:cli/environment@0.3.0
     wasi:cli/exit@0.3.0
     wasi:cli/types@0.3.0

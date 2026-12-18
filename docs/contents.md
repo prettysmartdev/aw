@@ -6,7 +6,7 @@ Start with [Getting started](00-getting-started.md). The guides then follow in o
 
 1. [Getting started](00-getting-started.md): install aw, set up an agent and chat with it.
 2. [Concepts](01-concepts.md): hooks, kinds, stacks, grants and sessions.
-3. [Chatting with an agent](02-chatting.md): typing, slash commands, approving tool calls, one-shot prompts and serving an agent to other programs over stdio.
+3. [Chatting with an agent](02-chatting.md): typing, slash commands, live tool output, approving tool calls, stopping, one-shot prompts and serving an agent to other programs over stdio.
 
 ## Build agents
 

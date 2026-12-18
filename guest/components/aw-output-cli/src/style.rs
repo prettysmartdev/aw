@@ -6,7 +6,7 @@ pub use aw::terminal::CLEAR_LINE;
 
 /// How to decorate text for one stream: colour through the SDK's
 /// [`terminal::Style`], and symbols in Unicode or their ASCII fallbacks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Style {
     pub color: bool,
     pub unicode: bool,
@@ -44,6 +44,10 @@ impl Style {
         self.sgr().cyan(text)
     }
 
+    pub fn warning(self, text: &str) -> String {
+        self.sgr().yellow(text)
+    }
+
     /// The escape that starts `sgr`, or nothing without colour.
     pub fn start(self, sgr: Sgr) -> &'static str {
         self.sgr().start(sgr)
@@ -74,6 +78,14 @@ impl Style {
     /// The horizontal line of rules.
     pub fn rule(self) -> &'static str {
         self.symbol("─", "-")
+    }
+
+    pub fn gutter(self) -> &'static str {
+        self.symbol("  │ ", "  | ")
+    }
+
+    pub fn ellipsis(self) -> &'static str {
+        self.symbol("…", "~")
     }
 
     /// The spinner frame for `tick`, counting from 0.

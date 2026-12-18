@@ -17,7 +17,7 @@ use crate::host::Terminal;
 use crate::sandbox::HookCtx;
 use crate::session::SessionEvent;
 
-/// The longest line stdio mode reads, in bytes: a request carrying a
+/// The longest line stdio mode accepts, in bytes: a request carrying a
 /// base64 image fits.
 pub const MAX_STDIO_LINE: usize = 16 * 1024 * 1024;
 
@@ -35,8 +35,14 @@ pub enum StdioError {
     Closed,
 }
 
-/// Whether `line` may be written as one line: it holds no line ending.
+/// Whether `line` fits in one protocol line without a line ending.
 pub(crate) fn check_line(line: &str) -> Result<(), StdioError> {
+    if line.len() > MAX_STDIO_LINE {
+        return Err(StdioError::Invalid(format!(
+            "a line of stdout is longer than {} MiB",
+            MAX_STDIO_LINE / (1024 * 1024)
+        )));
+    }
     if line.contains(['\n', '\r']) {
         return Err(StdioError::Invalid("a line holds no `\\n` or `\\r`".to_string()));
     }
@@ -101,5 +107,16 @@ mod tests {
         assert_eq!(check_line(r#"{"type":"response.created"}"#), Ok(()));
         assert!(matches!(check_line("a\nb"), Err(StdioError::Invalid(_))));
         assert!(matches!(check_line("a\r"), Err(StdioError::Invalid(_))));
+    }
+
+    #[test]
+    fn stdout_limits_the_encoded_bytes_before_writing() {
+        let mut line = "é".repeat(MAX_STDIO_LINE / 2);
+        assert_eq!(check_line(&line), Ok(()));
+        line.push('a');
+        assert_eq!(
+            check_line(&line),
+            Err(StdioError::Invalid("a line of stdout is longer than 16 MiB".into()))
+        );
     }
 }

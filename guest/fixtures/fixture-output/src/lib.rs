@@ -1,7 +1,10 @@
 //! Test fixture: an output hook that reads every event and shows nothing.
 //!
 //! It appends each refused tool call it is told about to its `events` state
-//! key as `refused <tool>: <reason>`. With `tool_call = "<tool>"` it tries
+//! key as `refused <tool>: <reason>`, and each progress item to its
+//! `progress` key as `<call id>: <status>` followed by ` | <stream>
+//! <bytes> <text>` for each output chunk, the text cut to its first
+//! character when longer than 32 bytes. With `tool_call = "<tool>"` it tries
 //! to call that tool when the session starts and appends
 //! `call <tool>: <outcome>` to its `calls` state key.
 //!
@@ -27,8 +30,8 @@ mod bindings {
             package fixture:output;
 
             world output-prompt {
-                include aw:worlds/output@0.1.1;
-                export aw:hooks/prompt@0.1.1;
+                include aw:worlds/output@0.2.0;
+                export aw:hooks/prompt@0.2.0;
             }
         ",
         world: "fixture:output/output-prompt",
@@ -54,7 +57,7 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::tools;
-use aw::hooks::types::{Event, HookError, ModelEvent, Question, ToolActivity, ToolCall};
+use aw::hooks::types::{Event, HookError, ModelEvent, OutputStream, Question, ToolActivity, ToolCall};
 use aw::host::state;
 use wit_bindgen::StreamReader;
 
@@ -97,6 +100,25 @@ impl exports::aw::hooks::output::Guest for Output {
                 );
                 append("tools", &line);
             }
+            Event::Tool(ToolActivity::Progress(update)) => {
+                if config("relay").is_some() {
+                    return aw::hooks::output::notify(Event::Tool(ToolActivity::Progress(update))).await;
+                }
+                let mut line = format!("{}: {}", update.call_id, update.progress.status.unwrap_or_default());
+                for chunk in update.progress.output {
+                    let stream = match chunk.stream {
+                        OutputStream::Stdout => "stdout",
+                        OutputStream::Stderr => "stderr",
+                    };
+                    let text = if chunk.text.len() > 32 {
+                        chunk.text.chars().next().map(String::from).unwrap_or_default()
+                    } else {
+                        chunk.text.clone()
+                    };
+                    line.push_str(&format!(" | {stream} {} {text}", chunk.text.len()));
+                }
+                append("progress", &line);
+            }
             Event::Tool(ToolActivity::Refused(refusal)) => {
                 append("events", &format!("refused {}: {}", refusal.call.name, refusal.reason));
             }
@@ -127,7 +149,8 @@ async fn try_call() -> Option<String> {
         name: name.clone(),
         arguments: "{}".to_string(),
     };
-    let outcome = match tools::call(call).await {
+    let (_, result) = tools::call(call).await;
+    let outcome = match result.await {
         Ok(_) => "ok".to_string(),
         Err(HookError::Denied(reason)) => format!("denied: {reason}"),
         Err(other) => format!("{other:?}"),

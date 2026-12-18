@@ -4,6 +4,8 @@
 use aw::display::{CallView, Limits, escape};
 use aw::{ToolCall, ToolResult};
 
+use std::time::Duration;
+
 use crate::style::{Style, seconds};
 
 /// How many lines of a failed result are shown beneath its line.
@@ -51,16 +53,17 @@ impl Line {
     }
 
     pub fn interrupted(&self, millis: u64) -> String {
-        let duration = seconds(millis);
         if self.live {
+            let duration = duration(millis);
             self.ended(false, &format!("interrupted{}{duration}", self.style.separator()))
         } else {
-            format!("{}: interrupted ({duration})\n", self.title)
+            format!("{}: interrupted ({})\n", self.title, seconds(millis))
         }
     }
 
     pub fn finished(&self, result: &ToolResult, millis: u64) -> String {
-        if result.is_interrupted() {
+        // A driver's own result may say so only in its status.
+        if result.is_interrupted() || (result.is_error && result.status.as_deref() == Some("interrupted")) {
             return self.interrupted(millis);
         }
         let mut detail = String::new();
@@ -68,7 +71,7 @@ impl Line {
             detail.push_str(&escape(status));
             detail.push_str(if self.live { self.style.separator() } else { ", " });
         }
-        detail.push_str(&seconds(millis));
+        detail.push_str(&if self.live { duration(millis) } else { seconds(millis) });
         let mut out = if self.live {
             self.ended(!result.is_error, &detail)
         } else {
@@ -88,6 +91,43 @@ impl Line {
         out
     }
 
+    /// What follows a running call's spinner and title: how long it has
+    /// run; once a fifth or less of its time limit is left, how long it has
+    /// before it is killed; and the status and share done it reported last.
+    pub fn progress(
+        &self,
+        elapsed: Duration,
+        left: Option<Duration>,
+        status: Option<&str>,
+        done: Option<f64>,
+    ) -> String {
+        let separator = self.style.separator();
+        let mut time = whole_seconds(elapsed.as_secs());
+        if let Some(left) = left {
+            let seconds = left.as_secs() + u64::from(left.subsec_nanos() != 0);
+            time.push_str(&format!("{separator}{} left", whole_seconds(seconds)));
+        }
+        let mut detail = String::new();
+        if let Some(status) = status.filter(|status| !status.is_empty()) {
+            detail.push_str(separator);
+            detail.push_str(status);
+        }
+        if let Some(done) = done {
+            detail.push_str(&format!("{separator}{:.0}%", done * 100.0));
+        }
+        let time = if left.is_some() {
+            self.style.warning(&time)
+        } else {
+            self.style.dim(&time)
+        };
+        let detail = if detail.is_empty() {
+            detail
+        } else {
+            self.style.dim(&detail)
+        };
+        format!("  {time}{detail}")
+    }
+
     fn ended(&self, success: bool, detail: &str) -> String {
         let mark = if success {
             self.style.green(self.style.tick())
@@ -95,6 +135,24 @@ impl Line {
             self.style.red(self.style.cross())
         };
         format!("{mark} {}  {}\n", self.title, self.style.dim(detail))
+    }
+}
+
+/// A final duration: `0.1s` under a minute, `4m 12s` from one.
+fn duration(millis: u64) -> String {
+    if millis < 60_000 {
+        seconds(millis)
+    } else {
+        whole_seconds(millis / 1000)
+    }
+}
+
+/// `55s`, or `4m 12s` from a minute.
+fn whole_seconds(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
     }
 }
 
