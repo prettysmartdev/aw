@@ -775,15 +775,15 @@ impl FromStr for LogLevel {
     }
 }
 
-/// Role directories moved by `[aw.paths]`, absolute.
+/// Role directories moved by `[aw.paths]`, absolute. The cache is not among
+/// them: aw runs the compiled code in it natively, so only the user's own
+/// flag or environment moves it, never a file (`security.md` rule 12).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ManifestPaths {
     /// Session state and logs.
     pub state: Option<PathBuf>,
     /// Data components keep across sessions.
     pub data: Option<PathBuf>,
-    /// The shared cache.
-    pub cache: Option<PathBuf>,
 }
 
 #[cfg(test)]

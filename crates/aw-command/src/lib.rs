@@ -47,6 +47,7 @@ mod style;
 mod target;
 mod terminal_state;
 mod test;
+mod trust;
 mod update;
 mod usage;
 

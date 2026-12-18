@@ -34,17 +34,44 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Creates `dir` and its missing parents, and makes `dir` readable and
 /// writable by its owner only (`0700` on Unix), even when it already existed.
+///
+/// Refuses a `dir` that is a symbolic link or belongs to another user: its
+/// contents would not be the caller's alone, whatever mode it is given.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
         builder.mode(0o700).create(dir)?;
+        let metadata = std::fs::symlink_metadata(dir)?;
+        if !metadata.is_dir() || metadata.uid() != rustix::process::geteuid().as_raw() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "it is a symbolic link or belongs to another user, so it cannot be kept private",
+            ));
+        }
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
     }
     #[cfg(not(unix))]
     builder.create(dir)
+}
+
+/// Whether `file` is a regular file (not a symbolic link) that only the
+/// current user can have written: theirs, and writable by neither its group
+/// nor others. Always true where the platform has no such owners.
+pub fn is_private_file(file: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(file).is_ok_and(|metadata| {
+            metadata.is_file() && metadata.uid() == rustix::process::geteuid().as_raw() && metadata.mode() & 0o022 == 0
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        file.is_file()
+    }
 }
 
 #[cfg(test)]
@@ -100,5 +127,34 @@ mod tests {
         create_private_dir(&path).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_is_not_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        let link = dir.path().join("compiled");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let error = create_private_dir(&link).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_are_regular_and_not_writable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.cwasm");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(is_private_file(&file));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(!is_private_file(&file), "group-writable");
+        let link = dir.path().join("b.cwasm");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(!is_private_file(&link), "a link");
+        assert!(!is_private_file(&dir.path().join("missing")));
     }
 }

@@ -211,6 +211,12 @@ A component says where its config takes secrets, such as `api_key` or the header
 ## AW0151
 `format` puts the secret into a fixed text: `format = "Bearer {}"` sends `Bearer <value>`. It must hold exactly one `{}`, write a literal brace as `{{` or `}}`, have no control characters such as line breaks, and be at most 256 bytes. aw checks it before reading the variable.
 
+## AW0152
+With no `-m` and no name, aw uses the `aw.toml` of the directory it starts in, or the path in `$AW_MANIFEST`. Such a file can come from anywhere (a cloned repository ships one like any other file) and it decides which hooks run and what they are granted, so aw runs it only after you approve it at the terminal: the first time, and again when it changes in a way that widens what the agent can do. Here no one could be asked (input is not a terminal, or aw runs in stdio mode), so nothing of the manifest was fetched, written or run. Run `aw` once in a terminal in that directory to read and approve it, or name the manifest yourself with `-m <path>`: a manifest you name is your own choice and is not asked about.
+
+## AW0153
+aw asked whether to trust a manifest you did not choose with `-m` (the `aw.toml` of the directory it started in, or the path in `$AW_MANIFEST`) and the answer was not yes. Nothing of it was fetched, written or run. `aw check` shows what it grants; `-m <path>` or `aw run <name>` runs another manifest.
+
 ## AW0160
 An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
 

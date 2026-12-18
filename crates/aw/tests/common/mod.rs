@@ -16,6 +16,13 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(240);
 /// temporary directory, run from its working directory, killed after
 /// [`RUN_TIMEOUT`].
 pub fn aw(home: &TestHome) -> Command {
+    // The working directory's `aw.toml` is the test's own.
+    home.trust();
+    aw_untrusted(home)
+}
+
+/// [`aw`], without approving the working directory's `aw.toml` first.
+pub fn aw_untrusted(home: &TestHome) -> Command {
     let mut command = Command::cargo_bin("aw").unwrap();
     command
         .timeout(RUN_TIMEOUT)

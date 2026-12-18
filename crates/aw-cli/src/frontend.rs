@@ -184,6 +184,23 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
 }
 
 impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
+    fn trust(&mut self, request: &ApprovalRequest) -> Option<bool> {
+        if !self.interactive() {
+            return None;
+        }
+        self.end_live();
+        let text = self.err_painter.approval(request);
+        self.err(&text);
+        // A whole line, so a key typed ahead cannot answer by itself.
+        let mut line = String::new();
+        let read = std::io::stdin().read_line(&mut line);
+        let yes = read.is_ok() && matches!(line.trim(), "y" | "Y" | "yes" | "Yes" | "YES");
+        if read.is_err() || !line.ends_with('\n') {
+            self.err("\n");
+        }
+        Some(yes)
+    }
+
     fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console> {
         self.end_live();
         if settings.stdio {

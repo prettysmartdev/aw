@@ -24,7 +24,8 @@ pub struct PathOverrides {
 /// The directories one run uses.
 ///
 /// Each role is chosen by the first of: a flag, an `AW_*` variable, the
-/// manifest (`[aw.paths]`, `[aw] log.file`), the aw home.
+/// manifest (`[aw.paths]`, `[aw] log.file`), the aw home. The cache is the
+/// exception: a manifest never moves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolePaths {
     state: PathBuf,
@@ -51,7 +52,8 @@ impl RolePaths {
         Self {
             state: pick(&flags.state_dir, vars::AW_STATE_DIR, &manifest.state, home.state_dir()),
             data: pick(&flags.data_dir, vars::AW_DATA_DIR, &manifest.data, home.data_dir()),
-            cache: pick(&flags.cache_dir, vars::AW_CACHE_DIR, &manifest.cache, home.cache_dir()),
+            // Never from the manifest: see `ManifestPaths`.
+            cache: pick(&flags.cache_dir, vars::AW_CACHE_DIR, &None, home.cache_dir()),
             log_file: flags
                 .log_file
                 .clone()
@@ -138,7 +140,6 @@ mod tests {
         let manifest = ManifestPaths {
             state: Some("/m/state".into()),
             data: Some("/m/data".into()),
-            cache: Some("/m/cache".into()),
         };
         let log = LogSettings {
             file: Some("/m/log.jsonl".into()),
@@ -155,7 +156,7 @@ mod tests {
         let paths = RolePaths::resolve(&home(), &flags, &env, &manifest, &log);
         assert_eq!(paths.state_dir(), Path::new("/f/state"));
         assert_eq!(paths.data_dir(), Path::new("/e/data"));
-        assert_eq!(paths.cache_dir(), Path::new("/m/cache"));
+        assert_eq!(paths.cache_dir(), Path::new("/home/cache"));
         assert_eq!(paths.log_file("x", "s"), Path::new("/e/log.jsonl"));
 
         let paths = RolePaths::resolve(&home(), &PathOverrides::default(), &env, &manifest, &log);

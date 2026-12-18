@@ -146,6 +146,7 @@ name = "aw-data"
 version = "0.1.0"
 dependencies = [
  "insta",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

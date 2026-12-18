@@ -46,6 +46,40 @@ fn the_first_load_pins_every_component_and_compiles_it_once() {
     assert_eq!(again.compiled(), 0, "compiled code comes from the cache");
 }
 
+#[cfg(unix)]
+#[test]
+fn compiled_code_others_could_have_written_is_not_loaded() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TestHome::new();
+    let manifest = driver_only(&home, "");
+    let mut lock = Lockfile::default();
+    prepare(&manifest, &mut lock, LockPolicy::Verify).unwrap();
+    let compiled = manifest.paths().compiled_dir();
+    let file = std::fs::read_dir(&compiled).unwrap().next().unwrap().unwrap().path();
+
+    // Writable by its group: compiled again and replaced, not loaded.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o664)).unwrap();
+    let again = prepare(&manifest, &mut lock, LockPolicy::Verify).unwrap();
+    assert_eq!(again.compiled(), 1);
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o022, 0, "the replacement is the user's alone");
+
+    // A link in its place: the same.
+    let elsewhere = home.root().join("planted.cwasm");
+    std::fs::rename(&file, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+    let again = prepare(&manifest, &mut lock, LockPolicy::Verify).unwrap();
+    assert_eq!(again.compiled(), 1);
+    assert!(!std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+
+    // A compiled directory that is a link is refused outright.
+    let moved = home.root().join("compiled-elsewhere");
+    std::fs::rename(&compiled, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &compiled).unwrap();
+    let result = prepare(&manifest, &mut lock, LockPolicy::Verify);
+    assert!(matches!(result, Err(EngineError::Write { .. })));
+}
+
 #[test]
 fn a_component_that_no_longer_matches_the_lock_is_rejected() {
     let home = TestHome::new();

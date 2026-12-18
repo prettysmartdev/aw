@@ -73,6 +73,7 @@ impl ManifestTarget {
             .defaults(defaults)
             .overrides(self.overrides.clone())
             .name(located.name)
+            .needs_approval(located.needs_approval)
             .build()?)
     }
 }

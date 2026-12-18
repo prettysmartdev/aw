@@ -65,8 +65,9 @@ Values, file formats and resolution rules. No Wasmtime, no network, no terminal.
 
 - `Manifest` and its parser, keeping TOML spans for errors; `[[hook]]`, stacks, `uses`, permissions, limits, `[aw] remove`, `[aw.paths]` and logging. `settings.<key>` overrides and `[aw.aliases]`. `[[plugin]]`. Planned: `[[agent]]` (#20) and `extends` (#10); until then the parser refuses them as unknown fields.
 - `Lockfile` (`aw.lock`).
-- `AwHome`: the aw home (`$AW_HOME`, else `~/.aw` if present, else the XDG base directories) and each role's override (flag, then `AW_*` variable, then manifest `[aw.paths]`, then default).
-- `ManifestLocator`: `-m` → name → `$AW_MANIFEST` → `./aw.toml` → `manifests/default.toml`.
+- `AwHome`: the aw home (`$AW_HOME`, else `~/.aw` if present, else the XDG base directories) and each role's override (flag, then `AW_*` variable, then manifest `[aw.paths]` for state and data only, then default).
+- `ManifestLocator`: `-m` → name → `$AW_MANIFEST` → `./aw.toml` → `manifests/default.toml`; it marks a manifest the user did not choose (`./aw.toml`, a path in `$AW_MANIFEST`) as needing approval.
+- `TrustStore`: what the user approved of such a manifest (its text, lock and plugin digests), kept in the state directory (`security.md` rule 26). Layer 2 decides when to ask.
 - `SourceRef` (`path`, `oci://`, `aw:<name>@<version>`; `oci://` plugins are a follow-up to #19), `OciReference`, registry credentials (`AW_REGISTRY_AUTH`) and digests.
 - `ComponentMetadata`: the metadata format version, aw version requirements, requested permissions, model `setup` presets (`ModelSetup`, which works out a preset's config, grants and endpoint) declared slash `commands` and `settings`, read from a component's custom sections.
 - `Settings`: every declared setting of a resolved manifest, the flag and command each owns, its value in each layer, and the config each hook runs with.

@@ -20,7 +20,7 @@ use crate::cache::role_paths;
 use crate::component::ComponentArg;
 use crate::error::{AwError, display_path};
 use crate::frontend::{Ask, Question, Status, StatusKind};
-use crate::models::{ModelComponent, Readiness, check_key, offered_models, pick, pick_model};
+use crate::models::{ModelComponent, Readiness, check_key, may_list, offered_models, pick, pick_model};
 use crate::prepare::registry_auth;
 
 /// The manifest bare `aw` and `aw init` create in a release build; a dev
@@ -240,14 +240,22 @@ impl InitCommand {
         .ok_or(AwError::NoSetup {
             component: STARTER_MODELS.join(", "),
         })?;
-        let models = offered_models(
-            frontend,
-            self.catalog.as_ref(),
-            &offer.component,
-            &offer.preset,
-            &self.env,
-        )
-        .await?;
+        // A component given with `--model` brings its own preset, which
+        // names the key and the host: ask before it is run with them. A
+        // starter's preset is the release's.
+        let list = !offer.given || may_list(frontend, offer.written.written(), &offer.preset, &self.env)?;
+        let models = if list {
+            offered_models(
+                frontend,
+                self.catalog.as_ref(),
+                &offer.component,
+                &offer.preset,
+                &self.env,
+            )
+            .await?
+        } else {
+            offer.preset.models.clone()
+        };
         let model = pick_model(frontend, &offer.preset, models)?;
         let files = frontend.ask(&Question::yes_no(
             "Let the agent read and edit files in the current directory",

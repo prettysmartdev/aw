@@ -36,6 +36,7 @@ pub struct ResolvedManifest {
     driver: Option<usize>,
     driver_required: bool,
     bound: bool,
+    needs_approval: bool,
     log: LogSettings,
     paths: RolePaths,
     aliases: Vec<Alias>,
@@ -243,6 +244,7 @@ pub struct ResolvedManifestBuilder<'a> {
     overrides: PathOverrides,
     name: Option<String>,
     driver_required: bool,
+    needs_approval: bool,
 }
 
 impl ResolvedManifest {
@@ -256,6 +258,7 @@ impl ResolvedManifest {
             overrides: PathOverrides::default(),
             name: None,
             driver_required: true,
+            needs_approval: false,
         }
     }
 
@@ -356,6 +359,12 @@ impl ResolvedManifest {
             .map(|hook| (hook.name.clone(), hook.kinds.clone()))
             .collect();
         self.bind_kinds(&kinds)
+    }
+
+    /// Whether the user did not choose this manifest, so it runs only once
+    /// they approve it (`security.md` rule 26).
+    pub fn needs_approval(&self) -> bool {
+        self.needs_approval
     }
 
     /// Logging settings.
@@ -489,6 +498,13 @@ impl ResolvedManifestBuilder<'_> {
         self
     }
 
+    /// Marks the manifest as one the user did not choose
+    /// ([`LocatedManifest::needs_approval`](crate::LocatedManifest)).
+    pub fn needs_approval(mut self, needs_approval: bool) -> Self {
+        self.needs_approval = needs_approval;
+        self
+    }
+
     /// Accepts a manifest without a driver, for running single hooks, as
     /// the hook test harness does. More than one driver is still an error.
     pub fn without_driver(mut self) -> Self {
@@ -549,6 +565,7 @@ impl ResolvedManifestBuilder<'_> {
             driver: None,
             driver_required: self.driver_required,
             bound: false,
+            needs_approval: self.needs_approval,
             log: manifest.log.clone(),
             paths,
             aliases: manifest.aliases.clone(),
@@ -923,7 +940,21 @@ impl ResolvedManifestBuilder<'_> {
                         warnings.push(warn(label, "its name is already used in the plugin".to_string()));
                         continue;
                     }
-                    let grants = entry.hooks.get(&hook.name);
+                    // A hook runs only when the user names it: a plugin
+                    // listed for its skills must not bring a gate, an input
+                    // or any other hook the manifest does not show.
+                    let Some(grants) = entry.hooks.get(&hook.name) else {
+                        warnings.push(warn(
+                            label,
+                            format!(
+                                "the manifest does not name it; add `hooks.{} = {{}}` to the plugin's entry to load it",
+                                hook.name
+                            ),
+                        ));
+                        out.push((hook.name.clone(), None));
+                        continue;
+                    };
+                    let grants = Some(grants);
                     hook.permissions = grants.map(|grants| grants.permissions.clone()).unwrap_or_default();
                     if let Some(config) = grants.and_then(|grants| grants.config.as_ref()) {
                         for (key, value) in &config.table {
@@ -978,6 +1009,12 @@ impl ResolvedManifestBuilder<'_> {
         hook.sha256 = Some(Digest::of(&bytes));
         // Limits, like grants, are the user's to raise.
         hook.limits = crate::manifest::LimitOverrides::default();
+        // Which stack it joins and which stacks it calls decide what it can
+        // reach (a lenient gate stack, say): not the plugin's to choose.
+        hook.stack = StackName::main();
+        hook.stack_location = None;
+        hook.uses = BTreeMap::new();
+        hook.uses_location = None;
         // Its config is in no file the user wrote.
         hook.config.locations = crate::config::ConfigLocations::default();
         Ok(hook)
@@ -1678,6 +1715,34 @@ mod tests {
             resolved.hook("acme.tools:mcp").unwrap().origin,
             HookOrigin::Manifest(_)
         ));
+    }
+
+    #[test]
+    fn a_plugins_hook_loads_only_when_the_manifest_names_it_and_never_picks_its_stacks() {
+        let f = Fixture::new();
+        write_plugin(
+            &f,
+            "p",
+            r#", "extensions": {"dev.prettysmart.aw": {"hooks": [{"name": "judge", "kind": "gate", "path": "lint.wasm", "stack": "lenient", "uses": {"model": "cheap"}}]}}"#,
+        );
+        // Listed for its skills: its gate is not loaded, and the user is told.
+        let text = format!("{}[[plugin]]\npath = \"plugins/p\"\n", hook("driver", "driver"));
+        let resolved = f.resolve(&text, Defaults::default()).unwrap();
+        assert!(resolved.hook("p:judge").is_none());
+        let warnings: Vec<String> = resolved.warnings().iter().map(ToString::to_string).collect();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("`judge`") && warning.contains("hooks.judge = {}")),
+            "{warnings:#?}"
+        );
+        // Named: it loads, in the main stack, calling the main stacks.
+        let text = format!("{text}hooks = {{ judge = {{}} }}\n");
+        let resolved = f.resolve(&text, Defaults::default()).unwrap();
+        let judge = resolved.hook("p:judge").unwrap();
+        assert_eq!(judge.stack, StackName::main());
+        assert!(judge.uses.is_empty());
+        assert_eq!(judge.declared_kinds, [HookKind::Gate]);
     }
 
     #[test]
