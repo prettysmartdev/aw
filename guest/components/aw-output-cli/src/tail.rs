@@ -71,20 +71,29 @@ impl Tail {
         }
     }
 
-    pub fn render(&self, style: Style) -> Vec<String> {
+    /// The lines to draw, each cut to `width` columns with an ellipsis, so
+    /// that one long line of output takes one row.
+    pub fn render(&self, style: Style, width: Option<usize>) -> Vec<String> {
+        let room = width.map(|width| width.saturating_sub(style.gutter().chars().count() + 1).max(1));
         self.lines
             .iter()
             .map(|line| {
                 let mut text = plain(&line.text);
-                if line.cut {
+                let mut cut = line.cut;
+                if let Some(room) = room
+                    && let Some((end, _)) = text.char_indices().nth(room)
+                {
+                    let end = text[..end].char_indices().next_back().map_or(0, |(index, _)| index);
+                    text.truncate(end);
+                    cut = true;
+                }
+                if cut {
                     text.push_str(style.ellipsis());
                 }
                 let text = match line.stream {
                     OutputStream::Stderr => style.warning(&text),
                     _ => style.dim(&text),
                 };
-                // Keep the full line for the frontend to cut at its current
-                // width, including when the terminal is resized.
                 format!("{}{text}", style.gutter())
             })
             .collect()
@@ -146,16 +155,28 @@ mod tests {
         tail.push(ToolOutput::new(OutputStream::Stdout, "one\ntwo\n"), 2);
         tail.push(ToolOutput::new(OutputStream::Stderr, "warning\n"), 2);
         assert_eq!(
-            tail.render(Style { color: true, ..PLAIN }),
+            tail.render(Style { color: true, ..PLAIN }, None),
             ["  │ \x1b[2mtwo\x1b[0m", "  │ \x1b[33mwarning\x1b[0m"]
         );
         assert_eq!(
-            tail.render(Style {
-                unicode: false,
-                ..PLAIN
-            }),
+            tail.render(
+                Style {
+                    unicode: false,
+                    ..PLAIN
+                },
+                None
+            ),
             ["  | two", "  | warning"]
         );
+    }
+
+    #[test]
+    fn each_line_is_cut_to_the_width_with_an_ellipsis() {
+        let mut tail = Tail::default();
+        tail.push(ToolOutput::new(OutputStream::Stdout, "0123456789\nshort\n"), 2);
+        assert_eq!(tail.render(PLAIN, Some(10)), ["  │ 0123…", "  │ short"]);
+        assert_eq!(tail.render(PLAIN, Some(11)), ["  │ 01234…", "  │ short"]);
+        assert_eq!(tail.render(PLAIN, Some(15)), ["  │ 0123456789", "  │ short"]);
     }
 
     #[test]
@@ -171,7 +192,7 @@ mod tests {
             tail.push(ToolOutput::new(stream, text), 5);
         }
         assert_eq!(
-            tail.render(PLAIN),
+            tail.render(PLAIN, None),
             ["  │ before", "  │ done!", "  │ warning", "  │ last"]
         );
     }
@@ -186,10 +207,10 @@ mod tests {
                 2,
             );
         }
-        let lines = tail.render(PLAIN);
+        let lines = tail.render(PLAIN, None);
         assert_eq!(lines[0], "  │ noise");
         assert_eq!(lines[1], format!("  │ {}…", "界".repeat(MAX_LINE_BYTES / 3)));
         tail.push(ToolOutput::new(OutputStream::Stdout, "\rdone"), 2);
-        assert_eq!(tail.render(PLAIN), ["  │ noise", "  │ done"]);
+        assert_eq!(tail.render(PLAIN, None), ["  │ noise", "  │ done"]);
     }
 }

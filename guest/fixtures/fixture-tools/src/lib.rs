@@ -25,7 +25,10 @@
 //! - `step = "true"`: its tool also calls `aw:host/turn.step`, as only a
 //!   driver should, and appends ` | step: <outcome>` to its answer.
 //! - `sleep_ms = "<ms>"`: its tool waits this long before it answers, so
-//!   the call stays in flight meanwhile.
+//!   the call stays in flight meanwhile; a call whose arguments hold
+//!   `"ms": <n>` waits that long instead.
+//! - `fail = "<text>"`: its tool answers with a failed result saying
+//!   `<text>`; so does a call whose arguments hold `"fail": "<text>"`.
 //!
 //! Every call it receives is appended to its `calls` state key, one line
 //! each. It also exports a gate that passes every check on, so one entry
@@ -193,8 +196,18 @@ async fn run(call: ToolCall, writer: &mut StreamWriter<ToolProgress>) -> Result<
     if let Some(mode) = config("spawn") {
         return spawned(&call, &mode, writer).await;
     }
-    if let Some(ms) = config("sleep_ms").and_then(|ms| ms.parse::<u64>().ok()) {
+    let sleep = argument(&call.arguments, "ms").or_else(|| config("sleep_ms"));
+    if let Some(ms) = sleep.and_then(|ms| ms.parse::<u64>().ok()) {
         wasi::clocks::monotonic_clock::wait_for(ms.saturating_mul(1_000_000)).await;
+    }
+    if let Some(reason) = argument(&call.arguments, "fail").or_else(|| config("fail")) {
+        return Ok(ToolResult {
+            call_id: call.id,
+            content: vec![ResultPart::Text(reason)],
+            is_error: true,
+            status: None,
+            ext: Vec::new(),
+        });
     }
     let mut content = if config("echo").as_deref() == Some("true") {
         format!("{} {}", call.id, call.arguments)
@@ -349,4 +362,15 @@ fn outcome(result: Result<ToolResult, HookError>) -> String {
 
 fn config(key: &str) -> Option<String> {
     wasi::config::store::get(key).ok().flatten()
+}
+
+/// The value of the top-level key `key` in the JSON object `arguments`, as
+/// text: a string as it is, a number as written.
+fn argument(arguments: &str, key: &str) -> Option<String> {
+    let object: serde_json::Map<String, serde_json::Value> = serde_json::from_str(arguments).ok()?;
+    match object.get(key)? {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
 }

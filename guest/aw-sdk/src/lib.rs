@@ -101,6 +101,7 @@ mod types;
 
 pub mod commands;
 pub mod context;
+pub mod display;
 pub mod driver;
 pub mod fs;
 pub mod gate;

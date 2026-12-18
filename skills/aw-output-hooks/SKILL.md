@@ -32,12 +32,15 @@ impl aw::Output for Plain {
 
     async fn notify(&self, event: Event) -> aw::Result<()> {
         if let Event::Tool(ToolActivity::Started(call)) = &event {
-            aw::terminal::write_status(&format!("running {}\n", call.name)).await?;
+            let shown = aw::display::CallView::new(call).headline(&aw::display::Limits::LINE);
+            aw::terminal::write_status(&format!("running {shown}\n")).await?;
         }
         Ok(())
     }
 }
 ```
+
+The host reports approved driver calls with `Started` and `Finished`. Check `run.result.is_interrupted()` on completion. A refusal can arrive on its own. Use `aw::display::CallView` to escape model data. For a live display, `aw::terminal::set_live(&lines)` replaces this hook's lines and `set_live(&[])` clears them. It needs `terminal = true` and draws nothing when stderr is redirected.
 
 ## Middleware
 

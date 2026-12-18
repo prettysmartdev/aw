@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 
+use aw::display::{CallView, Limits};
 use aw::prelude::*;
 use aw::{State, prompt};
 use serde::Deserialize;
@@ -36,19 +37,7 @@ impl Gate for Ask {
         if self.allow.contains(&call.name) || ALWAYS.get()?.is_some_and(|tools| tools.contains(&call.name)) {
             return Ok(Decision::Allow(call));
         }
-        let question = match call.summary() {
-            Some(summary) => format!("Allow {} {summary}?", call.name),
-            None => format!("Allow {}?", call.name),
-        };
-        let mut question = Question::new(question)
-            .choice("y", "yes")
-            .choice("n", "no")
-            .choice("a", "always this session")
-            .default_choice("n");
-        if let Some(origin) = request.origin {
-            question = question.source(origin);
-        }
-        let answer = prompt::ask(question).await?;
+        let answer = prompt::ask(approval_question(&call, request.origin)).await?;
         match answer.as_str() {
             "y" => Ok(Decision::Allow(call)),
             "a" => {
@@ -59,5 +48,94 @@ impl Gate for Ask {
             }
             _ => Ok(Decision::Deny("the user said no".to_string())),
         }
+    }
+}
+
+fn approval_question(call: &ToolCall, origin: Option<String>) -> Question {
+    let view = CallView::new(call);
+    let mut text = format!("Allow {}?", view.name());
+    for line in view.lines(&Limits::PROMPT) {
+        text.push_str("\n  ");
+        text.push_str(&line);
+    }
+    let mut question = Question::new(text)
+        .choice("y", "yes")
+        .choice("n", "no")
+        .choice("a", "always this session")
+        .default_choice("n")
+        .with_tool_call(call);
+    if let Some(origin) = origin {
+        question = question.source(origin);
+    }
+    question
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_tool_lists_each_argument() {
+        let call = ToolCall::new("1", "read_file", r#"{"path":"notes.txt","range":{"start":1,"end":3}}"#);
+        let question = approval_question(&call, Some("caller".into()));
+        assert_eq!(
+            question.text,
+            "Allow read_file?\n  path = \"notes.txt\"\n  range = {\"start\": 1, \"end\": 3}"
+        );
+        assert_eq!(question.source.as_deref(), Some("caller"));
+        assert_eq!(question.default_key.as_deref(), Some("n"));
+        let keys: Vec<_> = question.choices.iter().map(|choice| choice.key.as_str()).collect();
+        assert_eq!(keys, ["y", "n", "a"]);
+        assert_eq!(question.tool_call(), Some(call));
+    }
+
+    #[test]
+    fn program_tool_quotes_each_argument() {
+        let call = ToolCall::new("1", "gh", r#"{"args":["issue","list","needs triage","it's open",""]}"#);
+        assert_eq!(
+            approval_question(&call, None).text,
+            "Allow gh?\n  gh issue list 'needs triage' 'it'\\''s open' ''"
+        );
+    }
+
+    #[test]
+    fn shell_tool_shows_the_command() {
+        let call = ToolCall::new(
+            "1",
+            "shell",
+            r#"{"command":"printf '%s' \"hello world\"\nprintf 'done'"}"#,
+        );
+        assert_eq!(
+            approval_question(&call, None).text,
+            "Allow shell?\n  | printf '%s' \"hello world\"\n  | printf 'done'"
+        );
+    }
+
+    #[test]
+    fn long_values_are_truncated_and_the_full_value_can_be_expanded() {
+        let content = format!("{} end of file", "long line ".repeat(420));
+        let call = ToolCall::new("1", "write_file", format!(r#"{{"content":"{content}"}}"#));
+        let question = approval_question(&call, None);
+        assert!(question.text.ends_with("…\" (4.1 KB, truncated)"));
+        assert!(!question.text.contains("end of file"));
+        let expanded = question.tool_call().expect("tool call for expansion");
+        let view = CallView::new(&expanded);
+        assert!(view.is_cut(&Limits::PROMPT));
+        assert_eq!(view.full(), [format!(r#"content = "{content}""#)]);
+    }
+
+    #[test]
+    fn tool_name_and_argument_controls_are_escaped() {
+        let call = ToolCall::new("1", "write\u{1b}[2J", r#"{"path\r":"a\n\u001b[31m\r\b\u202e"}"#);
+        assert_eq!(
+            approval_question(&call, None).text,
+            "Allow write\\e[2J?\n  \"path\\r\" = \"a\\n\\e[31m\\r\\x08\\u{202e}\""
+        );
+    }
+
+    #[test]
+    fn tool_without_arguments_shows_the_name_alone() {
+        let call = ToolCall::new("1", "list_models", "{}");
+        assert_eq!(approval_question(&call, None).text, "Allow list_models?");
     }
 }

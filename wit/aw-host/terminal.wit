@@ -111,14 +111,18 @@ interface terminal {
 
     /// Replaces the calling hook's live lines: lines the host draws directly
     /// under the cursor's line while something runs, and redraws around
-    /// everything else written, such as the last lines a running tool
-    /// printed. An empty list removes them. Each hook has its own lines, so
-    /// no hook draws into another's.
+    /// everything else written, such as a spinner per running tool call or
+    /// the last lines a running tool printed. An empty list removes them.
+    /// Each hook has its own lines, so no hook draws into another's. They
+    /// are not part of the scrollback: a hook writes a line's final form
+    /// with `write-status` and removes it here.
     ///
     /// Each line keeps only styling (`ESC [ ... m`): the host removes
     /// carriage returns, erase-line, newlines and every other control
-    /// character and escape sequence, and cuts the line to the terminal's
-    /// width. Lines past the 20th are dropped. The host removes a hook's
+    /// character and escape sequence. A line wider than the terminal wraps,
+    /// so nothing in it is hidden; when the lines do not fit the screen the
+    /// host shows the first rows that do. Lines past the 20th are dropped.
+    /// The host hides them while a question is asked. The host removes a hook's
     /// lines when its instance ends and at the end of every turn. When
     /// standard error is not a terminal (see `info.status`) nothing is
     /// drawn and the call succeeds.

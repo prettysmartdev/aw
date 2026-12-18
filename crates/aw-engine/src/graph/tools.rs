@@ -40,6 +40,11 @@
 //!
 //! A hook built against `aw:hooks@0.1.0` cannot be told, so its call's
 //! child processes are killed at once.
+//!
+//! # Reporting the driver's calls
+//!
+//! The host tells the output stack when each call of the driver's that the
+//! gates allowed starts and finishes, and times it ([`lifecycle`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,6 +69,10 @@ use crate::host::log::HOST;
 use crate::sandbox::{HookCtx, Services};
 use crate::session::describe;
 use crate::wit::{self, Contract};
+
+mod lifecycle;
+
+pub(super) use lifecycle::{Lifecycle, Reporter};
 
 /// How long a hook has to end a cancelled call itself before the host
 /// kills the child processes the call started. Long enough for a hook to
@@ -142,16 +151,21 @@ pub(super) struct Caller {
     barred: bool,
     /// Writes a record to the session's log.
     log: Arc<dyn Fn(LogRecord) + Send + Sync>,
+    /// Set for the driver: the host reports its calls' runs.
+    lifecycle: Option<Arc<Lifecycle>>,
 }
 
 impl Caller {
-    pub(super) fn of(hook: &ResolvedHook, services: Arc<Services>) -> Self {
+    /// `lifecycle` is the driver's, shared with its `output` route; `None`
+    /// for every other hook.
+    pub(super) fn of(hook: &ResolvedHook, services: Arc<Services>, lifecycle: Option<Arc<Lifecycle>>) -> Self {
         Self {
             name: hook.name.clone(),
             driver: hook.joins(HookKind::Driver),
             joins_tools: hook.joins(HookKind::Tools),
             barred: barred(hook),
             log: Arc::new(move |record| services.log.write(record)),
+            lifecycle,
         }
     }
 }
@@ -252,8 +266,28 @@ impl Route {
         if caller.joins_tools && within.group.as_ref().is_some_and(|group| group.contains(&call)) {
             return forward(self.target(), call, within).await;
         }
-        match self.gate(&caller, &call).await {
-            Ok(allowed) => forward(self.target(), allowed, within).await,
+        // A decision that comes after the driver's turn ended starts nothing.
+        let check = self.gate(&caller, &call);
+        let Some(decision) = Lifecycle::in_turn(caller.lifecycle.as_deref(), check).await else {
+            return Running::settled(Ok(lifecycle::interrupted(&call.id)));
+        };
+        match decision {
+            Ok(allowed) => match caller
+                .lifecycle
+                .as_ref()
+                .filter(|lifecycle| !lifecycle.reported_by_driver(&allowed.id))
+            {
+                Some(lifecycle) => {
+                    let reporter = Reporter::new(
+                        Arc::clone(&self.routes),
+                        Arc::clone(&self.ends),
+                        Some(caller.name.clone()),
+                    );
+                    let target = self.target();
+                    lifecycle::run_reported(lifecycle, reporter, allowed, |call| forward(target, call, within)).await
+                }
+                None => forward(self.target(), allowed, within).await,
+            },
             Err(refused) => {
                 if !caller.driver {
                     self.report(&caller, &call, refused.shown).await;
@@ -647,6 +681,7 @@ mod tests {
             ends: Arc::clone(ends) as Arc<dyn StackEnds>,
             turn: None,
             activity: None,
+            lifecycle: None,
             caller: Some(Arc::new(caller)),
         }
     }
@@ -658,6 +693,7 @@ mod tests {
             joins_tools: false,
             barred: false,
             log: Arc::new(|_| {}),
+            lifecycle: None,
         }
     }
 

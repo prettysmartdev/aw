@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use futures::future::{Fuse, FusedFuture};
 use futures::{FutureExt, Stream, StreamExt, pin_mut, select_biased};
 
-use crate::{Error, Event, Result, ToolActivity, ToolCall, ToolProgress, ToolRefusal, ToolResult, ToolRun, ToolUpdate};
+use crate::{Error, Event, Result, ToolActivity, ToolCall, ToolProgress, ToolRefusal, ToolResult, ToolUpdate};
 
 const INTERVAL: Duration = Duration::from_millis(100);
 
@@ -18,18 +18,21 @@ pub enum ToolOutcome {
     Ran(ToolResult),
     /// The gates or the host refused the call for this reason.
     Refused(String),
-    /// The user interrupted the call. The driver supplies the error result
-    /// and sends [`ToolActivity::Finished`] with it before ending the turn.
+    /// The user interrupted the call. The host reports it finished as
+    /// interrupted; the driver records an interrupted result, such as
+    /// [`ToolResult::interrupted`], and ends the turn.
     Interrupted {
-        /// How long the tool ran before cancellation.
+        /// How long the driver waited for the call before the interrupt.
         duration_ms: u64,
     },
 }
 
-/// Runs a call through the gates and tools stack. Sends `started`, live
-/// progress and `finished` (or `refused`) to the output stack. On interrupt
-/// both readers are dropped promptly. The driver then reports the final
-/// activity with its own interrupted result.
+/// Runs a call through the gates and tools stack. Sends the call's live
+/// progress, at most one item every 100 ms, or `refused` to the output
+/// stack. The host reports the call `started` once the gates allow it and
+/// `finished` when it returns or is interrupted, timing it, so this sends
+/// neither, and progress still waiting when the result comes is dropped:
+/// the call is over. On interrupt both readers are dropped promptly.
 ///
 /// As in the default driver, a hook failure becomes an error result the
 /// model can see. A failure to notify the output stack is returned as `Err`.
@@ -60,12 +63,11 @@ where
     N: Future<Output = Result<()>>,
     T: Future<Output = ()>,
 {
-    notify(Event::Tool(ToolActivity::Started(call.clone()))).await?;
     let started = now();
     let mut pending = None;
     let mut last_sent = None;
-    // Scope both readers to the race. Neither a stalled stream nor a
-    // pending final flush may keep the call alive after an interrupt.
+    // Scope both readers to the race. Neither a stalled stream nor a slow
+    // notification may keep the call alive after an interrupt.
     let result = {
         let interrupted = interrupted.fuse();
         let start = start.fuse();
@@ -79,7 +81,7 @@ where
             let result = result.fuse();
             let timer = Fuse::terminated();
             pin_mut!(result, timer);
-            let outcome = loop {
+            loop {
                 select_biased! {
                     result = result => break Some(result),
                     () = interrupted => break None,
@@ -107,29 +109,12 @@ where
                         }
                     }
                 }
-            };
-            if outcome.is_some() {
-                for item in crate::tools::buffered(&mut stream) {
-                    pending.get_or_insert_with(ToolProgress::new).merge(item);
-                }
             }
-            outcome
         } else {
             None
         }
     };
     let duration_ms = u64::try_from(now().saturating_sub(started).as_millis()).unwrap_or(u64::MAX);
-    if let Some(item) = pending {
-        // A short call can flush immediately. For later windows, respect
-        // the spacing even when the result arrives just after a tick.
-        if let Some(last) = last_sent {
-            let delay = INTERVAL.saturating_sub(now().saturating_sub(last));
-            if !delay.is_zero() {
-                sleep(delay).await;
-            }
-        }
-        notify(update(&call, item)).await?;
-    }
     let result = match result {
         None => return Ok(ToolOutcome::Interrupted { duration_ms }),
         Some(Err(Error::Denied(reason))) => {
@@ -140,8 +125,6 @@ where
         Some(Err(error)) => ToolResult::error(&call.id, error.to_string()),
         Some(Ok(result)) => result,
     };
-    let run = ToolRun::new(call, result.clone(), duration_ms);
-    notify(Event::Tool(ToolActivity::Finished(run))).await?;
     Ok(ToolOutcome::Ran(result))
 }
 
@@ -177,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn throttles_flushes_before_finished_and_drops_late_output() {
+    fn throttles_progress_and_drops_what_waits_when_the_result_comes() {
         let clock = Cell::new(0);
         let now = || Duration::from_millis(clock.get());
         let sleep = |delay| {
@@ -209,39 +192,28 @@ mod tests {
         clock.set(99);
         send.unbounded_send(item("two!", 0.5)).unwrap();
         assert!(run.as_mut().now_or_never().is_none());
-        assert_eq!(events.borrow().len(), 1);
+        assert!(events.borrow().is_empty(), "the host reports `started`");
         clock.set(100);
         assert!(run.as_mut().now_or_never().is_none());
         let mut merged = item("two!", 0.5);
         merged.output[0].text = "onetwo!".into();
-        assert_eq!(events.borrow()[1], (100, update(&call(), merged)));
+        assert_eq!(*events.borrow(), [(100, update(&call(), merged.clone()))]);
 
         clock.set(120);
         send.unbounded_send(item("three", 1.0)).unwrap();
         assert!(run.as_mut().now_or_never().is_none());
         let answer = ToolResult::ok("c", "answer");
         finish.send(answer.clone()).unwrap();
-        assert!(run.as_mut().now_or_never().is_none());
+        // The result comes at once: the host has reported the call
+        // finished, so the progress still waiting would show nothing.
+        assert_eq!(run.as_mut().now_or_never(), Some(Ok(ToolOutcome::Ran(answer))));
         assert!(send.unbounded_send(item("late", 1.0)).is_err());
         assert!(send.is_closed());
-        clock.set(200);
-        assert_eq!(run.as_mut().now_or_never(), Some(Ok(ToolOutcome::Ran(answer.clone()))));
-        let events = events.borrow();
-        assert_eq!(events.len(), 4);
-        assert_eq!(events[0], (0, Event::Tool(ToolActivity::Started(call()))));
-        assert_eq!(events[2], (200, update(&call(), item("three", 1.0))));
-        assert_eq!(
-            events[3],
-            (
-                200,
-                Event::Tool(ToolActivity::Finished(ToolRun::new(call(), answer, 120)))
-            )
-        );
-        assert!(send.unbounded_send(item("after", 1.0)).is_err());
+        assert_eq!(*events.borrow(), [(100, update(&call(), merged))]);
     }
 
     #[test]
-    fn interrupt_drops_both_readers_and_leaves_finished_to_the_driver() {
+    fn interrupt_drops_both_readers_and_leaves_finished_to_the_host() {
         let (send, stream) = mpsc::unbounded();
         let (finish, result) = oneshot::channel();
         let (interrupt, interrupted) = oneshot::channel();
@@ -267,13 +239,7 @@ mod tests {
             );
             assert!(send.is_closed() && finish.is_canceled());
         }
-        assert_eq!(
-            events,
-            vec![
-                Event::Tool(ToolActivity::Started(call())),
-                update(&call(), item("last", 0.2))
-            ]
-        );
+        assert!(events.is_empty(), "nothing is sent for a call that is over: {events:?}");
     }
 
     #[test]
@@ -305,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fast_call_flushes_already_buffered_items_without_waiting_for_eof() {
+    fn a_fast_call_reports_nothing_itself() {
         let mut events = Vec::new();
         let stream = stream::iter([item("a", 0.1), item("b", 0.2)]).chain(stream::pending());
         let answer = ToolResult::ok("c", "answer");
@@ -322,10 +288,10 @@ mod tests {
         )
         .now_or_never();
         assert_eq!(outcome, Some(Ok(ToolOutcome::Ran(answer))));
-        let mut merged = item("b", 0.2);
-        merged.output[0].text = "ab".into();
-        assert_eq!(events[1], update(&call(), merged));
-        assert!(matches!(events[2], Event::Tool(ToolActivity::Finished(_))));
+        assert!(
+            events.is_empty(),
+            "the host reports `started` and `finished`: {events:?}"
+        );
     }
 
     #[test]
@@ -368,12 +334,12 @@ mod tests {
             if matches!(error, Error::Denied(_)) {
                 assert_eq!(outcome, Some(Ok(ToolOutcome::Refused("no".into()))));
                 assert_eq!(
-                    events[1],
-                    Event::Tool(ToolActivity::Refused(ToolRefusal::new(call(), "no")))
+                    events,
+                    [Event::Tool(ToolActivity::Refused(ToolRefusal::new(call(), "no")))]
                 );
             } else {
                 assert_eq!(outcome, Some(Ok(ToolOutcome::Ran(ToolResult::error("c", "oops")))));
-                assert!(matches!(events[1], Event::Tool(ToolActivity::Finished(_))));
+                assert!(events.is_empty(), "{events:?}");
             }
         }
     }

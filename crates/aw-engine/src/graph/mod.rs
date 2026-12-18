@@ -47,7 +47,7 @@ use actor::{Actor, export};
 use adapter::EventV01;
 pub(crate) use bridge::Bridged;
 use bridge::{bridge, into_stream};
-use tools::Caller;
+use tools::{Caller, Lifecycle, Reporter};
 pub(crate) use tools::{Running, call_tool, start_tool};
 
 /// Where each hook's imports go: by hook and kind, the hook that answers
@@ -202,7 +202,11 @@ impl Graph {
                 .chain(ty.exports(&self.engine).map(|(name, _)| name)),
         );
         let mut linker = base.clone();
-        let caller = Arc::new(Caller::of(hook, Arc::clone(&self.services)));
+        // The host reports the driver's tool calls as they run; its
+        // `tools` route runs them and its `output` route orders the
+        // reports among the driver's own events.
+        let lifecycle = hook.joins(HookKind::Driver).then(|| Arc::new(Lifecycle::default()));
+        let caller = Arc::new(Caller::of(hook, Arc::clone(&self.services), lifecycle.clone()));
         for kind in HookKind::ALL.into_iter().filter(|kind| *kind != HookKind::Driver) {
             // The driver's call to the head of `input` ends a turn: what
             // waits for the turn boundary applies when it returns.
@@ -220,6 +224,7 @@ impl Graph {
                 routes: Arc::clone(&self.routes),
                 ends: Arc::clone(&self.ends),
                 turn,
+                lifecycle: lifecycle.clone().filter(|_| kind == HookKind::Output),
                 activity,
                 caller: (kind == HookKind::Tools).then(|| Arc::clone(&caller)),
             };
@@ -443,6 +448,9 @@ struct Route {
     /// Set on the driver's `output` route: where the session's activity
     /// goes.
     activity: Option<Arc<Services>>,
+    /// Set on the driver's `output` route: the host's reports of the
+    /// driver's tool calls, which its events are ordered with.
+    lifecycle: Option<Arc<Lifecycle>>,
     /// Set on every `tools` route: the importing hook, as the host's
     /// gating of its `tools.call`s needs it.
     caller: Option<Arc<Caller>>,
@@ -487,35 +495,9 @@ impl Route {
         P: ComponentNamedList + Lift + Lower + Send + Sync + 'static,
         T: ComponentType + Lift + Lower + Send + Sync + 'static,
     {
-        self.forward_observed(instance, function, end, |_| None)
-    }
-
-    /// Like [`forward`](Self::forward), and reports the activity `observe`
-    /// sees in each call's parameters when the route reports activity.
-    fn forward_observed<P, T>(
-        &self,
-        instance: &mut LinkerInstance<'_, HookCtx>,
-        function: &'static str,
-        end: EndCall<P, T>,
-        observe: fn(&P) -> Option<Activity>,
-    ) -> wasmtime::Result<()>
-    where
-        P: ComponentNamedList + Lift + Lower + Send + Sync + 'static,
-        T: ComponentType + Lift + Lower + Send + Sync + 'static,
-    {
         let route = self.clone();
         instance.func_wrap_concurrent(function, move |accessor, params: P| {
             let route = route.clone();
-            if let Some(services) = &route.activity
-                && let Some(activity) = observe(&params)
-            {
-                if activity == Activity::TurnFailed {
-                    services.terminal.turn_failed();
-                } else if activity == Activity::TurnStarted {
-                    services.terminal.turn_started();
-                }
-                let _ = services.events.send(SessionEvent::Activity(activity));
-            }
             Box::pin(async move {
                 let _call = route.calls.read().await;
                 let result = match &route.target() {
@@ -637,7 +619,27 @@ impl Route {
                 let _ = services.events.send(SessionEvent::Activity(activity));
             }
         }
+        if let Some(lifecycle) = &self.lifecycle {
+            lifecycle.observe(&event);
+        }
+        let shown = match (&self.lifecycle, &event) {
+            (Some(lifecycle), Event::Tool(ToolActivity::Progress(update))) => lifecycle.shows_progress(&update.call_id),
+            _ => true,
+        };
         async move {
+            if !shown {
+                return Ok(());
+            }
+            if let Some(lifecycle) = &self.lifecycle {
+                // The host's reports of the driver's calls that must come
+                // first: an abandoned call's line ends before the turn does.
+                let reporter = Reporter::new(
+                    Arc::clone(&self.routes),
+                    Arc::clone(&self.ends),
+                    Some(self.hook.clone()),
+                );
+                lifecycle.settle(&event, &reporter).await;
+            }
             match self.target() {
                 Target::End(ends) => ends.notify(event).await,
                 Target::Hook(target) => notify(&target, event)

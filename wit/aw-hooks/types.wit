@@ -66,6 +66,10 @@ interface types {
         /// `exit 101`. Output hooks show it beside the call; models never
         /// see it.
         status: option<string>,
+        /// Extensions. `aw.interrupted` (`true`) marks the result of a call
+        /// that was abandoned before it returned, because the user
+        /// interrupted the turn: output hooks show the call as interrupted,
+        /// not as failed.
         ext: ext,
     }
 
@@ -204,6 +208,12 @@ interface types {
         default-key: option<string>,
         /// Who asks, such as the hook or thread, for the prompt to show.
         source: option<string>,
+        /// Extensions. `aw.tool-call` holds the tool call a gate asks
+        /// about, as `{"id": …, "name": …, "arguments": …}` with the
+        /// arguments as a JSON object (or as a string, when they are not
+        /// one), whole and unescaped: a prompt hook shows the arguments
+        /// from it, escaped, and a protocol hook passes them to its client.
+        /// `text` still says what is asked, for a prompt that ignores it.
         ext: ext,
     }
 
@@ -240,8 +250,14 @@ interface types {
 
     /// A tool call that ran, and how long it took.
     record tool-run {
+        /// The call as it ran: as the gates allowed it.
         call: tool-call,
+        /// What the call returned. A call that failed without a result, or
+        /// was interrupted (`aw.interrupted` in `ext`), has an error result
+        /// that says so.
         %result: tool-result,
+        /// From forwarding the approved call to its return, measured by the
+        /// host when it reports the run.
         duration-ms: u64,
     }
 
@@ -295,16 +311,26 @@ interface types {
         progress: tool-progress,
     }
 
-    /// What happened to a tool call. The driver is the one source of tool
-    /// activity, and sends `progress` only between a call's `started` and
-    /// its `finished`.
+    /// What happened to a tool call.
+    ///
+    /// The host reports `started` and `finished` itself, to the driver's
+    /// output stack, for each driver call the gates allow. Only the host
+    /// knows when the gates answered, and it measures the run. Every
+    /// `started` the host reports is followed by one `finished` with the
+    /// same call id, also when the call is abandoned. A driver therefore
+    /// reports neither; for a driver that does report `started` for a call
+    /// before making it, as drivers built before the host did, the host
+    /// reports nothing for that call. The driver reports `progress`, which
+    /// it reads from the call's stream, and `refused`; the host passes on a
+    /// driver's `progress` only between the call's `started` and its
+    /// `finished`.
     variant tool-activity {
-        /// A gate allowed the call and it is about to run.
+        /// The gates allowed the call and it is about to run, as allowed.
         started(tool-call),
         /// The running call reported progress. Never sent to an output hook
         /// built against `aw:hooks@0.1.0`, whose types lack the case.
         progress(tool-update),
-        /// The call ran, successfully or not.
+        /// The call ran, successfully or not, or was interrupted.
         finished(tool-run),
         /// A gate denied the call, or the model asked for a tool it was not
         /// offered. The host also reports so a call of a hook other than

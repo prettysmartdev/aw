@@ -111,7 +111,10 @@ interface output {
     /// user interrupted the turn.
     render: async func(events: stream<model-event>) -> result<_, hook-error>;
 
-    /// Shows something that happened in the session.
+    /// Shows something that happened in the session. The driver reports
+    /// the session's and each turn's start and end, refused tool calls and
+    /// failures; the host reports each tool call that runs, when it starts
+    /// and when it ends (see `tool-activity`).
     notify: async func(event: event) -> result<_, hook-error>;
 }
 

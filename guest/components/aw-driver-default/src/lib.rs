@@ -15,9 +15,11 @@
 //!
 //! The output stack sees each completion as it streams and hears
 //! `session-start`, `turn-start` and `turn-end` around each turn, each tool
-//! call's activity, `error` for a failure that ended a turn other than the
-//! completion's own (which it saw in the stream), and `session-end`, also
-//! when the session ends with an error.
+//! call's progress, `refused` for each call that did not run, `error` for
+//! a failure that ended a turn other than the completion's own (which it saw
+//! in the stream), and `session-end`, also when the session ends with an
+//! error. The host, not the driver, reports a call `started` once the gates
+//! allow it and `finished` when it returns or is interrupted, timing it.
 //!
 //! `queued = "between-steps"` (the default) takes waiting user messages
 //! after tool results, before the next completion. `queued = "next-turn"`
@@ -31,7 +33,7 @@
 use std::ops::ControlFlow;
 
 use aw::prelude::*;
-use aw::{Conversation, ToolOutcome, ToolRefusal, ToolRun, context, driver, input, model, output, terminal, tools};
+use aw::{Conversation, ToolOutcome, ToolRefusal, context, driver, input, model, output, terminal, tools};
 use serde::Deserialize;
 
 /// The driver's config.
@@ -259,11 +261,8 @@ async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<Ran> {
     match driver::run_tool(call.clone()).await? {
         ToolOutcome::Ran(result) => Ok(Ran::Done(result)),
         ToolOutcome::Refused(reason) => Ok(Ran::Done(refusal(call, reason).0)),
-        ToolOutcome::Interrupted { duration_ms } => {
-            let (result, run) = interrupted(call, duration_ms);
-            output::notify(Event::Tool(ToolActivity::Finished(run))).await?;
-            Ok(Ran::Interrupted(result))
-        }
+        // The host reports the call finished as interrupted.
+        ToolOutcome::Interrupted { .. } => Ok(Ran::Interrupted(ToolResult::interrupted(&call.id))),
         // An outcome this driver does not know: the model sees it failed.
         _ => Ok(Ran::Done(ToolResult::error(
             &call.id,
@@ -303,14 +302,6 @@ async fn run_calls<F: std::future::Future<Output = aw::Result<Ran>>>(
         }
     }
     Ok((results, false))
-}
-
-/// The result of a call the user interrupted, and the run the output stack
-/// sees as finished.
-fn interrupted(call: ToolCall, duration_ms: u64) -> (ToolResult, ToolRun) {
-    let result = ToolResult::error(&call.id, "[interrupted by the user]").with_status("interrupted");
-    let run = ToolRun::new(call, result.clone(), duration_ms);
-    (result, run)
 }
 
 /// The result of a call that never started because the turn was
@@ -593,13 +584,26 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_call_is_recorded_as_interrupted_and_finished() {
-        let (result, run) = interrupted(call("shell"), 1_200);
-        assert_eq!(result.call_id, "call_1");
-        assert!(result.is_error);
+    fn an_interrupted_call_is_recorded_as_interrupted() {
+        let result = ToolResult::interrupted("call_1");
+        assert!(result.is_error && result.is_interrupted());
         assert_eq!(result.text(), "[interrupted by the user]");
         assert_eq!(result.status.as_deref(), Some("interrupted"));
-        assert_eq!(run, ToolRun::new(call("shell"), result, 1_200));
+    }
+
+    #[test]
+    fn the_driver_leaves_reporting_and_timing_runs_to_the_host() {
+        let source = include_str!("lib.rs");
+        for reported in [
+            concat!("ToolActivity::", "Started"),
+            concat!("ToolActivity::", "Finished"),
+            concat!("Inst", "ant::now"),
+        ] {
+            assert!(
+                !source.contains(reported),
+                "the host reports and times runs, not the driver: {reported}"
+            );
+        }
     }
 
     #[test]
@@ -614,7 +618,7 @@ mod tests {
         let (results, interrupted_step) = finish(run_calls(calls, |call| {
             started.borrow_mut().push(call.id.clone());
             ready(Ok(if call.id == "b" {
-                Ran::Interrupted(interrupted(call, 5).0)
+                Ran::Interrupted(ToolResult::interrupted(&call.id))
             } else {
                 Ran::Done(ToolResult::ok(&call.id, "done"))
             }))

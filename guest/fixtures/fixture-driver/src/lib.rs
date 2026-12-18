@@ -4,6 +4,8 @@
 //! input ends, then makes each tool call listed in its `tool_calls` config.
 //! It tells the output stack every progress item of every tool call, and
 //! with `activity = "true"` that each call started and finished.
+//! With `parallel = "true"` it runs a step's tool calls all at once instead
+//! of one after another, as a driver may.
 //! It never asks the gates: the host does, for every tool call. After each
 //! step's tool results it takes the user messages waiting in the input stack
 //! (`input.take-waiting`) into the turn, each traced as `waiting: <text>`.
@@ -91,13 +93,24 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
         if calls.is_empty() {
             return Ok(());
         }
-        for call in calls {
-            // The host asks the gates; a denied call is `denied`.
-            let result = match call_tool(&call).await {
+        // The host asks the gates; a denied call is `denied`.
+        let answer = |call: ToolCall| async move {
+            match call_tool(&call).await {
                 Ok(result) => result,
                 Err(error) => error_result(&call, &describe_error(&error)),
-            };
-            trace.push(describe(&call, &result));
+            }
+        };
+        let results = if config("parallel").as_deref() == Some("true") {
+            join_all(calls.iter().cloned().map(answer).collect()).await
+        } else {
+            let mut results = Vec::new();
+            for call in &calls {
+                results.push(answer(call.clone()).await);
+            }
+            results
+        };
+        for (call, result) in calls.iter().zip(results) {
+            trace.push(describe(call, &result));
             messages.push(Message {
                 role: Role::Tool,
                 parts: vec![Part::ToolResult(result)],
@@ -115,7 +128,7 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
 /// `activity = "true"` it also tells the output stack the call started and,
 /// when it ran, finished.
 async fn call_tool(call: &ToolCall) -> Result<ToolResult, HookError> {
-    let activity = wasi::config::store::get("activity").ok().flatten().as_deref() == Some("true");
+    let activity = config("activity").as_deref() == Some("true");
     if activity {
         output::notify(Event::Tool(ToolActivity::Started(call.clone()))).await?;
     }
@@ -237,4 +250,32 @@ impl Trace {
         self.0.push(line);
         let _ = state::set("trace", self.0.join("\n").as_bytes());
     }
+}
+
+/// Runs every future at once and returns their outputs in order.
+async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut pending: Vec<Option<std::pin::Pin<Box<F>>>> =
+        futures.into_iter().map(|future| Some(Box::pin(future))).collect();
+    let mut done: Vec<Option<F::Output>> = pending.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        for (slot, out) in pending.iter_mut().zip(done.iter_mut()) {
+            if let Some(future) = slot
+                && let std::task::Poll::Ready(value) = future.as_mut().poll(cx)
+            {
+                *out = Some(value);
+                *slot = None;
+            }
+        }
+        if pending.iter().all(Option::is_none) {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    done.into_iter().flatten().collect()
+}
+
+fn config(key: &str) -> Option<String> {
+    wasi::config::store::get(key).ok().flatten()
 }

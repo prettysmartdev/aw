@@ -58,16 +58,28 @@ impl Reply {
 
     /// An Anthropic stream calling tool `name` with `input`.
     pub fn tool_use(name: &str, input: serde_json::Value) -> Self {
-        let input = input.to_string();
+        Self::tool_uses([(name, input)])
+    }
+
+    /// An Anthropic stream calling each tool of `calls` with its input, in
+    /// one message, with the ids `toolu_09`, `toolu_10`, …
+    pub fn tool_uses<'a>(calls: impl IntoIterator<Item = (&'a str, serde_json::Value)>) -> Self {
         let event = |data: serde_json::Value| format!("event: {}\ndata: {data}\n\n", data["type"].as_str().unwrap());
-        let events = [
+        let mut events = vec![
             serde_json::json!({"type": "message_start", "message": {"id": "msg_01", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [], "stop_reason": null, "usage": {"input_tokens": 120, "output_tokens": 1}}}),
-            serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_09", "name": name, "input": {}}}),
-            serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": input}}),
-            serde_json::json!({"type": "content_block_stop", "index": 0}),
+        ];
+        for (index, (name, input)) in calls.into_iter().enumerate() {
+            let id = format!("toolu_{:02}", index + 9);
+            events.extend([
+                serde_json::json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}),
+                serde_json::json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": input.to_string()}}),
+                serde_json::json!({"type": "content_block_stop", "index": index}),
+            ]);
+        }
+        events.extend([
             serde_json::json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 42}}),
             serde_json::json!({"type": "message_stop"}),
-        ];
+        ]);
         Self::Stream(events.into_iter().map(event).collect())
     }
 

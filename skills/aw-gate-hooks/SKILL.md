@@ -59,6 +59,7 @@ impl aw::Gate for NoDelete {
 - `request.call.arguments` is JSON text; parse it with `serde_json` and decide on the parsed values, not on substrings.
 - The deny reason is shown to the user and the model; say what was refused and why in one sentence.
 - A gate cannot call tools: aw answers `aw::tools::call` from a gate with `Err(aw::Error::Denied(..))` unless the component also implements `Tools` and joins that stack.
+- For approval, use `aw::display::CallView` to build a safe first line naming the tool and a preview of its arguments below. Attach `.with_tool_call(&call)` so prompts can expand the preview and protocol clients can inspect the arguments.
 - To ask the user, call `aw::prompt::ask(Question::new(..).choice("y", "yes").choice("n", "no"))` instead of reading the terminal; add `.source(origin)` when the call has an `origin`, so the user sees who asks.
 
 ## Build, test and add

@@ -8,6 +8,12 @@
 //! to call that tool when the session starts and appends
 //! `call <tool>: <outcome>` to its `calls` state key.
 //!
+//! Each call it is told has started or finished is appended to its `tools`
+//! state key as `started <tool> <id>` or
+//! `finished <tool> <id> <ok|failed|interrupted> <duration-ms>`. With
+//! `live = "<text>"` it shows `<text>` as its live line when the session
+//! starts and appends `live: <outcome>` to its `calls` state key.
+//!
 //! It also exports a prompt, which answers with the first choice's key,
 //! or, with `tool_call`, tries that call first and answers with its
 //! outcome, so one component serves both kinds as `aw-output-cli` does.
@@ -69,6 +75,30 @@ impl exports::aw::hooks::output::Guest for Output {
                 if let Some(outcome) = try_call().await {
                     append("calls", &outcome);
                 }
+                if let Some(text) = config("live") {
+                    let outcome = match aw::host::terminal::set_live(&[text]) {
+                        Ok(()) => "ok".to_string(),
+                        Err(error) => format!("{error:?}"),
+                    };
+                    append("calls", &format!("live: {outcome}"));
+                }
+            }
+            Event::Tool(ToolActivity::Started(call)) => {
+                append("tools", &format!("started {} {}", call.name, call.id));
+            }
+            Event::Tool(ToolActivity::Finished(run)) => {
+                let outcome = if run.result.status.as_deref() == Some("interrupted") {
+                    "interrupted"
+                } else if run.result.is_error {
+                    "failed"
+                } else {
+                    "ok"
+                };
+                let line = format!(
+                    "finished {} {} {outcome} {}",
+                    run.call.name, run.call.id, run.duration_ms
+                );
+                append("tools", &line);
             }
             Event::Tool(ToolActivity::Progress(update)) => {
                 if config("relay").is_some() {

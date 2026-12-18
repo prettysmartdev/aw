@@ -1,0 +1,31 @@
+{
+  "completions": [
+    [
+      {
+        "ToolCall": {
+          "id": "call_1",
+          "name": "read_file",
+          "arguments": "{\"path\":\"notes.txt\"}"
+        }
+      },
+      {
+        "ToolCall": {
+          "id": "call_2",
+          "name": "shell",
+          "arguments": "{\"command\":\"rm -rf ~\"}"
+        }
+      },
+      {
+        "Stop": "ToolUse"
+      }
+    ],
+    [
+      {
+        "TextDelta": "It says to buy milk."
+      },
+      {
+        "Stop": "EndTurn"
+      }
+    ]
+  ]
+}

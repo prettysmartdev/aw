@@ -183,19 +183,20 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - While waiting for the first token: a dim spinner with elapsed time, `⠼ thinking 3s`. It disappears when text arrives.
 - Assistant text streams as it arrives, wrapped to the terminal. Light, streaming-safe Markdown: headings and **bold** emphasised, inline code highlighted, fenced code blocks set off with a dim rule and language label. No full-screen redraws.
 - Thinking text is hidden by default and summarised as `thought for 6s`; the `ui` hook's `show_thinking` config shows it dim.
-- Tool calls are one line each with a live spinner, then a result mark and duration:
+- After gates allow a driver call, its name and argument summary appear with a live spinner; calls finishing within 80 ms go straight to their final line. Duration runs from after approval to the tool's return, excluding the wait for approval:
   ```
-  ● read_file  src/main.rs                 ✓ 0.1s
-  ● write_file src/lib.rs (+12 −3)         ✓ 0.2s
-  ● manifest_add_hook retry                ✓ neutral · 0.1s
-  ● shell      cargo test                  ✗ exit 101 · 4.2s
+  ⠼ shell cargo test  3s
+  ✓ read_file path = "src/main.rs"  0.1s
+  ✓ manifest_add_hook name = "retry"  neutral · 0.1s
+  ✗ shell cargo test  exit 101 · 4.2s
+  ✗ shell sleep 60  interrupted · 2.1s
   ```
-  The first lines of a failing result are shown dim beneath it; successful results stay collapsed.
+  Up to three nonblank lines of a failing result are shown dim beneath it; successful results stay collapsed. Live lines wrap above the input row, hide during questions and update independently for concurrent calls. ASCII terminals use an ASCII spinner, `+` and `x`; `NO_COLOR` removes colour without removing marks.
   A call the gates or the host refused shows as refused, with the reason. A refused call made by a hook other than the driver (`security.md` rule 9) is shown the same way, its reason naming the hook (``hook `ctx` may not call tools``), and is logged at warn.
-  A result's status, when the tool gives one, sits after the mark: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`).
-- While a call runs, in a chat whose stdout and stderr are terminals, its line shows the elapsed time and what the tool reports (a status and the percentage done), and the tool's latest output shows under it as live lines (`aw:host/terminal.set-live`), five by default (the `ui` hook's `live_lines`, 0 to 20):
+  A result's status, when the tool gives one, sits before the duration: a manifest edit shows its class (`narrowing`, `neutral`, `widening`) or why it changed nothing (`denied`, `conflict`, `needs approval`, `declined`). In one-shot or non-terminal output, stderr instead gets plain `name arguments: started` and `name arguments: ok (1.3s)`, `failed (status, duration)` or `interrupted (duration)` lines; an unstarted refusal gets only `name arguments: refused: reason`.
+- While a call runs, in a chat whose stderr is a terminal, its line shows the elapsed time and what the tool reports (a status and the percentage done), and the tool's latest output shows under it as live lines (`aw:host/terminal.set-live`), five by default (the `ui` hook's `live_lines`, 0 to 20):
   ```
-  ● shell      cargo test                  ⠼ 48s · 31/40 tests
+  ⠼ shell cargo test  48s · 31/40 tests
     │    Compiling aw-engine v0.1.0
     │ test graph::tools::gates_every_call ... ok
     │ test graph::tools::refuses_unlisted ... ok
@@ -203,14 +204,14 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
     │ test graph::bridge::futures_bridge ... ok
   › and then commit█
   ```
-  Time reads `48s`, then `4m 05s`. When the tool reported its deadline (`aw-tools-shell` does, from `call_timeout_ms` through `child.time-limit`), the last 20% of it adds the time left and turns the time warning-coloured: `⠼ 4m 05s · 55s left`. Live lines sit directly under the cursor's line, above the queued lines, the turn's input row and the status lines, and are redrawn with them. stdout lines are dim and stderr lines warning-coloured; a carriage return rewrites the line it ends, as a progress bar does. Each line is cut to the terminal's width at draw time with `…`, also after a resize. With colour off nothing is coloured; without Unicode the gutter is `  | ` and the cut mark `~`. A question about the call replaces its line and hides its live lines until it is answered. When the call ends, the live lines vanish and only the line with its result stays, as above, with the first lines of a failure dim beneath it. A call that times out ends `✗ timed out after 300s · 5m 00s`. `-p`, piped output and `-s` show no live lines and no ticking line; plain-mode tool lines on stderr are unchanged.
+  Time reads `48s`, then `4m 05s`. When the tool reported its deadline (`aw-tools-shell` does, from `call_timeout_ms` through `child.time-limit`), the last 20% of it adds the time left and turns the time warning-coloured: `⠼ shell cargo test  4m 05s · 55s left`. Live lines sit directly under the cursor's line, above the queued lines, the turn's input row and the status lines, and are redrawn with them. stdout lines are dim and stderr lines warning-coloured; a carriage return rewrites the line it ends, as a progress bar does. Each output line is cut to the terminal's width with `…`, also after a resize; the call's own line wraps. With colour off nothing is coloured; without Unicode the gutter is `  | ` and the cut mark `~`. A question about the call hides its live lines until it is answered. When the call ends, the live lines vanish and only the line with its result stays, as above, with the first lines of a failure dim beneath it. A call that times out ends `✗ shell sleep 600  timed out after 300s · 5m 00s`. `-p`, piped output and `-s` show no live lines and no ticking line; plain-mode tool lines on stderr are unchanged.
 - Progress is never part of the conversation: the model sees a tool's result exactly as it would without live output.
 - Errors inside the session (provider error, component trap, timeout) are shown inline in the standard error shape, and the prompt returns.
 
 #### Typing during a turn
 - In a chat whose stdin and stderr are terminals, the input line stays open while a turn runs: a row with the prompt marker under the streamed text and tool lines and above the status lines, redrawn with them, so output never lands inside it. The row draws its own cursor (reverse video) and the terminal's cursor is hidden until the row goes. `-p`, piped stdin and `-s` have no row.
   ```
-  ● shell      cargo test                  ⠼ 12s
+  ⠼ shell cargo test  3s
   queued · run the tests again
   queued · /quit  end the chat
   › and then commit█
@@ -226,15 +227,18 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Approvals
 - Asked inline when a gate asks the user:
   ```
-  ? Allow write_file to /home/me/proj/src/lib.rs?  [y] yes  [n] no  [a] always this session
+  ? Allow write_file?
+      path = "src/lib.rs"
+    [y] yes  [n] no  [a] always this session
   ```
 - Single keypress; Enter takes the highlighted default (no). "Always" applies to that tool for the rest of the session.
+- The default gate includes the call's arguments and, for a hook call, its source. Program arguments are shell-quoted, shell commands shown as commands, other arguments as named values; controls and invisible characters are escaped. Long values and nested structures are truncated. An interactive truncated preview offers `e` to expand unless that key is already a choice; binary-like values remain summarized in the full view. Only call name and arguments are displayed, not configuration, environment or host-resolved secrets; arguments may themselves contain sensitive data.
 
 ### Interrupts and exit
 - Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt. With the turn's input row open, Ctrl-C with text in the row only clears the text and the turn goes on; Ctrl-C at an empty row, or at a question, stops the turn. A second Ctrl-C within two seconds of the one that stopped the turn exits; no `Press Ctrl-C again` hint is shown during a turn.
 - Ctrl-C during a tool call stops the call at once: its live lines vanish, its line ends `✗ interrupted` with the time it ran, the host kills the processes the call started (`security.md` rule 5), and the turn stops without asking the model again. The default driver records the call's result as `[interrupted by the user]` and each later call of the same model message as `not run: the turn was interrupted`, none of them started. Queued messages come back to the input line as below.
   ```
-  ● shell      cargo test                  ✗ interrupted · 12s
+  ✗ shell cargo test  interrupted · 12s
   ```
 - When Ctrl-C stops a turn, or the turn fails, the messages still queued come back into the input line as editable text: the next prompt starts with the text typed and not sent, then each queued message, oldest first, on lines of its own, then anything sent after the stop, the cursor at the end. From the stop on, the driver can no longer take them, and nothing more goes out until the user presses Enter, which sends the whole line as one message. Messages the driver already took are part of the conversation and do not come back. The restored text takes the place of any suggestion.
 - Ctrl-C on an empty prompt shows `Press Ctrl-C again to exit`; a second within two seconds exits. Ctrl-D exits.

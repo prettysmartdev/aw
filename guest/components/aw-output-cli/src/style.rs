@@ -6,13 +6,20 @@ pub use aw::terminal::CLEAR_LINE;
 
 /// How to decorate text for one stream: colour through the SDK's
 /// [`terminal::Style`], and symbols in Unicode or their ASCII fallbacks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Style {
     pub color: bool,
     pub unicode: bool,
 }
 
 impl Style {
+    pub fn status(info: &terminal::Info) -> Self {
+        Self {
+            color: info.status.terminal && info.status.color,
+            unicode: info.unicode,
+        }
+    }
+
     fn sgr(self) -> terminal::Style {
         terminal::Style::new(self.color)
     }
@@ -55,9 +62,9 @@ impl Style {
         if self.unicode { unicode } else { ascii }
     }
 
-    /// Marks a tool call.
-    pub fn bullet(self) -> &'static str {
-        self.symbol("●", "*")
+    /// Between the result status and the elapsed time.
+    pub fn separator(self) -> &'static str {
+        self.symbol(" · ", " - ")
     }
 
     pub fn tick(self) -> &'static str {
@@ -79,10 +86,6 @@ impl Style {
 
     pub fn ellipsis(self) -> &'static str {
         self.symbol("…", "~")
-    }
-
-    pub fn separator(self) -> &'static str {
-        self.symbol(" · ", " - ")
     }
 
     /// The spinner frame for `tick`, counting from 0.

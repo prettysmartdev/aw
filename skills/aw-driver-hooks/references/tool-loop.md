@@ -4,7 +4,7 @@ After rendering a reply, run the tool calls it made and ask the model again unti
 
 ```rust
 use aw::prelude::*;
-use aw::{Conversation, ToolRefusal, ToolRun};
+use aw::{Conversation, ToolRefusal};
 
 /// One turn: completes and runs the tool calls the model makes until it
 /// answers without any, or the user interrupts a call.
@@ -44,9 +44,9 @@ async fn turn() -> aw::Result<()> {
 }
 
 /// Runs `call` if `req` offered its tool, and says whether the user
-/// interrupted it. `aw::driver::run_tool` sends `started`, the call's live
-/// progress and `finished` or `refused` to the output stack; aw asks the
-/// gates before the tool runs.
+/// interrupted it. aw asks the gates before the tool runs, then reports
+/// `started` and `finished` to the output stack itself; `aw::driver::run_tool`
+/// relays the call's live progress and reports `refused`.
 async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<(ToolResult, bool)> {
     if !req.tools.iter().any(|tool| tool.name == call.name) {
         let reason = "that tool was not offered".to_string();
@@ -57,12 +57,8 @@ async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<(ToolResult, bool
     match aw::driver::run_tool(call.clone()).await? {
         ToolOutcome::Ran(result) => Ok((result, false)),
         ToolOutcome::Refused(reason) => Ok((ToolResult::error(&call.id, format!("the call was refused: {reason}")), false)),
-        ToolOutcome::Interrupted { duration_ms } => {
-            let result = ToolResult::error(&call.id, "[interrupted by the user]").with_status("interrupted");
-            let run = ToolRun::new(call, result.clone(), duration_ms);
-            aw::output::notify(Event::Tool(ToolActivity::Finished(run))).await?;
-            Ok((result, true))
-        }
+        // aw has already reported the call as interrupted.
+        ToolOutcome::Interrupted { .. } => Ok((ToolResult::interrupted(&call.id), true)),
         _ => Ok((ToolResult::error(&call.id, "the call ended in a way this driver does not know"), false)),
     }
 }
@@ -74,7 +70,7 @@ Rules the loop must keep:
 - Run the model's calls with `aw::driver::run_tool`, not `aw::tools::call`: it relays the call's live progress (a running command's output, its status and deadline) to the output stack, at most once per call every 100 ms, and notices Ctrl-C. `aw::tools::call` discards progress; use it for calls the user need not watch.
 - Never write progress into the conversation, and never call `aw::output::notify` with `ToolActivity::Progress` yourself around `run_tool`: the model sees only the result, exactly as it would without progress.
 - Never call `aw::gate::check`: aw sends every call through the gates before the tool runs, with the spec of the tool called, and runs the arguments the gates allowed. A driver that asks the gates as well makes them run twice for each call, and asks the user twice.
-- `ToolOutcome::Ran(result)` and `ToolOutcome::Refused(reason)` have already been reported to the output stack (`Finished` or `Refused`). A hook failure other than `Denied` arrives as `Ran` with an error result the model can see. `Refused` means the call did not run: the gates denied it, no gate allowed it, no tools hook lists it, or a gate's answer named another tool. Give the model a refused result with the reason.
-- `ToolOutcome::Interrupted { duration_ms }`: the user pressed Ctrl-C and the call is already cancelled (aw kills the programs it started). The driver writes the result, reports `Finished` with it, gives every later call of the same message a result without starting it, and ends the turn without asking the model again. Do not take queued messages (`aw::input::take_waiting`) after an interrupt: they go back to the user.
+- aw reports `ToolActivity::Started` after the gates allow a call and `Finished` with the duration it measured, from after approval to the tool's return, also for an interrupted call; never report either yourself. `ToolOutcome::Refused(reason)` has already been reported as `Refused` by `run_tool`. A hook failure other than `Denied` arrives as `Ran` with an error result the model can see. `Refused` means the call did not run: the gates denied it, no gate allowed it, no tools hook lists it, or a gate's answer named another tool. Give the model a refused result with the reason.
+- `ToolOutcome::Interrupted { duration_ms }`: the user pressed Ctrl-C and the call is already cancelled (aw kills the programs it started). The driver writes the result (`ToolResult::interrupted`), gives every later call of the same message a result without starting it, and ends the turn without asking the model again. Do not take queued messages (`aw::input::take_waiting`) after an interrupt: they go back to the user.
 - Refuse a call to a tool that was not offered without calling the tools stack, and report `ToolActivity::Refused` yourself: "offered" means in the request the model saw, after `aw::context::prepare`, not the list from before it, since a context hook may filter tools. aw still gates every call; this only keeps the model to what it was shown.
 - `ToolOutcome` is `#[non_exhaustive]`: give its `match` a `_` arm.

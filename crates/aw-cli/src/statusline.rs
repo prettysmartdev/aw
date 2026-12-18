@@ -83,6 +83,8 @@ struct State {
     /// Whether aw asks the user something, so hooks' progress on stderr
     /// waits.
     held: bool,
+    /// Permanent hook output on stderr that arrived during a host approval.
+    deferred: String,
     /// The turn's input row, while it is open.
     input: Option<InputRow>,
     /// The lines sent during the turn and not taken yet.
@@ -143,19 +145,26 @@ impl StatusBlock {
     /// lets them through again and shows it.
     pub(crate) fn hold(&self, held: bool) {
         let mut state = self.lock();
-        if state.held == held {
-            return;
-        }
-        state.held = held;
-        if state.has_foreground() {
-            let text = self.refresh(&mut state);
-            write_stderr(&text);
-        }
+        let text = self.set_held(&mut state, held);
+        write_stderr(&text);
     }
 
-    /// Whether hooks' writes to stderr are held.
-    pub(crate) fn held(&self) -> bool {
-        self.lock().held
+    /// What the screen needs when `held` changes: the hooks' writes held
+    /// back while aw asked, then the lines drawn again.
+    fn set_held(&self, state: &mut State, held: bool) -> String {
+        if state.held == held {
+            return String::new();
+        }
+        state.held = held;
+        if !held && !state.deferred.is_empty() {
+            let deferred = std::mem::take(&mut state.deferred);
+            let (erase, text, draw) = self.compose(state, &deferred, false, Screen::current());
+            return format!("{erase}{text}{draw}");
+        }
+        if state.has_foreground() {
+            return self.refresh(state);
+        }
+        String::new()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -244,16 +253,23 @@ impl StatusBlock {
 
     /// Writes `text` to `stream`, keeping the lines under it.
     pub(crate) fn write(&self, stream: TerminalStream, text: &str) -> io::Result<()> {
-        self.write_from(stream, text, false)
+        self.write_from(stream, text, false, false)
+    }
+
+    /// Writes a hook's `text` to `stream`. While aw itself asks the user
+    /// something, a hook's writes to stderr, such as a tool call's final
+    /// line, wait until the question is answered.
+    pub(crate) fn write_hook(&self, stream: TerminalStream, text: &str) -> io::Result<()> {
+        self.write_from(stream, text, false, true)
     }
 
     /// Writes `text` to `stream` from the start of a line: after a newline
     /// when the cursor is not at the start of one.
     pub(crate) fn write_line(&self, stream: TerminalStream, text: &str) -> io::Result<()> {
-        self.write_from(stream, text, true)
+        self.write_from(stream, text, true, false)
     }
 
-    fn write_from(&self, stream: TerminalStream, text: &str, line_start: bool) -> io::Result<()> {
+    fn write_from(&self, stream: TerminalStream, text: &str, line_start: bool, hook: bool) -> io::Result<()> {
         let on_screen = match stream {
             TerminalStream::Output => self.output_terminal,
             TerminalStream::Status => true,
@@ -263,6 +279,14 @@ impl StatusBlock {
         }
         let screen = Screen::current();
         let mut state = self.lock();
+        if hook && stream == TerminalStream::Status && state.held {
+            // Bound what a hook can accumulate while the user is away.
+            if state.deferred.len().saturating_add(text.len()) > 1024 * 1024 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            state.deferred.push_str(text);
+            return Ok(());
+        }
         let (erase, text, draw) = self.compose(&mut state, text, line_start, screen);
         match stream {
             TerminalStream::Status => write_to(stream, &format!("{erase}{text}{draw}")),
@@ -294,6 +318,13 @@ impl StatusBlock {
             text = Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"));
         }
         state.column = advance(state.column, &text, screen.columns);
+        if screen.columns > 0 && state.column == screen.columns {
+            // At the right margin the terminal defers wrapping until the
+            // next character, and cursor movement cancels that wrap. Make it
+            // explicit before a redraw can erase the end of the line.
+            text.to_mut().push_str("\r\n");
+            state.column = 0;
+        }
         let draw = if state.reading {
             String::new()
         } else {
@@ -512,8 +543,8 @@ impl StatusBlock {
                 .live
                 .iter()
                 .flat_map(|(_, lines)| lines)
-                .take(available)
-                .map(|line| render_live(line, self.style, width));
+                .flat_map(|line| render_live(line, self.style, width))
+                .take(available);
             rows.splice(..0, live);
         }
         let mut text = String::new();
@@ -530,57 +561,66 @@ impl StatusBlock {
     }
 }
 
-/// Renders the engine's SGR-only line without counting escape sequences
-/// toward its width. The reset keeps styling within its own row.
-fn render_live(line: &str, style: OutputStyle, width: usize) -> String {
+/// Renders the engine's SGR-only line as rows at most `width` columns wide:
+/// wrapped, not cut, so nothing in it is hidden. Escape sequences take no
+/// room, and are dropped without colour. Styling carries over each break: a
+/// row that ends styled is reset, and the next starts with the styling again.
+fn render_live(line: &str, style: OutputStyle, width: usize) -> Vec<String> {
     if width == 0 {
-        return String::new();
+        return Vec::new();
     }
-    let mut out = String::new();
-    let mut chars = line.char_indices().peekable();
+    let mut rows = Vec::new();
+    let mut row = String::new();
     let mut columns = 0;
-    let mut cut = None;
-    let mut styled = false;
+    // The SGR sequences in effect, to start the next row with.
+    let mut styling = String::new();
+    let mut chars = line.char_indices().peekable();
     while let Some((start, c)) = chars.next() {
         if c == '\x1b' {
             let Some((end, _)) = chars.by_ref().find(|&(_, c)| c == 'm') else {
                 break;
             };
             if style.color {
-                if !styled {
-                    out.push_str("\x1b[0m");
-                    styled = true;
+                let sequence = &line[start..=end];
+                if sequence == "\x1b[0m" || sequence == "\x1b[m" {
+                    styling.clear();
+                } else if styling.len() + sequence.len() <= 128 {
+                    styling.push_str(sequence);
+                } else {
+                    // A hook can send arbitrarily many SGRs. Replaying all
+                    // of them on each row would grow a line quadratically.
+                    styling.clear();
+                    styling.push_str("\x1b[0m");
                 }
-                out.push_str(&line[start..=end]);
+                row.push_str(sequence);
             }
             continue;
         }
         // Variation selectors and combining marks can change the preceding
-        // character's width. Carry them through the cut with that character.
+        // character's width. Keep them on the row of that character.
         let mut end = start + c.len_utf8();
         while let Some((index, mark)) = chars.next_if(|&(_, c)| c.width() == Some(0)) {
             end = index + mark.len_utf8();
         }
         let cell = &line[start..end];
-        columns += cell.width().max(c.width().unwrap_or(0));
-        if columns >= width {
-            cut.get_or_insert(out.len());
+        let cell_width = cell.width().max(c.width().unwrap_or(0));
+        if columns + cell_width > width && columns > 0 {
+            if !styling.is_empty() {
+                row.push_str("\x1b[0m");
+            }
+            rows.push(std::mem::take(&mut row));
+            row.push_str(&styling);
+            columns = 0;
         }
-        if columns > width {
-            break;
-        }
-        out.push_str(cell);
+        row.push_str(cell);
+        columns += cell_width;
     }
-    if let Some(cut) = cut.filter(|_| columns > width) {
-        out.truncate(cut);
+    if !styling.is_empty() {
+        // Styling left on would spill into the rows drawn after.
+        row.push_str("\x1b[0m");
     }
-    if styled {
-        out.push_str("\x1b[0m");
-    }
-    if columns > width {
-        out.push(if style.unicode { '…' } else { '~' });
-    }
-    out
+    rows.push(row);
+    rows
 }
 
 /// A queued line as a dim status line: `queued · <line>`, then the summary
@@ -791,7 +831,8 @@ fn text_width(text: &str) -> usize {
 
 /// The cursor's column after `text` is written at `column` on a terminal
 /// `columns` wide: `\n` and `\r` go back to the start, escape sequences take
-/// no room and long lines wrap.
+/// no room and long lines wrap. A line that ends at the right margin leaves
+/// the column at `columns`, where the terminal waits to wrap.
 pub(crate) fn advance(mut column: usize, text: &str, columns: usize) -> usize {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -811,14 +852,16 @@ pub(crate) fn advance(mut column: usize, text: &str, columns: usize) -> usize {
             }
             '\x08' => column = column.saturating_sub(1),
             c if c.is_control() => {}
-            c => column += c.width().unwrap_or(0),
+            c => {
+                let width = c.width().unwrap_or(0);
+                if columns > 0 && column + width > columns {
+                    column = 0;
+                }
+                column += width;
+            }
         }
     }
-    if columns > 0 && column >= columns {
-        column % columns
-    } else {
-        column
-    }
+    column
 }
 
 #[cfg(test)]
@@ -910,6 +953,32 @@ mod tests {
         assert_eq!(advance(0, "日本", 80), 4);
         assert_eq!(advance(78, "abcd", 80), 2);
         assert_eq!(advance(3, "\x08", 80), 2);
+        assert_eq!(advance(75, "abcde", 80), 80, "the terminal waits to wrap");
+        assert_eq!(advance(75, "abcdef", 80), 1);
+        assert_eq!(advance(79, "日", 80), 2, "a wide character wraps whole");
+    }
+
+    #[test]
+    fn a_write_that_ends_at_the_right_margin_wraps_before_the_redraw() {
+        let block = StatusBlock::new(style(false, true), true);
+        let mut state = block.lock();
+        state.lines = vec![usage()];
+        let screen = Screen { columns: 5, ..SCREEN };
+        let (_, text, _) = block.compose(&mut state, "12345", false, screen);
+        assert_eq!(text, "12345\r\n", "the last column is kept");
+        assert_eq!(state.column, 0);
+    }
+
+    #[test]
+    fn a_host_approval_defers_hook_lines_until_the_answer() {
+        let block = StatusBlock::new(style(false, true), true);
+        block.lock().held = true;
+        assert!(block.write_hook(TerminalStream::Status, "one\n").is_ok());
+        assert!(block.write_hook(TerminalStream::Status, "two\n").is_ok());
+        let mut state = block.lock();
+        assert!(block.set_held(&mut state, false).starts_with("one\ntwo\n"));
+        assert!(state.deferred.is_empty());
+        assert_eq!(block.set_held(&mut state, false), "");
     }
 
     #[test]
@@ -1010,17 +1079,41 @@ mod tests {
     }
 
     #[test]
-    fn live_lines_are_cut_on_draw_and_styles_end_at_the_cut() {
+    fn live_lines_wrap_instead_of_being_cut() {
+        let plain = style(false, true);
+        assert_eq!(render_live("gh issue list", plain, 80), ["gh issue list"]);
+        assert_eq!(render_live("abcdefgh", plain, 3), ["abc", "def", "gh"]);
+        assert_eq!(render_live("", plain, 3), [""]);
+        assert!(render_live("abc", plain, 0).is_empty());
+        assert_eq!(
+            render_live("日本語", plain, 3),
+            ["日", "本", "語"],
+            "a wide character is not split"
+        );
+        assert_eq!(
+            render_live("❤️❤️❤️", plain, 4),
+            ["❤️❤️", "❤️"],
+            "marks stay with their character"
+        );
         let line = "\x1b[38:2::1:2:3m日本abc";
         assert_eq!(
-            render_live(line, style(true, true), 5),
-            "\x1b[0m\x1b[38:2::1:2:3m日本\x1b[0m…"
+            render_live(line, plain, 5),
+            ["日本a", "bc"],
+            "no styling without colour"
         );
-        assert_eq!(render_live(line, style(false, true), 5), "日本…");
-        assert_eq!(render_live(line, style(false, false), 5), "日本~");
-        assert_eq!(render_live(line, style(false, true), 7), "日本abc");
-        assert_eq!(render_live(line, style(false, true), 0), "");
-        assert_eq!(render_live("❤️❤️❤️", style(false, true), 4), "❤️…");
+        assert_eq!(
+            render_live("\x1b[36mabcd\x1b[0m ef", style(true, true), 3),
+            ["\x1b[36mabc\x1b[0m", "\x1b[36md\x1b[0m e", "f"],
+            "styling carries over each break and ends with its row"
+        );
+        assert_eq!(
+            render_live("\x1b[2mdim", style(true, true), 80),
+            ["\x1b[2mdim\x1b[0m"],
+            "never left on"
+        );
+        let hostile = "\x1b[2m".repeat(1000) + &"a".repeat(1000);
+        let wrapped = render_live(&hostile, style(true, true), 1);
+        assert!(wrapped.iter().skip(1).all(|row| row.len() <= 128 + 1 + 4));
     }
 
     #[test]

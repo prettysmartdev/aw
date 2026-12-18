@@ -1,0 +1,11 @@
+# A tool step: the model calls a tool it was offered and one it was not.
+# The host asks the gate about the offered call, tells the output stack it
+# started, runs it and tells it the call finished; the driver reports
+# neither. The call to a tool that was not offered is refused by the driver
+# without reaching the gate and is never reported as started.
+input = ["what does notes.txt say?"]
+
+[[tools]]
+name = "read_file"
+description = "Reads a file."
+result = "buy milk"

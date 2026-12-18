@@ -61,15 +61,18 @@ Any other `/word` is answered with `unknown command /word; /help lists the comma
 › what do my notes say?
 ⠋ thinking 2s
 Let me look.
-? Allow read_file notes.txt?  [y] yes  [n] no  [a] always this session yes
-● read_file notes.txt  ✓ 0.1s
+? Allow read_file?
+    path = "notes.txt"
+  [y] yes  [n] no  [a] always this session yes
+✓ read_file path = "notes.txt"  0.1s
 The notes say **buy milk**.
 ```
 
 - A dim spinner shows while the model has not answered yet.
 - Answers stream as they arrive, with light Markdown: headings and **bold** emphasised, `code` highlighted, code blocks set off with a dim rule.
 - Thinking is hidden and summarised as `thought for 6s`; set `show_thinking = true` in the output hook's config to see it dim.
-- Each tool call is one line with a spinner and the time so far while it runs, and the tool's latest output under it (see [Live tool output](#live-tool-output)). When it ends, the line shows `✓` and its duration, `✗` with the first lines of the failure, or `✗ refused` with the reason. A tool that says how it ended shows it before the duration, as the shell does: `● shell cargo test  ✗ exit 101 · 4.2s`. MCP tools show their server: `● github/search_issues is:open  ✓ 0.8s`.
+- After approval, a tool call shows its name and argument summary with a spinner and the time so far while it runs, and the tool's latest output under it (see [Live tool output](#live-tool-output)); a call finishing within 80 ms goes straight to its final line. `✓` marks success; `✗` marks failure, refusal or interruption. A failure can show up to three nonblank detail lines; a refusal shows its reason. A result's status precedes its duration, as the shell's does: `✗ shell cargo test  exit 101 · 4.2s`. Duration excludes approval time. MCP names include the server: `✓ github/search_issues is:open  0.8s`. The call lines wrap above the input row, hide during questions and update independently for concurrent calls.
+- Without Unicode, the spinner and marks use ASCII (`|`, `+`, `x`); `NO_COLOR` removes colour while retaining the marks. In one-shot runs or without a terminal, tool activity is plain stderr: `shell cargo test: started`, then `shell cargo test: ok (1.3s)` or `failed (...)` / `interrupted (...)`. A refusal has only a `refused: reason` line.
 - An error during a turn, such as the provider rejecting the key, is shown in place and the prompt returns.
 - Hooks granted `status` lines keep them under the input while you type and under the spinner, the answer and the input line during a turn, such as usage and cost after each turn. They are not part of the scrollback and go away when the chat ends.
 
@@ -78,7 +81,7 @@ The notes say **buy milk**.
 While a tool call runs, its line counts the time up and the last lines the tool printed show under it, so a long command never looks hung:
 
 ```
-● shell      cargo test                  ⠼ 48s · 31/40 tests
+⠼ shell cargo test  48s · 31/40 tests
   │    Compiling aw-engine v0.1.0
   │ test graph::tools::gates_every_call ... ok
   │ test graph::tools::refuses_unlisted ... ok
@@ -87,11 +90,11 @@ While a tool call runs, its line counts the time up and the last lines the tool 
 › and then commit█
 ```
 
-- The lines are the tool's latest output, five by default (`live_lines` in the `ui` hook's config, `0` to `20`; see [Settings of aw's components](03-manifests.md#settings-of-aws-components)). Standard output is dim, standard error yellow. A line that rewrites itself with a carriage return, such as a progress bar, is shown as it now reads. Each line is cut to the terminal's width with `…`, also after you resize it.
+- The lines are the tool's latest output, five by default (`live_lines` in the `ui` hook's config, `0` to `20`; see [Settings of aw's components](03-manifests.md#settings-of-aws-components)). Standard output is dim, standard error yellow. A line that rewrites itself with a carriage return, such as a progress bar, is shown as it now reads. Each output line is cut to the terminal's width with `…`, also after you resize it; the call's own line wraps.
 - A tool that reports where it is shows that after the time: a few words (`31/40 tests`) and how much is done (`42%`). `aw-tools-shell` reports its command's output, `aw-tools-fetch` the bytes a `download` has written, and `aw-mcp` the progress an MCP server sends.
-- **The deadline.** A tool that reports its time limit, as `aw-tools-shell` does from the hook's `call_timeout_ms` ([Limits](04-capabilities-and-limits.md#limits)), shows how long is left during the last fifth of it, in yellow: `⠼ 4m 05s · 55s left`. When the time is up, the command is killed and the line ends with how long it had, as `✗ timed out after 300s · 5m 00s`.
+- **The deadline.** A tool that reports its time limit, as `aw-tools-shell` does from the hook's `call_timeout_ms` ([Limits](04-capabilities-and-limits.md#limits)), shows how long is left during the last fifth of it, in yellow: `⠼ shell cargo test  4m 05s · 55s left`. When the time is up, the command is killed and the line ends with how long it had, as `✗ shell cargo test  timed out after 300s · 5m 00s`.
 - When the call ends, the live lines go away and the call's one line stays, as above, with the first lines of a failure dim beneath it.
-- When a gate asks about the call, the question takes the line's place; the line and its output come back once you answer.
+- A call shows only once it is approved. While a question is on screen, the running calls' lines and output are hidden; they come back once you answer.
 - With colour off, nothing is coloured; without Unicode, the gutter is `  | ` and the cut mark `~`.
 - What you see is never what the model sees: the model gets the tool's result only, exactly as it would without live output.
 
@@ -104,7 +107,7 @@ Live lines are shown only in a chat. `-p`, piped output and `aw -s` show none, a
 The input line stays open while the agent works. You can write your next message, and send it, without waiting for the turn to end:
 
 ```
-● shell cargo test  ⠼ 12s
+⠼ shell cargo test
 queued · also check the docs build
 queued · /quit  end the chat
 › and then commit█
@@ -199,7 +202,11 @@ context: 32.7k of 200k tokens (16%)
 
 ## Approving tool calls
 
-The default gate asks before every tool call. Answer with one key:
+The default gate asks before every tool call. The prompt names the tool, shows its arguments and identifies the calling hook when applicable. A single `args` list of strings appears as shell-quoted program arguments. A single `command` string appears as a shell command. Other arguments appear as named values. The display escapes control and invisible characters.
+
+The preview shortens long values and nested structures. Press `e` when offered to expand them before choosing. Binary-like values may still appear as a size. Only arguments supplied in the call appear. Fixed program prefixes from configuration, environment variables and secrets resolved by the host are excluded. Arguments themselves can contain sensitive data.
+
+Answer with one key.
 
 | Key | Does |
 |---|---|
@@ -222,10 +229,10 @@ config = { allow = ["read_file", "list_dir"] }
 
 Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns.
 
-Ctrl-C while a tool runs stops that call at once: aw kills the programs it started, and its line ends `✗ interrupted`:
+Ctrl-C while a tool runs stops that call at once: aw kills the programs it started, and its line ends `✗ interrupted` with the time it ran:
 
 ```
-● shell cargo test  ✗ interrupted · 12s
+✗ shell cargo test  interrupted · 12s
 ```
 
 With the default driver, the model is told the call was `[interrupted by the user]`, and the other calls of the same answer as `not run: the turn was interrupted`; none of them starts. The model is not asked again: the turn ends there. aw kills the program the tool started, not programs that program started in turn: a command run through `sh -c` that starts others, such as `cargo test`, may leave them running unless the shell `exec`s the last one. A second Ctrl-C within two seconds exits aw with code 130. If you have typed something in the input line, Ctrl-C first clears it, and the turn goes on; press it again on the empty line to stop the turn.
@@ -322,7 +329,7 @@ aw's tools run inside aw, so they are not `function_call` items, which the clien
 | `aw:tool_call` | `id`, `status`, `call_id`, `name`, `arguments` (JSON text) |
 | `aw:tool_result` | `id`, `status` (`completed`, or `refused` when a gate or the model's tool list refused the call), `call_id`, `output`, `is_error`, `duration_ms` |
 
-An `aw:tool_call` item is added, `"status": "in_progress"`, when the call starts, and stays open while it runs. It is done (`response.output_item.done`) when the call ends, just before its `aw:tool_result` item: `completed` when it finished or was refused, `incomplete` when the user interrupted it, which also ends the response as `incomplete` with the reason `interrupted`. A call the driver refuses without starting it, such as one for a tool the model was not offered, has no `aw:tool_call` item, only its result. While the call runs, two events of aw's own carry what it reports:
+An `aw:tool_call` item is added, `"status": "in_progress"`, when the call starts, and stays open while it runs. It is done (`response.output_item.done`) when the call ends, just before its `aw:tool_result` item: `completed` when it finished or was refused, `incomplete` when the user interrupted it, which also ends the response as `incomplete` with the reason `interrupted`. A call refused before it started, such as one for a tool the model was not offered, still gets its `aw:tool_call` item, done at once as `completed`, just before its result. While the call runs, two events of aw's own carry what it reports:
 
 | Event | Fields |
 |---|---|
@@ -339,7 +346,7 @@ An `aw:tool_call` item is added, `"status": "in_progress"`, when the call starts
 
 The output and progress are for showing only: the response's `output` holds the call and result items, and the model sees only the result.
 
-A question from a gate or another hook is an `aw:approval_request` event: `id`, `response_id`, `text`, `choices` (`key` and `label`), `default` and `source`. `approvals` in the hook's config says who answers:
+A question from a gate or another hook is an `aw:approval_request` event: `id`, `response_id`, `text`, `choices` (`key` and `label`), `default` and `source`. For a tool approval it also carries `tool_call` with `id`, `name` and the full `arguments` (a JSON object, or the original string if it is not an object). Clients rendering these unescaped arguments must escape them for their display. `approvals` in the hook's config says who answers:
 
 - `"deny"` (default): aw answers with the choice that declines (keyed `n`, `no` or `deny`, or labelled no or deny) and adds `"auto_denied": true` and the `choice` to the event. A question with no such choice fails the call that asked it.
 - `"client"`: the client answers with `{"type": "aw:approval_response", "id": "appr_1", "choice": "y"}`. Lines that come before the answer wait and run after it. Changing `approvals` widens the agent, since it hands the client the approval of tool calls.

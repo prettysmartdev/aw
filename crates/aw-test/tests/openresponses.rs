@@ -177,18 +177,44 @@ fn client_tools_are_refused_and_the_next_request_runs() {
 }
 
 #[test]
-fn aw_tools_are_aw_items_and_questions_are_declined_by_default() {
+fn an_approval_escapes_the_preview_and_preserves_the_arguments() {
     let home = TestHome::new();
-    home.write("notes.txt", "buy milk\n");
+    let path = "x\x1b[2K\x1b]0;title\x07\r\x08\u{202e}txt";
     let fake = FakeAnthropic::start([
-        Reply::tool_use("read_file", json!({"path": "notes.txt"})),
+        Reply::tool_use("read_file", json!({"path": path})),
         Reply::fixture("done"),
     ]);
+    let lines = session(&home, &fake, "", &[create(json!("read"))]);
+    let approval = approvals(&lines)[0];
+    assert_eq!(
+        approval["text"],
+        concat!(
+            "Allow read_file?\n  ",
+            r#"path = "x\e[2K\e]0;title\x07\r\x08\u{202e}txt""#
+        )
+    );
+    assert_eq!(approval["tool_call"]["arguments"], json!({"path": path}));
+    assert!(!approval.to_string().contains("sk-test"));
+}
+
+#[test]
+fn aw_tools_are_aw_items_and_questions_are_declined_by_default() {
+    let home = TestHome::new();
+    let content = "x\u{1b}[2J ".repeat(400);
+    let fake = FakeAnthropic::start([Reply::write_file("answer.txt", &content), Reply::fixture("done")]);
     let lines = session(&home, &fake, "", &[create(json!("read my notes"))]);
     assert_eq!(approvals(&lines).len(), 1, "the gate asks once per call");
     let approval = lines.iter().find(|line| line["type"] == "aw:approval_request").unwrap();
     assert_eq!(approval["auto_denied"], true);
     assert_eq!(approval["choice"], "n");
+    // A long argument is cut in the question's text, escaped, and whole in
+    // the call it carries.
+    let text = approval["text"].as_str().unwrap();
+    assert!(text.starts_with("Allow write_file?\n  content = \"x\\e[2J x"), "{text}");
+    assert!(text.contains("(2.3 KB, truncated)"), "{text}");
+    assert!(!text.contains('\u{1b}'), "{text}");
+    assert_eq!(approval["tool_call"]["arguments"]["content"], content.as_str());
+    assert_eq!(approval["tool_call"]["arguments"]["path"], "answer.txt");
     let response = &ends(&lines)[0]["response"];
     let output = response["output"].as_array().unwrap();
     let result = output.iter().find(|item| item["type"] == "aw:tool_result").unwrap();
@@ -212,6 +238,13 @@ fn with_client_approvals_the_client_answers_and_the_tool_runs() {
     assert_eq!(approvals(&lines).len(), 1, "the gate asks once per call");
     let approval = lines.iter().find(|line| line["type"] == "aw:approval_request").unwrap();
     assert_eq!(approval.get("auto_denied"), None);
+    // The request carries the call, its arguments as JSON, and the
+    // question with them.
+    assert_eq!(
+        approval["tool_call"],
+        json!({"id": "toolu_09", "name": "read_file", "arguments": {"path": "notes.txt"}})
+    );
+    assert_eq!(approval["text"], "Allow read_file?\n  path = \"notes.txt\"");
     let output = ends(&lines)[0]["response"]["output"].as_array().unwrap().clone();
     let kinds: Vec<&str> = output.iter().map(|item| item["type"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["aw:tool_call", "aw:tool_result", "message"]);

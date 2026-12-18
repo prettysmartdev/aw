@@ -67,7 +67,7 @@ macro_rules! golden_cases {
 golden_cases! {
     context_basic ("aw-context-basic") { prepare },
     context_compact ("aw-context-compact") { short },
-    driver_default ("aw-driver-default") { error, turn },
+    driver_default ("aw-driver-default") { error, tools, turn },
     gate_ask ("aw-gate-ask") { allow, ask },
     input_stdin ("aw-input-stdin") { commands, next },
     mcp ("aw-mcp") { skipped },
