@@ -502,15 +502,17 @@ impl Actor {
             hook: self.sandbox.hook().clone(),
             reason,
         };
-        for reply in pending {
-            reply.fail(&failure);
-        }
         let mut record = LogRecord::new(LogLevel::Error, HOST, failure.to_string());
         if let FailureReason::Trap { detail } = &failure.reason {
             record.fields.insert("detail".to_string(), detail.clone().into());
         }
         self.services.log.write_to_file(&record);
-        let _ = self.services.events.send(SessionEvent::HookFailed(failure));
+        // Reported before the callers are answered, so one that looks at the
+        // session's events as soon as its call fails finds the failure there.
+        let _ = self.services.events.send(SessionEvent::HookFailed(failure.clone()));
+        for reply in pending {
+            reply.fail(&failure);
+        }
     }
 }
 
