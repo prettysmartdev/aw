@@ -5,7 +5,7 @@ aw runs agents built entirely from WebAssembly components. This guide installs a
 ## Install
 
 ```sh
-curl -s https://prettysmart.dev/install/aw.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh
 ```
 
 The installer downloads the latest release for your platform, checks it against the release's `SHA256SUMS`, and asks where to put `aw`: `~/.local/bin`, or `/usr/local/bin` with `sudo`. Run it again to upgrade. In a script or a Dockerfile, `CI=true` or `-y` (`… | sh -s -- -y`) installs to `~/.local/bin` without asking.

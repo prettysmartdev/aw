@@ -25,7 +25,7 @@ Record it after a release, never before: the demo manifest uses aw's published c
 2. **Install the release** you are recording, so `aw` on your `PATH` is the published binary, not a local build:
 
    ```sh
-   curl -s https://prettysmart.dev/install/aw.sh | sh
+   curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh
    aw --version                               # the version just released
    ```
 
@@ -36,7 +36,7 @@ Record it after a release, never before: the demo manifest uses aw's published c
    scripts/demo.sh
    ```
 
-   It checks that every tool is installed, then records two takes, dark and light, of [`demo/steps.tape`](demo/steps.tape), each a few minutes and one run of the agent. Each take first runs [`demo/setup.sh`](demo/setup.sh) off camera: it builds a throwaway Rust project in `/tmp/aw-demo/project` with its own `AW_HOME`, so your `~/.aw` is never read or changed, and runs the agent and the tests once so nothing is downloaded or compiled on camera. That costs one short model call. If setup fails, the take times out and the script says to read `/tmp/aw-demo/warm.log`.
+   It checks that every tool is installed, then records two takes, dark and light, of [`demo/steps.tape`](demo/steps.tape), each a few minutes and one run of the agent. Each take first runs [`demo/setup.sh`](demo/setup.sh) off camera: it builds a throwaway Rust project in a new temporary directory (`/tmp/aw-demo.XXXXXX/project`, made with `mktemp -d`) with its own `AW_HOME`, so your `~/.aw` is never read or changed, and runs the agent and the tests once so nothing is downloaded or compiled on camera. That costs one short model call. If setup fails, the take times out and the script names the `warm.log` to read in that directory, which it keeps; after a take that works, it removes the directory.
 
    Then it writes the assets and checks each one: its size, its codec and no audio for the videos, and its background colour within ±2 per channel of the website's. It lists any that fail.
 

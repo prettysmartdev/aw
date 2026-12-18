@@ -31,7 +31,7 @@ need vhs "brew install vhs"
 need ffmpeg "brew install ffmpeg"
 need ffprobe "brew install ffmpeg"
 need gifsicle "brew install gifsicle"
-need aw "curl -s https://prettysmart.dev/install/aw.sh | sh"
+need aw "curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh"
 need cargo "install Rust from https://rustup.rs"
 [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "demo.sh: set ANTHROPIC_API_KEY first" >&2; exit 1; }
 echo "Recording with $(aw --version) and $(vhs --version | head -n 1)"
@@ -44,10 +44,16 @@ mkdir -p "$raw" "$web" "$(dirname "$gif")"
 for theme in dark light; do
   echo
   echo "Recording the $theme take (a few minutes)..."
+  # A new directory for the take's throwaway project (scripts/demo/setup.sh),
+  # never a fixed path under /tmp, which someone else could have made first.
+  # Kept when the take fails, for its log.
+  AW_DEMO_DIR=$(mktemp -d /tmp/aw-demo.XXXXXX)
+  export AW_DEMO_DIR
   vhs "scripts/demo/$theme.tape" || {
-    echo "demo.sh: the $theme take failed. If it timed out waiting for \"aw demo: ready\", setup failed: read /tmp/aw-demo/warm.log" >&2
+    echo "demo.sh: the $theme take failed. If it timed out waiting for \"aw demo: ready\", setup failed: read $AW_DEMO_DIR/warm.log" >&2
     exit 1
   }
+  rm -rf "$AW_DEMO_DIR"
   mv "$raw/poster.png" "$web/demo-$theme-poster.png"
   # Copied, not re-encoded: faststart moves the index to the front so the
   # video starts playing before it has downloaded; -an drops any audio.
@@ -116,5 +122,4 @@ if [ "$problems" -gt 0 ]; then
   echo "demo.sh: $problems check(s) failed, listed above" >&2
   exit 1
 fi
-rm -rf /tmp/aw-demo
 echo "All assets are ready. Watch both takes before you use them (scripts/README.md)."

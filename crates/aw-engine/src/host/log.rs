@@ -100,12 +100,17 @@ impl LogSink {
 
     /// Writes `record` to the log file, and passes it to the frontend
     /// when it is at or above the stderr level. What the frontend shows
-    /// keeps no control characters or escape sequences: the log file has
+    /// is one line with no control characters or escape sequences: the log file has
     /// the message as written, JSON-escaped.
     pub(crate) fn write(&self, mut record: LogRecord) {
         self.write_to_file(&record);
         if record.level >= self.stderr_level {
-            record.message = sanitize(&record.message, Keep::Plain);
+            // One line: a message cannot imitate the lines aw prints.
+            record.message = sanitize(&record.message, Keep::Plain)
+                .split(['\n', '\r'])
+                .filter(|line| !line.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
             let _ = self.events.send(SessionEvent::Log(record));
         }
     }
@@ -139,9 +144,12 @@ impl LogSink {
 
     fn open(&self) -> std::io::Result<File> {
         if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
+            aw_data::create_owner_dir(dir)?;
         }
-        File::options().create(true).append(true).open(&self.path)
+        aw_data::owner_only(&mut File::options())
+            .create(true)
+            .append(true)
+            .open(&self.path)
     }
 
     fn warn_unwritable(&self, error: &std::io::Error) {
@@ -162,8 +170,26 @@ fn log_level(level: Level) -> LogLevel {
     }
 }
 
+/// The most of a hook's message, and of its fields, that one record keeps:
+/// a hook needs no grant to log.
+const MAX_LOG_BYTES: usize = 16 << 10;
+
+/// `text` cut to [`MAX_LOG_BYTES`] at a character boundary.
+fn capped(mut text: String) -> String {
+    if text.len() > MAX_LOG_BYTES {
+        let mut end = MAX_LOG_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push('…');
+    }
+    text
+}
+
 impl log::Host for HookCtx {
     fn log(&mut self, level: Level, message: String, fields: String) {
+        let (message, fields) = (capped(message), capped(fields));
         let mut record = LogRecord::new(log_level(level), &self.hook.name, message);
         record.fields = match serde_json::from_str(&fields) {
             Ok(Value::Object(fields)) => fields,

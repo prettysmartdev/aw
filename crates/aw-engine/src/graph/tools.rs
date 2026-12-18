@@ -263,7 +263,7 @@ impl Route {
             // its caller; refuse rather than run a call ungated.
             return Running::settled(Err(HookError::Denied(Refused::barred(&self.hook).shown)));
         };
-        if caller.joins_tools && within.group.as_ref().is_some_and(|group| group.contains(&call)) {
+        if caller.joins_tools && within.group.as_ref().is_some_and(|group| group.pass(&call)) {
             return forward(self.target(), call, within).await;
         }
         // A decision that comes after the driver's turn ended starts nothing.
@@ -677,6 +677,7 @@ mod tests {
             contract: Contract::Current,
             hook: caller.name.clone(),
             kind: HookKind::Tools,
+            outsider: false,
             routes: Arc::new(Routes::default()),
             ends: Arc::clone(ends) as Arc<dyn StackEnds>,
             turn: None,

@@ -173,7 +173,12 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
                 text.insert_str(0, "\r\x1b[2K");
             }
             self.err(&text);
-            let answer = console.read_key().await.map(|key| matches!(key, Key::Char('y' | 'Y')));
+            // `y`, then Enter: one key typed for the chat, or still in the
+            // terminal's buffer, cannot approve by itself.
+            let answer = match console.read_key().await {
+                Ok(Key::Char('y' | 'Y')) => console.read_key().await.map(|key| matches!(key, Key::Enter)),
+                other => other.map(|_| false),
+            };
             self.err(if matches!(answer, Ok(true)) { "yes\n" } else { "no\n" });
             if let Some(block) = &self.block {
                 block.hold(false);

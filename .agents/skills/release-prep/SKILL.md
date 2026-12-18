@@ -119,7 +119,7 @@ Style:
 
 ---
 
-    curl -s https://prettysmart.dev/install/aw.sh | sh
+    curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh
     export ANTHROPIC_API_KEY=...
     aw
 
@@ -162,7 +162,7 @@ git add -A
 git commit -m "Prepare vX.Y.Z"
 ```
 
-Then check what `make release` will check in its preflight that you can see from here: the working tree is clean, the branch contains `origin/main`, both manifests, both lock files and the table are at the version (`scripts/published-digests.sh | head -1`), and the notes have no placeholders. Its preflight also checks what only the maintainer's machine can: `gh` access, the release workflows on `main`, the install script, and that every `aw-*` package on ghcr.io is public. It stops before changing anything if any check fails.
+Then check what `make release` will check in its preflight that you can see from here: the working tree is clean, the branch contains `origin/main`, both manifests, both lock files and the table are at the version (`scripts/published-digests.sh | head -1`), and the notes have no placeholders. If `cargo-deny` is installed, run the dependency audit it runs, for both workspaces: `cargo deny --locked check advisories bans sources`, and in `guest/` with `--config ../deny.toml` after `--locked`. Its preflight also checks what only the maintainer's machine can: `gh` access, the release workflows on `main`, the install script, and that every `aw-*` package on ghcr.io is public. It stops before changing anything if any check fails.
 
 ## Checklist
 
@@ -188,13 +188,14 @@ Run it from this checkout, on `release/vX.Y.Z`. It prints numbered steps with th
 
 Explain where it may stop:
 
-1. **Preflight**: it checks everything first and lists every problem it finds, changing nothing until all pass. Typical first-time ones: `gh` needs the `read:packages` scope (`gh auth refresh -h github.com -s read:packages`), the release tooling is not merged to `main` yet, or the crates.io token `cargo login` saved has expired (make one with the `publish-new` and `publish-update` scopes and run `cargo login` again). Fix them, then run again.
-2. **Components not public (step 4)**: expected on the first release, and whenever a release adds a component. ghcr.io creates new packages private. The command lists each package's settings page and waits. On each page: Danger Zone > Change visibility > Public, and under Manage Actions access, check that `prettysmartdev/aw` has the Write role. Then press `y`: it checks again, lists any still private, and carries on once all are public. (`q` stops; running the command again resumes there.)
-3. **CI failure on the release pull request (step 6)**: for a flaky test, run again; it re-runs the failed checks. For a real failure, fix it on `release/vX.Y.Z`, commit, and run again.
-4. **Merge refused (step 7)**: branch protection wants a review or another check. Satisfy it (or merge the pull request by hand), then run again.
-5. **Release workflow failure (step 9)**: for a transient failure (a runner, the network), run again to re-run the failed jobs. If the tagged source is wrong, the tag cannot move: fix it on `main` and release the next patch version, starting this skill again.
-6. **`cargo publish` failure (step 11)**: the release itself is already out. For an expired token or a network error, run `cargo login` if needed and run again: crates already published are skipped.
+1. **Preflight**: it checks everything first and lists every problem it finds, changing nothing until all pass. Typical first-time ones: `gh` needs the `read:packages` scope (`gh auth refresh -h github.com -s read:packages`), the release tooling is not merged to `main` yet, `jq` or `cargo-deny` is not installed (`make setup` installs `cargo-deny`), the dependency audit reports a new advisory, or the crates.io token `cargo login` saved has expired (make one with the `publish-new` and `publish-update` scopes and run `cargo login` again). Fix them, then run again.
+2. **Publishing the components (step 3)**: once the workflow has published them, the command lists each component's digest and asks before it commits them to the branch: compare them with the SHA-256 column of the run's summary and press `y`. If a component is already on ghcr.io at this version with bytes the commit does not build, the workflow fails, and fails again on every re-run: a published version is never replaced, so release the next version.
+3. **Components not public (step 4)**: expected on the first release, and whenever a release adds a component. ghcr.io creates new packages private. The command lists each package's settings page and waits. On each page: Danger Zone > Change visibility > Public, and under Manage Actions access, check that `prettysmartdev/aw` has the Write role. Then press `y`: it checks again, lists any still private, and carries on once all are public. (`q` stops; running the command again resumes there.)
+4. **CI failure on the release pull request (step 6)**: for a flaky test, run again; it re-runs the failed checks. For a real failure, fix it on `release/vX.Y.Z`, commit, and run again.
+5. **Merge refused (step 7)**: branch protection wants a review or another check. Satisfy it (or merge the pull request by hand), then run again.
+6. **Release workflow failure (step 9)**: for a transient failure (a runner, the network), run again to re-run the failed jobs. If the tagged source is wrong, the tag cannot move: fix it on `main` and release the next patch version, starting this skill again.
+7. **`cargo publish` failure (step 11)**: the release itself is already out. For an expired token or a network error, run `cargo login` if needed and run again: crates already published are skipped.
 
-When it prints "aw X.Y.Z is released", the release is verified: the GitHub release is public with all four archives and `SHA256SUMS`, it is the latest release (so `curl -s https://prettysmart.dev/install/aw.sh | sh` installs it, which the release workflow also ran on Ubuntu, macOS and Alpine), every component's series tag is the released one, and every `aw-*` package on ghcr.io is public; then `aw-sdk-macros`, `aw-sdk` and the two provider crates are on crates.io at the version. Homebrew is not part of it: the tap repository picks up new releases on its own. Suggest publishing the blog post wherever the maintainer posts, and deleting the merged release branch.
+When it prints "aw X.Y.Z is released", the release is verified: the GitHub release is public with all four archives and `SHA256SUMS`, it is the latest release (so `curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh` installs it, which the release workflow also ran on Ubuntu, macOS and Alpine), every component's series tag is the released one, and every `aw-*` package on ghcr.io is public; then `aw-sdk-macros`, `aw-sdk` and the two provider crates are on crates.io at the version. Homebrew is not part of it: the tap repository picks up new releases on its own. Suggest publishing the blog post wherever the maintainer posts, and deleting the merged release branch.
 
 Remind them of what the release does not undo: published component and crate versions are never replaced, and a tag never moves. A mistake in a release is fixed by the next one.

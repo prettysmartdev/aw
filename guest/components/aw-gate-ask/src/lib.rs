@@ -1,6 +1,7 @@
 //! The default gate: asks the user before each tool call, with one keypress:
-//! yes, no, or always for that tool for the rest of the session. Enter takes
-//! no. Tools named in the `allow` config run without asking:
+//! yes or no, or `a` then Enter to allow every later call of that tool from
+//! the same caller for the rest of the session. Enter takes no. Tools named
+//! in the `allow` config run without asking:
 //!
 //! ```toml
 //! [[hook]]
@@ -15,11 +16,21 @@ use std::collections::BTreeSet;
 use aw::display::{CallView, Limits};
 use aw::prelude::*;
 use aw::{State, prompt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-/// The tools the user allowed for the rest of the session, in this hook's
-/// own state, which no other hook can read or change.
-const ALWAYS: State<BTreeSet<String>> = State::new("always");
+/// The tools the user allowed for the rest of the session, each with the
+/// hook that called it, in this hook's own state, which no other hook can
+/// read or change. An "always" given to the driver's calls does not cover
+/// the same tool called by another hook.
+const ALWAYS: State<BTreeSet<Always>> = State::new("always-by-origin");
+
+/// One "always" answer: the tool, and the hook that called it (`None` for
+/// the driver).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct Always {
+    tool: String,
+    origin: Option<String>,
+}
 
 /// The gate's config.
 #[derive(Deserialize, aw::Config)]
@@ -34,15 +45,19 @@ struct Ask {
 impl Gate for Ask {
     async fn check(&self, request: CheckRequest) -> aw::Result<Decision> {
         let call = request.call;
-        if self.allow.contains(&call.name) || ALWAYS.get()?.is_some_and(|tools| tools.contains(&call.name)) {
+        let always = Always {
+            tool: call.name.clone(),
+            origin: request.origin.clone(),
+        };
+        if self.allow.contains(&call.name) || ALWAYS.get()?.is_some_and(|allowed| allowed.contains(&always)) {
             return Ok(Decision::Allow(call));
         }
         let answer = prompt::ask(approval_question(&call, request.origin)).await?;
         match answer.as_str() {
             "y" => Ok(Decision::Allow(call)),
             "a" => {
-                ALWAYS.update(|tools| {
-                    tools.insert(call.name.clone());
+                ALWAYS.update(|allowed| {
+                    allowed.insert(always);
                 })?;
                 Ok(Decision::Allow(call))
             }
@@ -61,7 +76,8 @@ fn approval_question(call: &ToolCall, origin: Option<String>) -> Question {
     let mut question = Question::new(text)
         .choice("y", "yes")
         .choice("n", "no")
-        .choice("a", "always this session")
+        .choice("a", format!("always, every {} call this session", view.name()))
+        .confirm_choice("a")
         .default_choice("n")
         .with_tool_call(call);
     if let Some(origin) = origin {
@@ -86,6 +102,9 @@ mod tests {
         assert_eq!(question.default_key.as_deref(), Some("n"));
         let keys: Vec<_> = question.choices.iter().map(|choice| choice.key.as_str()).collect();
         assert_eq!(keys, ["y", "n", "a"]);
+        assert_eq!(question.choices[2].label, "always, every read_file call this session");
+        assert!(question.needs_confirm("a"));
+        assert!(!question.needs_confirm("y"));
         assert_eq!(question.tool_call(), Some(call));
     }
 
@@ -131,6 +150,31 @@ mod tests {
             approval_question(&call, None).text,
             "Allow write\\e[2J?\n  \"path\\r\" = \"a\\n\\e[31m\\r\\x08\\u{202e}\""
         );
+    }
+
+    #[test]
+    fn always_is_keyed_on_the_tool_and_its_caller() {
+        let always = |tool: &str, origin: Option<&str>| Always {
+            tool: tool.to_string(),
+            origin: origin.map(str::to_string),
+        };
+        let allowed = BTreeSet::from([always("shell", None)]);
+        assert!(allowed.contains(&always("shell", None)));
+        assert!(!allowed.contains(&always("shell", Some("skills"))));
+        assert!(!allowed.contains(&always("write_file", None)));
+        let stored = serde_json::to_string(&allowed).expect("state encodes");
+        assert_eq!(stored, r#"[{"tool":"shell","origin":null}]"#);
+        assert_eq!(
+            serde_json::from_str::<BTreeSet<Always>>(&stored).expect("state decodes"),
+            allowed
+        );
+    }
+
+    #[test]
+    fn the_always_label_escapes_the_tool_name() {
+        let call = ToolCall::new("1", "sh\u{1b}[2J", "{}");
+        let question = approval_question(&call, None);
+        assert_eq!(question.choices[2].label, "always, every sh\\e[2J call this session");
     }
 
     #[test]

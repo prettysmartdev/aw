@@ -128,6 +128,64 @@ table_complete() {
   ! echo "$lines" | tail -n +2 | grep -q ' -$'
 }
 
+# Writes to $2 the committed table with the digests of the run's table $1,
+# and to $3 its `<name> <digest>` lines. The table is compiled into aw, so
+# no line of the run's file is copied: only those pairs are read from it,
+# each a component name and 64 hex digits (scripts/published-digests.sh).
+pin_digests() {
+  local artifact=$1 pinned=$2 pairs=$3
+  table_complete "$artifact" ||
+    stop "the table release-components wrote does not pin every component at $VERSION"
+  scripts/published-digests.sh "$artifact" | tail -n +2 > "$pairs"
+  if [ "$(cut -d' ' -f1 "$pairs")" != "$(scripts/published-digests.sh "$TABLE" | tail -n +2 | cut -d' ' -f1)" ]; then
+    stop "release-components published other components than $TABLE lists" \
+      "run cargo xtask sync --write on $BRANCH, commit, and run this again"
+  fi
+  awk -v pairs="$pairs" '
+    BEGIN { while ((getline line < pairs) > 0) { split(line, pair, " "); digest[pair[1]] = pair[2] } }
+    /^    \("[a-z0-9-]+", (None|Some\("[0-9a-f]+"\)), / {
+      name = $0; sub(/^    \("/, "", name); sub(/".*/, "", name)
+      rest = $0; sub(/^    \("[a-z0-9-]+", (None|Some\("[0-9a-f]+"\))/, "", rest)
+      if (name in digest) $0 = "    (\"" name "\", Some(\"" digest[name] "\")" rest
+    }
+    { print }' "$TABLE" > "$pinned"
+  # The result says what the run said, and differs from the committed
+  # table in its digests only.
+  [ "$(scripts/published-digests.sh "$pinned")" = "$VERSION"$'\n'"$(cat "$pairs")" ] ||
+    stop "could not write the published digests into $TABLE" "its lines are not as cargo xtask published writes them"
+  cmp -s <(without_digests "$TABLE") <(without_digests "$pinned") ||
+    stop "could not write the published digests into $TABLE without changing anything else"
+  if ! cmp -s "$artifact" "$pinned"; then
+    warn "the run's table differs from $TABLE in more than digests; only its digests are used"
+    say "  if $TABLE's presets or settings are stale, CI's cargo xtask sync check fails on the release commit"
+  fi
+}
+
+# Table file $1 with every digest blanked.
+without_digests() {
+  sed -e 's/^\(    ("[a-z0-9-]*", \)None,/\1_,/' -e 's/^\(    ("[a-z0-9-]*", \)Some("[0-9a-f]*"),/\1_,/' "$1"
+}
+
+# Shows the digests in $1 that `make release` is about to commit to $TABLE,
+# and asks. Returns once the maintainer agrees.
+confirm_digests() {
+  local pairs=$1 name digest answer
+  say "$TABLE changes in these digests only:"
+  while read -r name digest; do
+    say "  aw-$name  $digest"
+  done < "$pairs"
+  say "they are the SHA-256 column of the run's summary, and what ghcr.io must serve (checked next)"
+  interactive || stop "no terminal to confirm the digests at" "run this again at a terminal"
+  while :; do
+    printf '%s   %sCommit these digests to %s and push? y, or q to stop:%s ' "$(clock)" "$BOLD" "$BRANCH" "$RESET"
+    read -r answer < /dev/tty || answer=q
+    case $answer in
+      y | Y | yes) return 0 ;;
+      q | Q | n | N | no) stop "stopped before committing the published digests" "nothing was committed" ;;
+    esac
+  done
+}
+
 # The newest run of workflow $1 for event $2 on ref $3 at commit $4:
 # id, status and conclusion.
 find_run() {
@@ -206,7 +264,7 @@ await_run() {
 # Fails when gh cannot be used, so the checks that need it are skipped.
 check_tools() {
   local tool missing=0
-  for tool in git gh curl shasum seq; do
+  for tool in git gh curl jq shasum seq; do
     if ! command -v "$tool" > /dev/null; then
       check_failed "$tool is not installed"
       missing=1
@@ -220,7 +278,7 @@ check_tools() {
   local permission
   permission=$(gh repo view "$REPO" --json viewerPermission --jq .viewerPermission 2> /dev/null || echo NONE)
   case $permission in
-    ADMIN | MAINTAIN | WRITE) ok "git, gh and curl are ready; you can write to $REPO ($permission)" ;;
+    ADMIN | MAINTAIN | WRITE) ok "git, gh, curl and jq are ready; you can write to $REPO ($permission)" ;;
     *)
       check_failed "your GitHub account cannot write to $REPO ($permission)"
       return 1
@@ -425,11 +483,30 @@ check_release_branch() {
   else
     ok "$NOTES is written"
   fi
+  check_audit
   if grep -lF -e "$SERIES" docs/blog/*.md > /dev/null 2>&1; then
     ok "a blog post in docs/blog mentions $SERIES"
   else
     warn "no blog post in docs/blog mentions $SERIES (not required)"
   fi
+}
+
+# The dependency audit the release workflow's `verify` job runs on the
+# tagged source, here before anything is published (deny.toml).
+check_audit() {
+  if ! command -v cargo-deny > /dev/null; then
+    check_failed "cargo-deny is not installed, so the dependencies cannot be audited" "run: make setup"
+    return
+  fi
+  local dir failed=0
+  for dir in . guest; do
+    if ! (cd "$dir" && cargo deny --locked --config "$ROOT/deny.toml" check advisories bans sources) > "$TMP/audit.log" 2>&1; then
+      failed=1
+      check_failed "the dependency audit failed for $dir/Cargo.lock:" "$(tail -n 40 "$TMP/audit.log")" \
+        "update the dependency on $BRANCH, or see deny.toml"
+    fi
+  done
+  if [ "$failed" -eq 0 ]; then ok "no known advisory, yanked crate or source outside crates.io in either lock file"; fi
 }
 
 # --- crates.io ----------------------------------------------------------------
@@ -644,12 +721,17 @@ release_run() {
     fi
     if [ "$rstatus" != completed ] || [ "$conclusion" != success ]; then
       watch_run "$id" "release-components" || stop "publishing the components failed" \
-        "the next run re-runs the failed jobs; components already published are kept"
+        "the next run re-runs the failed jobs; components already published are kept" \
+        "a component already on ghcr.io at $VERSION with bytes this commit does not build fails every run: release a new version"
     fi
+    # Only a run that succeeded has a table: the run fails when ghcr.io
+    # already holds a component with other bytes than it built.
+    [ "$(run_state "$id" | cut -f2)" = success ] ||
+      stop "the release-components run did not succeed: https://github.com/$REPO/actions/runs/$id"
     gh run download "$id" -R "$REPO" -n published-table -D "$TMP/table" > /dev/null
-    table_complete "$TMP/table/published.rs" ||
-      stop "the table release-components wrote does not pin every component at $VERSION"
-    cp "$TMP/table/published.rs" "$TABLE"
+    pin_digests "$TMP/table/published.rs" "$TMP/pinned.rs" "$TMP/digests"
+    confirm_digests "$TMP/digests"
+    cp "$TMP/pinned.rs" "$TABLE"
     git add "$TABLE"
     git commit --quiet -m "Pin the components published for $VERSION"
     git push --quiet origin "$BRANCH"
@@ -763,7 +845,7 @@ release_run() {
 
   local s=$(($(date +%s) - START))
   printf '\n%saw %s is released%s in %dm%02ds.\n' "$BOLD$GREEN" "$VERSION" "$RESET" $((s / 60)) $((s % 60))
-  printf '  https://github.com/%s/releases/tag/%s\n  curl -s %s | sh\n' "$REPO" "$TAG" "$INSTALLER"
+  printf "  https://github.com/%s/releases/tag/%s\n  curl --proto '=https' --tlsv1.2 -fsSL %s | sh\n" "$REPO" "$TAG" "$INSTALLER"
   printf '  https://crates.io/crates/aw-sdk/%s\n' "$VERSION"
   if git rev-parse --verify --quiet "refs/heads/$BRANCH" > /dev/null; then
     printf '  %s is merged; delete it when you like: git switch main && git pull && git branch -d %s\n' "$BRANCH" "$BRANCH"

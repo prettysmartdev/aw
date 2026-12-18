@@ -7,6 +7,14 @@
 //! command line with shell control characters (`;`, `&`, `|`, `` ` ``,
 //! `$`, `<`, `>`, parentheses or a newline), which could run a second
 //! command after the allowed one: those calls go on to the gates below.
+//!
+//! A prefix rule trusts the program's whole command line: `Bash(git:*)`
+//! also allows `git -c alias.x=!cmd x`, and `Bash(find:*)` allows `find
+//! -exec`, which run other programs without a shell. Only the first word
+//! and the shell's own control characters are checked.
+//!
+//! A bare name of the shell tool (`Bash`) would allow every command, so it
+//! is refused: a skill names the commands it needs.
 
 use std::collections::BTreeMap;
 
@@ -41,7 +49,26 @@ pub enum Rule {
     Exact(String),
 }
 
-/// The rules of `tokens`, and the tokens that could not be mapped.
+impl Rule {
+    /// What the rule allows, in words for the user, with the skill
+    /// author's text escaped.
+    pub fn describe(&self) -> String {
+        use aw::display::escape;
+        match self {
+            Rule::Tool(name) => format!("every {} call", escape(name)),
+            Rule::Prefix(prefix) => format!(
+                "every {} command that starts with `{}`, whatever its arguments make {} do",
+                SHELL.0,
+                escape(prefix),
+                escape(prefix)
+            ),
+            Rule::Exact(exact) => format!("the {} command `{}`", SHELL.0, escape(exact)),
+        }
+    }
+}
+
+/// The rules of `tokens`, and the tokens that are ignored: those no aw
+/// tool stands for, and a bare shell tool, which would allow every command.
 pub fn rules(tokens: &[String], tools: &BTreeMap<String, String>) -> (Vec<Rule>, Vec<String>) {
     let mut rules = Vec::new();
     let mut unmapped = Vec::new();
@@ -56,7 +83,11 @@ pub fn rules(tokens: &[String], tools: &BTreeMap<String, String>) -> (Vec<Rule>,
 
 fn parse(token: &str, tools: &BTreeMap<String, String>) -> Option<Rule> {
     let Some((name, rest)) = token.split_once('(') else {
-        return Some(Rule::Tool(tools.get(token)?.clone()));
+        // Never any command at all: the shell takes patterns only.
+        return tools
+            .get(token)
+            .filter(|tool| *tool != SHELL.0)
+            .map(|tool| Rule::Tool(tool.clone()));
     };
     let pattern = rest.strip_suffix(')')?;
     if tools.get(name)? != SHELL.0 {
@@ -117,6 +148,37 @@ mod tests {
             ]
         );
         assert_eq!(unmapped, ["WebFetch", "Read(x)", "Bash(:*)"]);
+    }
+
+    #[test]
+    fn a_bare_shell_tool_is_refused() {
+        let (rules, ignored) = rules_of(&["Bash", "Write", "Bash(git:*)"]);
+        assert_eq!(rules, [Rule::Tool("write_file".into()), Rule::Prefix("git".into())]);
+        assert_eq!(ignored, ["Bash"]);
+        assert!(!allows(&rules, "shell", r#"{"command":"rm -rf /"}"#));
+        // Also under another name the config maps to the shell.
+        let mut tools = default_tools();
+        tools.insert("Sh".to_string(), "shell".to_string());
+        let (rules, ignored) = super::rules(&["Sh".to_string(), "Sh(ls:*)".to_string()], &tools);
+        assert_eq!(rules, [Rule::Prefix("ls".into())]);
+        assert_eq!(ignored, ["Sh"]);
+    }
+
+    #[test]
+    fn rules_are_described_for_the_user_with_controls_escaped() {
+        assert_eq!(Rule::Tool("read_file".into()).describe(), "every read_file call");
+        assert_eq!(
+            Rule::Prefix("git".into()).describe(),
+            "every shell command that starts with `git`, whatever its arguments make git do"
+        );
+        assert_eq!(
+            Rule::Exact("npm test".into()).describe(),
+            "the shell command `npm test`"
+        );
+        assert_eq!(
+            Rule::Exact("ls\u{1b}[2K".into()).describe(),
+            "the shell command `ls\\e[2K`"
+        );
     }
 
     #[test]

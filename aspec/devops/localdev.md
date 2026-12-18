@@ -1,14 +1,14 @@
 # Local development
 
 ## Toolchains
-- Host: the stable toolchain in `rust-toolchain.toml`.
+- Host: the stable toolchain in `rust-toolchain.toml`, pinned to an exact version so a tag always builds with the same compiler. Raise it by pull request.
 - Guest: the toolchain in `guest/rust-toolchain.toml`, with the `wasm32-wasip3` target and `rust-src`. `make setup` installs both.
 
 ## Make targets
 
 | Target | What it does |
 |---|---|
-| `make setup` | Install toolchains, targets and dev tools (`wasm-tools`, `cargo-nextest`) |
+| `make setup` | Install toolchains, targets and dev tools (`wasm-tools`, `cargo-nextest`, `cargo-deny`) |
 | `make build` | Build the `aw` binary (debug) |
 | `make guest` | Build every component in `guest/components/` to `target/wasm32-wasip3/` |
 | `make test` | Unit, component and end-to-end tests (no network): `test-host` and `test-extra` |

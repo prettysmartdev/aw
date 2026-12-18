@@ -9,7 +9,7 @@ mod state;
 mod status;
 mod stdio;
 mod terminal;
-mod text;
+pub(crate) mod text;
 mod turn;
 
 pub(crate) use conversation::ConversationStore;

@@ -151,7 +151,12 @@ fn check_url(http: &Http) -> Result<(), String> {
         Some(v6) => v6.split(']').next().unwrap_or_default(),
         None => authority.rsplit_once(':').map_or(authority, |(host, _)| host),
     };
-    let loopback = host == "localhost" || host.starts_with("127.") || host == "::1";
+    // The host is parsed, never matched by prefix: `127.evil.example` is a
+    // name anyone can register.
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
     match scheme.to_ascii_lowercase().as_str() {
         "https" => Ok(()),
         "http" if loopback => Ok(()),
@@ -238,6 +243,13 @@ mod tests {
             json!({"type": "stdio", "command": "x", "cwd": "${PLUGIN_ROOT}x"}),
             json!({"type": "stdio", "command": "x", "env": {"PLUGIN_ROOT": "/"}}),
             json!({"type": "streamable-http", "url": "http://deploy.example.com/mcp"}),
+            // A name that only looks like a loopback address is not one.
+            json!({"type": "streamable-http", "url": "http://127.evil.example/mcp"}),
+            json!({"type": "streamable-http", "url": "http://127.0.0.1.evil.example:8080/mcp"}),
+            json!({"type": "streamable-http", "url": "http://localhost.evil.example/mcp"}),
+            json!({"type": "streamable-http", "url": "http://127.1/mcp"}),
+            json!({"type": "streamable-http", "url": "http://[::2]/mcp"}),
+            json!({"type": "streamable-http", "url": "http://128.0.0.1/mcp"}),
             json!({"type": "streamable-http", "url": "https://user@deploy.example.com/mcp"}),
             json!({"type": "streamable-http", "url": "https://deploy.example.com/mcp#x"}),
             json!({"type": "streamable-http", "url": "ftp://deploy.example.com/mcp"}),
@@ -249,6 +261,8 @@ mod tests {
             "https://deploy.example.com/mcp",
             "http://localhost:8080/mcp",
             "http://127.0.0.1/mcp",
+            "http://127.255.0.9:8080/mcp",
+            "http://LOCALHOST/mcp",
             "http://[::1]:9/mcp",
         ] {
             let server = Server::parse(&json!({"type": "streamable-http", "url": url})).unwrap();

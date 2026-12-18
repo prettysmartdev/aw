@@ -324,7 +324,23 @@ fn ask_grant(frontend: &mut dyn Ask, hook: &str, request: &PermissionRequest) ->
     if !frontend.interactive() {
         return Ok(false);
     }
-    let question = Question::yes_no(format!("Grant `{hook}` {request}"), false);
+    // An fs request names where the component sees the directory; what is
+    // granted is the directory aw runs in, so the question says that.
+    let text = match request {
+        PermissionRequest::Fs { guest, mode } => {
+            let mode = match mode {
+                aw_data::manifest::FsMode::ReadOnly => "read-only",
+                aw_data::manifest::FsMode::ReadWrite => "read-write",
+            };
+            let seen = guest
+                .as_ref()
+                .map(|guest| format!(", seen as {}", aw_data::visible(guest)))
+                .unwrap_or_default();
+            format!("Grant `{hook}` {mode} access to the current directory{seen}")
+        }
+        request => format!("Grant `{hook}` {request}"),
+    };
+    let question = Question::yes_no(text, false);
     Ok(frontend.ask(&question)? == 0)
 }
 

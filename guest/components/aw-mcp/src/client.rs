@@ -19,6 +19,22 @@ use crate::servers::{Http, Server, Stdio};
 /// The protocol revision this client speaks.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// The most pages of `tools/list` read from one server.
+pub const MAX_PAGES: usize = 32;
+
+/// The most tools taken from one server.
+pub const MAX_TOOLS: usize = 256;
+
+/// The most bytes of one tool's description; the rest is cut.
+pub const MAX_DESCRIPTION: usize = 8 * 1024;
+
+/// The most bytes of text in one tool result; the rest is cut.
+pub const MAX_RESULT_TEXT: usize = 256 * 1024;
+
+/// The most bytes of images, audio and other binary content in one tool
+/// result; content past it is replaced by a note.
+pub const MAX_RESULT_BLOBS: usize = 8 * 1024 * 1024;
+
 /// An initialised session with one server.
 pub struct Client {
     transport: Transport,
@@ -79,35 +95,35 @@ impl Client {
         Ok(client)
     }
 
-    /// Every tool the server offers, following pages.
+    /// The tools the server offers, following pages: at most [`MAX_TOOLS`]
+    /// from at most [`MAX_PAGES`] pages, so a server cannot keep the client
+    /// listing for ever or flood the model's request.
     pub async fn tools(&mut self) -> Result<Vec<Tool>, String> {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
-        loop {
+        for _ in 0..MAX_PAGES {
             let params = match &cursor {
                 Some(cursor) => json!({"cursor": cursor}),
                 None => json!({}),
             };
             let page = self.request("tools/list", params, None).await?;
-            for tool in page["tools"].as_array().into_iter().flatten() {
-                let Some(name) = tool["name"].as_str() else {
-                    continue;
-                };
-                tools.push(Tool {
-                    name: name.to_string(),
-                    description: tool["description"].as_str().unwrap_or_default().to_string(),
-                    input_schema: tool
-                        .get("inputSchema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"type": "object"})),
-                    annotations: tool.get("annotations").filter(|value| value.is_object()).cloned(),
-                });
+            if !take_tools(&mut tools, &page) {
+                aw::log!(
+                    warn,
+                    "the server offers more than {MAX_TOOLS} tools: the rest are left out"
+                );
+                return Ok(tools);
             }
             match page["nextCursor"].as_str() {
                 Some(next) if !next.is_empty() => cursor = Some(next.to_string()),
                 _ => return Ok(tools),
             }
         }
+        aw::log!(
+            warn,
+            "the server lists its tools over more than {MAX_PAGES} pages: the rest are left out"
+        );
+        Ok(tools)
     }
 
     /// Calls tool `name` with `arguments`.
@@ -329,6 +345,85 @@ fn reply_to(request: &Value) -> Option<Value> {
     })
 }
 
+/// Adds the tools of one `tools/list` page to `tools`, each description cut
+/// to [`MAX_DESCRIPTION`]. False when the page holds more than fit under
+/// [`MAX_TOOLS`]: those are left out.
+fn take_tools(tools: &mut Vec<Tool>, page: &Value) -> bool {
+    for tool in page["tools"].as_array().into_iter().flatten() {
+        let Some(name) = tool["name"].as_str() else {
+            continue;
+        };
+        if tools.len() >= MAX_TOOLS {
+            return false;
+        }
+        let mut description = tool["description"].as_str().unwrap_or_default().to_string();
+        if description.len() > MAX_DESCRIPTION {
+            description.truncate(floor_boundary(&description, MAX_DESCRIPTION));
+            description.push_str(" […]");
+        }
+        tools.push(Tool {
+            name: name.to_string(),
+            description,
+            input_schema: tool
+                .get("inputSchema")
+                .cloned()
+                .unwrap_or_else(|| json!({"type": "object"})),
+            annotations: tool.get("annotations").filter(|value| value.is_object()).cloned(),
+        });
+    }
+    true
+}
+
+/// The largest index no greater than `at` that does not split a character.
+fn floor_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// Keeps a result within [`MAX_RESULT_TEXT`] bytes of text and
+/// [`MAX_RESULT_BLOBS`] bytes of binary content, and says what was left
+/// out, so the model knows the result is not whole.
+fn bound(content: Vec<ResultPart>) -> Vec<ResultPart> {
+    let (mut text_room, mut blob_room) = (MAX_RESULT_TEXT, MAX_RESULT_BLOBS);
+    let (mut text_cut, mut blobs_cut) = (0usize, 0usize);
+    let mut bounded = Vec::new();
+    for part in content {
+        match part {
+            ResultPart::Text(mut text) => {
+                if text.len() > text_room {
+                    let keep = floor_boundary(&text, text_room);
+                    text_cut += text.len() - keep;
+                    text.truncate(keep);
+                }
+                text_room -= text.len();
+                if !text.is_empty() {
+                    bounded.push(ResultPart::Text(text));
+                }
+            }
+            ResultPart::Blob(blob) if blob.data.len() > blob_room => blobs_cut += 1,
+            ResultPart::Blob(blob) => {
+                blob_room -= blob.data.len();
+                bounded.push(ResultPart::Blob(blob));
+            }
+            other => bounded.push(other),
+        }
+    }
+    if text_cut > 0 {
+        bounded.push(ResultPart::Text(format!(
+            "[result truncated: {text_cut} more bytes of text were left out; a tool result holds at most {MAX_RESULT_TEXT} bytes of text]"
+        )));
+    }
+    if blobs_cut > 0 {
+        bounded.push(ResultPart::Text(format!(
+            "[result truncated: {blobs_cut} binary item(s) were left out; a tool result holds at most {MAX_RESULT_BLOBS} bytes of binary content]"
+        )));
+    }
+    bounded
+}
+
 /// The answer in a `tools/call` result: text, images and audio as parts,
 /// and structured content as text when there is no other content.
 fn answer(result: &Value) -> Answer {
@@ -344,7 +439,7 @@ fn answer(result: &Value) -> Answer {
         content.push(ResultPart::Text(structured.to_string()));
     }
     Answer {
-        content,
+        content: bound(content),
         is_error: result["isError"].as_bool().unwrap_or(false),
     }
 }
@@ -530,6 +625,77 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn a_tools_page_is_taken_up_to_the_cap_with_bounded_descriptions() {
+        let mut tools = Vec::new();
+        let long = "é".repeat(MAX_DESCRIPTION);
+        let page = json!({"tools": [
+            {"name": "search", "description": long, "inputSchema": {"type": "object"}},
+            {"description": "no name"},
+            {"name": "plain"},
+        ]});
+        assert!(take_tools(&mut tools, &page));
+        assert_eq!(tools.len(), 2);
+        assert!(tools[0].description.len() <= MAX_DESCRIPTION + " […]".len());
+        assert!(tools[0].description.ends_with("é […]"));
+        assert_eq!(tools[1].description, "");
+
+        let many: Vec<Value> = (0..MAX_TOOLS + 5).map(|n| json!({"name": format!("t{n}")})).collect();
+        assert!(
+            !take_tools(&mut tools, &json!({"tools": many})),
+            "the page overflows the cap"
+        );
+        assert_eq!(tools.len(), MAX_TOOLS);
+        assert!(!take_tools(&mut tools, &json!({"tools": [{"name": "one-more"}]})));
+        assert_eq!(tools.len(), MAX_TOOLS);
+        assert!(take_tools(&mut tools, &json!({"tools": []})));
+        assert!(take_tools(&mut tools, &json!({})));
+    }
+
+    #[test]
+    fn results_are_cut_to_the_text_and_binary_caps() {
+        let small = answer(&json!({"content": [{"type": "text", "text": "ok"}]}));
+        assert_eq!(small.content, [ResultPart::Text("ok".to_string())]);
+
+        let half = "é".repeat(MAX_RESULT_TEXT / 2 / 2 + 1);
+        let content = bound(vec![
+            ResultPart::Text(half.clone()),
+            ResultPart::Text(half.clone()),
+            ResultPart::Text("never shown".to_string()),
+            ResultPart::Blob(Blob::new("image/png", vec![0; MAX_RESULT_BLOBS])),
+            ResultPart::Blob(Blob::new("image/png", vec![0; 1])),
+        ]);
+        let text: usize = content
+            .iter()
+            .take(2)
+            .map(|part| match part {
+                ResultPart::Text(text) => text.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(text, MAX_RESULT_TEXT);
+        assert!(matches!(&content[2], ResultPart::Blob(blob) if blob.data.len() == MAX_RESULT_BLOBS));
+        let notes: Vec<&str> = content[3..]
+            .iter()
+            .filter_map(|part| match part {
+                ResultPart::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes[0].starts_with("[result truncated: 15 more bytes of text"),
+            "{}",
+            notes[0]
+        );
+        assert!(
+            notes[1].starts_with("[result truncated: 1 binary item(s)"),
+            "{}",
+            notes[1]
+        );
+        assert_eq!(content.len(), 5);
     }
 
     #[test]

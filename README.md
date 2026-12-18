@@ -21,7 +21,7 @@ If you want an agent that does something weird (talks to one specific internal A
 ## Install
 
 ```sh
-curl -s https://prettysmart.dev/install/aw.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh
 ```
 
 <details>

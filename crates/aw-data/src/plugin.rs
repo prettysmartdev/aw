@@ -268,8 +268,8 @@ pub fn has_skills(root: &Path) -> bool {
 
 /// The tree digest of a plugin: SHA-256 over every regular file and
 /// symbolic link under `root`, sorted by relative path, each as its path,
-/// its type and the SHA-256 of its bytes (a link's target). `.git` is
-/// skipped and links are recorded, never followed, so the digest is the
+/// its type and the SHA-256 of its bytes (a link's target). `.git` at the
+/// root is skipped and links are recorded, never followed, so the digest is the
 /// same wherever the plugin is and whatever order the directory lists in.
 pub fn tree_digest(root: &Path) -> std::io::Result<Digest> {
     let mut entries = BTreeMap::new();
@@ -285,7 +285,9 @@ fn walk(root: &Path, dir: &Path, entries: &mut BTreeMap<String, (&'static str, D
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if entry.file_name() == ".git" {
+        // The plugin's own repository data, at its root only: a `.git`
+        // deeper in the tree is the plugin's content like any other.
+        if dir == root && entry.file_name() == ".git" {
             continue;
         }
         let kind = entry.file_type()?;
@@ -406,6 +408,10 @@ mod tests {
         std::fs::write(two.path().join(".git/HEAD"), "x").unwrap();
         let digest = tree_digest(one.path()).unwrap();
         assert_eq!(digest, tree_digest(two.path()).unwrap(), ".git and order do not count");
+        // Only the root's `.git` is left out: one deeper is content.
+        std::fs::create_dir_all(two.path().join("bin/.git")).unwrap();
+        std::fs::write(two.path().join("bin/.git/tool"), "x").unwrap();
+        assert_ne!(digest, tree_digest(two.path()).unwrap());
         std::fs::write(one.path().join("a"), "changed").unwrap();
         assert_ne!(digest, tree_digest(one.path()).unwrap());
         std::fs::write(one.path().join("a"), "a").unwrap();

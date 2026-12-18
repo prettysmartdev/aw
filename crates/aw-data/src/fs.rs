@@ -11,15 +11,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// processes sharing a cache, each write their own temporary file, so every
 /// write succeeds and the last rename wins with a whole file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_through(path, bytes, false)
+}
+
+fn write_through(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
+    if private {
+        create_owner_dir(dir)?;
+    } else {
+        std::fs::create_dir_all(dir)?;
+    }
     let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
     let write = WRITES.fetch_add(1, Ordering::Relaxed);
     let temp = dir.join(format!(".{file_name}.{}.{write}.tmp", std::process::id()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    if private {
+        owner_only(&mut options);
+    }
+    let written = options
         .open(&temp)
         .and_then(|mut file| {
             file.write_all(bytes)?;
@@ -30,6 +41,38 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&temp);
     }
     written
+}
+
+/// Creates `dir` and its missing parents, each for its owner only (`0700`
+/// on Unix). A directory that already exists keeps its mode: it may be one
+/// the user shares on purpose, such as the folder a log file is put in.
+pub fn create_owner_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// `options` set to create a file for its owner only (`0600` on Unix): what
+/// aw keeps of a session (the conversation, hooks' state, logs) can hold
+/// file contents and secrets.
+pub fn owner_only(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+/// [`write_atomic`] for a file only its owner may read: missing parent
+/// directories are created `0700` and the file `0600`.
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_through(path, bytes, true)
 }
 
 /// Creates `dir` and its missing parents, and makes `dir` readable and
@@ -77,6 +120,30 @@ pub fn is_private_file(file: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn private_writes_are_for_the_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state/session/hooks/key");
+        write_atomic_private(&file, b"secret").unwrap();
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(file.parent().unwrap()), 0o700);
+        assert_eq!(mode(&dir.path().join("state")), 0o700);
+        // A directory already there keeps its mode.
+        let shared = dir.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+        create_owner_dir(&shared).unwrap();
+        assert_eq!(mode(&shared), 0o755);
+        let log = shared.join("aw.log");
+        owner_only(std::fs::OpenOptions::new().create(true).append(true))
+            .open(&log)
+            .unwrap();
+        assert_eq!(mode(&log), 0o600);
+    }
 
     #[test]
     fn writes_and_replaces_files_creating_parents() {

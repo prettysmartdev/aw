@@ -42,7 +42,7 @@ pub use defaults::{
 };
 pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;
-pub use fs::{create_private_dir, is_private_file, write_atomic};
+pub use fs::{create_owner_dir, create_private_dir, is_private_file, owner_only, write_atomic, write_atomic_private};
 pub use home::{AwHome, HomeError};
 pub use locate::{
     DEFAULT_MANIFEST, DEV_MANIFEST, LocateError, LocatedManifest, ManifestLocator, default_manifest_name,

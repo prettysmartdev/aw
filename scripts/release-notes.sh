@@ -23,7 +23,7 @@ cat <<EOF
 ## Install
 
 \`\`\`sh
-curl -s https://prettysmart.dev/install/aw.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh
 \`\`\`
 
 Or download the archive for your platform below, check it against \`SHA256SUMS\` (\`shasum -a 256 -c SHA256SUMS --ignore-missing\`), and put \`aw\` on your \`PATH\`. Then \`export ANTHROPIC_API_KEY=...\` and run \`aw\`; see [Getting started](https://github.com/$repository/blob/v$version/docs/00-getting-started.md).

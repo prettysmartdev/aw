@@ -608,15 +608,18 @@ impl SessionBuilder<'_> {
     }
 }
 
-/// A hook's error as a sentence fragment.
+/// A hook's error as a sentence fragment. The message is the hook's own
+/// text and is shown to the user, so it keeps no control characters or
+/// escape sequences.
 pub(crate) fn describe(error: &HookError) -> String {
+    let plain = |message: &str| crate::host::text::sanitize(message, crate::host::text::Keep::Plain);
     match error {
         HookError::Unsupported => "it does not support this call".to_string(),
-        HookError::InvalidInput(message) => format!("invalid input: {message}"),
+        HookError::InvalidInput(message) => format!("invalid input: {}", plain(message)),
         HookError::Backend(message)
         | HookError::Denied(message)
         | HookError::Failed(message)
-        | HookError::Unavailable(message) => message.clone(),
+        | HookError::Unavailable(message) => plain(message),
     }
 }
 
