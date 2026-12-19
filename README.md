@@ -54,14 +54,14 @@ manifest = 1
 [[hook]]
 name = "claude"
 kind = "model"
-source = "aw:model-anthropic@0.1"
+source = "aw:model-anthropic@0.2"
 config = { model = "<model-id>", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 
 [[hook]]
 name = "files"
 kind = "tools"
-source = "aw:tools-fs@0.1"
+source = "aw:tools-fs@0.2"
 permissions.fs = [{ host = "{cwd}", mode = "rw" }]
 ```
 
@@ -151,7 +151,7 @@ The [documentation](docs/contents.md) is a set of guides to read in order:
 
 ## Project status
 
-The project is very early, and v0.1 was 85% vibecoded (with a lot of human review). It shouldn't be used for anything you care about. Future versions will bring better and more efficient tests, security reviews from top-tier models, and a more structured "agentic engineering" approach. The main first milestone will be getting to the point where aw can reliably used to build itself. After that, stabilizing the WIT interfaces, further reducing the size of the aw host binary, measuring a baseline of performance and planning improvements therein, and determining a good approach for managing 3rd party components safely. Please feel welcome to file issues, contribute, and send any feedback you may have!
+The project is very early, and v0.1 was 85% vibecoded (with a lot of human review). It shouldn't be used for anything you care about. v0.2 had its first security audit; its critical and high findings are fixed, and the medium and low ones are in progress ([#99](https://github.com/prettysmartdev/aw/issues/99)). Future versions will bring better and more efficient tests, more security reviews, and a more structured "agentic engineering" approach. The main first milestone will be getting to the point where aw can reliably used to build itself. After that, stabilizing the WIT interfaces, further reducing the size of the aw host binary, measuring a baseline of performance and planning improvements therein, and determining a good approach for managing 3rd party components safely. Please feel welcome to file issues, contribute, and send any feedback you may have!
 
 ## For contributors:
 
