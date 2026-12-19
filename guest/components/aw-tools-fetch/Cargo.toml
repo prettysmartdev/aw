@@ -13,7 +13,7 @@ crate-type = ["cdylib"]
 aw-sdk = { path = "../../aw-sdk" }
 base64 = "0.22"
 futures = "0.3"
-htmd = "0.5"
+htmd = "0.8"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
