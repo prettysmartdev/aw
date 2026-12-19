@@ -547,7 +547,7 @@ mod tests {
                 .collect()
         };
         const LIST: &str =
-            "Let `aw:model-anthropic@0.1` list its models? It contacts api.anthropic.com:443 with $ANTHROPIC_API_KEY";
+            "Let `aw:model-anthropic@0.2` list its models? It contacts api.anthropic.com:443 with $ANTHROPIC_API_KEY";
 
         // The default answer is no: the component is never run, and the
         // models offered are the ones its preset names.
@@ -573,7 +573,7 @@ mod tests {
         let asked = Rc::clone(&catalog.asked);
         let init = command(env, catalog);
         let mut frontend = Accepts {
-            yes_to: Some("Let `aw:model-anthropic@0.1` list its models"),
+            yes_to: Some("Let `aw:model-anthropic@0.2` list its models"),
             ..Accepts::default()
         };
         block(init.ask(&mut frontend, given(&init))).unwrap();

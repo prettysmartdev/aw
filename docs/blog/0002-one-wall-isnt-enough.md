@@ -6,7 +6,7 @@ aw's answer is to split the harness into parts, give each part only what it need
 
 ---
 
-    curl -s https://prettysmart.dev/install/aw.sh | sh
+    curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh
     export ANTHROPIC_API_KEY=...
     aw
 
@@ -16,11 +16,11 @@ aw's answer is to split the harness into parts, give each part only what it need
 
 Before this release I had aw audited from the threat model in its own spec: components, plugins, MCP servers, model output, registries and anything in a cloned repo are untrusted. The worst finding was AI Hulud's trick, pointed at aw. With no `-m`, aw 0.1 ran the `./aw.toml` in the directory it started in, so a repo's manifest chose the grants. Worse, that manifest could point aw's compiled-code cache into the repo itself, and aw would load precompiled code from it.
 
-In 0.2, a manifest you didn't choose is shown, with what it adds to the defaults, and aw asks `Trust this manifest? [y/N]` before it fetches, writes or runs anything. It asks again only if a change widens it. Manifests can no longer move the cache, and a cached file loads only if you own it and nobody else can write it.
+In 0.2, a manifest you didn't choose is shown, with what it adds to the defaults, and aw asks `Trust this manifest? [y/N]` before it fetches, writes or runs anything. It asks again only if a change widens it, and `aw trust` lets you read and approve one without running it. Manifests can no longer move the cache, and a cached file loads only if you own it and nobody else can write it.
 
 <!-- screenshot: the Trust this manifest? prompt in a cloned repo -->
 
-The other critical and high findings are fixed too. Adding a gate, or changing the config of a hook that can start programs, now asks you like any other widening change. A plugin listed for its skills no longer brings hooks you didn't name. And escape sequences in a manifest can't redraw the approval prompt. The medium and low findings are still being worked on, in the open.
+Every other finding is fixed too. Adding a gate, or changing the config of a hook that can start programs, now asks you like any other widening change. A plugin listed for its skills no longer brings hooks you didn't name. Two hooks can't offer the same tool name, so a new one can't stand in for a tool you trust. Escape sequences can't redraw the approval prompt, and keys typed ahead can't answer it. And a hook can no longer make aw itself hold memory far beyond the hook's own limit. The release binaries and components now carry build-provenance attestations, too.
 
 ## The host enforces every grant
 
@@ -34,7 +34,7 @@ The approval prompt now shows every argument, so `gh` is `gh repo delete prettys
 
 ## What it doesn't fix
 
-A granted program still runs natively with your rights, and Wasmtime is software too. aw doesn't replace the sandbox around your agent; it's the layer inside it, so a compromised tool gets that tool's grants and not the whole harness's.
+A granted program still runs natively with your rights, and Wasmtime is software too. One audit follow-up, a limit on conversation size, is still open ([#66](https://github.com/prettysmartdev/aw/issues/66)). aw doesn't replace the sandbox around your agent; it's the layer inside it, so a compromised tool gets that tool's grants and not the whole harness's.
 
 ---
 
