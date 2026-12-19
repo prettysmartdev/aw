@@ -8,7 +8,7 @@ description: Prepares an aw release on a release/vX.Y.Z branch, then walks the m
 A release of aw is two parts:
 
 1. **Prep** (this skill): on a `release/vX.Y.Z` branch, set the version, update the docs, write `docs/releases/vX.Y.Z.md` and a blog post, run the checks, and commit. Push nothing.
-2. **Release** (the maintainer): `make release VERSION=vX.Y.Z` from that branch. It publishes the components, merges the branch through a pull request once CI passes, tags the merge, follows the release workflow until the release is published and verified, then has a workflow publish the SDK crates to crates.io, and resumes from where it stopped when run again. `aspec/devops/cicd.md` describes every step.
+2. **Release** (the maintainer): `make release VERSION=vX.Y.Z` from that branch. It publishes the components, squash-merges the branch through a pull request once CI passes, tags the squash commit on `main`, follows the release workflow until the release is published and verified, then has a workflow publish the SDK crates to crates.io, and resumes from where it stopped when run again. `aspec/devops/cicd.md` describes every step.
 
 Do not push, open pull requests, tag or run `make release`. All of these are the release command's job, and they publish things that cannot be taken back.
 
@@ -31,7 +31,7 @@ Run these together:
 ```bash
 prev=$(git describe --tags --abbrev=0 2>/dev/null || true)   # empty for the first release
 git log ${prev:+$prev..}HEAD --oneline --no-merges
-git log ${prev:+$prev..}HEAD --merges --oneline              # merged pull requests
+git log ${prev:+$prev..}HEAD --merges --oneline              # older merge commits; main takes squash merges, each named "<title> (#n)"
 grep -m1 '^version' Cargo.toml
 gh pr list --state merged --base main --limit 50 --json number,title,closingIssuesReferences
 ```
