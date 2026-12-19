@@ -68,7 +68,7 @@ jobs:
         # `make guest` with --locked: the published bytes come from the
         # committed guest/Cargo.lock, and are compared with ghcr.io's below.
         run: cd guest && cargo build --release --locked
-      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
       - name: Publish, or reuse what is published
         env:
           GH_TOKEN: ${{ github.token }}
