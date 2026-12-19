@@ -3,7 +3,7 @@ resolver = "3"
 members = ["aw-sdk", "aw-sdk-macros", "aw-provider-anthropic", "aw-provider-openai", "components/*", "fixtures/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/prettysmartdev/aw"
@@ -12,8 +12,8 @@ publish = false
 [workspace.dependencies]
 # The crates `make release` publishes to crates.io depend on each other at
 # exactly the release's version; scripts/set-version.sh keeps these in step.
-aw-sdk = { path = "aw-sdk", version = "=0.1.0" }
-aw-sdk-macros = { path = "aw-sdk-macros", version = "=0.1.0" }
+aw-sdk = { path = "aw-sdk", version = "=0.2.0" }
+aw-sdk-macros = { path = "aw-sdk-macros", version = "=0.2.0" }
 serde_json = { version = "1", features = ["preserve_order"] }
 # `inter-task-wakeup` lets a task wait on what Rust alone wakes, such as a
 # future that never completes (`Input::waiting` of a hook that doesn't
