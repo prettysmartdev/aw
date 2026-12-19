@@ -17,12 +17,67 @@ pub(crate) enum LimitExceeded {
     Deadline,
 }
 
+/// The most handles one hook instance holds at once: its resources (files,
+/// HTTP headers, requests and bodies, child processes), its streams and
+/// futures, and its calls in flight. Wasmtime's default is 100,000.
+pub(crate) const MAX_HANDLES: usize = 4096;
+
+/// The most entries the host's table of one instance's resources has. A
+/// resource can hold others that have no handle of their own (a request
+/// its headers), so the table has room for more than [`MAX_HANDLES`].
+pub(crate) const MAX_HOST_RESOURCES: usize = 2 * MAX_HANDLES;
+
+/// The most entries wasmtime's table of one instance's tasks, streams and
+/// futures has. Calls from other hooks take entries too, and those hooks
+/// are bounded on their side ([`crate::held`]), so this is far above what
+/// they can reach: it must never be another hook that fills it.
+pub(crate) const MAX_ASYNC_ENTRIES: usize = 65_536;
+
+/// The most one set of HTTP headers a hook builds takes, in bytes of host
+/// memory, names, values and their bookkeeping together. Wasmtime's default
+/// is 128 KiB. Headers a server sent are not counted.
+pub(crate) const MAX_HTTP_FIELDS: usize = 32 * 1024;
+
+/// The least and the most a hook may pass to the host in one call, in MiB,
+/// whatever its memory limit: a 16 MiB state value or stdio line always
+/// passes, and the most is wasmtime's default.
+const TRANSFER_MB: (u32, u32) = (32, 128);
+
+/// The most a hook with `limits` may pass to the host in one call, in MiB:
+/// its memory limit, since it cannot hold more to pass, within
+/// [`TRANSFER_MB`]. Without the bound a hook could pass one small buffer as
+/// every element of a list, and have the host copy it far past the limit.
+pub(crate) fn transfer_mb(limits: &Limits) -> u32 {
+    limits.memory_mb.clamp(TRANSFER_MB.0, TRANSFER_MB.1)
+}
+
+/// [`transfer_mb`] in bytes.
+pub(crate) fn transfer_bytes(limits: &Limits) -> usize {
+    usize::try_from(transfer_mb(limits))
+        .unwrap_or(usize::MAX)
+        .saturating_mul(1 << 20)
+}
+
+/// What wasmtime says when a store has no room for another handle.
+const HANDLE_LIMIT: &str = "store handle limit exceeded";
+
+/// Whether `error` says a table of the store is full.
+fn out_of_handles(error: &wasmtime::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<wasmtime::component::ResourceTableError>(),
+            Some(wasmtime::component::ResourceTableError::Full)
+        ) || cause.to_string().contains(HANDLE_LIMIT)
+    })
+}
+
 /// Classifies a trap: a broken limit, or any other trap.
 pub(crate) fn failure_reason(error: &wasmtime::Error, limits: &Limits) -> FailureReason {
     let exceeded = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<LimitExceeded>())
         .copied();
+    let trap = error.chain().find_map(|cause| cause.downcast_ref::<wasmtime::Trap>());
     match exceeded {
         Some(LimitExceeded::Memory) => FailureReason::MemoryLimit {
             limit_mb: limits.memory_mb,
@@ -30,6 +85,10 @@ pub(crate) fn failure_reason(error: &wasmtime::Error, limits: &Limits) -> Failur
         Some(LimitExceeded::Deadline) => FailureReason::Deadline {
             limit_ms: limits.call_timeout_ms,
         },
+        None if trap == Some(&wasmtime::Trap::HostcallFuelExhausted) => FailureReason::TransferLimit {
+            limit_mb: transfer_mb(limits),
+        },
+        None if out_of_handles(error) => FailureReason::HandleLimit { limit: MAX_HANDLES },
         None => FailureReason::Trap {
             detail: format!("{error:#}"),
         },
@@ -272,5 +331,34 @@ mod tests {
         );
         let other = wasmtime::Error::msg("unreachable");
         assert!(matches!(failure_reason(&other, &limits), FailureReason::Trap { .. }));
+        let transfer = wasmtime::Error::from(wasmtime::Trap::HostcallFuelExhausted).context("in a call");
+        assert_eq!(
+            failure_reason(&transfer, &limits),
+            FailureReason::TransferLimit { limit_mb: 32 }
+        );
+        let handles = wasmtime::Error::msg("cannot allocate another handle: store handle limit exceeded");
+        assert_eq!(
+            failure_reason(&handles, &limits),
+            FailureReason::HandleLimit { limit: MAX_HANDLES }
+        );
+        let table = wasmtime::Error::from(wasmtime::component::ResourceTableError::Full);
+        assert_eq!(
+            failure_reason(&table, &limits),
+            FailureReason::HandleLimit { limit: MAX_HANDLES }
+        );
+    }
+
+    #[test]
+    fn one_call_passes_as_much_as_the_memory_limit_within_bounds() {
+        let limit = |memory_mb| {
+            transfer_mb(&Limits {
+                memory_mb,
+                call_timeout_ms: 1,
+            })
+        };
+        assert_eq!(limit(1), 32, "a 16 MiB value always passes");
+        assert_eq!(limit(64), 64);
+        assert_eq!(limit(256), 128);
+        assert_eq!(limit(4096), 128, "never more than wasmtime's default");
     }
 }

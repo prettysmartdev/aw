@@ -15,7 +15,6 @@ futures = "0.3"
 http = "1"
 http-body = "1"
 http-body-util = "0.1"
-humantime = "2"
 hyper = { version = "1", features = ["client", "http1"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "logging"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }

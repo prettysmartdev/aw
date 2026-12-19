@@ -546,6 +546,8 @@ mod tests {
         }
     }
 
+    impl crate::trust::TrustFrontend for Watching {}
+
     impl RunFrontend for Watching {
         fn console(&mut self, _: ConsoleSettings) -> Arc<dyn Console> {
             unreachable!("an edit opens no console")

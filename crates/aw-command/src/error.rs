@@ -248,12 +248,16 @@ pub enum AwError {
     /// or changed in a way that widens what the agent can do since it was,
     /// and no one is at a terminal to ask. Nothing of it ran.
     #[error(
-        "{} is not a manifest you chose with -m, and you have not approved it as it is now, but aw cannot ask you here",
-        path.display()
+        "{}{}you have not approved it as it is now, but aw cannot ask you here",
+        path.display(),
+        if *chosen { ": " } else { " is not a manifest you chose with -m, and " }
     )]
     ManifestUntrusted {
         /// The manifest.
         path: PathBuf,
+        /// Whether the user named it (`aw trust -m <path>`), so only the
+        /// approval is missing.
+        chosen: bool,
     },
     /// The user answered no when asked whether to trust a manifest they
     /// did not choose with `-m`. Nothing of it ran.
@@ -582,6 +586,7 @@ impl AwError {
                         "fix what keeps the hook from starting, such as a granted directory that is gone, then change the setting again; run with -v to see why"
                             .to_string()
                     }
+                    FailureReason::Refused { .. } => format!("{REVIEW_FILE}\nthen change the setting again"),
                     _ => "raise the hook's limits, or change the setting back:\n/set".to_string(),
                 },
                 Rejection::Command { hook, .. } => {
@@ -608,12 +613,16 @@ impl AwError {
                 "wait for the changed file to reload, then make the edit again".to_string()
             }
             AwError::NothingToUndo { .. } => "edit the manifest file to change it back".to_string(),
+            AwError::ManifestUntrusted { chosen: true, .. } => {
+                "run `aw trust` in a terminal to read and approve it, or approve it unread with `aw trust --yes`"
+                    .to_string()
+            }
             AwError::ManifestUntrusted { .. } => {
-                "run aw in a terminal in that directory once to read and approve it, or name it yourself with -m <path>"
+                "run `aw trust` in a terminal in that directory to read and approve it (`aw trust --yes` approves it unread), or name it yourself with -m <path>"
                     .to_string()
             }
             AwError::ManifestDeclined { .. } => {
-                "read it with `aw check`, or run another manifest with -m <path> or `aw run <name>`".to_string()
+                "read it with `aw check` and approve it with `aw trust`, or run another manifest with -m <path> or `aw run <name>`".to_string()
             }
             AwError::Usage(error) => error.help(),
             AwError::Terminal(_) => {
@@ -682,7 +691,14 @@ impl AwError {
 /// `path` as the user knows it: relative under the working directory, `~/…`
 /// under the home directory, else absolute.
 pub(crate) fn display_path(path: &Path, env: &ProcessEnv) -> String {
-    if let Ok(relative) = path.strip_prefix(env.cwd()) {
+    // A path whose links were resolved (a grant's directory) is still under
+    // the working directory when that is itself reached through a link.
+    let real = env.cwd().canonicalize().ok();
+    let under_cwd = path
+        .strip_prefix(env.cwd())
+        .ok()
+        .or_else(|| path.strip_prefix(real.as_deref()?).ok());
+    if let Some(relative) = under_cwd {
         if relative.as_os_str().is_empty() {
             return ".".to_string();
         }
@@ -847,7 +863,11 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
             FailureReason::Trap { .. } => ("AW0201", Runtime),
             FailureReason::MemoryLimit { .. } => ("AW0202", Runtime),
             FailureReason::Deadline { .. } => ("AW0203", Runtime),
+            FailureReason::TransferLimit { .. } => ("AW0242", Runtime),
+            FailureReason::HandleLimit { .. } => ("AW0243", Runtime),
+            FailureReason::Refused { .. } => ("AW0238", Runtime),
         },
+        EngineError::DuplicateTool { .. } => ("AW0154", Usage),
         EngineError::NoDriver => ("AW0112", Usage),
         EngineError::DriverFailed { .. } => ("AW0204", Runtime),
         EngineError::NeedsTerminal { .. } => ("AW0501", Usage),
@@ -1086,6 +1106,10 @@ fn locate_help(error: &LocateError) -> String {
     }
 }
 
+/// The fix for a hook that was not started because a file its config
+/// names is not as the user approved it (`security.md` rule 26).
+const REVIEW_FILE: &str = "read the file, then approve it as it is now (or put it back as it was):\n/reload";
+
 fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
     match error {
         EngineError::ComponentNotFound { hook, .. }
@@ -1105,6 +1129,7 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::NeedsTerminal { hook }
         | EngineError::UnpinnedDefault { hook } => Some(hook),
         EngineError::HookFailed(failure) | EngineError::Start(failure) => Some(&failure.hook),
+        EngineError::DuplicateTool { second, .. } => Some(second),
         EngineError::Fetch(error) => error.hook.as_ref(),
         EngineError::Runtime(_)
         | EngineError::Read { .. }
@@ -1213,8 +1238,25 @@ fn engine_help(error: &EngineError) -> Option<String> {
                 "raise the hook's deadline:\nlimits = {{ call_timeout_ms = {} }}",
                 limit_ms.saturating_mul(2).min(3_600_000)
             ),
+            // One call passes as much as the memory cap, up to 128 MiB.
+            FailureReason::TransferLimit { limit_mb } if limit_mb < 128 => format!(
+                "have the hook pass less in one call, or raise its memory cap, which bounds one call too:\nlimits = {{ memory_mb = {} }}",
+                limit_mb.saturating_mul(2).min(128)
+            ),
+            FailureReason::TransferLimit { .. } => {
+                "have the hook pass the data in smaller pieces; no limit raises this bound".to_string()
+            }
+            FailureReason::HandleLimit { .. } => {
+                "this is a bug in the component: it keeps files, requests, streams or calls open without closing them"
+                    .to_string()
+            }
             FailureReason::Trap { .. } => "this is a bug in the component; run with -v to see the trap".to_string(),
+            FailureReason::Refused { .. } => REVIEW_FILE.to_string(),
         },
+        EngineError::DuplicateTool { .. } => {
+            "give one of the tools another name, if its hook has a setting for it, or remove one of the hooks; a tools stack offers each name once"
+                .to_string()
+        }
         EngineError::DriverFailed { .. } => "check the hooks the driver calls, or the session log".to_string(),
         EngineError::NeedsTerminal { .. } => {
             "run aw in a terminal, or give the hook's answers another way, such as a gate that allows the tools you trust"
@@ -1230,6 +1272,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
             FailureReason::Trap { .. } => {
                 "fix what keeps the hook from starting, then save the manifest again; run with -v to see why".to_string()
             }
+            FailureReason::Refused { .. } => REVIEW_FILE.to_string(),
             _ => "raise the hook's limits in the manifest, then save it again".to_string(),
         },
     };
@@ -1298,6 +1341,21 @@ mod tests {
             name: "model".to_string(),
             location: Some(Box::new(location())),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resolved_path_is_shown_relative_to_a_linked_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let env = ProcessEnv::new(&link);
+        assert_eq!(display_path(&link.join(".mcp.json"), &env), ".mcp.json");
+        assert_eq!(display_path(&real.join(".mcp.json"), &env), ".mcp.json");
+        assert_eq!(display_path(&real, &env), ".");
+        assert_eq!(display_path(Path::new("/elsewhere/x"), &env), "/elsewhere/x");
     }
 
     fn io() -> io::Error {
@@ -1897,6 +1955,42 @@ mod tests {
                 "call_timeout_ms = 400",
             ),
             (
+                failure(FailureReason::TransferLimit { limit_mb: 32 }),
+                "AW0242",
+                Runtime,
+                "memory_mb = 64",
+            ),
+            (
+                failure(FailureReason::TransferLimit { limit_mb: 128 }),
+                "AW0242",
+                Runtime,
+                "smaller pieces",
+            ),
+            (
+                failure(FailureReason::HandleLimit { limit: 4096 }),
+                "AW0243",
+                Runtime,
+                "without closing them",
+            ),
+            (
+                failure(FailureReason::Refused {
+                    why: "the contents of .mcp.json are not those you approved".into(),
+                }),
+                "AW0238",
+                Runtime,
+                "/reload",
+            ),
+            (
+                e(EngineError::DuplicateTool {
+                    tool: "lookup".into(),
+                    first: hook(),
+                    second: hook(),
+                }),
+                "AW0154",
+                Usage,
+                "offers each name once",
+            ),
+            (
                 e(EngineError::DriverFailed {
                     hook: hook(),
                     message: "boom".into(),
@@ -2194,10 +2288,22 @@ mod tests {
                 "edit the manifest file",
             ),
             (
-                AwError::ManifestUntrusted { path: "aw.toml".into() },
+                AwError::ManifestUntrusted {
+                    path: "aw.toml".into(),
+                    chosen: false,
+                },
                 "AW0152",
                 Usage,
-                "run aw in a terminal",
+                "aw trust",
+            ),
+            (
+                AwError::ManifestUntrusted {
+                    path: "aw.toml".into(),
+                    chosen: true,
+                },
+                "AW0152",
+                Usage,
+                "aw trust --yes",
             ),
             (
                 AwError::ManifestDeclined { path: "aw.toml".into() },

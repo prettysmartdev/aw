@@ -45,6 +45,8 @@ version = "0.1.0"
 dependencies = [
  "aw-sdk",
  "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -332,6 +334,7 @@ dependencies = [
 name = "fixture-limits"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "serde_json",
  "wit-bindgen",
 ]

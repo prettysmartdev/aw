@@ -175,25 +175,7 @@ impl AddCommand {
         // Reading a variable is a grant like any other: the preset that
         // names it is the component's own.
         if let Some(key) = setup.as_ref().and_then(|(preset, _)| preset.key.as_ref()) {
-            let granted = self.grant_requested || {
-                frontend.interactive()
-                    && frontend.ask(&Question::yes_no(
-                        format!(
-                            "Let `{name}` read ${} as its `{}`",
-                            aw_data::visible(&key.env),
-                            aw_data::visible(&key.config)
-                        ),
-                        false,
-                    ))? == 0
-            };
-            if !granted {
-                config.remove(&key.config);
-                frontend.notice(Notice::Warning(format!(
-                    "`{name}` asks to read ${}, which was not granted; grant it with `aw add --yes` or set `{}` in its config",
-                    aw_data::visible(&key.env),
-                    aw_data::visible(&key.config)
-                )));
-            }
+            grant_key(frontend, &name, key, self.grant_requested, &mut config)?;
         }
         let mut grants = Vec::new();
         for request in requests {
@@ -318,13 +300,61 @@ fn name_taken(error: ManifestError, name: &str, manifest: &Path) -> AwError {
     }
 }
 
+/// Asks whether `hook` may read the variable its preset's `key` names,
+/// unless `yes` grants what is asked. Not granted, and without a person to
+/// ask, the key leaves `config` and a warning says how to grant it.
+fn grant_key(
+    frontend: &mut dyn Ask,
+    hook: &str,
+    key: &aw_data::SetupKey,
+    yes: bool,
+    config: &mut toml::Table,
+) -> Result<(), AwError> {
+    let granted = yes || {
+        frontend.interactive()
+            && frontend.ask(&Question::yes_no(
+                format!(
+                    "Let `{hook}` read ${} as its `{}`",
+                    aw_data::visible(&key.env),
+                    aw_data::visible(&key.config)
+                ),
+                false,
+            ))? == 0
+    };
+    if !granted {
+        config.remove(&key.config);
+        frontend.notice(Notice::Warning(format!(
+            "`{hook}` asks to read ${}, which was not granted; grant it with `aw add --yes` or set `{}` in its config",
+            aw_data::visible(&key.env),
+            aw_data::visible(&key.config)
+        )));
+    }
+    Ok(())
+}
+
 /// Asks whether to grant `request`; without a person to ask, it is not
 /// granted.
 fn ask_grant(frontend: &mut dyn Ask, hook: &str, request: &PermissionRequest) -> Result<bool, AwError> {
     if !frontend.interactive() {
         return Ok(false);
     }
-    let question = Question::yes_no(format!("Grant `{hook}` {request}"), false);
+    // An fs request names where the component sees the directory; what is
+    // granted is the directory aw runs in, so the question says that.
+    let text = match request {
+        PermissionRequest::Fs { guest, mode } => {
+            let mode = match mode {
+                aw_data::manifest::FsMode::ReadOnly => "read-only",
+                aw_data::manifest::FsMode::ReadWrite => "read-write",
+            };
+            let seen = guest
+                .as_ref()
+                .map(|guest| format!(", seen as {}", aw_data::visible(guest)))
+                .unwrap_or_default();
+            format!("Grant `{hook}` {mode} access to the current directory{seen}")
+        }
+        request => format!("Grant `{hook}` {request}"),
+    };
+    let question = Question::yes_no(text, false);
     Ok(frontend.ask(&question)? == 0)
 }
 
@@ -434,7 +464,140 @@ impl AddCommandBuilder {
 
 #[cfg(test)]
 mod tests {
+    use aw_data::ComponentMetadata;
+
     use super::*;
+    use crate::frontend::Frontend;
+
+    /// Answers every question with `answer` when there is a person to ask,
+    /// and records the questions and the warnings.
+    struct Answers {
+        answer: Option<usize>,
+        questions: Vec<Question>,
+        warnings: Vec<String>,
+    }
+
+    impl Answers {
+        fn new(answer: Option<usize>) -> Self {
+            Self {
+                answer,
+                questions: Vec::new(),
+                warnings: Vec::new(),
+            }
+        }
+    }
+
+    impl Frontend for Answers {
+        fn status(&mut self, _: Status) {}
+
+        fn notice(&mut self, notice: Notice) {
+            if let Notice::Warning(text) = notice {
+                self.warnings.push(text);
+            }
+        }
+
+        fn print(&mut self, _: &str) {}
+    }
+
+    impl Ask for Answers {
+        fn interactive(&self) -> bool {
+            self.answer.is_some()
+        }
+
+        fn ask(&mut self, question: &Question) -> Result<usize, AwError> {
+            self.questions.push(question.clone());
+            Ok(self.answer.unwrap_or(question.default))
+        }
+    }
+
+    fn acme() -> ModelSetup {
+        ComponentMetadata::parse_setup(
+            r#"[{"id": "acme", "label": "Acme", "model": "model", "models": ["a-1"],
+            "key": {"env": "ACME_KEY", "config": "api_key"},
+            "endpoint": {"config": "base_url", "default": "https://api.acme.example"}}]"#,
+        )
+        .unwrap()
+        .remove(0)
+    }
+
+    #[test]
+    fn a_presets_key_variable_is_written_only_after_a_yes() {
+        let preset = acme();
+        let key = preset.key.as_ref().unwrap();
+        let env = ProcessEnv::new("/").with_var("ACME_KEY", "secret");
+        let config = || preset.config("a-1", &env).unwrap();
+        const WARNING: &str = "`acme` asks to read $ACME_KEY, which was not granted; grant it with `aw add --yes` or set `api_key` in its config";
+
+        // Yes: the config keeps the reference to the variable.
+        let mut frontend = Answers::new(Some(0));
+        let mut written = config();
+        grant_key(&mut frontend, "acme", key, false, &mut written).unwrap();
+        assert_eq!(frontend.questions.len(), 1);
+        assert_eq!(frontend.questions[0].text, "Let `acme` read $ACME_KEY as its `api_key`");
+        assert_eq!(frontend.questions[0].default, 1, "no is the default");
+        assert!(written.contains_key("api_key"));
+        assert!(frontend.warnings.is_empty());
+
+        // No: the key is not written, and a warning says how to grant it.
+        let mut frontend = Answers::new(Some(1));
+        let mut written = config();
+        grant_key(&mut frontend, "acme", key, false, &mut written).unwrap();
+        assert_eq!(frontend.questions.len(), 1);
+        assert!(!written.contains_key("api_key"));
+        assert!(written.contains_key("model"), "the rest of the config stays");
+        assert_eq!(frontend.warnings, [WARNING]);
+
+        // Nobody to ask: not granted, and nothing is asked.
+        let mut frontend = Answers::new(None);
+        let mut written = config();
+        grant_key(&mut frontend, "acme", key, false, &mut written).unwrap();
+        assert!(frontend.questions.is_empty());
+        assert!(!written.contains_key("api_key"));
+        assert_eq!(frontend.warnings, [WARNING]);
+
+        // `--yes` grants it without a question.
+        let mut frontend = Answers::new(None);
+        let mut written = config();
+        grant_key(&mut frontend, "acme", key, true, &mut written).unwrap();
+        assert!(frontend.questions.is_empty() && frontend.warnings.is_empty());
+        assert!(written.contains_key("api_key"));
+    }
+
+    #[test]
+    fn an_fs_request_is_asked_as_the_current_directory_it_grants() {
+        use aw_data::manifest::FsMode;
+        let ask = |request: &PermissionRequest, answer: Option<usize>| {
+            let mut frontend = Answers::new(answer);
+            let granted = ask_grant(&mut frontend, "files", request).unwrap();
+            (granted, frontend.questions)
+        };
+        // The component names where it sees the directory, never which
+        // directory: the question says what is really granted.
+        let seen = PermissionRequest::Fs {
+            guest: Some("/work\u{1b}[2K".to_string()),
+            mode: FsMode::ReadWrite,
+        };
+        let (granted, questions) = ask(&seen, Some(0));
+        assert!(granted);
+        assert_eq!(
+            questions[0].text,
+            "Grant `files` read-write access to the current directory, seen as /work\\u{1b}[2K"
+        );
+        assert_eq!(questions[0].default, 1, "no is the default");
+        let plain = PermissionRequest::Fs {
+            guest: None,
+            mode: FsMode::ReadOnly,
+        };
+        let (granted, questions) = ask(&plain, Some(1));
+        assert!(!granted);
+        assert_eq!(
+            questions[0].text,
+            "Grant `files` read-only access to the current directory"
+        );
+        // Nobody to ask: not granted, not asked.
+        let (granted, questions) = ask(&plain, None);
+        assert!(!granted && questions.is_empty());
+    }
 
     #[test]
     fn kinds_read_as_a_phrase() {

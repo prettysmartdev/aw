@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw_untrusted(&home).args([\"trust\", \"--forget\", \"--yes\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: --forget cannot be given with -y/--yes
+help: run `aw --help` to see the commands and flags

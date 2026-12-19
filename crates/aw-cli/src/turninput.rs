@@ -252,6 +252,39 @@ pub(crate) fn apply(event: &Event, line: &mut LineBuffer) -> Action {
     Action::None
 }
 
+/// What a key typed before a question opened still does to the input row.
+///
+/// The key was typed for the row and read by nobody yet. Text (characters
+/// and pastes) goes into `line`, so nothing typed is lost; every other key
+/// is dropped: an Enter typed then sends nothing, and no key edits or
+/// answers anything. Whether the key was Ctrl-C, which the question takes
+/// as its interrupt.
+pub(crate) fn apply_typed_ahead(event: &Event, line: Option<&mut LineBuffer>) -> bool {
+    match event {
+        Event::Paste(text) => {
+            if let Some(line) = line {
+                line.insert_str(text);
+            }
+            false
+        }
+        Event::Key(key) if key.kind != KeyEventKind::Release => {
+            let control = key.modifiers.contains(KeyModifiers::CONTROL);
+            let alt = key.modifiers.contains(KeyModifiers::ALT);
+            match key.code {
+                KeyCode::Char('c') if control => true,
+                KeyCode::Char(c) if !control && !alt => {
+                    if let Some(line) = line {
+                        line.insert(c);
+                    }
+                    false
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// The input row of a running turn, and the thread that reads its keys.
 pub(crate) struct TurnRow {
     block: Arc<StatusBlock>,
@@ -373,6 +406,29 @@ mod tests {
             apply(&key(KeyCode::Char(c), KeyModifiers::NONE), &mut line);
         }
         line
+    }
+
+    #[test]
+    fn keys_typed_before_a_question_only_add_text_to_the_row() {
+        let mut line = typed("so");
+        for event in [
+            key(KeyCode::Char('y'), KeyModifiers::NONE),
+            key(KeyCode::Enter, KeyModifiers::NONE),
+            key(KeyCode::Backspace, KeyModifiers::NONE),
+            key(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            key(KeyCode::Char('a'), KeyModifiers::ALT),
+            Event::Paste("es".into()),
+        ] {
+            assert!(!apply_typed_ahead(&event, Some(&mut line)));
+        }
+        assert_eq!(line.text(), "soyes", "Enter sends nothing and no key edits");
+        // Without a row the keys are dropped; Ctrl-C is the question's.
+        assert!(!apply_typed_ahead(&key(KeyCode::Char('y'), KeyModifiers::NONE), None));
+        assert!(apply_typed_ahead(
+            &key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            Some(&mut line)
+        ));
+        assert_eq!(line.text(), "soyes");
     }
 
     #[test]

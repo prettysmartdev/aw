@@ -52,7 +52,7 @@ mod update;
 mod usage;
 
 pub use add::{AddCommand, AddCommandBuilder, AddFrontend, Added};
-pub use aw_data::{HookKind, LogLevel, ProcessEnv};
+pub use aw_data::{HookKind, LogLevel, ProcessEnv, is_hidden};
 pub use aw_engine::{
     Key, MAX_STDIO_LINE, NamedKey, StatusColor, StatusLine, StatusSpan, StdioError, StreamInfo, TerminalError,
     TerminalStream,
@@ -66,7 +66,7 @@ pub use chat::{
     ChatTerminal, Console, ConsoleInfo, ConsoleSettings, DOUBLE_PRESS, HISTORY_SIZE, Interrupts, LineStart,
     ONBOARDING_SUGGESTION, SlashCommand, SlashCommands, Suggestion, TurnInput, TurnSink,
 };
-pub use check::{CheckCommand, CheckCommandBuilder, CheckFrontend, CheckReport, CheckedHook};
+pub use check::{Approval, CheckCommand, CheckCommandBuilder, CheckFrontend, CheckReport, CheckedHook};
 pub use docs::{commands_markdown, errors_markdown};
 pub use error::{AwError, ExitClass, Report, ReportLocation};
 pub use explain::{ERRORS, ErrorDoc, ExplainCommand, ExplainCommandBuilder, error_doc};
@@ -88,6 +88,7 @@ pub use terminal_state::{
     Progress, StateMachine, TerminalReporter, TerminalSignal, TerminalState, TerminalSupport, TitleChange,
 };
 pub use test::{TestCommand, TestCommandBuilder, TestOutcome};
+pub use trust::{TrustCommand, TrustCommandBuilder, TrustFrontend, TrustOutcome};
 pub use update::{UpdateCommand, UpdateCommandBuilder, UpdateFrontend, UpdateOutcome};
 pub use usage::UsageError;
 
@@ -209,6 +210,8 @@ pub enum Command {
     Inspect(InspectCommand),
     /// `aw update`.
     Update(UpdateCommand),
+    /// `aw trust`.
+    Trust(TrustCommand),
     /// `aw cache`.
     Cache(CacheCommand),
     /// `aw explain`.
@@ -342,6 +345,13 @@ impl Command {
                     .build()?,
             ),
             CommandId::Update => Command::Update(UpdateCommand::builder(env).target(target).build()?),
+            CommandId::Trust => Command::Trust(
+                TrustCommand::builder(env)
+                    .target(target)
+                    .forget(invocation.switch(FlagId::Forget))
+                    .yes(invocation.switch(FlagId::Yes))
+                    .build()?,
+            ),
             CommandId::Cache => Command::Cache(
                 CacheCommand::builder(env, arg(ArgId::CacheAction).parse()?)
                     .target(target)
@@ -369,6 +379,7 @@ impl Command {
             Command::Test(command) => command.run_with_frontend(frontend).await.map(drop),
             Command::Inspect(command) => command.run_with_frontend(frontend).await.map(drop),
             Command::Update(command) => command.run_with_frontend(frontend).await.map(drop),
+            Command::Trust(command) => command.run_with_frontend(frontend).map(drop),
             Command::Cache(command) => command.run_with_frontend(frontend).map(drop),
             Command::Explain(command) => command.run_with_frontend(frontend).map(drop),
         }
@@ -387,6 +398,7 @@ impl Command {
             Command::Add(command) => command.manifest_in(),
             Command::Check(command) => command.manifest_in(),
             Command::Update(command) => command.manifest_in(),
+            Command::Trust(command) => command.manifest_in(),
             Command::Help(_)
             | Command::Ls(_)
             | Command::New(_)

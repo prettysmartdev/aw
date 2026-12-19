@@ -544,7 +544,7 @@ impl Registry {
         &self,
         line: &str,
         caller: &str,
-        events: &tokio::sync::mpsc::UnboundedSender<SessionEvent>,
+        events: &crate::events::EventSender,
     ) -> Result<Option<Outcome>, CommandError> {
         let Some((name, args)) = parse_line(line) else {
             return Ok(None);
@@ -911,7 +911,7 @@ mod tests {
     #[tokio::test]
     async fn reload_says_when_the_manifest_reloads() {
         let registry = Registry::new(Settings::default(), CommandHooks::default(), None);
-        let (events, _shown) = tokio::sync::mpsc::unbounded_channel();
+        let (events, _shown) = crate::events::channel();
         let outcome = registry.run("/reload", "input", &events).await.unwrap();
         assert_eq!(
             outcome,

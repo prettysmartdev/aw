@@ -26,6 +26,7 @@ pub mod settings;
 mod setup;
 mod source;
 mod text;
+mod time;
 mod trust;
 pub mod vars;
 mod version;
@@ -42,7 +43,7 @@ pub use defaults::{
 };
 pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;
-pub use fs::{create_private_dir, is_private_file, write_atomic};
+pub use fs::{create_owner_dir, create_private_dir, is_private_file, owner_only, write_atomic, write_atomic_private};
 pub use home::{AwHome, HomeError};
 pub use locate::{
     DEFAULT_MANIFEST, DEV_MANIFEST, LocateError, LocatedManifest, ManifestLocator, default_manifest_name,
@@ -58,8 +59,8 @@ pub use oci::{
 };
 pub use paths::{PathOverrides, RolePaths};
 pub use resolve::{
-    DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ResolvedHook, ResolvedManifest,
-    ResolvedManifestBuilder, ResolvedPlugin, merged_names,
+    DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ReferencedFile, ResolvedHook,
+    ResolvedManifest, ResolvedManifestBuilder, ResolvedPlugin, merged_names,
 };
 pub use settings::{
     CurrentValue, Reserved, Setting, SettingDecl, SettingError, SettingLayer, SettingType, SettingValues, Settings,
@@ -67,5 +68,6 @@ pub use settings::{
 pub use setup::{CommandDecl, Endpoint, InvalidEndpoint, ModelSetup, SetupEndpoint, SetupKey};
 pub use source::{Location, SourceFile};
 pub use text::{has_hidden, is_hidden, visible, visible_lines};
+pub use time::rfc3339_millis;
 pub use trust::{Approved, TrustStore};
 pub use version::{AW_VERSION, RequiresError, check_requires};

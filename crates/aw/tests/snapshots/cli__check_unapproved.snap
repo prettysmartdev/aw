@@ -1,0 +1,15 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw_untrusted(&home).arg(\"check\"))"
+---
+exit: 0
+--- stdout
+driver   driver  not fetched
+input    input   not fetched
+model    model   not fetched
+output   output  not fetched
+sandbox  tools   not fetched
+                 fs /work = . (read-only)
+                 env TERM
+--- stderr
+warning: aw.toml is not approved, so its components were not fetched or checked: 5 hooks as written. Run `aw trust` to read and approve it, or check it in full with -m <path>

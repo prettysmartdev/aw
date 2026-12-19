@@ -35,12 +35,41 @@ use crate::sse;
 const CHUNK: usize = 16 * 1024;
 
 /// An HTTP request, built and then sent with [`Request::send`].
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` output names the headers and never prints their values, the
+/// URL's query or the body: a request carries secrets the host resolved
+/// into the hook's config, which must not reach a log or an error.
+#[derive(Clone)]
 pub struct Request {
     method: Method,
     url: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+}
+
+/// What `Debug` prints in place of a value that may be a secret.
+struct Redacted;
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let url = match self.url.split_once('?') {
+            Some((before, _)) => format!("{before}?<redacted>"),
+            None => self.url.clone(),
+        };
+        let headers: Vec<(&str, Redacted)> = self.headers.iter().map(|(name, _)| (name.as_str(), Redacted)).collect();
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("url", &url)
+            .field("headers", &headers)
+            .field("body", &format_args!("<{} bytes>", self.body.len()))
+            .finish()
+    }
 }
 
 /// An HTTP response: its status and headers, and a body to read.
@@ -390,6 +419,27 @@ mod tests {
         assert_eq!(Target::parse("http://h?x").unwrap().path, "/?x");
         for bad in ["api.example.com/v1", "ftp://h/", "https:///path"] {
             assert!(matches!(Target::parse(bad), Err(HttpError::InvalidUrl(_))), "{bad}");
+        }
+    }
+
+    #[test]
+    fn debug_output_never_prints_header_values_the_query_or_the_body() {
+        let request = Request::post("https://api.example.com/v1?key=sk-query")
+            .header("Authorization", "Bearer sk-header")
+            .header("x-plain", "value-1")
+            .body(b"sk-body".to_vec());
+        for shown in [format!("{request:?}"), format!("{request:#?}")] {
+            for secret in ["sk-query", "sk-header", "value-1", "sk-body"] {
+                assert!(!shown.contains(secret), "{shown}");
+            }
+            for kept in [
+                "https://api.example.com/v1?<redacted>",
+                "Authorization",
+                "x-plain",
+                "<7 bytes>",
+            ] {
+                assert!(shown.contains(kept), "{shown}");
+            }
         }
     }
 

@@ -41,6 +41,10 @@ fn pick(painter: Painter, question: &Question, selected: &mut usize, stderr: &mu
         stderr.flush()
     };
     let clear = |stderr: &mut dyn Write| write!(stderr, "\x1b[{lines}A\r\x1b[J");
+    // Keys typed before the question is shown are not its answer.
+    if crate::console::drain_typed_ahead(None)? {
+        return Ok(false);
+    }
     draw(stderr, *selected)?;
     loop {
         let step = match event::read()? {

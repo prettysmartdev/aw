@@ -8,4 +8,4 @@ error[AW0146]: hook `fetch`'s config `headers` must be a table of names to a tab
    |
 33 | config = { headers = "Bearer x" }
    |
-help: write it as `headers = { name = { name = { env = "NAME" } } }`. `headers`: Headers added to every request to a host, by exact host name: a table of host names to tables of header names to values, each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`.
+help: write it as `headers = { name = { name = { env = "NAME" } } }`. `headers`: Headers added to every `https` request to a host and port: a table of hosts to tables of header names to values, each a string or a secret such as `{ env = "TOKEN", format = "Bearer {}" }`. A host is an exact name for port 443, such as `api.github.com`, or a name and port, such as `api.example.com:8443`; `https://` before it is allowed. They are never sent over plain `http`, except to this machine under a key that says so, such as `http://localhost:8080`.

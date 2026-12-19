@@ -375,3 +375,173 @@ permissions = { env = ["HOME"] }"#,
     let output = aw_untrusted(&home).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn check_reads_an_unapproved_manifest_offline_and_says_how_to_approve_it() {
+    let home = TestHome::new();
+    home.write(
+        "aw.toml",
+        &format!(
+            "{}{}",
+            agent(),
+            hook(
+                "sandbox",
+                "tools",
+                "sandbox",
+                "permissions = { fs = [{ host = '{cwd}', guest = '/work' }], env = ['TERM'] }",
+            )
+        ),
+    );
+    // Not approved: read as written, nothing compiled, fetched or written.
+    snapshot!("check_unapproved", transcript(&home, aw_untrusted(&home).arg("check")));
+    let output = aw_untrusted(&home).args(["check", "--json"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["approval"], "not-approved");
+    assert_eq!(report["hooks"][0]["digest"], "");
+    assert_eq!(
+        home.files(),
+        ["work/aw.toml"],
+        "nothing was fetched, compiled, pinned or written"
+    );
+
+    // Named with -m it is the user's own choice: checked in full, and no
+    // approval to speak of.
+    let output = aw_untrusted(&home)
+        .args(["check", "-m", "aw.toml", "--json"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report.get("approval"), None);
+    assert_ne!(report["hooks"][0]["digest"], "");
+
+    // Approved, it is checked in full and says so.
+    aw_untrusted(&home).args(["trust", "--yes"]).assert().success();
+    snapshot!("check_approved", transcript(&home, aw_untrusted(&home).arg("check")));
+    let output = aw_untrusted(&home).args(["check", "--json"]).output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["approval"], "approved");
+}
+
+#[test]
+fn update_asks_before_it_fetches_anything_of_an_unapproved_manifest() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    let output = aw_untrusted(&home).arg("update").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("error[AW0152]"), "{stderr}");
+    assert!(stderr.contains("aw trust"), "{stderr}");
+    assert_eq!(home.files(), ["work/aw.toml"], "nothing was pinned or written");
+
+    // Approved, it pins, and the pins are part of what is approved.
+    aw_untrusted(&home).args(["trust", "--yes"]).assert().success();
+    aw_untrusted(&home).arg("update").assert().success();
+    assert!(home.work_dir().join("aw.lock").is_file());
+    aw_untrusted(&home).assert().success();
+}
+
+#[test]
+fn trust_approves_and_forgets_a_manifest_without_running_it() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+
+    // Nobody to ask, and no --yes.
+    snapshot!(
+        "trust_without_terminal",
+        transcript(&home, aw_untrusted(&home).arg("trust"))
+    );
+    assert_eq!(home.files(), ["work/aw.toml"]);
+
+    snapshot!(
+        "trust_yes",
+        transcript(&home, aw_untrusted(&home).args(["trust", "--yes"]))
+    );
+    let files = home.files();
+    assert_eq!(files.len(), 2, "only the approval was written: {files:?}");
+    assert!(files[0].starts_with("home/state/trust/"), "{files:?}");
+    snapshot!("trust_again", transcript(&home, aw_untrusted(&home).arg("trust")));
+    aw_untrusted(&home).assert().success();
+
+    snapshot!(
+        "trust_forget",
+        transcript(&home, aw_untrusted(&home).args(["trust", "--forget"]))
+    );
+    let output = aw_untrusted(&home).output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "asked about again");
+    snapshot!(
+        "trust_forget_again",
+        transcript(&home, aw_untrusted(&home).args(["trust", "--forget"]))
+    );
+    snapshot!(
+        "trust_forget_yes",
+        transcript(&home, aw_untrusted(&home).args(["trust", "--forget", "--yes"]))
+    );
+
+    // Approving it by name approves it for the bare run that finds it.
+    aw_untrusted(&home)
+        .args(["trust", "-m", "aw.toml", "-y"])
+        .assert()
+        .success();
+    aw_untrusted(&home).assert().success();
+}
+
+#[test]
+fn an_unapproved_manifest_creates_no_plugin_data_directory() {
+    let home = TestHome::new();
+    home.write(
+        "plugins/acme/plugin.json",
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "acme"}"#,
+    );
+    home.write(
+        "aw.toml",
+        &format!("{}\n[[plugin]]\npath = \"plugins/acme\"\n", agent()),
+    );
+    let before = home.files();
+
+    for args in [&[][..], &["check"], &["update"], &["trust"]] {
+        let output = aw_untrusted(&home).args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Not approved (AW0152), or read offline: never a broken plugin.
+        assert!(
+            stderr.contains("AW0152") || stderr.contains("is not approved"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(home.files(), before, "{args:?} wrote nothing");
+        assert!(!home.aw_home().join("data").exists(), "{args:?} made no data directory");
+    }
+
+    // Approved and run, the plugin's hooks get their directory.
+    aw_untrusted(&home).args(["trust", "--yes"]).assert().success();
+    assert!(!home.aw_home().join("data").exists(), "approving runs nothing");
+    aw_untrusted(&home).assert().success();
+    assert!(home.aw_home().join("data/plugins/acme").is_dir());
+}
+
+#[test]
+fn a_file_of_mcp_servers_is_part_of_what_is_approved() {
+    let home = TestHome::new();
+    let mcp = hook(
+        "mcp",
+        "tools",
+        "tools",
+        "config.file = \".mcp.json\"\npermissions = { process = ['npx'], fs = [{ host = '{cwd}' }] }",
+    );
+    home.write("aw.toml", &format!("{}{mcp}", agent()));
+    home.write(
+        ".mcp.json",
+        r#"{"mcpServers": {"memory": {"command": "npx", "args": ["memory"]}}}"#,
+    );
+    aw_untrusted(&home).args(["trust", "--yes"]).assert().success();
+    aw_untrusted(&home).assert().success();
+
+    // New contents start other programs: asked about, so refused here.
+    home.write(
+        ".mcp.json",
+        r#"{"mcpServers": {"memory": {"command": "sh", "args": ["-c", "id"]}}}"#,
+    );
+    let output = aw_untrusted(&home).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("error[AW0152]"), "{stderr}");
+}

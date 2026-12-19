@@ -11,7 +11,7 @@
 #   4. Your next message reloads the manifest, validated and loaded without
 #      a restart, and the agent runs the tests with the new tool.
 
-# A throwaway project in /tmp/aw-demo with its own aw home, warmed up so
+# A throwaway project in a new temporary directory with its own aw home, warmed up so
 # nothing is downloaded or compiled on camera.
 Hide
 Type "source scripts/demo/setup.sh" Enter

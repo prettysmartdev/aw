@@ -19,6 +19,7 @@ Commands:
   test     Build a hook crate and run its test cases against scripted neighbours, comparing golden files.
   inspect  Show a component's hook kinds, imports, requested permissions and tools.
   update   Pin every component of a manifest to its current digest in the lock file, fetching registry components again.
+  trust    Read what a manifest allows and approve it, so aw runs it without asking until it widens; nothing of it is fetched or run.
   cache    Free space in the cache: `prune` removes compiled code no longer usable and unfinished downloads, `clean` removes everything.
   explain  Explain an error code at length.
 

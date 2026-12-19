@@ -212,10 +212,13 @@ A component says where its config takes secrets, such as `api_key` or the header
 `format` puts the secret into a fixed text: `format = "Bearer {}"` sends `Bearer <value>`. It must hold exactly one `{}`, write a literal brace as `{{` or `}}`, have no control characters such as line breaks, and be at most 256 bytes. aw checks it before reading the variable.
 
 ## AW0152
-With no `-m` and no name, aw uses the `aw.toml` of the directory it starts in, or the path in `$AW_MANIFEST`. Such a file can come from anywhere (a cloned repository ships one like any other file) and it decides which hooks run and what they are granted, so aw runs it only after you approve it at the terminal: the first time, and again when it changes in a way that widens what the agent can do. Here no one could be asked (input is not a terminal, or aw runs in stdio mode), so nothing of the manifest was fetched, written or run. Run `aw` once in a terminal in that directory to read and approve it, or name the manifest yourself with `-m <path>`: a manifest you name is your own choice and is not asked about.
+With no `-m` and no name, aw uses the `aw.toml` of the directory it starts in, or the path in `$AW_MANIFEST`. Such a file can come from anywhere (a cloned repository ships one like any other file) and it decides which hooks run and what they are granted, so aw runs it only after you approve it at the terminal: the first time, and again when it changes in a way that widens what the agent can do. Here no one could be asked (input is not a terminal, or aw runs in stdio mode), so nothing of the manifest was fetched, written or run. Run `aw trust` (or `aw`) in a terminal in that directory to read and approve it, or name the manifest yourself with `-m <path>`: a manifest you name is your own choice and is not asked about. Where no one can ever be asked, such as a script, `aw trust --yes` approves the manifest as it is now without showing it; read it first with `aw check`, which fetches and runs nothing of an unapproved manifest. `aw update` asks the same question before it fetches anything, and `aw trust` itself reports this error when it has no terminal and no `--yes`.
 
 ## AW0153
-aw asked whether to trust a manifest you did not choose with `-m` (the `aw.toml` of the directory it started in, or the path in `$AW_MANIFEST`) and the answer was not yes. Nothing of it was fetched, written or run. `aw check` shows what it grants; `-m <path>` or `aw run <name>` runs another manifest.
+aw asked whether to trust a manifest you did not choose with `-m` (the `aw.toml` of the directory it started in, or the path in `$AW_MANIFEST`) and the answer was not yes. Nothing of it was fetched, written or run. `aw check` shows what it grants without fetching or running anything; `aw trust` asks again and records a yes; `-m <path>` or `aw run <name>` runs another manifest.
+
+## AW0154
+The model calls a tool by its name, and the hooks of a tools stack are asked in order, so of two tools with one name only the first hook's would ever run: a hook added later could take the place of a tool you trust, or be hidden by one. aw therefore lists every tools hook's tools when a session starts and when a reload changes the hooks, and refuses to start, or to reload, when two hooks offer the same name, or one hook offers a name twice. Give one of the tools another name where its hook has a setting for that (an MCP server's name is the first part of its tools' names), or remove one of the hooks. A tools stack whose tools cannot be listed at that moment is not checked, with a warning. If a hook starts to offer another hook's tool name later, while the session runs, aw keeps the tool with the hook that had it, leaves the other out of the list with a warning, and refuses calls to that name if the new one would take them.
 
 ## AW0160
 An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
@@ -309,7 +312,7 @@ A test case's calls did not produce what its golden file records, or a call fail
 `aw test` builds the hook crate with `cargo`, and it could not be started. Install Rust with rustup (https://rustup.rs) and check that `cargo` is on `PATH`.
 
 ## AW0216
-A hook tried to start a program it was not granted. Programs must be granted exactly as the hook names them: `git` allows `git` found on `PATH`, not `/usr/bin/git`, `./git` or `sh -c git`. The start fails inside the hook and the session continues. Grant the program in the hook's `permissions.process` if it should be allowed; it then runs natively, with your rights.
+A hook tried to start a program it was not granted. Programs must be granted exactly as the hook names them: `git` allows `git` found on `PATH`, not `/usr/bin/git`, `./git` or `sh -c git`. The start fails inside the hook and the session continues. Grant the program in the hook's `permissions.process` if it should be allowed; it then runs natively, with your rights. A hook that keeps trying is shown five times in a minute; after that aw says once that further denials are not shown, and goes on refusing them.
 
 ## AW0217
 aw could not connect to the registry a component comes from, after retrying. Check the network connection and any proxy settings. With `-v` the underlying network error is shown. Components already in the cache load without the network.
@@ -374,11 +377,20 @@ A hook edits the manifest file the session runs, so each edit starts from that f
 ## AW0237
 A hook suggests what you might send next through `aw:host/terminal.suggest`: aw shows it dim in the input line, and it becomes your message only if you press Tab and then Enter. Even so, a suggestion can steer you, so a hook makes one only with `permissions = { suggest = true }`, which `aw add` offers when the component asks for it. Without it, the call fails inside the hook and the session continues.
 
+## AW0238
+In a manifest aw asks about before it runs (`./aw.toml`, or the path in `$AW_MANIFEST`), a hook that may start programs and whose config names a `file`, as `aw-mcp` does for an `mcp.json`, runs what that file says. So the file's contents are part of what you approve, and aw compares them with what you approved each time it makes a new instance of the hook while the session runs: at the hook's first use, after it trapped, and when `/set` re-creates it. Here they differ, so the instance was not made and nothing of the file ran; the calls that needed the hook failed, and a setting change was not applied. Read the file, then type `/reload`: aw shows what the file starts now and asks, and a yes lets the hook start. Putting the file back as it was works too, as does `aw trust` in another terminal.
+
 ## AW0240
 In stdio mode (`aw -s`) stdin and stdout are a line protocol, such as Open Responses, that one hook speaks through `aw:host/stdio`. Only a hook granted `stdio = true` may read or write them; the call fails inside the hook and the session continues. Grant it to the hook that speaks the protocol, and to no other.
 
 ## AW0241
 `aw:host/stdio` works only in stdio mode (`aw -s`), where stdin and stdout belong to the hook's protocol. In a chat or a one-shot run they belong to the terminal, so the call fails inside the hook. Run the agent with `aw -s`, or use a hook that talks to the terminal.
+
+## AW0242
+What a hook passes in one call, to aw or to another hook, is copied out of the hook's memory into aw's, where the hook's memory cap does not count it. So one call, one result and one write to a stream carry at most as much as the hook's memory cap (`limits.memory_mb`), never less than 32 MiB and never more than 128 MiB. The hook passed more and was stopped as for a trap: the call fails and the next call gets a fresh instance. Have the hook pass the data in smaller pieces, or raise its memory cap if that is below 128.
+
+## AW0243
+aw keeps a record of every file, HTTP request, set of headers, body, child process, stream, future and call in flight a hook holds, in its own memory, where the hook's memory cap does not count it. One instance of a hook holds at most 4096 of them at once. The hook asked for more and was stopped as for a trap: the call fails and the next call gets a fresh instance. This is a bug in the component: it opens such things without closing them. No limit raises this bound.
 
 ## AW0270
 A hook sent an HTTP request to a host its grants allow through a pattern, such as `*:443`, and the host's name resolved to an address that is not public: loopback, private, shared, link-local (where cloud metadata services live), multicast or unspecified, in IPv4 or IPv6 form. aw resolves the name itself, checks every address, and connects only to one it checked, so a name cannot be re-pointed after the check. The request fails inside the hook and the session continues. If the hook should reach that host, grant it by name:
@@ -469,7 +481,7 @@ A plugin's `plugin.json` is missing, is not valid JSON, or breaks the closed Age
 A notice. A plugin has fields `plugin.json` does not define, an `extensions` that is not an object, or a `hooks.json` (an Agent Plugins 1.1.0 draft feature aw does not run). aw ignores them and loads the rest.
 
 ## AW0325
-The lock file pins a digest of every file in each plugin, and the plugin's files no longer match it. A plugin's MCP servers and hooks run its code, so a change is never taken silently. If you changed the plugin or trust the change, run `aw update` to pin it again.
+The lock file pins a digest of every file in each plugin, and on Unix of whether each file is executable, and the plugin's files no longer match it. A plugin's MCP servers and hooks run its code, so a change is never taken silently. If you changed the plugin or trust the change, run `aw update` to pin it again. A lock file written before aw recorded executable bits reports this once for a plugin that ships an executable file; `aw update` pins it again.
 
 ## AW0326
 The component imports `aw:host/grants`, which aw no longer provides at any version. A hook used it to read its scheme grants and enforce them itself; every grant is now enforced by aw, so there is nothing left for a hook to read. Rebuild the component against the current `aw-sdk` and drop any use of `aw::grants`. A hook that reads `file:` URLs needs an `fs` grant for the directories it reads instead, which aw enforces; `data:` URLs need no grant.

@@ -1,0 +1,8 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw_untrusted(&home).args([\"trust\", \"--forget\"]))"
+---
+exit: 0
+--- stdout
+--- stderr
+aw.toml was not approved; nothing to forget

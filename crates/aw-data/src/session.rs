@@ -101,8 +101,8 @@ impl SessionLock {
             path: path.clone(),
             source,
         };
-        std::fs::create_dir_all(session_dir).map_err(io)?;
-        let file = OpenOptions::new()
+        crate::fs::create_owner_dir(session_dir).map_err(io)?;
+        let file = crate::fs::owner_only(&mut OpenOptions::new())
             .create(true)
             .truncate(false)
             .write(true)
@@ -314,8 +314,8 @@ impl ConversationLog {
         let created = self.len == 0;
         let file = self.file.clone();
         let result = (|| {
-            std::fs::create_dir_all(&self.dir)?;
-            let mut log = OpenOptions::new()
+            crate::fs::create_owner_dir(&self.dir)?;
+            let mut log = crate::fs::owner_only(&mut OpenOptions::new())
                 .create(true)
                 .truncate(false)
                 .write(true)
@@ -340,17 +340,24 @@ impl ConversationLog {
     }
 
     /// Replaces the log with `messages`: their blobs first, then the whole
-    /// log through `conversation.jsonl.tmp`, synced and renamed over it.
+    /// log through a temporary file of this process's own, synced and renamed
+    /// over it.
     pub fn replace(&mut self, messages: &[Message]) -> Result<(), ConversationError> {
         self.store_blobs(messages)?;
         let mut out = header_line();
         for message in messages {
             out.extend(self.line(message)?);
         }
-        let temp = self.dir.join(format!("{CONVERSATION_FILE}.tmp"));
+        // A name of this process's own, created new: nothing already at
+        // the name, a link included, is written through.
+        let temp = self.dir.join(format!("{CONVERSATION_FILE}.{}.tmp", std::process::id()));
         let result = (|| {
-            std::fs::create_dir_all(&self.dir)?;
-            let mut file = File::create(&temp)?;
+            crate::fs::create_owner_dir(&self.dir)?;
+            let _ = std::fs::remove_file(&temp);
+            let mut file = crate::fs::owner_only(&mut OpenOptions::new())
+                .write(true)
+                .create_new(true)
+                .open(&temp)?;
             file.write_all(&out)?;
             file.sync_all()?;
             std::fs::rename(&temp, &self.file)?;
@@ -381,7 +388,7 @@ impl ConversationLog {
             if path.exists() {
                 continue;
             }
-            crate::write_atomic(&path, &blob.data).map_err(|source| self.io("write", &path, source))?;
+            crate::write_atomic_private(&path, &blob.data).map_err(|source| self.io("write", &path, source))?;
             stored = true;
         }
         if stored {

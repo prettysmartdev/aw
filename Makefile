@@ -4,6 +4,12 @@ GUEST_TOOLCHAIN := nightly-2026-12-10
 NEXTEST := $(shell command -v cargo-nextest 2>/dev/null)
 # Guest crates' unit tests and doctests run natively, on the guest toolchain.
 GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
+# Dev tools are pinned, so a new upstream release cannot change a build or a
+# check unseen. CI installs the same versions (`tool:` in .github/workflows/):
+# raise both together (aspec/devops/localdev.md).
+WASM_TOOLS_VERSION := 1.264.0
+NEXTEST_VERSION := 0.9.154
+CARGO_DENY_VERSION := 0.22.3
 
 .PHONY: setup build guest test test-host test-extra test-archive test-shard \
         lint lint-static check docs install dev release release-status
@@ -11,7 +17,8 @@ GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
 setup:
 	rustup toolchain install
 	cd guest && rustup toolchain install
-	cargo install --locked wasm-tools cargo-nextest
+	cargo install --locked wasm-tools@$(WASM_TOOLS_VERSION) \
+		cargo-nextest@$(NEXTEST_VERSION) cargo-deny@$(CARGO_DENY_VERSION)
 
 build:
 	cargo build -p aw
@@ -79,8 +86,8 @@ dev: guest
 # Releases aw from the release/vX.Y.Z branch the release-prep skill prepared
 # (.agents/skills/release-prep), through to the published, verified release:
 # publishes the components, merges the release pull request, tags it and
-# follows the release workflow, then publishes the SDK crates to crates.io
-# once the release is verified (aspec/devops/cicd.md). Its preflight checks
+# follows the release workflow, then has the publish-crates workflow publish
+# the SDK crates to crates.io once the release is verified (aspec/devops/cicd.md). Its preflight checks
 # everything first and changes nothing until it passes. Run it again to resume.
 release:
 	@scripts/release.sh run "$(VERSION)"

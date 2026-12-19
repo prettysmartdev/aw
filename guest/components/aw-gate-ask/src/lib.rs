@@ -1,6 +1,10 @@
 //! The default gate: asks the user before each tool call, with one keypress:
-//! yes, no, or always for that tool for the rest of the session. Enter takes
-//! no. Tools named in the `allow` config run without asking:
+//! yes or no, or `a` then Enter to allow every later call of that tool from
+//! the same caller for the rest of the session. Enter takes no. An "always"
+//! holds for the tool as it was offered when the user answered: when its
+//! description or input schema changes (an MCP server changes the tool, or
+//! another hook starts answering the name with a different spec) the gate
+//! asks again. Tools named in the `allow` config run without asking:
 //!
 //! ```toml
 //! [[hook]]
@@ -15,11 +19,106 @@ use std::collections::BTreeSet;
 use aw::display::{CallView, Limits};
 use aw::prelude::*;
 use aw::{State, prompt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// The tools the user allowed for the rest of the session, in this hook's
-/// own state, which no other hook can read or change.
-const ALWAYS: State<BTreeSet<String>> = State::new("always");
+/// own state, which no other hook can read or change. Each entry names the
+/// tool, the hook that called it and the spec the tool was offered with, so
+/// an "always" given to the driver's calls does not cover the same tool
+/// called by another hook, or a tool of the same name that has since changed.
+/// An entry this version cannot read (one stored before the spec was part of
+/// it, for one) allows nothing and is dropped at the next "always".
+const ALWAYS: State<Stored> = State::new("always-by-origin");
+
+/// One "always" answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Always {
+    tool: String,
+    /// The hook that called the tool; `None` for the driver.
+    origin: Option<String>,
+    /// [`spec_digest`] of the spec the call came with. A call without a spec
+    /// has a digest of its own, so it matches only other calls without one.
+    spec: String,
+}
+
+impl Always {
+    fn of(request: &CheckRequest) -> Self {
+        Self {
+            tool: request.call.name.clone(),
+            origin: request.origin.clone(),
+            spec: spec_digest(request.spec.as_ref()),
+        }
+    }
+}
+
+/// The stored "always" answers. Reading keeps the entries that are
+/// [`Always`] answers and ignores the rest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<Entry>", into = "Vec<Always>")]
+struct Stored(Vec<Always>);
+
+/// One stored entry as read: an "always" answer, or anything else.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    Always(Always),
+    Unreadable(serde::de::IgnoredAny),
+}
+
+impl From<Vec<Entry>> for Stored {
+    fn from(entries: Vec<Entry>) -> Self {
+        Self(
+            entries
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::Always(always) => Some(always),
+                    Entry::Unreadable(_) => None,
+                })
+                .collect(),
+        )
+    }
+}
+
+impl From<Stored> for Vec<Always> {
+    fn from(stored: Stored) -> Self {
+        stored.0
+    }
+}
+
+impl Stored {
+    /// Whether the answers cover `always`.
+    fn covers(&self, always: &Always) -> bool {
+        self.0.contains(always)
+    }
+
+    /// Adds `always`, once.
+    fn remember(&mut self, always: Always) {
+        if !self.covers(&always) {
+            self.0.push(always);
+        }
+    }
+}
+
+/// The lowercase hex SHA-256 of a spec: the byte 1, then the description and
+/// the input schema, each preceded by its length in bytes as a little-endian
+/// `u64`, so that no two specs share an encoding. No spec is the byte 0
+/// alone. The name is not hashed: it is the entry's `tool`.
+fn spec_digest(spec: Option<&ToolSpec>) -> String {
+    let mut hasher = Sha256::new();
+    match spec {
+        None => hasher.update([0]),
+        Some(spec) => {
+            hasher.update([1]);
+            for field in [&spec.description, &spec.input_schema] {
+                hasher.update(u64::try_from(field.len()).unwrap_or(u64::MAX).to_le_bytes());
+                hasher.update(field.as_bytes());
+            }
+        }
+    }
+    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 /// The gate's config.
 #[derive(Deserialize, aw::Config)]
@@ -33,17 +132,16 @@ struct Ask {
 #[aw::hook]
 impl Gate for Ask {
     async fn check(&self, request: CheckRequest) -> aw::Result<Decision> {
+        let always = Always::of(&request);
         let call = request.call;
-        if self.allow.contains(&call.name) || ALWAYS.get()?.is_some_and(|tools| tools.contains(&call.name)) {
+        if self.allow.contains(&call.name) || ALWAYS.get()?.is_some_and(|stored| stored.covers(&always)) {
             return Ok(Decision::Allow(call));
         }
         let answer = prompt::ask(approval_question(&call, request.origin)).await?;
         match answer.as_str() {
             "y" => Ok(Decision::Allow(call)),
             "a" => {
-                ALWAYS.update(|tools| {
-                    tools.insert(call.name.clone());
-                })?;
+                ALWAYS.update(|stored| stored.remember(always))?;
                 Ok(Decision::Allow(call))
             }
             _ => Ok(Decision::Deny("the user said no".to_string())),
@@ -61,7 +159,8 @@ fn approval_question(call: &ToolCall, origin: Option<String>) -> Question {
     let mut question = Question::new(text)
         .choice("y", "yes")
         .choice("n", "no")
-        .choice("a", "always this session")
+        .choice("a", format!("always, every {} call this session", view.name()))
+        .confirm_choice("a")
         .default_choice("n")
         .with_tool_call(call);
     if let Some(origin) = origin {
@@ -86,6 +185,9 @@ mod tests {
         assert_eq!(question.default_key.as_deref(), Some("n"));
         let keys: Vec<_> = question.choices.iter().map(|choice| choice.key.as_str()).collect();
         assert_eq!(keys, ["y", "n", "a"]);
+        assert_eq!(question.choices[2].label, "always, every read_file call this session");
+        assert!(question.needs_confirm("a"));
+        assert!(!question.needs_confirm("y"));
         assert_eq!(question.tool_call(), Some(call));
     }
 
@@ -131,6 +233,131 @@ mod tests {
             approval_question(&call, None).text,
             "Allow write\\e[2J?\n  \"path\\r\" = \"a\\n\\e[31m\\r\\x08\\u{202e}\""
         );
+    }
+
+    fn spec(description: &str, schema: &str) -> ToolSpec {
+        let mut spec = ToolSpec::new::<serde_json::Value>("shell", description);
+        spec.input_schema = schema.to_string();
+        spec
+    }
+
+    fn request(tool: &str, origin: Option<&str>, spec: Option<ToolSpec>) -> CheckRequest {
+        let mut request = CheckRequest::new(ToolCall::new("1", tool, "{}"));
+        request.origin = origin.map(str::to_string);
+        request.spec = spec;
+        request
+    }
+
+    fn always(tool: &str, origin: Option<&str>, spec: Option<ToolSpec>) -> Always {
+        Always::of(&request(tool, origin, spec))
+    }
+
+    #[test]
+    fn always_is_keyed_on_the_tool_its_caller_and_its_spec() {
+        let offered = spec("Runs a command.", r#"{"type":"object"}"#);
+        let mut stored = Stored::default();
+        stored.remember(always("shell", None, Some(offered.clone())));
+        assert!(stored.covers(&always("shell", None, Some(offered.clone()))));
+        assert!(!stored.covers(&always("shell", Some("skills"), Some(offered.clone()))));
+        assert!(!stored.covers(&always("write_file", None, Some(offered.clone()))));
+        // A changed description or schema, or no spec at all, asks again.
+        let described = spec("Runs a command as root.", r#"{"type":"object"}"#);
+        assert!(!stored.covers(&always("shell", None, Some(described))));
+        let reshaped = spec("Runs a command.", r#"{"type":"object","properties":{}}"#);
+        assert!(!stored.covers(&always("shell", None, Some(reshaped))));
+        assert!(!stored.covers(&always("shell", None, None)));
+    }
+
+    #[test]
+    fn an_always_without_a_spec_covers_only_calls_without_one() {
+        let mut stored = Stored::default();
+        stored.remember(always("shell", None, None));
+        assert!(stored.covers(&always("shell", None, None)));
+        assert!(!stored.covers(&always("shell", None, Some(spec("", "")))));
+        assert!(!stored.covers(&always("shell", Some("skills"), None)));
+    }
+
+    #[test]
+    fn the_spec_digest_is_stable_and_separates_its_fields() {
+        assert_eq!(
+            spec_digest(Some(&spec("Fixture tool state_get.", r#"{"type":"object"}"#))),
+            "85b4d9bb1b8e3eb60f6da2287857c378601fdca95bf957216bcd99532a2951f0"
+        );
+        assert_eq!(
+            spec_digest(None),
+            "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
+        );
+        assert_ne!(spec_digest(None), spec_digest(Some(&spec("", ""))));
+        assert_ne!(spec_digest(Some(&spec("ab", "c"))), spec_digest(Some(&spec("a", "bc"))));
+        // The name and extensions are not part of it.
+        let mut renamed = spec("ab", "c");
+        renamed.name = "other".to_string();
+        renamed.ext.push(("mcp.annotations".to_string(), "{}".to_string()));
+        assert_eq!(spec_digest(Some(&renamed)), spec_digest(Some(&spec("ab", "c"))));
+    }
+
+    #[test]
+    fn the_stored_form_names_the_tool_the_caller_and_the_spec_digest() {
+        let mut stored = Stored::default();
+        stored.remember(always("shell", None, None));
+        stored.remember(always("shell", Some("skills"), Some(spec("d", "{}"))));
+        // The same answer again is stored once.
+        stored.remember(always("shell", None, None));
+        assert_eq!(stored.0.len(), 2);
+        let text = serde_json::to_string(&stored).expect("state encodes");
+        let digest = spec_digest(Some(&spec("d", "{}")));
+        let none = spec_digest(None);
+        assert_eq!(
+            text,
+            format!(
+                r#"[{{"tool":"shell","origin":null,"spec":"{none}"}},{{"tool":"shell","origin":"skills","spec":"{digest}"}}]"#
+            )
+        );
+        assert_eq!(serde_json::from_str::<Stored>(&text).expect("state decodes"), stored);
+    }
+
+    #[test]
+    fn entries_that_cannot_be_read_are_ignored_and_dropped() {
+        // An entry from before the spec was part of it, entries of the wrong
+        // shape, and one with a field this version does not know.
+        let none = spec_digest(None);
+        let text = format!(
+            r#"[
+            {{"tool":"shell","origin":null}},
+            "shell",
+            7,
+            null,
+            {{"tool":"shell","origin":null,"spec":null}},
+            {{"tool":"shell","origin":null,"spec":3}},
+            {{"tool":"shell","origin":null,"spec":"{none}","extra":true}},
+            {{"tool":"list_dir","origin":null,"spec":"{none}"}}
+        ]"#
+        );
+        let mut stored: Stored = serde_json::from_str(&text).expect("unreadable entries are not a failure");
+        assert_eq!(stored.0.len(), 1);
+        assert!(!stored.covers(&always("shell", None, None)));
+        assert!(!stored.covers(&always("shell", None, Some(spec("", "")))));
+        assert!(stored.covers(&always("list_dir", None, None)));
+        stored.remember(always("shell", None, None));
+        assert_eq!(
+            serde_json::to_string(&stored).expect("state encodes"),
+            format!(
+                r#"[{{"tool":"list_dir","origin":null,"spec":"{none}"}},{{"tool":"shell","origin":null,"spec":"{none}"}}]"#
+            )
+        );
+    }
+
+    #[test]
+    fn a_stored_value_that_is_not_a_list_is_an_error_not_an_allow() {
+        assert!(serde_json::from_str::<Stored>(r#"{"tool":"shell"}"#).is_err());
+        assert!(serde_json::from_str::<Stored>("not json").is_err());
+    }
+
+    #[test]
+    fn the_always_label_escapes_the_tool_name() {
+        let call = ToolCall::new("1", "sh\u{1b}[2J", "{}");
+        let question = approval_question(&call, None);
+        assert_eq!(question.choices[2].label, "always, every sh\\e[2J call this session");
     }
 
     #[test]

@@ -491,6 +491,52 @@ async fn harnessed_input(fixture_name: &str, config: &str, terminal: &ScriptedTe
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
+#[test]
+fn a_model_event_too_large_to_cross_between_hooks_ends_the_stream_with_an_error() {
+    use aw_engine::hooks::{HookError, ModelEvent, Request};
+    block(async {
+        let complete = async |reply: String| {
+            let mut config = toml::Table::new();
+            config.insert("reply".to_string(), reply.into());
+            let mut hook = aw_test::Harness::load(fixture("model"))
+                .unwrap()
+                .cache_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
+                .with_config(config)
+                .start()
+                .await
+                .unwrap_or_else(|error| panic!("{error}"));
+            let request = Request {
+                system: vec![],
+                messages: vec![],
+                tools: vec![],
+                params: vec![],
+                meta: vec![],
+            };
+            let events = hook.complete(request).await.unwrap();
+            hook.stop().await;
+            events
+        };
+        // A whole reply in one event, as a model hook that does not stream
+        // sends it, crosses.
+        let events = complete("x".repeat(1 << 20)).await;
+        assert!(
+            matches!(&events[..], [ModelEvent::TextDelta(text), _, ModelEvent::Stop(_)] if text.len() == 1 << 20),
+            "{} events",
+            events.len()
+        );
+        // One over the bound does not: the reader is told, and gets
+        // nothing after it.
+        let events = complete("x".repeat(5 << 20)).await;
+        assert_eq!(
+            events,
+            [ModelEvent::Error(HookError::Failed(
+                "hook `hook` sent a model event larger than 4 MiB, the most one event carries between hooks"
+                    .to_string()
+            ))]
+        );
+    });
+}
+
 /// How long a call that should not complete is given.
 const NOT_YET: std::time::Duration = std::time::Duration::from_millis(300);
 

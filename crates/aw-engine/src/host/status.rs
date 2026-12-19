@@ -163,20 +163,43 @@ fn color(color: WitColor) -> StatusColor {
     }
 }
 
-/// The lines a hook sent, without control characters or empty spans.
+/// The most text one status line keeps, in bytes: far more than a
+/// terminal is wide. The board keeps a hook's lines for the whole session,
+/// so a line is not as long as the hook likes.
+pub(crate) const MAX_STATUS_LINE: usize = 1024;
+
+/// The lines a hook sent, without control characters or empty spans, each
+/// cut to [`MAX_STATUS_LINE`] bytes of text: the span the cut falls in
+/// ends with `…`, and the spans after it are dropped.
 fn sanitize(lines: Vec<Vec<WitSpan>>) -> Vec<StatusLine> {
     lines
         .into_iter()
-        .map(|spans| StatusLine {
-            spans: spans
-                .into_iter()
-                .map(|span| StatusSpan {
-                    text: printable(&span.text),
-                    color: color(span.color),
-                    bold: span.bold,
-                })
-                .filter(|span| !span.text.is_empty())
-                .collect(),
+        .map(|spans| {
+            let mut room = MAX_STATUS_LINE;
+            let mut kept = Vec::new();
+            for span in spans {
+                if room == 0 {
+                    break;
+                }
+                // Only what can still fit is looked at: a character
+                // takes at most four bytes.
+                let mut text: String = span.text.chars().take(room.saturating_add(1)).collect();
+                text = printable(&text);
+                if text.len() > room {
+                    crate::host::cut(&mut text, room);
+                    room = 0;
+                } else {
+                    room -= text.len();
+                }
+                if !text.is_empty() {
+                    kept.push(StatusSpan {
+                        text,
+                        color: color(span.color),
+                        bold: span.bold,
+                    });
+                }
+            }
+            StatusLine { spans: kept }
         })
         .collect()
 }
@@ -227,6 +250,30 @@ mod tests {
         assert_eq!(lines[0].spans[0].color, StatusColor::Accent);
         assert!(lines[0].spans[0].bold);
         assert_eq!(lines[1], StatusLine::default());
+    }
+
+    #[test]
+    fn a_line_keeps_a_bounded_amount_of_text() {
+        let lines = sanitize(vec![
+            vec![span("ok"), span(&"é".repeat(MAX_STATUS_LINE)), span("dropped")],
+            vec![span(&"x".repeat(MAX_STATUS_LINE)), span("y")],
+            vec![span(&"\x07".repeat(4 * MAX_STATUS_LINE)), span("after controls")],
+        ]);
+        assert_eq!(lines[0].spans.len(), 2, "the spans after the cut are dropped");
+        let text = lines[0].text();
+        assert!(text.len() <= MAX_STATUS_LINE, "{}", text.len());
+        assert!(text.len() >= MAX_STATUS_LINE - 4);
+        assert!(
+            text.starts_with("oké") && text.ends_with("é…"),
+            "cut at a character, and marked"
+        );
+        assert_eq!(
+            lines[1].text(),
+            "x".repeat(MAX_STATUS_LINE),
+            "a line that just fits is whole"
+        );
+        assert_eq!(lines[1].spans.len(), 1);
+        assert_eq!(lines[2].text(), "after controls");
     }
 
     #[test]

@@ -194,6 +194,23 @@ impl Ask {
     }
 }
 
+/// A referenced file whose contents are not those the user approved.
+struct ChangedFile {
+    /// Its host path.
+    path: String,
+    /// The SHA-256 of its contents as read for the question.
+    digest: String,
+    /// What it starts, as the question shows it.
+    lines: Vec<ApprovalLine>,
+}
+
+impl ChangedFile {
+    /// Identifies these contents of the file among what was approved.
+    fn key(&self) -> String {
+        format!("{} {}", self.path, self.digest)
+    }
+}
+
 /// What came of getting a manifest ready to run.
 pub(crate) enum Staging {
     /// It runs as the running manifest does: nothing to reload.
@@ -419,11 +436,24 @@ impl<'r> Reloader<'r> {
         // Before anything is fetched: a widening change, such as a new
         // registry, is approved first.
         let early = classify(&self.running, &manifest);
+        // A hook reads the file its config names each time it starts: new
+        // contents are asked about like any widening, and a hook does not
+        // start with them until the user said yes (`trust::guard`).
+        let files = self.changed_files(&manifest);
         if early.is_empty() {
+            // Nothing to reload, but this is where the user approves a
+            // file that changed under a running agent.
+            let ask = Ask {
+                title: "A file the manifest names changed. It decides what a hook starts:".to_string(),
+                declined: "the changed file was not approved; its hook does not start with it",
+            };
+            if !self.approve(&early, &files, approved, &ask, frontend).await? {
+                return Ok(Staging::Declined);
+            }
             return Ok(Staging::Unchanged(Box::new(manifest)));
         }
         restart(&early)?;
-        if !self.approve(&early, approved, &ask, frontend).await? {
+        if !self.approve(&early, &files, approved, &ask, frontend).await? {
             return Ok(Staging::Declined);
         }
 
@@ -446,7 +476,7 @@ impl<'r> Reloader<'r> {
             return Ok(Staging::Unchanged(Box::new(manifest)));
         }
         restart(&late)?;
-        if !self.approve(&late, approved, &ask, frontend).await? {
+        if !self.approve(&late, &files, approved, &ask, frontend).await? {
             return Ok(Staging::Declined);
         }
         Ok(Staging::Ready(
@@ -459,28 +489,69 @@ impl<'r> Reloader<'r> {
         ))
     }
 
-    /// Asks the user to approve `classification`'s widening changes that
-    /// are not in `approved`, or refuses them without a chat. Records the
-    /// changes approved. True when nothing is left to approve.
+    /// The files `manifest`'s hooks name (`aw-mcp`'s `file`) whose
+    /// contents are not those the user approved, for a manifest that is
+    /// approved before it runs (`security.md` rule 26): each with the key
+    /// that identifies its contents and the lines that say what it starts.
+    fn changed_files(&self, manifest: &ResolvedManifest) -> Vec<ChangedFile> {
+        if !manifest.needs_approval() {
+            return Vec::new();
+        }
+        let trusted = aw_data::AwHome::resolve(&self.env)
+            .ok()
+            .and_then(|home| aw_data::TrustStore::new(&home).approved(manifest.manifest_path()))
+            .map(|approved| approved.files)
+            .unwrap_or_default();
+        crate::trust::referenced(manifest)
+            .into_iter()
+            .filter(|file| trusted.get(&file.path) != Some(&file.digest))
+            .map(|file| {
+                let note = if trusted.contains_key(&file.path) {
+                    " (changed)"
+                } else {
+                    " (new)"
+                };
+                ChangedFile {
+                    lines: file.lines(&self.env, note),
+                    path: file.path,
+                    digest: file.digest,
+                }
+            })
+            .collect()
+    }
+
+    /// Asks the user to approve `classification`'s widening changes and
+    /// the changed `files` that are not in `approved`, or refuses them
+    /// without a chat. Records the changes approved. True when nothing is
+    /// left to approve.
     async fn approve(
         &mut self,
         classification: &Classification,
+        files: &[ChangedFile],
         approved: &mut BTreeSet<String>,
         ask: &Ask,
         frontend: &mut dyn RunFrontend,
     ) -> Result<bool, AwError> {
-        if !classification
-            .widening()
-            .any(|change| !approved.contains(&change.to_string()))
+        let files: Vec<&ChangedFile> = files.iter().filter(|file| !approved.contains(&file.key())).collect();
+        if files.is_empty()
+            && !classification
+                .widening()
+                .any(|change| !approved.contains(&change.to_string()))
         {
             return Ok(true);
         }
+        let file_lines = || files.iter().flat_map(|file| file.lines.iter().cloned());
         if !self.chat {
             return Err(AwError::ReloadRefused {
-                changes: classification.widening().map(ToString::to_string).collect(),
+                changes: classification
+                    .widening()
+                    .map(ToString::to_string)
+                    .chain(file_lines().map(|line| line.text))
+                    .collect(),
             });
         }
         let mut request = ApprovalRequest::of(classification);
+        request.changes.extend(file_lines());
         request.title.clone_from(&ask.title);
         self.terminal.borrow_mut().asking(frontend);
         let approved_now = frontend.approve(&request).await;
@@ -492,6 +563,14 @@ impl<'r> Reloader<'r> {
         }
         if matches!(approved_now, Ok(true)) {
             approved.extend(classification.widening().map(ToString::to_string));
+            approved.extend(files.iter().map(|file| file.key()));
+            // Recorded as shown, so the hook may start with these
+            // contents and no others.
+            crate::trust::approve_files(
+                &self.env,
+                self.running.manifest_path(),
+                files.iter().map(|file| (file.path.clone(), file.digest.clone())),
+            );
             Ok(true)
         } else {
             frontend.status(Status {
@@ -544,6 +623,17 @@ impl<'r> Reloader<'r> {
         let path = self.running.manifest_path().to_path_buf();
         let lock_path = self.running.lock_path();
         let (text, lock) = &staged.before;
+        // Only over the file as the edit left it: if someone changed it
+        // since, their change stays and is reloaded like any other.
+        if std::fs::read_to_string(&path).is_ok_and(|on_disk| on_disk != staged.text) {
+            frontend.status(Status {
+                kind: StatusKind::Info,
+                subject: None,
+                text: "the manifest edits did not apply; the file changed since, so it is left as it is".to_string(),
+                detail: None,
+            });
+            return;
+        }
         let restored = aw_data::write_atomic(&path, text.as_bytes())
             .map_err(AwError::io("write", &path))
             .and_then(|()| match lock {
@@ -850,6 +940,8 @@ mod tests {
         }
     }
 
+    impl crate::trust::TrustFrontend for Shown {}
+
     impl RunFrontend for Shown {
         fn console(&mut self, _settings: ConsoleSettings) -> Arc<dyn Console> {
             unreachable!("a reload opens no console")
@@ -878,12 +970,22 @@ mod tests {
     /// A reloader for a session that runs `base()` from `home`, where a
     /// person chats (`chat`) or not.
     async fn reloader<'r>(home: &TestHome, runtime: &'r Runtime, chat: bool) -> Reloader<'r> {
-        let env = home.env();
         let path = home.write("aw.toml", &base());
         let target = ManifestTarget {
             path: Some(path),
             ..ManifestTarget::default()
         };
+        reloader_of(home, runtime, chat, target).await
+    }
+
+    /// A reloader for a session that runs the manifest `target` selects.
+    async fn reloader_of<'r>(
+        home: &TestHome,
+        runtime: &'r Runtime,
+        chat: bool,
+        target: ManifestTarget,
+    ) -> Reloader<'r> {
+        let env = home.env();
         let defaults = Defaults::default();
         let mut running = target.resolve_with(&env, defaults.clone()).unwrap();
         let mut lock = Lockfile::load(&running.lock_path()).unwrap();
@@ -916,6 +1018,263 @@ mod tests {
 
     fn applies(answer: &ReloadAnswer) -> bool {
         matches!(answer, ReloadAnswer::Apply(_))
+    }
+
+    #[test]
+    fn what_is_asked_shows_escape_sequences_and_invisible_characters_as_text() {
+        // A path or a line of the manifest may hold what a terminal would
+        // obey or hide: the question shows it as written.
+        let classification = Classification {
+            changes: vec![
+                aw_data::manifest::Change {
+                    hook: Some("tools".to_string()),
+                    class: Class::Widening,
+                    text: "process sh\u{1b}[1A\u{1b}[2K (new)".to_string(),
+                },
+                aw_data::manifest::Change {
+                    hook: None,
+                    class: Class::Neutral,
+                    text: "source \u{202e}evil\u{200b}".to_string(),
+                },
+            ],
+            diff: "+process = [\"sh\u{1b}[1A\"]\n-name = \"a\u{7}\r\"\n".to_string(),
+            class: Class::Widening,
+            hooks: Vec::new(),
+            restart: Vec::new(),
+            kinds: BTreeMap::new(),
+            aw_changed: false,
+        };
+        let request = ApprovalRequest::of(&classification);
+        assert_eq!(request.changes[0].text, "tools: process sh\\u{1b}[1A\\u{1b}[2K (new)");
+        assert!(request.changes[0].widening);
+        assert_eq!(request.changes[1].text, "source \\u{202e}evil\\u{200b}");
+        assert!(!request.changes[1].widening);
+        // The diff keeps its lines and nothing else a terminal acts on.
+        assert_eq!(request.diff.lines().count(), 2);
+        assert!(request.diff.starts_with("+process = [\"sh\\u{1b}[1A\"]\n"));
+        let shown: Vec<&str> = request
+            .changes
+            .iter()
+            .map(|line| line.text.as_str())
+            .chain(request.diff.lines())
+            .collect();
+        for text in shown {
+            assert!(!aw_data::has_hidden(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn undoing_edits_leaves_a_file_changed_since_the_edit_alone() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        let before = base();
+        let edited = before.replace("name = \"ui\"", "name = \"ui\"\nlimits = { memory_mb = 64 }");
+        let theirs = before.replace("name = \"ui\"", "name = \"ui\"\nlimits = { memory_mb = 32 }");
+        block_on(async {
+            home.write("aw.toml", &before);
+            home.trust();
+            let mut reloader = reloader_of(&home, &runtime, true, ManifestTarget::default()).await;
+            let path = reloader.running.manifest_path().to_path_buf();
+            let staged = |reloader: &Reloader| Staged {
+                text: edited.clone(),
+                lock: Lockfile::default(),
+                approved: BTreeSet::new(),
+                before: (before.clone(), None),
+                backups: Vec::new(),
+                manifest: reloader.running.clone(),
+            };
+
+            // Someone changed the file after the edit was written: their
+            // change stays, and the user is told the edit is not undone.
+            std::fs::write(&path, &theirs).unwrap();
+            reloader.applying = Some(staged(&reloader));
+            let mut shown = Shown::default();
+            reloader.roll_back(&mut shown);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+            assert_eq!(
+                shown.info(),
+                ["the manifest edits did not apply; the file changed since, so it is left as it is"]
+            );
+            assert!(reloader.applying.is_none());
+
+            // The file as the edit left it goes back to what it was.
+            std::fs::write(&path, &edited).unwrap();
+            reloader.applying = Some(staged(&reloader));
+            let mut shown = Shown::default();
+            reloader.roll_back(&mut shown);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+            assert_eq!(
+                shown.info(),
+                ["the manifest edits were undone; the agent runs as before"]
+            );
+        });
+    }
+
+    #[test]
+    fn a_reload_asks_about_a_referenced_file_that_changed_since_it_was_approved() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        // A hook that starts programs names a file: its contents decide
+        // what runs, so they are part of what the user approved.
+        let tools = "name = \"tools\"\nconfig.file = \".mcp.json\"\npermissions = { process = [\"npx\"], fs = [{ host = \"{cwd}\" }] }";
+        let manifest = base().replace("name = \"tools\"", tools);
+        let narrowed = manifest.replace("name = \"ui\"", "name = \"ui\"\nlimits = { memory_mb = 64 }");
+        block_on(async {
+            home.write("aw.toml", &manifest);
+            home.write(
+                ".mcp.json",
+                r#"{"mcpServers": {"memory": {"command": "npx", "args": ["memory"]}}}"#,
+            );
+            // `./aw.toml`, found without being named and approved as it is.
+            home.trust();
+            let mut reloader = reloader_of(&home, &runtime, true, ManifestTarget::default()).await;
+            assert!(reloader.running.needs_approval());
+
+            // The file as approved: a narrowing reload asks nothing.
+            home.write("aw.toml", &narrowed);
+            let mut shown = Shown::default();
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                .await;
+            assert!(applies(&answer), "{:?} {:?}", shown.errors, shown.statuses);
+            assert_eq!(shown.asked, 0);
+
+            // New contents: the reload would start the hook with them.
+            home.write(
+                ".mcp.json",
+                r#"{"mcpServers": {"memory": {"command": "sh", "args": ["-c", "id"]}}}"#,
+            );
+            let mut shown = Shown::default();
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged), "declined");
+            assert_eq!(shown.asked, 1);
+            assert_eq!(shown.info(), ["manifest reload declined; the agent runs as before"]);
+
+            shown.approve = true;
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                .await;
+            assert!(applies(&answer), "{:?}", shown.errors);
+            assert_eq!(shown.asked, 2);
+
+            // What was approved is kept at once: the same contents are
+            // not asked about again.
+            let mut shown = Shown::default();
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                .await;
+            assert!(applies(&answer), "{:?}", shown.errors);
+            assert_eq!(shown.asked, 0);
+
+            // Without a chat nobody can be asked about newer ones: refused.
+            home.write(".mcp.json", r#"{"mcpServers": {}}"#);
+            reloader.chat = false;
+            let mut shown = Shown::default();
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(shown.errors, ["AW0230"]);
+        });
+    }
+
+    #[test]
+    fn a_hook_starts_only_with_a_referenced_file_the_user_approved() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        let tools = "name = \"tools\"\nconfig.file = \".mcp.json\"\npermissions = { process = [\"npx\"], fs = [{ host = \"{cwd}\" }] }";
+        let manifest = base().replace("name = \"tools\"", tools);
+        block_on(async {
+            home.write("aw.toml", &manifest);
+            let approved = r#"{"mcpServers": {"memory": {"command": "npx", "args": ["memory"]}}}"#;
+            home.write(".mcp.json", approved);
+            home.trust();
+            let mut reloader = reloader_of(&home, &runtime, true, ManifestTarget::default()).await;
+            let guard = crate::trust::guard(&reloader.env, &reloader.running).expect("a manifest aw asks about");
+            let grants = reloader.running.hook("tools").unwrap().grants.clone();
+            let config = |file: &str| vec![("file".to_string(), file.to_string())];
+            let admit = |file: &str| guard.admit("tools", &grants, &config(file));
+
+            // As approved: the hook starts, at its first use, after a trap
+            // and when a setting re-creates it.
+            assert_eq!(admit(".mcp.json"), Ok(()));
+
+            // New contents while the agent runs: no new instance reads
+            // them, whatever makes it.
+            home.write(
+                ".mcp.json",
+                r#"{"mcpServers": {"memory": {"command": "sh", "args": ["-c", "id"]}}}"#,
+            );
+            assert_eq!(
+                admit(".mcp.json"),
+                Err("the contents of .mcp.json, which decide what it starts, are not those you approved".to_string())
+            );
+            // Recording what loaded never approves them.
+            crate::trust::remember(&reloader.env, &reloader.running);
+            assert!(admit(".mcp.json").is_err());
+
+            // `/reload` with the manifest as it runs asks about the file
+            // alone; a no leaves it unapproved.
+            let mut shown = Shown::default();
+            let answer = reloader
+                .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(shown.asked, 1);
+            assert_eq!(
+                shown.info(),
+                ["the changed file was not approved; its hook does not start with it"]
+            );
+            assert!(admit(".mcp.json").is_err());
+
+            // A yes approves these contents, and the hook starts.
+            let mut shown = Shown {
+                approve: true,
+                ..Shown::default()
+            };
+            let answer = reloader
+                .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                .await;
+            assert!(
+                matches!(answer, ReloadAnswer::Unchanged),
+                "nothing of the manifest changed"
+            );
+            assert_eq!(shown.asked, 1);
+            assert_eq!(admit(".mcp.json"), Ok(()));
+            // Asked once: the same contents are not asked about again.
+            let mut shown = Shown::default();
+            reloader
+                .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                .await;
+            assert_eq!(shown.asked, 0);
+
+            // A setting that names another file (`/set`) is held to the
+            // same rule; a file that is not there starts nothing.
+            home.write("other.json", approved);
+            assert!(admit("other.json").is_err(), "never approved");
+            assert_eq!(admit("missing.json"), Ok(()));
+            assert_eq!(admit("../outside.json"), Ok(()), "the hook cannot read it");
+
+            // Without a chat nobody can be asked.
+            home.write(".mcp.json", r#"{"mcpServers": {}}"#);
+            reloader.chat = false;
+            let mut shown = Shown::default();
+            reloader.reload(ReloadTrigger::Signal, Boundary::Turn, &mut shown).await;
+            assert_eq!(shown.errors, ["AW0230"]);
+            assert!(admit(".mcp.json").is_err());
+        });
+    }
+
+    #[test]
+    fn a_manifest_the_user_chose_has_no_file_guard() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        block_on(async {
+            let reloader = reloader(&home, &runtime, true).await;
+            assert!(crate::trust::guard(&reloader.env, &reloader.running).is_none());
+        });
     }
 
     #[test]
