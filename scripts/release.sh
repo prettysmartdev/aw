@@ -728,7 +728,7 @@ release_run() {
   elif [ -z "$pr" ]; then
     {
       cat "$NOTES"
-      printf '\n---\n\nOpened by `make release VERSION=%s`, which merges it once CI passes, tags the merge commit and follows the release workflow.\n' "$TAG"
+      printf '\n---\n\nOpened by `make release VERSION=%s`, which squash-merges it once CI passes, tags the squash commit on main and follows the release workflow.\n' "$TAG"
     } > "$TMP/body.md"
     url=$(gh pr create -R "$REPO" --base main --head "$BRANCH" --title "Release $TAG" --body-file "$TMP/body.md")
     pr=$(pr_fields)
@@ -764,8 +764,15 @@ release_run() {
   elif [ "$state" = MERGED ]; then
     ok "merged as ${merge_commit:0:12}"
   else
-    if ! gh pr merge "$number" -R "$REPO" --merge --match-head-commit "$head" \
-      --subject "Release $TAG" > "$TMP/merge.log" 2>&1; then
+    # main takes squash merges only. The squash commit's tree is the
+    # branch's only while the branch contains main, so check that first.
+    git fetch --quiet origin main
+    if ! git merge-base --is-ancestor origin/main "$head"; then
+      stop "main has moved since $BRANCH was last updated" \
+        "merge origin/main into $BRANCH, check the published components still match, push, and run this again"
+    fi
+    if ! gh pr merge "$number" -R "$REPO" --squash --match-head-commit "$head" \
+      --subject "Release $TAG (#$number)" > "$TMP/merge.log" 2>&1; then
       stop "GitHub refused to merge $url:" "$(cat "$TMP/merge.log")" \
         "if a review or another check is required, get it, merge the pull request, and run this again"
     fi
@@ -779,13 +786,19 @@ release_run() {
   if [ -n "$tag_commit" ]; then
     ok "$TAG is at ${tag_commit:0:12}"
   else
-    git fetch --quiet origin main
+    git fetch --quiet origin main "$BRANCH"
+    # The tag goes on the squash commit on main; it must hold exactly the
+    # tree CI passed and the components were published from.
+    if [ "$(git rev-parse "$merge_commit^{tree}")" != "$(git rev-parse "$head^{tree}")" ]; then
+      stop "the squash commit ${merge_commit:0:12} on main does not hold the tree of $BRANCH at ${head:0:12}" \
+        "nothing is tagged; release the next patch version from a branch that contains main"
+    fi
     local existing
     existing=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" || true)
     if [ -z "$existing" ]; then
       git tag --annotate "$TAG" --message "aw $VERSION" "$merge_commit"
     elif [ "$existing" != "$merge_commit" ]; then
-      stop "your local tag $TAG points at ${existing:0:12}, not the merge commit ${merge_commit:0:12}" \
+      stop "your local tag $TAG points at ${existing:0:12}, not the squash commit ${merge_commit:0:12}" \
         "delete it with: git tag -d $TAG"
     fi
     git push --quiet origin "refs/tags/$TAG"
@@ -820,7 +833,7 @@ release_run() {
   printf "  https://github.com/%s/releases/tag/%s\n  curl --proto '=https' --tlsv1.2 -fsSL %s | sh\n" "$REPO" "$TAG" "$INSTALLER"
   printf '  https://crates.io/crates/aw-sdk/%s\n' "$VERSION"
   if git rev-parse --verify --quiet "refs/heads/$BRANCH" > /dev/null; then
-    printf '  %s is merged; delete it when you like: git switch main && git pull && git branch -d %s\n' "$BRANCH" "$BRANCH"
+    printf '  %s is merged; delete it when you like: git switch main && git pull && git branch -D %s\n' "$BRANCH" "$BRANCH"
   fi
 }
 

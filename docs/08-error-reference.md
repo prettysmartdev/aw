@@ -51,7 +51,7 @@ Two `[[hook]]` entries have the same `name`. Names must be unique within a manif
 A hook has no component. Name one with `source = "aw:<name>@<version>"`, `source = "oci://<registry>/<repository>:<tag>"` or `path = "<file>.wasm"`.
 
 ## AW0107
-A hook's `source`, or the source given to `aw add`, is not a reference aw can fetch. aw's own components are written `aw:<name>@<version>`, such as `aw:tools-fs@0.1`; any other OCI artifact `oci://<registry>/<repository>:<tag>` or `oci://<registry>/<repository>@sha256:<digest>`. Local files use `path` instead.
+A hook's `source`, or the source given to `aw add`, is not a reference aw can fetch. aw's own components are written `aw:<name>@<version>`, such as `aw:tools-fs@0.2`; any other OCI artifact `oci://<registry>/<repository>:<tag>` or `oci://<registry>/<repository>@sha256:<digest>`. Local files use `path` instead.
 
 ## AW0108
 `uses` binds a kind to a named stack that has no hooks of that kind. Add a hook with that `stack`, or remove the entry from `uses`.
@@ -72,7 +72,7 @@ An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook se
 A limit is out of range. `memory_mb` is 1 to 4096, `call_timeout_ms` is 1 to 3600000.
 
 ## AW0112
-No hook is a driver: none has a component that exports `aw:hooks/driver@0.1.0` without a `kind` that leaves `driver` out. A session needs exactly one driver to run its loop.
+No hook is a driver: none has a component that exports `aw:hooks/driver` without a `kind` that leaves `driver` out. A session needs exactly one driver to run its loop.
 
 ## AW0113
 More than one hook is a driver. A hook joins every kind its component exports, so a component that exports `driver` is a driver unless its `kind` leaves `driver` out. Remove one, or narrow its `kind` to other kinds.
@@ -288,7 +288,7 @@ The lock file could not be read or written. Check that its directory is writable
 A component file exists but could not be read.
 
 ## AW0208
-A hook could not be linked to its neighbours. Rebuild the component against `aw:hooks@0.1.0`.
+A hook could not be linked to its neighbours. Rebuild the component against the current `aw-sdk`.
 
 ## AW0209
 A directory granted with `permissions.fs` could not be opened.
@@ -421,10 +421,10 @@ The file is a core WebAssembly module or not WebAssembly at all. Build it as a W
 The component targets WASI 0.2. aw runs WASI 0.3 components only; rebuild it for `wasm32-wasip3`.
 
 ## AW0305
-The hook's `kind` names a kind its component does not export, for example `kind = "model"` for a component without `aw:hooks/model@0.1.0`. `kind` only narrows the kinds a component exports; `aw inspect` lists them. Leave `kind` out to use them all.
+The hook's `kind` names a kind its component does not export, for example `kind = "model"` for a component without `aw:hooks/model`. `kind` only narrows the kinds a component exports; `aw inspect` lists them. Leave `kind` out to use them all.
 
 ## AW0306
-The component imports an interface aw does not provide. aw provides WASI 0.3, `wasi:config/store`, `aw:host/state`, `aw:host/log` and the `aw:hooks` interfaces.
+The component imports an interface aw does not provide. aw provides the WASI 0.3 interfaces, `wasi:config/store`, the `aw:host` interfaces and the `aw:hooks` interfaces.
 
 ## AW0307
 The component failed validation or compilation; the file may be truncated or corrupt.

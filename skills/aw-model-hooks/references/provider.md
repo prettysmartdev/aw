@@ -34,7 +34,7 @@ The manifest entry grants the host and passes the key from the environment:
 [[hook]]
 name = "anthropic"
 kind = "model"
-source = "aw:model-anthropic@0.1"
+source = "aw:model-anthropic@0.2"
 config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 ```

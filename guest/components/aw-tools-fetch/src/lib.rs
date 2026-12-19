@@ -11,7 +11,7 @@
 //! ```toml
 //! [[hook]]
 //! name = "fetch"
-//! source = "aw:tools-fetch@0.1"
+//! source = "aw:tools-fetch@0.2"
 //! config = { allow = ["https://docs.rs/*", "https://*.github.com/*"], methods = ["GET"] }
 //! permissions = { http = ["docs.rs:443", "*.github.com:443"], fs = [{ host = "{cwd}", mode = "rw" }] }
 //! ```

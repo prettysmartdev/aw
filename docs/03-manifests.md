@@ -9,13 +9,13 @@ manifest = 1
 [[hook]]
 name = "fs"
 kind = "tools"
-source = "aw:tools-fs@0.1"
+source = "aw:tools-fs@0.2"
 permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
 
 [[hook]]
 name = "anthropic"
 kind = "model"
-source = "aw:model-anthropic@0.1"
+source = "aw:model-anthropic@0.2"
 config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
@@ -29,6 +29,10 @@ path = "hooks/no_rm.wasm"
 The release's default hooks (below) supply the driver, input, context, gate, prompt and output.
 
 `aw init` writes a manifest like this one into the aw home by asking which model to use and whether the agent may edit files in the current directory; `aw init --global <name>` writes `manifests/<name>.toml`, which `aw run <name>` runs and `aw ls` lists. `aw add <component>` appends a hook for a file or a registry source, pins its digest and offers the permissions the component asks for.
+
+### Manifests you didn't choose
+
+With no `-m` or `aw run <name>`, aw uses `./aw.toml` from the directory it starts in ([Which manifest](07-command-reference.md#which-manifest) gives the full order). That file may have come with a cloned repository, and it decides which hooks run and what they may do. So the first time aw meets a `./aw.toml`, or a path in `$AW_MANIFEST`, it shows what the manifest adds to the defaults and asks `Trust this manifest? [y/N]` before it fetches, writes or runs anything. It asks again only when a change to the file, its lock or its plugins widens what the agent can do. Without a terminal to ask, aw stops with [AW0152](08-error-reference.md#aw0152); run `aw` or [`aw trust`](07-command-reference.md#aw-trust) once in a terminal to approve the manifest, or name it with `-m`. `aw trust` shows what a manifest allows and approves it without running it, and `aw trust --forget` makes aw ask again. A manifest named with `-m` or `aw run <name>`, and the default manifest, are never asked about.
 
 ## `[aw]`
 
@@ -75,7 +79,7 @@ An unknown `osc` value or placeholder is [AW0145](08-error-reference.md#aw0145).
 
 A hook names its component with exactly one of `source` and `path`; either must be a WASI 0.3 component built for `wasm32-wasip3`.
 
-- `aw:tools-fs@0.1` is shorthand for `oci://ghcr.io/prettysmartdev/aw-tools-fs:0.1`. Each release publishes its components at their full version (`0.1.0`) and at their series (`0.1`), which moves to the latest patch release.
+- `aw:tools-fs@0.2` is shorthand for `oci://ghcr.io/prettysmartdev/aw-tools-fs:0.2`. Each release publishes its components at their full version (`0.2.0`) and at their series (`0.2`), which moves to the latest patch release.
 - aw fetches a registry component the first time a manifest needs it, pins its digest in the lock file and caches it under the aw home's cache, shared by every manifest. Later runs use the cache and need no network. `aw update` fetches the tag again and pins whatever it names now.
 - Private registries need a token in `AW_REGISTRY_AUTH`; see [Capabilities and limits](04-capabilities-and-limits.md#fetching).
 
@@ -163,7 +167,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 [[hook]]
 name = "cargo"
 kind = "tools"
-source = "aw:tools-shell@0.1"
+source = "aw:tools-shell@0.2"
 config = { program = ["cargo"] }
 permissions = { process = ["cargo"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
 limits = { call_timeout_ms = 600000 }
@@ -197,7 +201,7 @@ The model then calls `cargo` with `{"args": ["build", "--release"]}`. A program 
 ```toml
 [[hook]]
 name = "fetch"
-source = "aw:tools-fetch@0.1"
+source = "aw:tools-fetch@0.2"
 config = { allow = ["https://docs.rs/*", "https://*.github.com/*"], methods = ["GET"] }
 permissions = { http = ["docs.rs:443", "*.github.com:443"], fs = [{ host = "{cwd}", mode = "rw" }] }
 ```
@@ -250,7 +254,7 @@ A reference is a table of exactly `env`, the variable's name, and optionally `fo
 [[hook]]
 name = "fetch"
 kind = "tools"
-source = "aw:tools-fetch@0.1"
+source = "aw:tools-fetch@0.2"
 config = { headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {}" } } } }
 permissions = { http = ["api.github.com:443"], fs = [{ host = "{cwd}", mode = "rw" }] }
 ```
@@ -280,7 +284,7 @@ A hook's `settings` table changes how one of its settings is exposed:
 ```toml
 [[hook]]
 name = "llm"
-source = "aw:model-anthropic@0.1"
+source = "aw:model-anthropic@0.2"
 config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 settings.model = { flag = false }                    # no --model
 settings.effort = { runtime = false, command = "e" } # fixed for the session; /e
@@ -341,7 +345,7 @@ remove = ["gate"]          # no default gate: tool calls are denied
 [[hook]]
 name = "context"
 replace = true             # the default context hook, with another prompt
-source = "aw:context-basic@0.1"
+source = "aw:context-basic@0.2"
 config = { system = "Answer in one sentence." }
 ```
 
@@ -434,7 +438,7 @@ To start aw with the default driver reloading only at the turn boundary, set `re
 name = "driver"
 replace = true
 kind = "driver"
-source = "aw:driver-default@0.1"
+source = "aw:driver-default@0.2"
 config = { reload = "next-turn" }
 ```
 
@@ -460,7 +464,7 @@ A hook granted `manifest = true` can change the manifest itself, through aw. `aw
 [[hook]]
 name = "manifest"
 kind = "tools"
-source = "aw:tools-manifest@0.1"
+source = "aw:tools-manifest@0.2"
 permissions = { manifest = true }
 ```
 

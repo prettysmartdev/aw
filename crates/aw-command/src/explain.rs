@@ -55,7 +55,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: "AW0107",
         summary: "a component source is not a valid reference",
-        explanation: r#"A hook's `source`, or the source given to `aw add`, is not a reference aw can fetch. aw's own components are written `aw:<name>@<version>`, such as `aw:tools-fs@0.1`; any other OCI artifact `oci://<registry>/<repository>:<tag>` or `oci://<registry>/<repository>@sha256:<digest>`. Local files use `path` instead."#,
+        explanation: r#"A hook's `source`, or the source given to `aw add`, is not a reference aw can fetch. aw's own components are written `aw:<name>@<version>`, such as `aw:tools-fs@0.2`; any other OCI artifact `oci://<registry>/<repository>:<tag>` or `oci://<registry>/<repository>@sha256:<digest>`. Local files use `path` instead."#,
     },
     ErrorDoc {
         code: "AW0108",
@@ -86,7 +86,7 @@ An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook se
     ErrorDoc {
         code: "AW0112",
         summary: "no driver hook",
-        explanation: r#"No hook is a driver: none has a component that exports `aw:hooks/driver@0.1.0` without a `kind` that leaves `driver` out. A session needs exactly one driver to run its loop."#,
+        explanation: r#"No hook is a driver: none has a component that exports `aw:hooks/driver` without a `kind` that leaves `driver` out. A session needs exactly one driver to run its loop."#,
     },
     ErrorDoc {
         code: "AW0113",
@@ -416,7 +416,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0208",
         summary: "a hook could not be linked",
-        explanation: r#"A hook could not be linked to its neighbours. Rebuild the component against `aw:hooks@0.1.0`."#,
+        explanation: r#"A hook could not be linked to its neighbours. Rebuild the component against the current `aw-sdk`."#,
     },
     ErrorDoc {
         code: "AW0209",
@@ -629,12 +629,12 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0305",
         summary: "a component does not export its hook kind",
-        explanation: r#"The hook's `kind` names a kind its component does not export, for example `kind = "model"` for a component without `aw:hooks/model@0.1.0`. `kind` only narrows the kinds a component exports; `aw inspect` lists them. Leave `kind` out to use them all."#,
+        explanation: r#"The hook's `kind` names a kind its component does not export, for example `kind = "model"` for a component without `aw:hooks/model`. `kind` only narrows the kinds a component exports; `aw inspect` lists them. Leave `kind` out to use them all."#,
     },
     ErrorDoc {
         code: "AW0306",
         summary: "a component imports something aw does not provide",
-        explanation: r#"The component imports an interface aw does not provide. aw provides WASI 0.3, `wasi:config/store`, `aw:host/state`, `aw:host/log` and the `aw:hooks` interfaces."#,
+        explanation: r#"The component imports an interface aw does not provide. aw provides the WASI 0.3 interfaces, `wasi:config/store`, the `aw:host` interfaces and the `aw:hooks` interfaces."#,
     },
     ErrorDoc {
         code: "AW0307",

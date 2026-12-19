@@ -131,7 +131,7 @@ When a queued message goes to the agent, it leaves the queue and shows in the co
 name = "driver"
 replace = true
 kind = "driver"
-source = "aw:driver-default@0.1"
+source = "aw:driver-default@0.2"
 config = { queued = "next-turn" }
 ```
 
@@ -161,7 +161,7 @@ Nothing is sent with `-p`, piped input or output on stderr that is not a termina
 [[hook]]
 name = "usage"
 kind = "output"
-source = "aw:status-usage@0.1"
+source = "aw:status-usage@0.2"
 permissions = { status = 1 }
 ```
 
@@ -185,7 +185,7 @@ The line is updated after each answer and at the end of each turn. Totals are ke
 [[hook]]
 name = "usage"
 kind = "output"
-source = "aw:status-usage@0.1"
+source = "aw:status-usage@0.2"
 config = { show_usage = true, turn_summary = true, session_summary = true, prices = { "claude-fable-5-2" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } } }
 permissions = { status = 1, terminal = true }
 ```
@@ -285,7 +285,7 @@ remove = ["input", "ui"]
 
 [[hook]]
 name = "openresponses"
-source = "aw:openresponses@0.1"
+source = "aw:openresponses@0.2"
 permissions = { stdio = true, conversation = "write" }
 ```
 

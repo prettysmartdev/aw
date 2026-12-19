@@ -20,7 +20,7 @@ In short: aw is a local CLI harness in which every step of the agent loop is a W
 | Loop | Split into eight hook kinds that stack as middleware | One harness component; it is replaced whole |
 | Model calls and keys | A model component, granted the provider's host and the key | The host; the agent sees only a model alias and never a key |
 | Tools | `tools` hooks: built-in, shell, MCP bridge | Typed tools from any WIT interface, plus MCP bridges |
-| Approvals | A `gate` component you can swap | Held at the host's gates |
+| Approvals | `gate` components you can swap, which the host applies to every tool call | Held at the host's gates |
 | Subagents | Not yet | `spawn`, `session-tree` and `mailbox` (unstable) |
 | Native programs | Allowlisted, outside the sandbox | No interface for them |
 | Host | The `aw` binary | Cosmonic Desktop, Cosmonic Control, or your own host for the contract |

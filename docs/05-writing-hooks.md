@@ -341,7 +341,7 @@ use aw::manifest::{self, Edit, Position};
 
 /// Puts a retry middleware above the model and switches the model.
 async fn tune() -> Result<String, manifest::ManifestError> {
-    let retry = Edit::add_hook("name = \"retry\"\nkind = \"model\"\nsource = \"aw:model-retry@0.1\"").at(Position::First);
+    let retry = Edit::add_hook("name = \"retry\"\nkind = \"model\"\nsource = \"aw:model-retry@0.2\"").at(Position::First);
     let applied = manifest::apply(&[retry, Edit::set_config("llm", "model", "claude-sonnet-5-5")]).await?;
     Ok(format!("a {} change:\n{}", applied.class, applied.diff))
 }

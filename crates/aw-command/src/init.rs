@@ -547,7 +547,7 @@ mod tests {
                 .collect()
         };
         const LIST: &str =
-            "Let `aw:model-anthropic@0.1` list its models? It contacts api.anthropic.com:443 with $ANTHROPIC_API_KEY";
+            "Let `aw:model-anthropic@0.2` list its models? It contacts api.anthropic.com:443 with $ANTHROPIC_API_KEY";
 
         // The default answer is no: the component is never run, and the
         // models offered are the ones its preset names.
@@ -573,7 +573,7 @@ mod tests {
         let asked = Rc::clone(&catalog.asked);
         let init = command(env, catalog);
         let mut frontend = Accepts {
-            yes_to: Some("Let `aw:model-anthropic@0.1` list its models"),
+            yes_to: Some("Let `aw:model-anthropic@0.2` list its models"),
             ..Accepts::default()
         };
         block(init.ask(&mut frontend, given(&init))).unwrap();
@@ -664,11 +664,11 @@ mod tests {
         );
         assert!(text.contains(r#"permissions = { http = ["api.anthropic.com:443"] }"#));
         assert!(text.contains(r#"permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }"#));
-        assert!(text.contains(r#"source = "aw:model-anthropic@0.1""#), "{text}");
-        assert!(text.contains(r#"source = "aw:tools-fs@0.1""#), "{text}");
+        assert!(text.contains(r#"source = "aw:model-anthropic@0.2""#), "{text}");
+        assert!(text.contains(r#"source = "aw:tools-fs@0.2""#), "{text}");
         assert!(
             text.contains(
-                "[[hook]]\nname = \"manifest\"\nkind = \"tools\"\nsource = \"aw:tools-manifest@0.1\"\npermissions = { manifest = true }\n"
+                "[[hook]]\nname = \"manifest\"\nkind = \"tools\"\nsource = \"aw:tools-manifest@0.2\"\npermissions = { manifest = true }\n"
             ),
             "{text}"
         );
@@ -702,7 +702,7 @@ mod tests {
             })
             .unwrap();
         Manifest::parse(SourceFile::new("/m/default.toml", text.clone())).unwrap();
-        assert!(text.contains(r#"source = "aw:model-openai@0.1""#), "{text}");
+        assert!(text.contains(r#"source = "aw:model-openai@0.2""#), "{text}");
         assert!(
             text.contains(r#"config = { base_url = "http://gpu:9000/v1", model = "qwen3:8b", provider = "ollama" }"#),
             "{text}"

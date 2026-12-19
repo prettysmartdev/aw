@@ -8,20 +8,20 @@ manifest = 1
 [[hook]]
 name = "claude"
 kind = "model"
-source = "aw:model-anthropic@0.1"
+source = "aw:model-anthropic@0.2"
 config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 
 [[hook]]
 name = "files"
 kind = "tools"
-source = "aw:tools-fs@0.1"
+source = "aw:tools-fs@0.2"
 permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
 
 [[hook]]
 name = "manifest"
 kind = "tools"
-source = "aw:tools-manifest@0.1"
+source = "aw:tools-manifest@0.2"
 permissions = { manifest = true }
 
 # The default gate, told not to ask before listing a directory or before the
@@ -34,7 +34,7 @@ permissions = { manifest = true }
 name = "gate"
 replace = true
 kind = "gate"
-source = "aw:gate-ask@0.1"
+source = "aw:gate-ask@0.2"
 config = { allow = [
   "list_dir",
   "manifest_show",

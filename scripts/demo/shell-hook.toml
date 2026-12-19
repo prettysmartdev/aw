@@ -4,6 +4,6 @@
 [[hook]]
 name = "cargo"
 kind = "tools"
-source = "aw:tools-shell@0.1"
+source = "aw:tools-shell@0.2"
 config = { shell = ["cargo"] }
 permissions = { process = ["cargo"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }

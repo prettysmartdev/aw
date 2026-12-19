@@ -42,9 +42,12 @@ impl OciReference {
     /// `oci://<registry>/<repository>@sha256:<hex>` or `aw:<name>@<version>`.
     pub fn parse(source: &str) -> Result<Self, InvalidReference> {
         if let Some(rest) = source.strip_prefix("aw:") {
-            let (name, version) = rest
-                .split_once('@')
-                .ok_or_else(|| InvalidReference(format!("`{source}` needs a version, as in `aw:{rest}@0.1`")))?;
+            let (name, version) = rest.split_once('@').ok_or_else(|| {
+                InvalidReference(format!(
+                    "`{source}` needs a version, as in `aw:{rest}@{}`",
+                    crate::defaults::release_series()
+                ))
+            })?;
             return Self::aw(name, version);
         }
         let rest = source.strip_prefix("oci://").ok_or_else(|| {
@@ -265,11 +268,11 @@ mod tests {
 
     #[test]
     fn the_shorthand_names_aw_components_on_ghcr() {
-        let reference = parse("aw:model-anthropic@0.1");
+        let reference = parse("aw:model-anthropic@0.2");
         assert_eq!(reference.registry, "ghcr.io");
         assert_eq!(reference.repository, "prettysmartdev/aw-model-anthropic");
-        assert_eq!(reference.reference, Reference::Tag("0.1".into()));
-        assert_eq!(reference.to_string(), "ghcr.io/prettysmartdev/aw-model-anthropic:0.1");
+        assert_eq!(reference.reference, Reference::Tag("0.2".into()));
+        assert_eq!(reference.to_string(), "ghcr.io/prettysmartdev/aw-model-anthropic:0.2");
         assert!(!reference.is_loopback());
     }
 

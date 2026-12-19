@@ -14,7 +14,7 @@
 //! use aw::manifest::{self, Edit, Position};
 //!
 //! # async fn demo() -> Result<(), manifest::ManifestError> {
-//! let retry = Edit::add_hook("name = \"retry\"\nkind = \"model\"\nsource = \"aw:model-retry@0.1\"")
+//! let retry = Edit::add_hook("name = \"retry\"\nkind = \"model\"\nsource = \"aw:model-retry@0.2\"")
 //!     .at(Position::First);
 //! let summary = manifest::apply(&[retry, Edit::set_config("llm", "model", "claude-sonnet-5-5")]).await?;
 //! println!("{} change:\n{}", summary.class, summary.diff);

@@ -8,7 +8,7 @@ description: Prepares an aw release on a release/vX.Y.Z branch, then walks the m
 A release of aw is two parts:
 
 1. **Prep** (this skill): on a `release/vX.Y.Z` branch, set the version, update the docs, write `docs/releases/vX.Y.Z.md` and a blog post, run the checks, and commit. Push nothing.
-2. **Release** (the maintainer): `make release VERSION=vX.Y.Z` from that branch. It publishes the components, merges the branch through a pull request once CI passes, tags the merge, follows the release workflow until the release is published and verified, then has a workflow publish the SDK crates to crates.io, and resumes from where it stopped when run again. `aspec/devops/cicd.md` describes every step.
+2. **Release** (the maintainer): `make release VERSION=vX.Y.Z` from that branch. It publishes the components, squash-merges the branch through a pull request once CI passes, tags the squash commit on `main`, follows the release workflow until the release is published and verified, then has a workflow publish the SDK crates to crates.io, and resumes from where it stopped when run again. `aspec/devops/cicd.md` describes every step.
 
 Do not push, open pull requests, tag or run `make release`. All of these are the release command's job, and they publish things that cannot be taken back.
 
@@ -31,7 +31,7 @@ Run these together:
 ```bash
 prev=$(git describe --tags --abbrev=0 2>/dev/null || true)   # empty for the first release
 git log ${prev:+$prev..}HEAD --oneline --no-merges
-git log ${prev:+$prev..}HEAD --merges --oneline              # merged pull requests
+git log ${prev:+$prev..}HEAD --merges --oneline              # older merge commits; main takes squash merges, each named "<title> (#n)"
 grep -m1 '^version' Cargo.toml
 gh pr list --state merged --base main --limit 50 --json number,title,closingIssuesReferences
 ```
@@ -97,6 +97,8 @@ One or two sentences on what this release is about.
 
 Keep it factual and short, in the docs' plain voice. No marketing language. Write about what a user of aw would notice, not about the internals. For the first release, replace the sections with a short overview of what aw is and what 0.1 can do, and point to Getting started.
 
+Every link is a full, live URL, never an in-repository relative link such as `../03-manifests.md`. The notes become the body of the GitHub release, where relative links break. Link a guide at the release tag, the way `scripts/release-notes.sh` links Getting started: `https://github.com/prettysmartdev/aw/blob/vX.Y.Z/docs/03-manifests.md#reloading`. Pinning the tag keeps the link describing the release even after the docs change.
+
 ## Step 6: Write a blog post
 
 Create `docs/blog/NNNN-slug.md`: the next four-digit number (`0001` for the first post), and a short lowercase, hyphenated slug that names the theme rather than the version (`a-loop-made-of-components`, not `v0-1-0`).
@@ -111,6 +113,7 @@ Style:
 - No buzzwords ("revolutionary", "seamless", "robust", "game-changing") and no throat-clearing ("In this post I will…", "I'm excited to announce…").
 - 400 to 600 words.
 - End with a pointer to the repository and that feedback, issues and contributions are welcome. Not a long call to action.
+- Links are full, live URLs, never in-repository relative links: the post is published outside the repository. Link the release notes as the GitHub release (`https://github.com/prettysmartdev/aw/releases/tag/vX.Y.Z`) and guides at the release tag, as in the notes.
 
 ```markdown
 # aw X.Y: Short title
@@ -148,6 +151,7 @@ cargo xtask sync                              # the table's presets match the co
 Also:
 
 - Every relative link in `README.md` and `docs/` resolves, including the anchors.
+- The release notes and the blog post have no relative links (`grep -nE "\]\((\.|[a-z0-9-]+\.md)" docs/releases/vX.Y.Z.md docs/blog/NNNN-slug.md` finds nothing), and every `blob/vX.Y.Z/docs/...` link names a file and heading anchor that exist on this branch.
 - The blog post's and notes' examples match the current CLI: run the commands they show against a local build (`cargo run -p aw -- …` with a temporary `AW_HOME`).
 - `aspec/` and the code still agree for everything this release touches (`AGENTS.md`).
 
@@ -170,8 +174,8 @@ Then check what `make release` will check in its preflight that you can see from
 - [ ] `scripts/set-version.sh X.Y.Z` run: both manifests, both lock files and the table at the version, with no digests
 - [ ] References to the old series updated where users copy them
 - [ ] README, Getting started and the numbered guides cover every user-visible change; `make docs` run
-- [ ] `docs/releases/vX.Y.Z.md` written, with no placeholders
-- [ ] `docs/blog/NNNN-slug.md` written, 400–600 words; `docs/contents.md` links both folders
+- [ ] `docs/releases/vX.Y.Z.md` written, with no placeholders and only full URLs in its links
+- [ ] `docs/blog/NNNN-slug.md` written, 400–600 words, with only full URLs in its links; `docs/contents.md` links both folders
 - [ ] `make check` passes and links resolve
 - [ ] Everything committed, and the local preflight checks of step 8 pass
 - [ ] Nothing pushed, no pull request opened, nothing tagged, `make release` not run

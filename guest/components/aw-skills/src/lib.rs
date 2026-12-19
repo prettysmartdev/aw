@@ -6,7 +6,7 @@
 //! ```toml
 //! [[hook]]
 //! name = "skills"
-//! source = "aw:skills@0.1"
+//! source = "aw:skills@0.2"
 //! permissions = { fs = [{ host = "{cwd}", mode = "ro" }, { host = "{home}/.agents/skills", mode = "ro" }] }
 //! ```
 //!

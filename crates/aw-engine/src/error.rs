@@ -268,7 +268,7 @@ pub struct FetchError {
     /// The hook the component is for; none when no hook uses it yet, as in
     /// `aw add`.
     pub hook: Option<HookRef>,
-    /// The source as written, such as `aw:tools-fs@0.1`.
+    /// The source as written, such as `aw:tools-fs@0.2`.
     pub source_ref: String,
     /// The registry's host.
     pub registry: String,

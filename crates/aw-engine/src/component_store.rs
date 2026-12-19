@@ -32,7 +32,7 @@ pub enum LockPolicy {
 }
 
 /// Told about slow work while components are prepared. Each call names its
-/// subject: a registry source as written, such as `aw:tools-fs@0.1`, or the
+/// subject: a registry source as written, such as `aw:tools-fs@0.2`, or the
 /// hook a local component is for.
 pub trait FetchObserver {
     /// Fetching `subject` from its registry started.

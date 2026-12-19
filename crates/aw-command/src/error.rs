@@ -948,7 +948,7 @@ fn harness_help(error: &HarnessError) -> Option<String> {
 }
 
 /// The ways to name a hook's component.
-const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a local file:\nsource = \"aw:tools-fs@0.1\"\nsource = \"oci://ghcr.io/<owner>/<repository>:<tag>\"\npath = \"hook.wasm\"";
+const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a local file:\nsource = \"aw:tools-fs@0.2\"\nsource = \"oci://ghcr.io/<owner>/<repository>:<tag>\"\npath = \"hook.wasm\"";
 
 fn manifest_help(error: &ManifestError) -> String {
     match error {
@@ -1184,11 +1184,11 @@ fn engine_help(error: &EngineError) -> Option<String> {
         EngineError::MissingExport { .. } => {
             "narrow `kind` to kinds the component exports, as `aw inspect` lists them, or leave `kind` out".to_string()
         }
-        EngineError::NoHookExport { .. } => {
-            "build it with aw-sdk and #[aw::hook] or #[aw::tools], against aw:hooks@0.1.0".to_string()
+        EngineError::NoHookExport { version, .. } => {
+            format!("build it with aw-sdk and #[aw::hook] or #[aw::tools], against aw:hooks@{version}")
         }
         EngineError::Manifest(error) | EngineError::Settings(error) => manifest_help(error),
-        EngineError::UnsupportedImport { .. } => "rebuild it against the WIT worlds in aw:hooks@0.1.0".to_string(),
+        EngineError::UnsupportedImport { .. } => "rebuild it against the current aw-sdk".to_string(),
         EngineError::RemovedImport { .. } => "rebuild it against the current aw-sdk and drop any use of aw::grants; \
              a hook that reads file: URLs needs an `fs` grant instead"
             .to_string(),
@@ -1200,7 +1200,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
         EngineError::InvalidComponent { .. } => {
             "rebuild the component: the file may be truncated or corrupt".to_string()
         }
-        EngineError::Link { .. } => "rebuild the component against aw:hooks@0.1.0".to_string(),
+        EngineError::Link { .. } => "rebuild the component against the current aw-sdk".to_string(),
         EngineError::Preopen { path, .. } => format!("check that {} is readable", path.display()),
         EngineError::Read { path, .. } => format!("check that {} exists and is readable", path.display()),
         EngineError::Write { path, .. } => {
@@ -1296,7 +1296,7 @@ fn fetch_help(error: &FetchError) -> String {
             format!("check that the token for {registry} in AW_REGISTRY_AUTH is valid and can read the component")
         }
         FetchFailure::NotFound { pinned: false } => {
-            "check the source's name and tag; aw's own components look like `aw:tools-fs@0.1`".to_string()
+            "check the source's name and tag; aw's own components look like `aw:tools-fs@0.2`".to_string()
         }
         FetchFailure::NotFound { pinned: true } => {
             "pin the component the registry has now, after checking why it changed:\naw update".to_string()
@@ -2115,7 +2115,7 @@ mod tests {
                 }),
                 "AW0208",
                 Runtime,
-                "aw:hooks@0.1.0",
+                "current aw-sdk",
             ),
             (
                 e(EngineError::Preopen {
@@ -2366,7 +2366,7 @@ mod tests {
                 e(EngineError::MissingExport {
                     hook: hook(),
                     kind: HookKind::Model,
-                    interface: "aw:hooks/model@0.1.0".into(),
+                    interface: "aw:hooks/model@0.2.0".into(),
                 }),
                 "AW0305",
                 Integrity,
@@ -2375,11 +2375,11 @@ mod tests {
             (
                 e(EngineError::NoHookExport {
                     hook: hook(),
-                    version: "0.1.0",
+                    version: "0.2.0",
                 }),
                 "AW0310",
                 Integrity,
-                "aw:hooks@0.1.0",
+                "aw:hooks@0.2.0",
             ),
             (
                 e(EngineError::Manifest(Box::new(ManifestError::NoDriver {
@@ -2396,7 +2396,7 @@ mod tests {
                 }),
                 "AW0306",
                 Integrity,
-                "aw:hooks@0.1.0",
+                "current aw-sdk",
             ),
             (
                 e(EngineError::RemovedImport {
@@ -2700,7 +2700,7 @@ mod tests {
                 fetch(FetchFailure::NotFound { pinned: false }),
                 "AW0407",
                 NotFound,
-                "aw:tools-fs@0.1",
+                "aw:tools-fs@0.2",
             ),
             (
                 fetch(FetchFailure::NotFound { pinned: true }),
@@ -2952,7 +2952,7 @@ mod tests {
     }
 
     fn fetch(failure: FetchFailure) -> AwError {
-        fetch_from("aw:tools-fs@0.1", failure)
+        fetch_from("aw:tools-fs@0.2", failure)
     }
 
     fn fetch_from(source: &str, failure: FetchFailure) -> AwError {
@@ -3073,7 +3073,7 @@ mod tests {
         .report(&env);
         assert_eq!(
             report.message,
-            "could not reach ghcr.io to fetch `aw:tools-fs@0.1` for hook `model`"
+            "could not reach ghcr.io to fetch `aw:tools-fs@0.2` for hook `model`"
         );
         assert_eq!(report.location.unwrap().line, 3);
         assert_eq!(report.causes, ["dns error"]);
