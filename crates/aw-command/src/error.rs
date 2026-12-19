@@ -1184,11 +1184,11 @@ fn engine_help(error: &EngineError) -> Option<String> {
         EngineError::MissingExport { .. } => {
             "narrow `kind` to kinds the component exports, as `aw inspect` lists them, or leave `kind` out".to_string()
         }
-        EngineError::NoHookExport { .. } => {
-            "build it with aw-sdk and #[aw::hook] or #[aw::tools], against aw:hooks@0.1.0".to_string()
+        EngineError::NoHookExport { version, .. } => {
+            format!("build it with aw-sdk and #[aw::hook] or #[aw::tools], against aw:hooks@{version}")
         }
         EngineError::Manifest(error) | EngineError::Settings(error) => manifest_help(error),
-        EngineError::UnsupportedImport { .. } => "rebuild it against the WIT worlds in aw:hooks@0.1.0".to_string(),
+        EngineError::UnsupportedImport { .. } => "rebuild it against the current aw-sdk".to_string(),
         EngineError::RemovedImport { .. } => "rebuild it against the current aw-sdk and drop any use of aw::grants; \
              a hook that reads file: URLs needs an `fs` grant instead"
             .to_string(),
@@ -1200,7 +1200,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
         EngineError::InvalidComponent { .. } => {
             "rebuild the component: the file may be truncated or corrupt".to_string()
         }
-        EngineError::Link { .. } => "rebuild the component against aw:hooks@0.1.0".to_string(),
+        EngineError::Link { .. } => "rebuild the component against the current aw-sdk".to_string(),
         EngineError::Preopen { path, .. } => format!("check that {} is readable", path.display()),
         EngineError::Read { path, .. } => format!("check that {} exists and is readable", path.display()),
         EngineError::Write { path, .. } => {
@@ -2115,7 +2115,7 @@ mod tests {
                 }),
                 "AW0208",
                 Runtime,
-                "aw:hooks@0.1.0",
+                "current aw-sdk",
             ),
             (
                 e(EngineError::Preopen {
@@ -2366,7 +2366,7 @@ mod tests {
                 e(EngineError::MissingExport {
                     hook: hook(),
                     kind: HookKind::Model,
-                    interface: "aw:hooks/model@0.1.0".into(),
+                    interface: "aw:hooks/model@0.2.0".into(),
                 }),
                 "AW0305",
                 Integrity,
@@ -2375,11 +2375,11 @@ mod tests {
             (
                 e(EngineError::NoHookExport {
                     hook: hook(),
-                    version: "0.1.0",
+                    version: "0.2.0",
                 }),
                 "AW0310",
                 Integrity,
-                "aw:hooks@0.1.0",
+                "aw:hooks@0.2.0",
             ),
             (
                 e(EngineError::Manifest(Box::new(ManifestError::NoDriver {
@@ -2396,7 +2396,7 @@ mod tests {
                 }),
                 "AW0306",
                 Integrity,
-                "aw:hooks@0.1.0",
+                "current aw-sdk",
             ),
             (
                 e(EngineError::RemovedImport {
