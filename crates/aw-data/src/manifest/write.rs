@@ -201,12 +201,12 @@ mod tests {
         };
         assert_eq!(hook.to_toml(), "\n[[hook]]\nname = \"gate\"\npath = \"gate.wasm\"\n");
         let published = NewHook {
-            source: SourceRef::oci("aw:gate-ask@0.1").unwrap(),
+            source: SourceRef::oci("aw:gate-ask@0.2").unwrap(),
             ..hook
         };
         assert_eq!(
             published.to_toml(),
-            "\n[[hook]]\nname = \"gate\"\nsource = \"aw:gate-ask@0.1\"\n"
+            "\n[[hook]]\nname = \"gate\"\nsource = \"aw:gate-ask@0.2\"\n"
         );
     }
 }

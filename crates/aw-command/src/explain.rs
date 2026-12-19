@@ -55,7 +55,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: "AW0107",
         summary: "a component source is not a valid reference",
-        explanation: r#"A hook's `source`, or the source given to `aw add`, is not a reference aw can fetch. aw's own components are written `aw:<name>@<version>`, such as `aw:tools-fs@0.1`; any other OCI artifact `oci://<registry>/<repository>:<tag>` or `oci://<registry>/<repository>@sha256:<digest>`. Local files use `path` instead."#,
+        explanation: r#"A hook's `source`, or the source given to `aw add`, is not a reference aw can fetch. aw's own components are written `aw:<name>@<version>`, such as `aw:tools-fs@0.2`; any other OCI artifact `oci://<registry>/<repository>:<tag>` or `oci://<registry>/<repository>@sha256:<digest>`. Local files use `path` instead."#,
     },
     ErrorDoc {
         code: "AW0108",

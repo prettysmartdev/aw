@@ -82,7 +82,7 @@ pub fn reference() -> HookReference {
                 "source",
                 "`aw:<name>@<version>` for one of aw's components, or `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>`",
                 None,
-                r#"source = "aw:tools-shell@0.1""#,
+                r#"source = "aw:tools-shell@0.2""#,
                 "The component, from a registry. A hook has `source` or `path`, not both.",
             ),
             key(

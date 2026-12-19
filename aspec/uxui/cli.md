@@ -71,14 +71,14 @@ Welcome to aw. Let's set up your first agent.
 - Otherwise one live block on stderr: a row per component being fetched, with a bar, size and rate, then a spinner per component being compiled, collapsing to one summary line when done:
 
 ```
-  aw:model-anthropic@0.1  ━━━━━━━━━━━━━━━━━━──  2.1/2.4 MB  6.3 MB/s
-  aw:tools-fs@0.1         compiling ⠼
+  aw:model-anthropic@0.2  ━━━━━━━━━━━━━━━━━━──  2.1/2.4 MB  6.3 MB/s
+  aw:tools-fs@0.2         compiling ⠼
 ✓ Ready  3 fetched, 2 compiled  2.4s
 ```
 
 - Without a terminal: one line when each component starts and finishes, no bars.
 - Interrupted downloads resume; retries are shown as a dim `retrying (2/3)` on the row, not as errors.
-- A row is named by the source as written (`aw:tools-fs@0.1`), or by the hook for a local file.
+- A row is named by the source as written (`aw:tools-fs@0.2`), or by the hook for a local file.
 - A registry that cannot be reached, refuses access or sends bytes that do not match their digest ends the command with an error naming the registry, the source and the hook, and a fix: check the network, set `AW_REGISTRY_AUTH=<registry>=<token>` for a private component, or `aw update` when a pinned component is gone.
 
 ## Errors

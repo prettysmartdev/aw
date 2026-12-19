@@ -14,13 +14,13 @@ manifest = 1
 [[hook]]
 name = "anthropic"
 kind = "model"
-source = "aw:model-anthropic@0.1"
+source = "aw:model-anthropic@0.2"
 config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 
 [[hook]]
 name = "fs"
-source = "aw:tools-fs@0.1"
+source = "aw:tools-fs@0.2"
 permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
 ```
 
@@ -53,7 +53,7 @@ Prefer `aw add` over writing an entry by hand: it pins the digest in the lock fi
 - A private registry needs `AW_REGISTRY_AUTH=<registry>=<token>` in the environment, never a token in the manifest.
 - `status = N` lets a hook keep N status lines on screen (at most 8); grant only what the component requests.
 - `terminal = true` lets a hook read the user's lines and keys and write to the terminal. The default `input` and `ui` hooks have it; a hook that replaces one with `replace = true` gets only its own grants, so give it `terminal = true` when it reads input or shows output.
-- `stdio = true` lets a hook read stdin and write stdout, line by line, when aw runs with `aw -s` to serve another program. An agent for `aw -s` drops the terminal hooks and adds the protocol hook: `[aw] remove = ["input", "ui"]` and `[[hook]] name = "openresponses"`, `source = "aw:openresponses@0.1"`, `permissions = { stdio = true, conversation = "write" }` (Open Responses; `config = { approvals = "client" }` lets the client answer gate questions, else they are declined).
+- `stdio = true` lets a hook read stdin and write stdout, line by line, when aw runs with `aw -s` to serve another program. An agent for `aw -s` drops the terminal hooks and adds the protocol hook: `[aw] remove = ["input", "ui"]` and `[[hook]] name = "openresponses"`, `source = "aw:openresponses@0.2"`, `permissions = { stdio = true, conversation = "write" }` (Open Responses; `config = { approvals = "client" }` lets the client answer gate questions, else they are declined).
 - `suggest = true` lets a hook suggest the user's next message, shown dim in the input line for the user to take with Tab; it is separate from `terminal`. `manifest = true` lets a hook such as `aw-tools-manifest` change the manifest (asking the user before anything widens); `aw init` adds that hook only when the user says yes.
 - Hook names are lowercase letters, digits, `-` and `_`, unique in the manifest; `:` is reserved for plugin hooks (`<plugin>:<hook>`). To replace a default hook, use its name with `replace = true` (it keeps its place in the stack); to drop one, `[aw] remove = ["gate"]`. Reusing a lower layer's name without `replace` is an error (AW0118).
 - `[aw] requires = ">=0.2"` says which aw the manifest needs, so an older aw says to update instead of failing on unknown fields.
@@ -62,6 +62,6 @@ Prefer `aw add` over writing an entry by hand: it pins the digest in the lock fi
 - Two hooks claiming one flag or command name is AW0134, reported by `aw check`; settle it with `[aw.aliases]`: `model = "llm.model"` for a setting, `dream = "tone:dream"` for a hook's command. Names aw uses itself (`--manifest`, `/set`, `/reload`, …) cannot be taken (AW0136).
 - A change to the manifest or its lock, `/reload`, `SIGHUP` or a hook edit queues a reload. All changes in the batch must affect only model, context, tools or gate hooks, leave `[aw]` settings alone and require no restart to apply at a step boundary. Otherwise the whole batch waits for the turn boundary. Changes to the driver, `[aw.paths]` or `[aw.log]` require a restart (AW0231). The default driver calls `aw::turn::step()` between tool steps with `reload = "next-step"`. Set `config = { reload = "next-turn" }` on the default driver to reload only at turn boundaries, or use `/set driver.reload next-turn` for the session, effective from the next turn.
 - Widening still requires the user's answer to aw's `Apply? [y/N]` prompt, including at a step boundary. A new grant, a secret reference at a new path or reading a new variable, a higher limit, registry or outside directory, new code for a hook with grants, a new repository of a known registry, changes to driver, input, prompt or output hooks, adding, removing, reordering or reconfiguring a gate, and any config change on a hook with a `process` grant can widen. Without a chat aw refuses widening (AW0230).
-- `permissions = { manifest = true }` lets a hook (such as `aw:tools-manifest@0.1`) edit the manifest through aw. It is a widening grant and never a default: grant it only to a tools hook the user wants the model to change the agent with. Its edits are classified and approved like a reload, cannot touch its own entry or any entry holding `manifest` (AW0234), and are refused over a file changed on disk (AW0235); backups live in the state directory's `manifest-history/`, and `/manifest undo` restores the last one. With `aw::manifest`, use `summary.applies` to report timing to the model. `NextStep` means the change takes effect when the current driver allows, or next turn. `NextTurn` means it waits for the next turn. `Restart` means aw must restart to load it.
+- `permissions = { manifest = true }` lets a hook (such as `aw:tools-manifest@0.2`) edit the manifest through aw. It is a widening grant and never a default: grant it only to a tools hook the user wants the model to change the agent with. Its edits are classified and approved like a reload, cannot touch its own entry or any entry holding `manifest` (AW0234), and are refused over a file changed on disk (AW0235); backups live in the state directory's `manifest-history/`, and `/manifest undo` restores the last one. With `aw::manifest`, use `summary.applies` to report timing to the model. `NextStep` means the change takes effect when the current driver allows, or next turn. `NextTurn` means it waits for the next turn. `Restart` means aw must restart to load it.
 
 See [references/fields.md](references/fields.md) for every field, stacks and `uses`.

@@ -1190,13 +1190,13 @@ permissions.terminal = true
     #[test]
     fn registry_sources_parse() {
         let manifest =
-            parse_text("[aw]\nmanifest = 1\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\nsource = \"aw:tools-fs@0.1\"\n")
+            parse_text("[aw]\nmanifest = 1\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\nsource = \"aw:tools-fs@0.2\"\n")
                 .unwrap();
         let SourceRef::Oci { written, reference } = &manifest.hooks[0].source else {
             panic!("{:?}", manifest.hooks[0].source);
         };
-        assert_eq!(written, "aw:tools-fs@0.1");
-        assert_eq!(reference.to_string(), "ghcr.io/prettysmartdev/aw-tools-fs:0.1");
+        assert_eq!(written, "aw:tools-fs@0.2");
+        assert_eq!(reference.to_string(), "ghcr.io/prettysmartdev/aw-tools-fs:0.2");
     }
 
     #[test]

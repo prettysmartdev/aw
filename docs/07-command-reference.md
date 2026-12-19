@@ -118,7 +118,7 @@ aw add <SOURCE> [OPTIONS]
 
 ```sh
 aw add target/wasm32-wasip3/release/my_gate.wasm  # add a hook to the manifest selected here
-aw add aw:tools-shell@0.1                         # add one of aw's published components
+aw add aw:tools-shell@0.2                         # add one of aw's published components
 aw add clock.wasm --to work -y                    # add it to manifests/work.toml with what it asks for
 ```
 
@@ -220,7 +220,7 @@ aw inspect <COMPONENT> [OPTIONS]
 
 ```sh
 aw inspect my_hook.wasm     # see what a component is and asks for
-aw inspect aw:tools-fs@0.1  # fetch a published component and show it
+aw inspect aw:tools-fs@0.2  # fetch a published component and show it
 ```
 
 ## `aw update`

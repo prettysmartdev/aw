@@ -538,27 +538,27 @@ help: grant it in the hook's permissions:
                 received: 2_100_000,
                 size: Some(2_400_000),
             },
-            subject: Some("aw:model-anthropic@0.1".into()),
+            subject: Some("aw:model-anthropic@0.2".into()),
             text: "2.1/2.4 MB".into(),
             detail: Some("6.3 MB/s".into()),
         };
         assert_eq!(
             painter(false).row(&transfer, 22, 0, 80),
-            "  aw:model-anthropic@0.1  ━━━━━━━━━━━━━━━━━───  2.1/2.4 MB  6.3 MB/s\n"
+            "  aw:model-anthropic@0.2  ━━━━━━━━━━━━━━━━━───  2.1/2.4 MB  6.3 MB/s\n"
         );
         let retrying = Status {
             kind: StatusKind::Working,
-            subject: Some("aw:tools-fs@0.1".into()),
+            subject: Some("aw:tools-fs@0.2".into()),
             text: "fetching".into(),
             detail: Some("retrying (2/3)".into()),
         };
         assert_eq!(
             painter(false).row(&retrying, 15, 0, 80),
-            "  aw:tools-fs@0.1  fetching ⠋  retrying (2/3)\n"
+            "  aw:tools-fs@0.2  fetching ⠋  retrying (2/3)\n"
         );
         assert_eq!(
             painter(true).row(&retrying, 15, 0, 80),
-            "  \x1b[36maw:tools-fs@0.1\x1b[0m  fetching \x1b[2m⠋\x1b[0m  \x1b[2mretrying (2/3)\x1b[0m\n"
+            "  \x1b[36maw:tools-fs@0.2\x1b[0m  fetching \x1b[2m⠋\x1b[0m  \x1b[2mretrying (2/3)\x1b[0m\n"
         );
         let ascii = Painter::new(OutputStyle {
             color: false,
@@ -567,7 +567,7 @@ help: grant it in the hook's permissions:
         });
         assert_eq!(
             ascii.row(&transfer, 22, 0, 80),
-            "  aw:model-anthropic@0.1  #################---  2.1/2.4 MB  6.3 MB/s\n"
+            "  aw:model-anthropic@0.2  #################---  2.1/2.4 MB  6.3 MB/s\n"
         );
     }
 }

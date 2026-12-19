@@ -24,7 +24,7 @@
 //! [[hook]]
 //! name = "usage"
 //! kind = "output"
-//! source = "aw:status-usage@0.1"
+//! source = "aw:status-usage@0.2"
 //! config = { show_usage = true, turn_summary = true, prices = { "claude-fable-5-2" = { input = 3, output = 15 } } }
 //! permissions = { status = 1, terminal = true }
 //! ```

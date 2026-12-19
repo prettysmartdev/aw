@@ -333,7 +333,7 @@ fn unreleased_checkout() -> Option<&'static Path> {
 }
 
 /// This release's `major.minor`.
-fn release_series() -> String {
+pub(crate) fn release_series() -> String {
     published::VERSION.splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
 }
 

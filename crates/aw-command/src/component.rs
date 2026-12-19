@@ -93,7 +93,7 @@ impl ComponentArg {
 
     /// A hook name for the component: from the file's name, or the
     /// registry repository's last segment. `my_gate.wasm` and
-    /// `aw:my-gate@0.1` are both `my-gate`.
+    /// `aw:my-gate@0.2` are both `my-gate`.
     pub(crate) fn default_name(&self) -> String {
         let stem = match self {
             ComponentArg::File(path) => path.file_stem().map(|stem| stem.to_string_lossy().into_owned()),
@@ -120,7 +120,7 @@ mod tests {
             arg("hooks/a.wasm"),
             ComponentArg::File(PathBuf::from("/work/hooks/a.wasm"))
         );
-        assert!(matches!(arg("aw:tools-fs@0.1"), ComponentArg::Registry { .. }));
+        assert!(matches!(arg("aw:tools-fs@0.2"), ComponentArg::Registry { .. }));
         let error = ComponentArg::parse("aw:tools-fs", &ProcessEnv::new("/work")).unwrap_err();
         assert_eq!(error.code(), "AW0107");
     }
@@ -129,7 +129,7 @@ mod tests {
     fn names_come_from_the_file_or_repository() {
         assert_eq!(arg("/x/my_gate.wasm").default_name(), "my-gate");
         assert_eq!(arg("Clock.wasm").default_name(), "clock");
-        assert_eq!(arg("aw:tools-fs@0.1").default_name(), "tools-fs");
+        assert_eq!(arg("aw:tools-fs@0.2").default_name(), "tools-fs");
         assert_eq!(arg("oci://ghcr.io/me/hooks/no-rm:1.0").default_name(), "no-rm");
     }
 }

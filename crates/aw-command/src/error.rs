@@ -928,7 +928,7 @@ fn harness_help(error: &HarnessError) -> Option<String> {
 }
 
 /// The ways to name a hook's component.
-const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a local file:\nsource = \"aw:tools-fs@0.1\"\nsource = \"oci://ghcr.io/<owner>/<repository>:<tag>\"\npath = \"hook.wasm\"";
+const SOURCE_FORMS: &str = "name a published component, an OCI artifact or a local file:\nsource = \"aw:tools-fs@0.2\"\nsource = \"oci://ghcr.io/<owner>/<repository>:<tag>\"\npath = \"hook.wasm\"";
 
 fn manifest_help(error: &ManifestError) -> String {
     match error {
@@ -1253,7 +1253,7 @@ fn fetch_help(error: &FetchError) -> String {
             format!("check that the token for {registry} in AW_REGISTRY_AUTH is valid and can read the component")
         }
         FetchFailure::NotFound { pinned: false } => {
-            "check the source's name and tag; aw's own components look like `aw:tools-fs@0.1`".to_string()
+            "check the source's name and tag; aw's own components look like `aw:tools-fs@0.2`".to_string()
         }
         FetchFailure::NotFound { pinned: true } => {
             "pin the component the registry has now, after checking why it changed:\naw update".to_string()
@@ -2594,7 +2594,7 @@ mod tests {
                 fetch(FetchFailure::NotFound { pinned: false }),
                 "AW0407",
                 NotFound,
-                "aw:tools-fs@0.1",
+                "aw:tools-fs@0.2",
             ),
             (
                 fetch(FetchFailure::NotFound { pinned: true }),
@@ -2846,7 +2846,7 @@ mod tests {
     }
 
     fn fetch(failure: FetchFailure) -> AwError {
-        fetch_from("aw:tools-fs@0.1", failure)
+        fetch_from("aw:tools-fs@0.2", failure)
     }
 
     fn fetch_from(source: &str, failure: FetchFailure) -> AwError {
@@ -2967,7 +2967,7 @@ mod tests {
         .report(&env);
         assert_eq!(
             report.message,
-            "could not reach ghcr.io to fetch `aw:tools-fs@0.1` for hook `model`"
+            "could not reach ghcr.io to fetch `aw:tools-fs@0.2` for hook `model`"
         );
         assert_eq!(report.location.unwrap().line, 3);
         assert_eq!(report.causes, ["dns error"]);

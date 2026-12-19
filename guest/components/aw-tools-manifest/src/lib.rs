@@ -5,7 +5,7 @@
 //! [[hook]]
 //! name = "manifest"
 //! kind = "tools"
-//! source = "aw:tools-manifest@0.1"
+//! source = "aw:tools-manifest@0.2"
 //! permissions = { manifest = true }
 //! ```
 //!
@@ -34,7 +34,7 @@ struct AddHook {
     hook: String,
     /// The rest of the hook's table as TOML, one key per line, without the
     /// `[[hook]]` header and without `name`, which the tool adds: for
-    /// example `kind = "model"`, `source = "aw:model-retry@0.1"` and
+    /// example `kind = "model"`, `source = "aw:model-retry@0.2"` and
     /// `config = { attempts = 5 }`. Tables such as `config` and
     /// `permissions` may be inline, as here, or sections after the keys,
     /// `[hook.config]` or `[config]`.
@@ -615,7 +615,7 @@ mod tests {
     fn available_components_list_their_config() {
         let components: Vec<Component> = serde_json::from_str(
             r#"[
-                {"source": "aw:tools-shell@0.1", "entry": "source = \"aw:tools-shell@0.1\"", "kinds": ["tools"],
+                {"source": "aw:tools-shell@0.2", "entry": "source = \"aw:tools-shell@0.2\"", "kinds": ["tools"],
                  "description": "Runs commands.", "grants": ["process sh"],
                  "config": [
                     {"key": "program", "doc": "The program to run.", "takes": "a list of strings",
@@ -624,14 +624,14 @@ mod tests {
                      "default": "[\"sh\", \"-c\"]", "required": false, "secret": false},
                     {"key": "api_key", "doc": "The key.", "takes": "a string",
                      "default": null, "required": true, "secret": true}]},
-                {"source": "aw:tools-manifest@0.1", "entry": "source = \"aw:tools-manifest@0.1\"", "kinds": ["tools"],
+                {"source": "aw:tools-manifest@0.2", "entry": "source = \"aw:tools-manifest@0.2\"", "kinds": ["tools"],
                  "description": "", "grants": [], "config": []}
             ]"#,
         )
         .unwrap();
         assert_eq!(
             listed(&components),
-            "aw:tools-shell@0.1 (tools)\n  Runs commands.\n  source = \"aw:tools-shell@0.1\"\n  asks for: process sh\n  config:\n    program: a list of strings. The program to run.\n    shell: a list of strings; default [\"sh\", \"-c\"]. The shell.\n    api_key (required, secret, written as { env = \"NAME\" }): a string. The key.\naw:tools-manifest@0.1 (tools)\n  source = \"aw:tools-manifest@0.1\"\n  config: none\n"
+            "aw:tools-shell@0.2 (tools)\n  Runs commands.\n  source = \"aw:tools-shell@0.2\"\n  asks for: process sh\n  config:\n    program: a list of strings. The program to run.\n    shell: a list of strings; default [\"sh\", \"-c\"]. The shell.\n    api_key (required, secret, written as { env = \"NAME\" }): a string. The key.\naw:tools-manifest@0.2 (tools)\n  source = \"aw:tools-manifest@0.2\"\n  config: none\n"
                 .to_string()
                 + SEE_REFERENCE
         );
@@ -651,14 +651,14 @@ mod tests {
     fn added_hooks_are_named() {
         let edits = add_hook(AddHook {
             hook: "retry".into(),
-            toml: "[[hook]]\nkind = \"model\"\nsource = \"aw:model-retry@0.1\"".into(),
+            toml: "[[hook]]\nkind = \"model\"\nsource = \"aw:model-retry@0.2\"".into(),
             position: Some("first".into()),
         })
         .unwrap();
         assert_eq!(
             edits,
             vec![
-                Edit::add_hook("name = \"retry\"\nkind = \"model\"\nsource = \"aw:model-retry@0.1\"")
+                Edit::add_hook("name = \"retry\"\nkind = \"model\"\nsource = \"aw:model-retry@0.2\"")
                     .at(Position::First)
             ]
         );
@@ -712,8 +712,8 @@ mod tests {
     #[test]
     fn components_are_listed_one_block_each() {
         let usage: Component = serde_json::from_value(serde_json::json!({
-            "source": "aw:status-usage@0.1",
-            "entry": "source = \"aw:status-usage@0.1\"",
+            "source": "aw:status-usage@0.2",
+            "entry": "source = \"aw:status-usage@0.2\"",
             "kinds": ["output", "commands"],
             "description": "A status line.",
             "grants": ["status 1 line"],
@@ -722,7 +722,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             listed(&[usage]),
-            "aw:status-usage@0.1 (output, commands)\n  A status line.\n  source = \"aw:status-usage@0.1\"\n  \
+            "aw:status-usage@0.2 (output, commands)\n  A status line.\n  source = \"aw:status-usage@0.2\"\n  \
              asks for: status 1 line\n  config: none\n"
                 .to_string()
                 + SEE_REFERENCE

@@ -29,7 +29,7 @@ A component joins every kind it exports, so one instance can serve several kinds
 
 A **manifest** (`aw.toml`, or a named manifest in the aw home) lists an agent's hooks: which component each runs, its config, and what it may touch. aw adds its **default hooks** (driver, input, context, gate and UI) beneath the manifest's own, so a manifest needs only a model and the tools it offers. A hook named like a default, with `replace = true`, takes its place; `[aw] remove` drops one. See [Manifests](03-manifests.md).
 
-Components come from a local file (`path`) or a registry (`source`, such as `aw:tools-fs@0.1` or any `oci://` reference). Each is pinned by its SHA-256 digest in the manifest's lock file, so it cannot change under you.
+Components come from a local file (`path`) or a registry (`source`, such as `aw:tools-fs@0.2` or any `oci://` reference). Each is pinned by its SHA-256 digest in the manifest's lock file, so it cannot change under you.
 
 ## Stacks and middleware
 
