@@ -34,7 +34,7 @@ The approval prompt now shows every argument, so `gh` is `gh repo delete prettys
 
 ## What it doesn't fix
 
-A granted program still runs natively with your rights, and Wasmtime is software too. One audit follow-up, a limit on conversation size, is still open ([#66](https://github.com/prettysmartdev/aw/issues/66)). aw doesn't replace the sandbox around your agent; it's the layer inside it, so a compromised tool gets that tool's grants and not the whole harness's.
+A granted program still runs natively with your rights, and Wasmtime is software too. aw doesn't replace the sandbox around your agent; it's the layer inside it, so a compromised tool gets that tool's grants and not the whole harness's.
 
 ---
 
