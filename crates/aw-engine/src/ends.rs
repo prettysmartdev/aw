@@ -75,8 +75,19 @@ pub trait StackEnds: Send + Sync + 'static {
         Box::pin(async { Err(HookError::Unsupported) })
     }
 
+    /// Whether [`render`](Self::render) is given the events of the stream.
+    /// The terminal default shows nothing, so it is not: the host reads
+    /// the caller's stream to its end without keeping any of it, however
+    /// long it is, and calls `render` with no events. Ends that say `true`
+    /// get the events when they weigh at most 64 MiB together; a longer
+    /// stream fails the caller's `render` and the ends are not called.
+    fn keeps_rendered(&self) -> bool {
+        false
+    }
+
     /// `output.render`: nothing shown. The caller's stream is read to its
-    /// end first.
+    /// end first. `events` is empty unless
+    /// [`keeps_rendered`](Self::keeps_rendered).
     fn render(self: Arc<Self>, _events: Vec<ModelEvent>) -> BoxFuture<'static, Result<(), HookError>> {
         Box::pin(async { Ok(()) })
     }

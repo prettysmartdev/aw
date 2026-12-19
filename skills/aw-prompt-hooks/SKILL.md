@@ -7,7 +7,7 @@ description: "Writes aw prompt hooks in Rust with aw-sdk: the way hooks ask the 
 
 A prompt hook answers a `Question` (text, choices as key and label, an optional default key) with the key of the chosen answer. Any hook asks through `aw::prompt::ask`; the default prompt hook asks with a single keypress in the terminal. When the stack runs out the call fails as `unsupported`.
 
-For approvals, `question.tool_call()` returns the full call when the gate supplied it. Use `aw::display::CallView` to escape it for display. The default prompt uses the first line of the question as its heading and renders the arguments itself.
+For approvals, `question.tool_call()` returns the full call when the gate supplied it. Use `aw::display::CallView` to escape it for display. The default prompt uses the first line of the question as its heading and renders the arguments itself. `question.needs_confirm(key)` says an answer takes effect only after a second, explicit confirmation (the default prompt waits for Enter): honour it, since the gate set it for an answer such as "always" that a stray key must not give.
 
 ## A prompt hook
 
@@ -56,6 +56,7 @@ impl aw::Prompt for Remember {
 - Asking in the terminal needs `#[aw::hook(permissions(terminal))]` and `permissions = { terminal = true }` in the manifest; without the grant `read_key` and `write` fail with `TerminalError::Io` (AW0223).
 - `aw::terminal::read_key()` returns `Key::Char`, `Enter`, `Escape`, `Tab`, the arrows (`Up`, `Down`, `Left`, `Right`) and `Key::Named` for keys such as `page-up` or `f1` (`key.is_named("page-up")`). Match with a `_` arm: `Key` is `#[non_exhaustive]`.
 - Without a person to ask, return the default or `aw::Error::Unsupported`; never invent consent.
+- `question.source` says who asks. aw sets it to the asking hook's name for every hook but a gate, which names the hook whose call it asks about, so show it as it is and do not take a name from the question's text.
 
 ## Build, test and add
 

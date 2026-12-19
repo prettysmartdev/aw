@@ -8,6 +8,8 @@ use aw_data::manifest::{FsMode, HttpGrant};
 use aw_data::{Grants, Limits, ProcessEnv, ResolvedHook};
 use http::uri::{Scheme, Uri};
 use tokio::sync::mpsc::UnboundedSender;
+
+use crate::events::EventSender;
 use wasmtime::component::ResourceTable;
 use wasmtime::{Engine, Store, UpdateDeadline};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
@@ -16,8 +18,10 @@ use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView,
 
 use crate::calls::Calls;
 use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
+use crate::held::Held;
+use crate::host::rate::Burst;
 use crate::host::{ConversationStore, LogSink, ProcessPolicy, StateStore, StatusBoard, Terminal};
-use crate::limits::{ComputeBudget, LimitExceeded, MemoryCap};
+use crate::limits::{self, ComputeBudget, LimitExceeded, MemoryCap};
 use crate::net::{self, Resolve, SystemResolver};
 use crate::session::SessionEvent;
 
@@ -30,7 +34,7 @@ pub(crate) struct Services {
     pub(crate) status: StatusBoard,
     pub(crate) log: LogSink,
     pub(crate) terminal: Arc<dyn Terminal>,
-    pub(crate) events: UnboundedSender<SessionEvent>,
+    pub(crate) events: EventSender,
     pub(crate) aborts: UnboundedSender<EngineError>,
     /// The session's slash commands and the changes they wait to apply.
     pub(crate) registry: crate::commands::Registry,
@@ -39,6 +43,21 @@ pub(crate) struct Services {
     /// Whether the driver runs the session, so an abort ends it; not when
     /// the hooks are called directly, as the test harness does.
     pub(crate) running: AtomicBool,
+    /// Asked before an instance is made while the session runs.
+    pub(crate) guard: Option<Arc<dyn InstanceGuard>>,
+}
+
+/// Decides whether a new instance of a hook may be made while a session
+/// runs: at a hook's first use, after a trap and when a changed setting
+/// re-creates it. The layer above implements it for what only it can know,
+/// such as whether the user approved a file the hook's config names. Not
+/// asked about the instances a session's start or an approved reload make
+/// at once.
+pub trait InstanceGuard: Send + Sync {
+    /// Whether hook `hook`, holding `grants`, may get an instance whose
+    /// `wasi:config` is `config`; else why not, in words that complete
+    /// "hook `x` was not started: ".
+    fn admit(&self, hook: &str, grants: &Grants, config: &[(String, String)]) -> Result<(), String>;
 }
 
 impl Services {
@@ -73,6 +92,9 @@ pub(crate) struct HookCtx {
     /// What each call in flight into the hook started: the child processes
     /// and tool calls a cancelled call is ended with.
     pub(crate) calls: Calls,
+    /// What the host holds for this instance outside its memory cap, each
+    /// kind within its bound.
+    pub(crate) held: Arc<Held>,
     /// Whether the hook may append to and replace the conversation.
     pub(crate) writes_conversation: bool,
     /// The most status lines the hook may show; 0 for none.
@@ -92,6 +114,13 @@ pub(crate) struct HookCtx {
     pub(crate) stdio: bool,
     /// Whether the user was told this instance may not use stdio.
     pub(crate) stdio_denied: bool,
+    /// Whether the hook joins the `input` stack: its reads of a line are
+    /// the user's next message. Any other hook's read is a question.
+    pub(crate) reads_input: bool,
+    /// How many records this instance logged lately (`aw:host/log`).
+    pub(crate) log_rate: Burst,
+    /// How many of this instance's process starts were denied lately.
+    pub(crate) spawn_denials: Burst,
     config: WasiConfigVariables,
 }
 
@@ -136,6 +165,7 @@ pub(crate) struct Sandbox {
     limits: Limits,
     process: ProcessPolicy,
     writes_conversation: bool,
+    reads_input: bool,
 }
 
 impl Sandbox {
@@ -159,6 +189,7 @@ impl Sandbox {
             limits: hook.limits,
             process: ProcessPolicy::new(hook, env),
             writes_conversation: hook.writes_conversation(),
+            reads_input: hook.joins(aw_data::HookKind::Input),
         };
         sandbox.wasi_ctx()?;
         Ok(sandbox)
@@ -170,6 +201,15 @@ impl Sandbox {
 
     pub(crate) fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// Whether the session's guard lets an instance with `config`, or the
+    /// hook's own, be made.
+    pub(crate) fn admitted(&self, services: &Services, config: Option<&[(String, String)]>) -> Result<(), String> {
+        match &services.guard {
+            Some(guard) => guard.admit(&self.hook.name, &self.grants, config.unwrap_or(&self.config)),
+            None => Ok(()),
+        }
     }
 
     /// Keeps `config` for every later instance, once an instance made with
@@ -187,13 +227,17 @@ impl Sandbox {
         config: Option<&[(String, String)]>,
     ) -> Result<Store<HookCtx>, EngineError> {
         let calls = Calls::default();
+        let mut table = ResourceTable::new();
+        table.set_max_capacity(limits::MAX_HOST_RESOURCES);
+        let mut http = WasiHttpCtx::new();
+        http.set_field_size_limit(limits::MAX_HTTP_FIELDS);
         let ctx = HookCtx {
             hook: self.hook.clone(),
             budget: ComputeBudget::new(self.limits.call_timeout_ms),
             memory: MemoryCap::new(self.limits.memory_mb),
             wasi: self.wasi_ctx()?,
-            table: ResourceTable::new(),
-            http: WasiHttpCtx::new(),
+            table,
+            http,
             http_policy: HttpPolicy {
                 hook: self.hook.clone(),
                 allowed: self.grants.http.clone(),
@@ -203,6 +247,7 @@ impl Sandbox {
             },
             process: self.process.clone(),
             calls: calls.clone(),
+            held: Held::new(&self.hook.name, &self.limits),
             writes_conversation: self.writes_conversation,
             status_lines: self.grants.status,
             terminal: self.grants.terminal,
@@ -212,11 +257,22 @@ impl Sandbox {
             suggest_denied: false,
             stdio: self.grants.stdio,
             stdio_denied: false,
+            reads_input: self.reads_input,
+            log_rate: crate::host::log::log_burst(),
+            spawn_denials: crate::host::process_denials(),
             config: config.unwrap_or(&self.config).iter().cloned().collect(),
             services,
         };
         let mut store = Store::new(engine, ctx);
         store.limiter(|ctx| &mut ctx.memory);
+        // What `memory_mb` does not count is bounded here: what one call
+        // copies into the host, and how many resources, streams, futures
+        // and tasks the host keeps for the instance.
+        store.set_hostcall_fuel(limits::transfer_bytes(&self.limits));
+        store.set_max_component_handles(limits::MAX_HANDLES);
+        if let Some(table) = store.concurrent_resource_table() {
+            table.set_max_capacity(limits::MAX_ASYNC_ENTRIES);
+        }
         store.task_group_hook(calls.hook());
         store.call_hook(|mut ctx, transition| {
             ctx.data_mut().budget.observe(transition);
@@ -266,7 +322,7 @@ struct HttpPolicy {
     /// Schemes besides `https`.
     schemes: Vec<String>,
     resolver: Arc<dyn Resolve>,
-    events: UnboundedSender<SessionEvent>,
+    events: EventSender,
 }
 
 /// A request the grants allow: where it goes, and whether a grant names
@@ -281,10 +337,17 @@ struct Allowed {
 impl HttpPolicy {
     fn allows(&self, uri: &Uri) -> Result<Allowed, DeniedCapability> {
         let host = uri.host().unwrap_or_default().to_ascii_lowercase();
+        // Without a scheme or a host there is nothing to judge, and what
+        // would be sent is not what a grant names.
+        let Some(scheme) = uri.scheme_str().filter(|_| !host.is_empty()) else {
+            return Err(DeniedCapability::Http {
+                authority: uri.authority().map(ToString::to_string).unwrap_or_default(),
+            });
+        };
+        let scheme = scheme.to_ascii_lowercase();
         let plain = uri.scheme() == Some(&Scheme::HTTP);
         let port = uri.port_u16().unwrap_or(if plain { 80 } else { 443 });
         let authority = format!("{host}:{port}");
-        let scheme = uri.scheme_str().unwrap_or("https").to_ascii_lowercase();
         if scheme != "https" && !self.schemes.contains(&scheme) {
             return Err(DeniedCapability::HttpScheme { scheme, authority });
         }
@@ -303,7 +366,7 @@ impl HttpPolicy {
         }
     }
 
-    fn deny(events: &UnboundedSender<SessionEvent>, hook: &HookRef, capability: DeniedCapability) {
+    fn deny(events: &EventSender, hook: &HookRef, capability: DeniedCapability) {
         let _ = events.send(SessionEvent::Denied(Denial {
             hook: hook.clone(),
             capability,
@@ -372,7 +435,7 @@ mod tests {
             allowed: allowed.iter().map(|grant| grant.parse().unwrap()).collect(),
             schemes: schemes.iter().map(ToString::to_string).collect(),
             resolver: Arc::new(SystemResolver),
-            events: tokio::sync::mpsc::unbounded_channel().0,
+            events: crate::events::channel().0,
         }
     }
 

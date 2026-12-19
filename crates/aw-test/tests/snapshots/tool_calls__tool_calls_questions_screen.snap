@@ -6,16 +6,16 @@ expression: screen
 ? Allow write_file?
     content = "hi"
     path = "a.txt"
-  [y] yes  [n] no  [a] always this session no
+  [y] yes  [n] no  [a] always, every write_file call this session no
 ✗ write_file content = "hi", path = "a.txt"  refused: the user said no
 ? Allow echo?
     echo 'hello world' --flag 'it'\''s'
-  [y] yes  [n] no  [a] always this session no
+  [y] yes  [n] no  [a] always, every echo call this session no
 ✗ echo 'hello world' --flag 'it'\''s'  refused: the user said no
 ? Allow shell?
     ls -la | wc -l
-  [y] yes  [n] no  [a] always this session no
+  [y] yes  [n] no  [a] always, every shell call this session no
 ✗ shell ls -la | wc -l  refused: the user said no
-? Allow list_dir?  [y] yes  [n] no  [a] always this session no
+? Allow list_dir?  [y] yes  [n] no  [a] always, every list_dir call this session no
 ✗ list_dir  refused: the user said no
 Done.

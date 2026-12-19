@@ -61,6 +61,8 @@ impl aw::Gate for NoDelete {
 - A gate cannot call tools: aw answers `aw::tools::call` from a gate with `Err(aw::Error::Denied(..))` unless the component also implements `Tools` and joins that stack.
 - For approval, use `aw::display::CallView` to build a safe first line naming the tool and a preview of its arguments below. Attach `.with_tool_call(&call)` so prompts can expand the preview and protocol clients can inspect the arguments.
 - To ask the user, call `aw::prompt::ask(Question::new(..).choice("y", "yes").choice("n", "no"))` instead of reading the terminal; add `.source(origin)` when the call has an `origin`, so the user sees who asks.
+- An answer that reaches past the one call, such as "always", takes `.confirm_choice("a")`: the prompt then accepts it only after Enter, so a key typed ahead cannot give it. Say in its label what it covers (`always, every shell call this session`), and remember it per tool, `origin` and `spec` (a hash of its description and input schema will do), not per tool name alone: a gate is not told when the tools change, so the spec in the request is how it sees that an MCP server changed a tool or that another hook now answers the name. Ignore a stored answer you cannot read rather than fail the check.
+- `CallView` never hides a shell `command` or a program's `args` behind a size marker; other binary-like values show as `<base64, 3.5 KB>` in a preview and in full with `view.full()`.
 
 ## Build, test and add
 

@@ -6,6 +6,6 @@ expression: terminal.screen()
 ⎋[1m⎋[36m?⎋[0m⎋[0m Allow write_file?
     path = "answer.txt"
     content = "42\n"
-  ⎋[2m[y] yes⎋[0m  ⎋[1m[n] no⎋[0m  ⎋[2m[a] always this session⎋[0m ⎋[2mno⎋[0m
+  ⎋[2m[y] yes⎋[0m  ⎋[1m[n] no⎋[0m  ⎋[2m[a] always, every write_file call this session⎋[0m ⎋[2mno⎋[0m
 ⎋[31m✗⎋[0m ⎋[36mwrite_file⎋[0m path = "answer.txt", content = "42\n"  ⎋[2mrefused: the user said no⎋[0m
 Done.

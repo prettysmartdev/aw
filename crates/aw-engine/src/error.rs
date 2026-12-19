@@ -111,6 +111,18 @@ pub enum EngineError {
         /// What is wrong.
         source: aw_data::MetadataError,
     },
+    /// Two hooks of one tools stack offer a tool of the same name, or one
+    /// hook offers a name twice.
+    #[error("{}", duplicate_tool(tool, first, second))]
+    DuplicateTool {
+        /// The tool's name.
+        tool: String,
+        /// The hook nearer the head of the stack that offers it.
+        first: HookRef,
+        /// The other hook that offers it; the same hook when it offers
+        /// the name twice.
+        second: HookRef,
+    },
     /// The manifest's `kind` names a kind the component does not export.
     #[error("hook {hook} is a {kind} hook, but its component does not export `{interface}`")]
     MissingExport {
@@ -376,17 +388,44 @@ pub enum FailureReason {
         /// The deadline in milliseconds.
         limit_ms: u64,
     },
+    /// The hook passed more to the host in one call than it may.
+    TransferLimit {
+        /// The most one call passes, in MiB.
+        limit_mb: u32,
+    },
+    /// The hook held more handles at once than it may: resources, streams,
+    /// futures and calls in flight.
+    HandleLimit {
+        /// The most handles one instance holds.
+        limit: usize,
+    },
     /// The hook trapped.
     Trap {
         /// Wasmtime's description, for verbose output.
         detail: String,
     },
+    /// The session's [`InstanceGuard`](crate::InstanceGuard) refused a new
+    /// instance of the hook: nothing of it ran.
+    Refused {
+        /// Why, as the guard says it.
+        why: String,
+    },
+}
+
+/// What is wrong with a tool name that is offered twice.
+fn duplicate_tool(tool: &str, first: &HookRef, second: &HookRef) -> String {
+    if first.name == second.name {
+        format!("hook {first} offers the tool `{tool}` twice")
+    } else {
+        format!("hooks {first} and {second} both offer a tool named `{tool}`")
+    }
 }
 
 /// Why a hook could not start, with a trap's detail.
 fn start_reason(reason: &FailureReason) -> String {
     match reason {
         FailureReason::Trap { detail } => format!("trapped: {detail}"),
+        FailureReason::Refused { why } => why.clone(),
         reason => reason.to_string(),
     }
 }
@@ -400,7 +439,14 @@ impl fmt::Display for FailureReason {
             FailureReason::Deadline { limit_ms } => {
                 write!(f, "exceeded its call deadline of {limit_ms} ms")
             }
+            FailureReason::TransferLimit { limit_mb } => {
+                write!(f, "passed more than {limit_mb} MiB to the host in one call")
+            }
+            FailureReason::HandleLimit { limit } => {
+                write!(f, "held more than {limit} handles at once")
+            }
             FailureReason::Trap { .. } => f.write_str("trapped"),
+            FailureReason::Refused { why } => write!(f, "was not started: {why}"),
         }
     }
 }

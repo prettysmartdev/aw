@@ -261,6 +261,17 @@ impl Terminal for ScriptedTerminal {
         Box::pin(async move { Ok(line) })
     }
 
+    /// A question's answer is the next scripted line: never a queued
+    /// line, which is the user's next message, and no suggestion is shown.
+    fn read_answer(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let line = state.lines.pop_front();
+        if let Some(line) = &line {
+            state.screen.write(&format!("{prompt}{line}\n"));
+        }
+        Box::pin(async move { Ok(line) })
+    }
+
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
         let key = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

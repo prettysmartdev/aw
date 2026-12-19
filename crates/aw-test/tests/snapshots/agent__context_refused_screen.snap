@@ -6,6 +6,6 @@ expression: screen
 ? Allow write_file? (from ctx)
     path = "answer.txt"
     content = "x"
-  [y] yes  [n] no  [a] always this session no
+  [y] yes  [n] no  [a] always, every write_file call this session no
 ✗ write_file path = "answer.txt", content = "x"  refused: hook `ctx` called `write_file`: the user said no
 Done.

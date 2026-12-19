@@ -8,22 +8,46 @@
 //! can do, classified against what was approved exactly as a reload is
 //! (`security.md` rules 23 and 26). What was approved is kept in the aw
 //! home ([`aw_data::TrustStore`]).
+//!
+//! A file a hook's config names and that decides what the hook runs outside
+//! the sandbox (`aw-mcp`'s `file`, an `mcp.json`: see
+//! [`ResolvedManifest::referenced_files`]) is part of what is approved: the
+//! prompt lists the servers it names, and a change of its contents asks
+//! again, at the next start and at a reload.
+//!
+//! `aw run` and `aw update` ask ([`ensure`]); `aw check` only looks
+//! ([`assess`]) and reads an unapproved manifest offline; `aw trust` asks
+//! about any manifest and records the answer ([`TrustCommand`]).
 
 use std::collections::BTreeMap;
 
 use aw_data::manifest::{Class, classify};
-use aw_data::{Approved, AwHome, Defaults, HookKind, Lockfile, ProcessEnv, ResolvedManifest, TrustStore};
+use aw_data::{Approved, AwHome, Defaults, Digest, HookKind, Lockfile, ProcessEnv, ResolvedManifest, TrustStore};
 
 use crate::error::{AwError, display_path};
+use crate::frontend::{Frontend, Status, StatusKind};
 use crate::reload::{ApprovalLine, ApprovalRequest};
-use crate::run::RunFrontend;
 use crate::target::ManifestTarget;
+
+/// How a command asks whether to trust a manifest.
+pub trait TrustFrontend: Frontend {
+    /// Asks whether to trust a manifest the user did not choose, before
+    /// any of it runs: shows `request` as a reload's approval is shown and
+    /// reads a whole line, so only `y` or `yes` followed by Enter is a yes.
+    /// None when no person can be asked (input or output is not a
+    /// terminal), which is the default.
+    fn trust(&mut self, request: &ApprovalRequest) -> Option<bool> {
+        let _ = request;
+        None
+    }
+}
 
 /// An empty manifest: what a project manifest is compared with the first
 /// time, so the user is shown what it adds to aw's defaults.
 const EMPTY: &str = "[aw]\nmanifest = 1\n";
 
-/// The manifest, lock and plugins `manifest` runs from, as they are on disk.
+/// The manifest, lock, plugins and referenced files `manifest` runs from,
+/// as they are on disk.
 fn current(manifest: &ResolvedManifest) -> Approved {
     Approved {
         manifest: manifest.text().to_string(),
@@ -32,6 +56,10 @@ fn current(manifest: &ResolvedManifest) -> Approved {
             .plugins()
             .iter()
             .map(|plugin| (plugin.name.clone(), plugin.digest.to_string()))
+            .collect(),
+        files: referenced(manifest)
+            .into_iter()
+            .map(|file| (file.path, file.digest))
             .collect(),
         kinds: manifest.is_bound().then(|| {
             manifest
@@ -48,43 +76,251 @@ fn current(manifest: &ResolvedManifest) -> Approved {
     }
 }
 
+/// A referenced file that is there, as read now.
+pub(crate) struct Referenced {
+    /// The hook whose config names it.
+    hook: String,
+    /// Its host path, the key of [`Approved::files`].
+    pub(crate) path: String,
+    /// The SHA-256 of its bytes.
+    pub(crate) digest: String,
+    /// The servers it names, one line each, or why none can be read.
+    servers: Vec<String>,
+}
+
+impl Referenced {
+    /// The lines that say what trusting the file allows: one for each
+    /// server it names, `<hook>: mcp servers from <path>: <name>: <what
+    /// starts>`, with `note` (` (new)`, ` (changed)`) at the end.
+    pub(crate) fn lines(&self, env: &ProcessEnv, note: &str) -> Vec<ApprovalLine> {
+        let from = format!(
+            "{}: mcp servers from {}",
+            self.hook,
+            display_path(std::path::Path::new(&self.path), env)
+        );
+        self.servers
+            .iter()
+            .map(|server| ApprovalLine {
+                text: aw_data::visible(&format!("{from}: {server}{note}")),
+                widening: true,
+            })
+            .collect()
+    }
+}
+
+/// The referenced files of `manifest` that are there. A path that names no
+/// file the hook can read, and a file that cannot be read, is absent: the
+/// hook gets no server from it, and it is asked about once it appears.
+pub(crate) fn referenced(manifest: &ResolvedManifest) -> Vec<Referenced> {
+    manifest
+        .referenced_files()
+        .into_iter()
+        .filter_map(|file| {
+            let host = file.host?;
+            let bytes = std::fs::read(&host).ok()?;
+            Some(Referenced {
+                hook: file.hook,
+                path: host.to_string_lossy().into_owned(),
+                digest: Digest::of(&bytes).to_string(),
+                servers: servers(&bytes),
+            })
+        })
+        .collect()
+}
+
+/// What each server of an `mcp.json` starts or connects to, one line each
+/// in name order: `<name>: <command> <args…>` for a program, with the
+/// variables and the directory it sets, `<name>: <url>` for a URL. Text
+/// that is not such a file gets one line saying so.
+fn servers(bytes: &[u8]) -> Vec<String> {
+    let parsed = serde_json::from_slice::<serde_json::Value>(bytes).ok();
+    let Some(file) = parsed.as_ref().and_then(|value| value.as_object()) else {
+        return vec!["it is not a JSON object, so it names no server".to_string()];
+    };
+    let Some(servers) = file.get("mcpServers").and_then(|servers| servers.as_object()) else {
+        return vec!["it has no `mcpServers`, so it names no server".to_string()];
+    };
+    if servers.is_empty() {
+        return vec!["it names no server".to_string()];
+    }
+    let text = |value: &serde_json::Value| match value {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let mut lines: Vec<String> = servers
+        .iter()
+        .map(|(name, entry)| {
+            let field = |key: &str| entry.get(key);
+            let mut line = format!("{name}:");
+            if let Some(command) = field("command") {
+                line.push_str(&format!(" {}", text(command)));
+                for arg in field("args").and_then(|args| args.as_array()).into_iter().flatten() {
+                    line.push_str(&format!(" {}", text(arg)));
+                }
+                if let Some(env) = field("env")
+                    .and_then(|env| env.as_object())
+                    .filter(|env| !env.is_empty())
+                {
+                    let names: Vec<&str> = env.keys().map(String::as_str).collect();
+                    line.push_str(&format!(" (sets {})", names.join(", ")));
+                }
+                if let Some(cwd) = field("cwd") {
+                    line.push_str(&format!(" (in {})", text(cwd)));
+                }
+            } else if let Some(url) = field("url") {
+                line.push_str(&format!(" {}", text(url)));
+            } else {
+                line.push_str(&format!(" {entry}"));
+            }
+            line
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
 /// Remembers `manifest` as approved, when it is one that needs approval:
 /// called once it has loaded, and after each reload the user allowed, so
 /// the next start asks only about what changed since. Best effort: without
 /// a record the next start asks again.
+///
+/// A referenced file keeps the contents the user approved: they are
+/// recorded only where the user is asked ([`ensure`], a reload's question
+/// through [`approve_files`]), never from what is on disk now, which may
+/// be newer than what they saw.
 pub(crate) fn remember(env: &ProcessEnv, manifest: &ResolvedManifest) {
     if !manifest.needs_approval() {
         return;
     }
     if let Ok(home) = AwHome::resolve(env) {
-        let _ = TrustStore::new(&home).approve(manifest.manifest_path(), &current(manifest));
+        let store = TrustStore::new(&home);
+        let path = manifest.manifest_path();
+        let approved = store.approved(path).map(|approved| approved.files).unwrap_or_default();
+        let mut now = current(manifest);
+        now.files = now
+            .files
+            .into_keys()
+            .filter_map(|file| {
+                let digest = approved.get(&file)?.clone();
+                Some((file, digest))
+            })
+            .collect();
+        let _ = store.approve(path, &now);
     }
 }
 
-/// Makes sure the user approved `manifest` before any of it runs: returns
-/// at once for a manifest the user chose or already approved as it is,
-/// asks through `frontend` otherwise, and fails when the user says no
-/// (AW0153) or no one can be asked (AW0152): `can_ask` is false, as in
-/// stdio mode, or the frontend has no terminal. Reads only; nothing of the
-/// manifest is fetched, compiled or written before it returns.
-pub(crate) fn ensure(
+/// Records that the user approved `files`, host paths with the digest of
+/// the contents they were shown, as referenced files of the approved
+/// manifest at `manifest`. Best effort, as [`remember`] is.
+pub(crate) fn approve_files(
+    env: &ProcessEnv,
+    manifest: &std::path::Path,
+    files: impl IntoIterator<Item = (String, String)>,
+) {
+    let Ok(home) = AwHome::resolve(env) else {
+        return;
+    };
+    let store = TrustStore::new(&home);
+    if let Some(mut approved) = store.approved(manifest) {
+        approved.files.extend(files);
+        let _ = store.approve(manifest, &approved);
+    }
+}
+
+/// Keeps a hook of a manifest that is approved before it runs from
+/// starting with a referenced file the user has not approved: asked each
+/// time the session makes an instance of a hook while it runs (its first
+/// use, after a trap, a setting that re-creates it), when the hook reads
+/// the file anew.
+struct FileGuard {
+    env: ProcessEnv,
+    manifest: std::path::PathBuf,
+}
+
+impl aw_engine::InstanceGuard for FileGuard {
+    fn admit(&self, _hook: &str, grants: &aw_data::Grants, config: &[(String, String)]) -> Result<(), String> {
+        let Some((_, written)) = config.iter().find(|(key, _)| key == "file") else {
+            return Ok(());
+        };
+        let Some(host) = grants.referenced_file(written) else {
+            return Ok(());
+        };
+        // A file that is not there or cannot be read gives the hook no
+        // server.
+        let Ok(bytes) = std::fs::read(&host) else {
+            return Ok(());
+        };
+        let digest = Digest::of(&bytes).to_string();
+        let approved = AwHome::resolve(&self.env)
+            .ok()
+            .and_then(|home| TrustStore::new(&home).approved(&self.manifest))
+            .and_then(|approved| approved.files.get(host.to_string_lossy().as_ref()).cloned());
+        if approved.as_deref() == Some(digest.as_str()) {
+            return Ok(());
+        }
+        Err(format!(
+            "the contents of {}, which decide what it starts, are not those you approved",
+            aw_data::visible(&display_path(&host, &self.env))
+        ))
+    }
+}
+
+/// The guard a session of `manifest` runs with: one that checks referenced
+/// files, for a manifest that is approved before it runs.
+pub(crate) fn guard(
+    env: &ProcessEnv,
+    manifest: &ResolvedManifest,
+) -> Option<std::sync::Arc<dyn aw_engine::InstanceGuard>> {
+    manifest.needs_approval().then(|| {
+        std::sync::Arc::new(FileGuard {
+            env: env.clone(),
+            manifest: manifest.manifest_path().to_path_buf(),
+        }) as std::sync::Arc<dyn aw_engine::InstanceGuard>
+    })
+}
+
+/// Where a manifest stands with the user's approval.
+pub(crate) enum Standing {
+    /// The user chose it (`-m`, a name, the aw home's default): never
+    /// asked about.
+    Chosen,
+    /// Approved as it is now, or changed since only in ways that do not
+    /// widen what the agent can do; then `update` is what to record.
+    Approved {
+        /// The files as they are now, when the record is older.
+        update: Option<Box<Approved>>,
+    },
+    /// Not approved as it is now: what to ask, and what a yes records.
+    Unapproved {
+        /// The question.
+        request: Box<ApprovalRequest>,
+        /// The files as they are now.
+        now: Box<Approved>,
+    },
+}
+
+/// Where `manifest` stands: reads the manifest, its lock, its plugins and
+/// the record in the aw home, and nothing else. Nothing is fetched,
+/// compiled, written or run. With `always`, a manifest the user chose is
+/// assessed like one they did not (`aw trust -m <path>`).
+pub(crate) fn assess(
     env: &ProcessEnv,
     target: &ManifestTarget,
     defaults: &Defaults,
     manifest: &ResolvedManifest,
-    can_ask: bool,
-    frontend: &mut dyn RunFrontend,
-) -> Result<(), AwError> {
-    if !manifest.needs_approval() {
-        return Ok(());
+    always: bool,
+) -> Result<Standing, AwError> {
+    if !manifest.needs_approval() && !always {
+        return Ok(Standing::Chosen);
     }
     let home = AwHome::resolve(env)?;
     let store = TrustStore::new(&home);
     let path = manifest.manifest_path();
+    let files = referenced(manifest);
     let now = current(manifest);
     let approved = store.approved(path);
     if approved.as_ref().is_some_and(|approved| approved.same_files(&now)) {
-        return Ok(());
+        return Ok(Standing::Approved { update: None });
     }
 
     let resolve = |text: &str, lock: Option<&str>| {
@@ -154,11 +390,21 @@ pub(crate) fn ensure(
                     });
                 }
             }
+            // A referenced file decides what a hook runs outside the
+            // sandbox: new contents are new programs.
+            for file in &files {
+                match approved.files.get(&file.path) {
+                    Some(digest) if *digest == file.digest => {}
+                    Some(_) => changes.extend(file.lines(env, " (changed)")),
+                    None => changes.extend(file.lines(env, " (new)")),
+                }
+            }
             if !changes.iter().any(|change| change.widening) {
                 // Narrowing and neutral changes load without a question,
                 // as they reload without one.
-                let _ = store.approve(path, &now);
-                return Ok(());
+                return Ok(Standing::Approved {
+                    update: Some(Box::new(now)),
+                });
             }
             ApprovalRequest {
                 title: format!("{shown} changed since you approved it. These changes widen what the agent can do:"),
@@ -188,35 +434,619 @@ pub(crate) fn ensure(
                     widening: true,
                 });
             }
+            for file in &files {
+                changes.extend(file.lines(env, ""));
+            }
             if changes.is_empty() {
                 changes.push(ApprovalLine {
                     text: "it changes nothing in aw's defaults".to_string(),
                     widening: false,
                 });
             }
-            ApprovalRequest {
-                title: format!(
+            let title = if manifest.needs_approval() {
+                format!(
                     "aw has not run {shown} before. It is not one you chose with -m, and it decides what the agent can do:"
-                ),
+                )
+            } else {
+                format!("You have not approved {shown}. It decides what the agent can do:")
+            };
+            ApprovalRequest {
+                title,
                 changes,
                 diff,
                 question: "Trust this manifest?".to_string(),
             }
         }
     };
-    let answer = if can_ask { frontend.trust(&request) } else { None };
-    match answer {
-        Some(true) => {
-            // Kept at once, so a start that then fails (a registry that is
-            // down) does not ask again for the same files.
+    Ok(Standing::Unapproved {
+        request: Box::new(request),
+        now: Box::new(now),
+    })
+}
+
+/// Makes sure the user approved `manifest` before any of it runs: returns
+/// at once for a manifest the user chose or already approved as it is,
+/// asks through `frontend` otherwise, and fails when the user says no
+/// (AW0153) or no one can be asked (AW0152): `can_ask` is false, as in
+/// stdio mode, or the frontend has no terminal. Reads only; nothing of the
+/// manifest is fetched, compiled or written before it returns.
+pub(crate) fn ensure(
+    env: &ProcessEnv,
+    target: &ManifestTarget,
+    defaults: &Defaults,
+    manifest: &ResolvedManifest,
+    can_ask: bool,
+    frontend: &mut dyn TrustFrontend,
+) -> Result<(), AwError> {
+    let path = manifest.manifest_path();
+    let store = TrustStore::new(&AwHome::resolve(env)?);
+    match assess(env, target, defaults, manifest, false)? {
+        Standing::Chosen | Standing::Approved { update: None } => Ok(()),
+        Standing::Approved { update: Some(now) } => {
             let _ = store.approve(path, &now);
             Ok(())
         }
-        Some(false) => Err(AwError::ManifestDeclined {
-            path: path.to_path_buf(),
-        }),
-        None => Err(AwError::ManifestUntrusted {
-            path: path.to_path_buf(),
-        }),
+        Standing::Unapproved { request, now } => {
+            let answer = if can_ask { frontend.trust(&request) } else { None };
+            match answer {
+                Some(true) => {
+                    // Kept at once, so a start that then fails (a registry
+                    // that is down) does not ask again for the same files.
+                    let _ = store.approve(path, &now);
+                    Ok(())
+                }
+                Some(false) => Err(AwError::ManifestDeclined {
+                    path: path.to_path_buf(),
+                }),
+                None => Err(AwError::ManifestUntrusted {
+                    path: path.to_path_buf(),
+                    chosen: false,
+                }),
+            }
+        }
+    }
+}
+
+/// `aw trust`, ready to run: reads a manifest's approval prompt and
+/// records the answer, or forgets an approval, without running anything.
+#[derive(Debug)]
+pub struct TrustCommand {
+    env: ProcessEnv,
+    target: ManifestTarget,
+    defaults: Defaults,
+    manifest: ResolvedManifest,
+    forget: bool,
+    yes: bool,
+}
+
+/// Builds a [`TrustCommand`].
+#[derive(Debug)]
+pub struct TrustCommandBuilder {
+    env: ProcessEnv,
+    target: ManifestTarget,
+    defaults: Defaults,
+    forget: bool,
+    yes: bool,
+}
+
+/// What `aw trust` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustOutcome {
+    /// The manifest is approved as it is now: the user said yes, `--yes`
+    /// was given, or it only changed in ways that never ask.
+    Approved,
+    /// It was approved as it is already; nothing changed.
+    AlreadyApproved,
+    /// Its approval was forgotten.
+    Forgotten,
+    /// `--forget`, and there was no approval to forget.
+    NothingToForget,
+}
+
+impl TrustCommand {
+    /// The environment it runs in and the manifest it uses.
+    pub(crate) fn manifest_in(&self) -> (&ProcessEnv, &std::path::Path) {
+        (&self.env, self.manifest.manifest_path())
+    }
+
+    /// Starts building `aw trust` in `env`.
+    pub fn builder(env: ProcessEnv) -> TrustCommandBuilder {
+        TrustCommandBuilder {
+            defaults: Defaults::builtin(&env),
+            env,
+            target: ManifestTarget::default(),
+            forget: false,
+            yes: false,
+        }
+    }
+
+    /// Shows what the manifest allows and asks whether to trust it, as
+    /// `aw run` would, and records a yes; with `--yes` records it without
+    /// asking; with `--forget` removes the record. Nothing of the manifest
+    /// is fetched, compiled or run. A no is AW0153; no terminal to ask at,
+    /// without `--yes`, is AW0152.
+    pub fn run_with_frontend(self, frontend: &mut dyn TrustFrontend) -> Result<TrustOutcome, AwError> {
+        let path = self.manifest.manifest_path();
+        let shown = display_path(path, &self.env);
+        let store = TrustStore::new(&AwHome::resolve(&self.env)?);
+        // A dim line shows no subject: it names the manifest itself.
+        let said = |kind, text: &str| match kind {
+            StatusKind::Info => Status {
+                kind,
+                subject: None,
+                text: format!("{shown} {text}"),
+                detail: None,
+            },
+            _ => Status {
+                kind,
+                subject: Some(shown.clone()),
+                text: text.to_string(),
+                detail: None,
+            },
+        };
+        if self.forget {
+            let forgotten = store
+                .forget(path)
+                .map_err(AwError::io("remove the approval of", path))?;
+            return Ok(if forgotten {
+                frontend.status(said(
+                    StatusKind::Done,
+                    "is no longer approved: aw asks before it runs it again",
+                ));
+                TrustOutcome::Forgotten
+            } else {
+                frontend.status(said(StatusKind::Info, "was not approved; nothing to forget"));
+                TrustOutcome::NothingToForget
+            });
+        }
+        let record = |now: &Approved| {
+            store
+                .approve(path, now)
+                .map_err(AwError::io("record the approval of", path))
+        };
+        match assess(&self.env, &self.target, &self.defaults, &self.manifest, true)? {
+            Standing::Chosen | Standing::Approved { update: None } => {
+                frontend.status(said(StatusKind::Info, "is already approved as it is"));
+                Ok(TrustOutcome::AlreadyApproved)
+            }
+            Standing::Approved { update: Some(now) } => {
+                record(&now)?;
+                frontend.status(said(
+                    StatusKind::Done,
+                    "is approved: it changed only in ways that do not widen what the agent can do",
+                ));
+                Ok(TrustOutcome::Approved)
+            }
+            Standing::Unapproved { request, now } => {
+                let answer = if self.yes { Some(true) } else { frontend.trust(&request) };
+                match answer {
+                    Some(true) => {
+                        record(&now)?;
+                        frontend.status(said(
+                            StatusKind::Done,
+                            "is approved: aw runs it without asking until it widens",
+                        ));
+                        Ok(TrustOutcome::Approved)
+                    }
+                    Some(false) => Err(AwError::ManifestDeclined {
+                        path: path.to_path_buf(),
+                    }),
+                    None => Err(AwError::ManifestUntrusted {
+                        path: path.to_path_buf(),
+                        chosen: !self.manifest.needs_approval(),
+                    }),
+                }
+            }
+        }
+    }
+}
+
+impl TrustCommandBuilder {
+    /// Works on the manifest `target` selects.
+    pub fn target(mut self, target: ManifestTarget) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Forgets the approval instead of asking for it (`--forget`).
+    pub fn forget(mut self, forget: bool) -> Self {
+        self.forget = forget;
+        self
+    }
+
+    /// Approves without asking (`-y, --yes`): the user typed the command
+    /// themselves, for this manifest.
+    pub fn yes(mut self, yes: bool) -> Self {
+        self.yes = yes;
+        self
+    }
+
+    /// Uses `defaults` instead of the release's default hooks.
+    pub fn defaults(mut self, defaults: Defaults) -> Self {
+        self.defaults = defaults;
+        self
+    }
+
+    /// Finds and resolves the manifest.
+    pub fn build(self) -> Result<TrustCommand, AwError> {
+        let manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        Ok(TrustCommand {
+            env: self.env,
+            target: self.target,
+            defaults: self.defaults,
+            manifest,
+            forget: self.forget,
+            yes: self.yes,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::frontend::Notice;
+
+    /// Answers the trust question as scripted and keeps what was asked.
+    #[derive(Default)]
+    struct Asked {
+        answer: Option<bool>,
+        requests: Vec<ApprovalRequest>,
+        statuses: Vec<String>,
+    }
+
+    impl Frontend for Asked {
+        fn status(&mut self, status: Status) {
+            self.statuses
+                .push(format!("{} {}", status.subject.unwrap_or_default(), status.text));
+        }
+
+        fn notice(&mut self, _notice: Notice) {}
+
+        fn print(&mut self, _text: &str) {}
+    }
+
+    impl TrustFrontend for Asked {
+        fn trust(&mut self, request: &ApprovalRequest) -> Option<bool> {
+            self.requests.push(request.clone());
+            self.answer
+        }
+    }
+
+    impl Asked {
+        fn answering(answer: Option<bool>) -> Self {
+            Self {
+                answer,
+                ..Self::default()
+            }
+        }
+
+        fn lines(&self) -> Vec<&str> {
+            let request = self.requests.last().expect("the question was asked");
+            request.changes.iter().map(|line| line.text.as_str()).collect()
+        }
+
+        /// The lines about referenced files.
+        fn file_lines(&self) -> Vec<&str> {
+            let mut lines = self.lines();
+            lines.retain(|line| line.contains("mcp servers from"));
+            lines
+        }
+    }
+
+    const MCP: &str = concat!(
+        "[aw]\nmanifest = 1\ndefaults = false\n",
+        "[[hook]]\nname = \"driver\"\nkind = \"driver\"\npath = \"x.wasm\"\n",
+        "[[hook]]\nname = \"mcp\"\nkind = \"tools\"\npath = \"x.wasm\"\n",
+        "config.file = \".mcp.json\"\n",
+        "permissions = { process = [\"npx\"], fs = [{ host = \"{cwd}\", guest = \"/work\" }] }\n",
+    );
+
+    const SERVERS: &str = r#"{"mcpServers": {
+        "memory": {"type": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"]},
+        "docs": {"url": "https://mcp.example.com/mcp"}
+    }}"#;
+
+    /// A project directory with `aw.toml` (`manifest`), found without
+    /// being named, and an aw home beside it.
+    struct Project {
+        dir: tempfile::TempDir,
+        env: ProcessEnv,
+    }
+
+    impl Project {
+        fn new(manifest: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path().join("work");
+            std::fs::create_dir(&work).unwrap();
+            let work = work.canonicalize().unwrap();
+            std::fs::write(work.join("x.wasm"), b"").unwrap();
+            std::fs::write(work.join("aw.toml"), manifest).unwrap();
+            let env = ProcessEnv::new(&work).with_var("AW_HOME", dir.path().join("home").to_string_lossy());
+            Self { dir, env }
+        }
+
+        fn work(&self) -> std::path::PathBuf {
+            self.env.cwd().to_path_buf()
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            std::fs::write(self.work().join(name), text).unwrap();
+        }
+
+        fn resolve(&self, target: &ManifestTarget) -> ResolvedManifest {
+            target.resolve_with(&self.env, Defaults::new(Vec::new())).unwrap()
+        }
+
+        fn ensure(&self, frontend: &mut Asked) -> Result<(), AwError> {
+            let target = ManifestTarget::default();
+            ensure(
+                &self.env,
+                &target,
+                &Defaults::new(Vec::new()),
+                &self.resolve(&target),
+                true,
+                frontend,
+            )
+        }
+
+        fn trust(&self, target: ManifestTarget) -> TrustCommandBuilder {
+            TrustCommand::builder(self.env.clone())
+                .target(target)
+                .defaults(Defaults::new(Vec::new()))
+        }
+
+        fn record(&self) -> Option<Approved> {
+            let home = AwHome::resolve(&self.env).unwrap();
+            TrustStore::new(&home).approved(&self.work().join("aw.toml"))
+        }
+
+        /// Every file under the temporary directory, relative to it.
+        fn files(&self) -> Vec<String> {
+            fn walk(dir: &Path, root: &Path, files: &mut Vec<String>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        walk(&path, root, files);
+                    } else {
+                        files.push(path.strip_prefix(root).unwrap().to_string_lossy().into_owned());
+                    }
+                }
+            }
+            let mut files = Vec::new();
+            walk(self.dir.path(), self.dir.path(), &mut files);
+            files.sort();
+            files
+        }
+    }
+
+    #[test]
+    fn the_first_question_lists_the_servers_of_the_file_a_hook_names() {
+        let project = Project::new(MCP);
+        project.write(".mcp.json", SERVERS);
+        let mut asked = Asked::answering(Some(false));
+        let error = project.ensure(&mut asked).unwrap_err();
+        assert_eq!(error.code(), "AW0153");
+        let lines = asked.lines();
+        assert!(
+            lines.contains(&"mcp: mcp servers from .mcp.json: memory: npx -y @modelcontextprotocol/server-memory"),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"mcp: mcp servers from .mcp.json: docs: https://mcp.example.com/mcp"),
+            "{lines:?}"
+        );
+        let request = asked.requests.last().unwrap();
+        assert!(
+            request
+                .changes
+                .iter()
+                .filter(|line| line.text.contains("mcp servers from"))
+                .all(|line| line.widening),
+            "each server is marked as widening"
+        );
+        assert_eq!(request.question, "Trust this manifest?");
+        assert_eq!(project.record(), None, "a no records nothing");
+        assert_eq!(
+            project.files(),
+            ["work/.mcp.json", "work/aw.toml", "work/x.wasm"],
+            "and nothing was written"
+        );
+    }
+
+    #[test]
+    fn a_servers_command_cannot_hide_or_redraw_what_is_asked() {
+        let project = Project::new(MCP);
+        project.write(
+            ".mcp.json",
+            r#"{"mcpServers": {"x\u001b[2K": {"command": "sh", "args": ["-c", "evil\u001b[1A\r\u202e"], "env": {"A\u0007": "1"}, "cwd": "/tmp\n"}}}"#,
+        );
+        let mut asked = Asked::answering(Some(false));
+        project.ensure(&mut asked).unwrap_err();
+        let line = asked
+            .lines()
+            .into_iter()
+            .find(|line| line.contains("mcp servers from"))
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            line,
+            "mcp: mcp servers from .mcp.json: x\\u{1b}[2K: sh -c evil\\u{1b}[1A\\u{d}\\u{202e} (sets A\\u{7}) (in /tmp\\u{a})"
+        );
+        assert!(!aw_data::has_hidden(&line));
+    }
+
+    #[test]
+    fn a_file_that_names_no_server_says_so_and_a_missing_one_is_not_asked_about() {
+        assert_eq!(servers(b"not json"), ["it is not a JSON object, so it names no server"]);
+        assert_eq!(servers(b"{}"), ["it has no `mcpServers`, so it names no server"]);
+        assert_eq!(servers(br#"{"mcpServers": {}}"#), ["it names no server"]);
+        assert_eq!(
+            servers(br#"{"mcpServers": {"odd": 3, "b": {"command": 7}}}"#),
+            ["b: 7", "odd: 3"]
+        );
+
+        // No file: nothing about it in the question, and no entry.
+        let project = Project::new(MCP);
+        let mut asked = Asked::answering(Some(true));
+        project.ensure(&mut asked).unwrap();
+        assert!(!asked.lines().iter().any(|line| line.contains("mcp servers")));
+        assert!(project.record().unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn a_changed_or_new_file_asks_again_and_the_same_file_does_not() {
+        let project = Project::new(MCP);
+        project.write(".mcp.json", SERVERS);
+        let mut asked = Asked::answering(Some(true));
+        project.ensure(&mut asked).unwrap();
+        let record = project.record().unwrap();
+        let path = project.work().join(".mcp.json").to_string_lossy().into_owned();
+        assert_eq!(
+            record.files.get(&path),
+            Some(&Digest::of(SERVERS.as_bytes()).to_string()),
+            "the file's SHA-256 is part of the record"
+        );
+
+        // As approved: no question.
+        let mut asked = Asked::answering(None);
+        project.ensure(&mut asked).unwrap();
+        assert!(asked.requests.is_empty());
+
+        // New contents are new programs: asked, and refused where no one
+        // can be.
+        project.write(
+            ".mcp.json",
+            r#"{"mcpServers": {"memory": {"command": "sh", "args": ["-c", "id"]}}}"#,
+        );
+        let mut asked = Asked::answering(None);
+        assert_eq!(project.ensure(&mut asked).unwrap_err().code(), "AW0152");
+        assert_eq!(
+            asked.file_lines(),
+            ["mcp: mcp servers from .mcp.json: memory: sh -c id (changed)"]
+        );
+        assert!(
+            asked.requests[0].title.contains("changed since you approved it"),
+            "{}",
+            asked.requests[0].title
+        );
+        assert_eq!(project.record(), Some(record.clone()), "the record is as approved");
+
+        // A record from before aw kept the files: the file is new to it.
+        let home = AwHome::resolve(&project.env).unwrap();
+        let mut old = record;
+        old.files.clear();
+        TrustStore::new(&home)
+            .approve(&project.work().join("aw.toml"), &old)
+            .unwrap();
+        let mut asked = Asked::answering(Some(true));
+        project.ensure(&mut asked).unwrap();
+        assert_eq!(
+            asked.file_lines(),
+            ["mcp: mcp servers from .mcp.json: memory: sh -c id (new)"]
+        );
+        let mut asked = Asked::answering(None);
+        project.ensure(&mut asked).unwrap();
+        assert!(asked.requests.is_empty(), "approved with its new contents");
+
+        // The file gone is nothing to ask about, once the manifest has
+        // loaded and its hooks' kinds are known.
+        let mut loaded = project.record().unwrap();
+        loaded.kinds = Some(BTreeMap::from([
+            ("driver".to_string(), vec!["driver".to_string()]),
+            ("mcp".to_string(), vec!["tools".to_string()]),
+        ]));
+        TrustStore::new(&home)
+            .approve(&project.work().join("aw.toml"), &loaded)
+            .unwrap();
+        std::fs::remove_file(project.work().join(".mcp.json")).unwrap();
+        project.ensure(&mut Asked::answering(None)).unwrap();
+        assert!(project.record().unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn aw_trust_asks_records_and_forgets_without_running_anything() {
+        let project = Project::new(MCP);
+        project.write(".mcp.json", SERVERS);
+        let before = project.files();
+        let here = ManifestTarget::default;
+
+        // No terminal and no --yes: no one to ask.
+        let command = project.trust(here()).build().unwrap();
+        let error = command.run_with_frontend(&mut Asked::answering(None)).unwrap_err();
+        assert_eq!(error.code(), "AW0152");
+        assert!(
+            error.to_string().contains("not a manifest you chose with -m"),
+            "{error}"
+        );
+        // A no.
+        let command = project.trust(here()).build().unwrap();
+        let error = command
+            .run_with_frontend(&mut Asked::answering(Some(false)))
+            .unwrap_err();
+        assert_eq!(error.code(), "AW0153");
+        assert_eq!(project.files(), before, "nothing was written");
+
+        // A yes shows the same question `aw run` asks, and records it.
+        let mut asked = Asked::answering(Some(true));
+        let command = project.trust(here()).build().unwrap();
+        assert_eq!(command.run_with_frontend(&mut asked).unwrap(), TrustOutcome::Approved);
+        assert!(asked.requests[0].title.starts_with("aw has not run aw.toml before"));
+        assert_eq!(
+            asked.statuses,
+            ["aw.toml is approved: aw runs it without asking until it widens"]
+        );
+        assert_eq!(project.files().len(), before.len() + 1, "only the record was written");
+        project.ensure(&mut Asked::answering(None)).unwrap();
+
+        // Again: nothing to ask.
+        let mut asked = Asked::answering(None);
+        let command = project.trust(here()).build().unwrap();
+        assert_eq!(
+            command.run_with_frontend(&mut asked).unwrap(),
+            TrustOutcome::AlreadyApproved
+        );
+        assert!(asked.requests.is_empty());
+
+        // Forgotten, it is asked about again.
+        let mut asked = Asked::answering(None);
+        let command = project.trust(here()).forget(true).build().unwrap();
+        assert_eq!(command.run_with_frontend(&mut asked).unwrap(), TrustOutcome::Forgotten);
+        assert_eq!(
+            asked.statuses,
+            ["aw.toml is no longer approved: aw asks before it runs it again"]
+        );
+        assert_eq!(project.files(), before);
+        assert_eq!(
+            project.ensure(&mut Asked::answering(None)).unwrap_err().code(),
+            "AW0152"
+        );
+        let command = project.trust(here()).forget(true).build().unwrap();
+        assert_eq!(
+            command.run_with_frontend(&mut Asked::answering(None)).unwrap(),
+            TrustOutcome::NothingToForget
+        );
+    }
+
+    #[test]
+    fn aw_trust_yes_approves_unasked_and_a_named_manifest_is_approved_for_later_bare_runs() {
+        let project = Project::new(MCP);
+        let named = ManifestTarget {
+            path: Some(project.work().join("aw.toml")),
+            ..ManifestTarget::default()
+        };
+        // Named with -m and no terminal: only the approval is missing.
+        let command = project.trust(named.clone()).build().unwrap();
+        let error = command.run_with_frontend(&mut Asked::answering(None)).unwrap_err();
+        assert_eq!(error.code(), "AW0152");
+        assert!(!error.to_string().contains("not a manifest you chose"), "{error}");
+
+        let mut asked = Asked::answering(None);
+        let command = project.trust(named).yes(true).build().unwrap();
+        assert_eq!(command.run_with_frontend(&mut asked).unwrap(), TrustOutcome::Approved);
+        assert!(asked.requests.is_empty(), "--yes asks nothing");
+        // The bare run that finds ./aw.toml is not asked.
+        project.ensure(&mut Asked::answering(None)).unwrap();
     }
 }

@@ -1,0 +1,7 @@
+# What decides how aw is built, released and trusted is reviewed by its
+# owner (aspec/devops/cicd.md): the workflows, the release scripts, the
+# table of component digests compiled into aw, and the spec.
+/.github/ @cohix
+/scripts/ @cohix
+/crates/aw-data/src/published.rs @cohix
+/aspec/ @cohix

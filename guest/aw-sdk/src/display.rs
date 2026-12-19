@@ -202,7 +202,8 @@ impl CallView {
     }
 
     /// Every argument, cut nowhere: [`lines`](Self::lines) with
-    /// [`Limits::FULL`]. Values that are binary still show as their size.
+    /// [`Limits::FULL`]. Values shown as a binary marker elsewhere
+    /// (`<base64, 3.5 KB>`) are written out here, escaped.
     pub fn full(&self) -> Vec<String> {
         self.lines(&Limits::FULL)
     }
@@ -225,10 +226,6 @@ impl CallView {
                 cut: false,
             },
             Shape::Program(args) => command_line("", args, limits),
-            Shape::Shell(command) if let Some(marker) = binary(command) => Shown {
-                text: marker,
-                cut: false,
-            },
             Shape::Shell(command) if is_plain_line(command) => {
                 cut_marked(command.clone(), command.len(), limits.command, limits)
             }
@@ -253,10 +250,6 @@ impl CallView {
                     cut: line.cut,
                 }
             }
-            Shape::Shell(command) if let Some(marker) = binary(command) => Shown {
-                text: vec![marker],
-                cut: false,
-            },
             Shape::Shell(command) if is_plain_line(command) => {
                 let line = cut_marked(command.clone(), command.len(), limits.command, limits);
                 Shown {
@@ -339,22 +332,21 @@ fn command_line(name: &str, args: &[String], limits: &Limits) -> Shown<String> {
             line.push(' ');
             room = room.saturating_sub(1);
         }
-        let marker = binary(arg);
-        let word = marker.clone().unwrap_or_else(|| quote_arg(arg));
+        // What a program runs with is never replaced by a marker: the user
+        // approves the command line, so they read it.
+        let word = quote_arg(arg);
         let needed = word.chars().count();
         if needed > room {
             // Cut the input before quoting so even a control escape or an
             // embedded quote at the boundary cannot leave an open quote.
-            if marker.is_none() {
-                let mut take = room;
-                while take > 0 {
-                    let prefix = quote_arg(cut(arg, take).unwrap_or(arg));
-                    if prefix.chars().count() <= room {
-                        line.push_str(&prefix);
-                        break;
-                    }
-                    take /= 2;
+            let mut take = room;
+            while take > 0 {
+                let prefix = quote_arg(cut(arg, take).unwrap_or(arg));
+                if prefix.chars().count() <= room {
+                    line.push_str(&prefix);
+                    break;
                 }
+                take /= 2;
             }
             return Shown {
                 text: format!("{line}{} ({}, truncated)", limits.ellipsis(), size(bytes_of(args))),
@@ -428,7 +420,7 @@ fn pair_lines((name, value): &(String, Value), limits: &Limits) -> Shown<Vec<Str
     if let Value::String(text) = value
         && limits.value_lines > 0
         && text.contains('\n')
-        && binary(text).is_none()
+        && marker(text, limits).is_none()
     {
         let count = text.split('\n').count();
         let mut lines = vec![format!("{} = {}, {count} lines:", key.text, size(text.len()))];
@@ -495,9 +487,10 @@ fn key(name: &str, limits: &Limits) -> Shown<String> {
 /// its whole size when anything was left out.
 fn value_text(value: &Value, limits: &Limits) -> Shown<String> {
     if let Value::String(text) = value
-        && let Some(what) = binary(text)
+        && let Some(what) = marker(text, limits)
     {
-        return Shown { text: what, cut: false };
+        // A marker leaves the value out, so there is more to expand.
+        return Shown { text: what, cut: true };
     }
     let mut out = String::new();
     let mut elided = false;
@@ -542,8 +535,11 @@ fn fit_value(out: String, bytes: usize, quoted: bool, elided: bool, limits: &Lim
 /// `limits.items`.
 fn write_value(out: &mut String, value: &Value, limits: &Limits, depth: usize, elided: &mut bool) {
     match value {
-        Value::String(text) => match binary(text) {
-            Some(what) => out.push_str(&what),
+        Value::String(text) => match marker(text, limits) {
+            Some(what) => {
+                *elided = true;
+                out.push_str(&what);
+            }
             None => out.push_str(&quote(text)),
         },
         Value::Array(items) if items.is_empty() => out.push_str("[]"),
@@ -596,6 +592,17 @@ const BASE64_MIN: usize = 128;
 /// The least length of text taken for binary because of its control
 /// characters.
 const BINARY_MIN: usize = 64;
+
+/// The marker shown in place of a binary argument value, unless everything
+/// is asked for ([`Limits::FULL`]): then the value itself is shown, escaped,
+/// so the user can always read what they approve. A shell `command` and a
+/// program's `args` never take a marker.
+fn marker(text: &str, limits: &Limits) -> Option<String> {
+    if limits.value == usize::MAX {
+        return None;
+    }
+    binary(text)
+}
 
 /// What to show in place of `text` when it is binary: its kind and size,
 /// such as `<base64, 3.1 KB>`. Binary is a `data:` URL holding base64, a
@@ -1176,12 +1183,23 @@ mod tests {
             "url = <image/png data URL, 2.6 KB>",
             "raw = <binary, 120 bytes>",
             r#"short = "\x00\x01\x02""#,
-            "items = [<base64, 3.5 KB>]",
+            "items = [<base64, 3.5 KB>] (3.5 KB, truncated)",
         ];
         assert_eq!(view.lines(&Limits::PROMPT), expected);
-        // Also in full: the content is not for reading.
-        assert_eq!(view.full(), expected);
-        assert!(!view.is_cut(&Limits::PROMPT));
+        // A marker leaves the value out, so the prompt offers to expand.
+        assert!(view.is_cut(&Limits::PROMPT));
+        assert!(view.is_summary_cut(&Limits::LINE));
+        // In full every value is written out, escaped: the user can read
+        // all of what they approve.
+        let full = view.full();
+        assert_eq!(full[0], format!("image = \"{base64}\""));
+        assert_eq!(full[1], format!("url = \"data:image/png;base64,{base64}\""));
+        assert!(full[2].starts_with(r#"raw = "\x00\x01\x02\x03PNG"#), "{}", full[2]);
+        assert_eq!(full[4], format!("items = [\"{base64}\"]"));
+        for line in &full {
+            assert!(!line.contains('<'), "{line}");
+            assert_safe(line);
+        }
     }
 
     #[test]
@@ -1234,19 +1252,41 @@ mod tests {
     }
 
     #[test]
-    fn binary_program_arguments_and_shell_commands_show_their_size() {
+    fn program_arguments_and_shell_commands_never_take_a_binary_marker() {
         let base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk".repeat(60);
         let args = serde_json::json!({"args": ["--data", base64]}).to_string();
         let program = view("curl", &args);
-        assert_eq!(program.lines(&Limits::PROMPT), ["curl --data <base64, 3.5 KB>"]);
-        assert_eq!(program.full(), ["curl --data <base64, 3.5 KB>"]);
-        assert_eq!(program.summary(&Limits::LINE), "--data <base64, 3.5 KB>");
+        let lines = program.lines(&Limits::PROMPT);
+        assert!(lines[0].starts_with("curl --data iVBORw0KGgo"), "{lines:?}");
+        assert!(lines[0].ends_with("… (3.5 KB, truncated)"), "{lines:?}");
+        assert!(program.is_cut(&Limits::PROMPT));
+        assert_eq!(program.full(), [format!("curl --data {base64}")]);
+        assert!(program.summary(&Limits::LINE).starts_with("--data iVBORw0KGgo"));
 
-        let command = serde_json::json!({"command": format!("data:image/png;base64,{base64}")}).to_string();
-        let shell = view("shell", &command);
-        assert_eq!(shell.lines(&Limits::PROMPT), ["<image/png data URL, 2.6 KB>"]);
-        assert_eq!(shell.full(), ["<image/png data URL, 2.6 KB>"]);
-        assert_eq!(shell.summary(&Limits::LINE), "<image/png data URL, 2.6 KB>");
+        // A long path made of base64's characters is a command like any other.
+        let path = format!("/Users/Me/Projects/{}run", "Build9Output/".repeat(12));
+        assert!(binary(&base64).is_some());
+        for command in [
+            path,
+            base64.clone(),
+            format!("data:image/png;base64,{base64}"),
+            "\u{0}\u{1}".repeat(64),
+        ] {
+            let shell = view("shell", &serde_json::json!({"command": command}).to_string());
+            for shown in [
+                shell.lines(&Limits::PROMPT),
+                shell.full(),
+                vec![shell.summary(&Limits::LINE)],
+            ] {
+                assert!(!shown[0].starts_with('<'), "{shown:?}");
+                assert_safe(&shown[0]);
+            }
+            let full = shell.full().join("\n");
+            assert!(!full.contains("truncated"), "{full}");
+            if is_plain_line(&command) {
+                assert_eq!(shell.full(), [command]);
+            }
+        }
     }
 
     #[test]

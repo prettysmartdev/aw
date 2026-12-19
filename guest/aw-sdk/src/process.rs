@@ -45,12 +45,28 @@ const CHUNK: usize = 8 * 1024;
 
 /// A program to start, built and then started with [`Command::spawn`] or
 /// [`Command::output`].
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` output names the environment variables and never prints
+/// their values, which may be secrets the host resolved into the hook's
+/// config.
+#[derive(Clone)]
 pub struct Command {
     program: String,
     args: Vec<String>,
     cwd: Option<String>,
     env: Vec<(String, String)>,
+}
+
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let env: Vec<String> = self.env.iter().map(|(name, _)| format!("{name}=<redacted>")).collect();
+        f.debug_struct("Command")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("env", &env)
+            .finish()
+    }
 }
 
 /// A started program.
@@ -350,6 +366,26 @@ impl From<ProcessError> for crate::Error {
         match error {
             ProcessError::NotAllowed(_) => crate::Error::Denied(error.to_string()),
             ProcessError::SpawnFailed(_) | ProcessError::Closed => crate::Error::Backend(error.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_names_the_environment_and_never_prints_its_values() {
+        let command = Command::new("gh")
+            .args(["issue", "list"])
+            .cwd("/work")
+            .env("GH_TOKEN", "ghp_secret")
+            .env("LANG", "C.UTF-8");
+        for shown in [format!("{command:?}"), format!("{command:#?}")] {
+            assert!(!shown.contains("ghp_secret") && !shown.contains("C.UTF-8"), "{shown}");
+            for kept in ["gh", "issue", "list", "/work", "GH_TOKEN=<redacted>", "LANG=<redacted>"] {
+                assert!(shown.contains(kept), "{shown}");
+            }
         }
     }
 }

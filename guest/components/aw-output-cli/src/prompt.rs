@@ -28,18 +28,59 @@ pub async fn ask(style: Style, interactive: bool, question: &Question) -> aw::Re
                 }
                 question.choices.iter().find(|choice| choice.key == pressed)
             }
-            Ok(Key::Enter | Key::Escape) | Err(TerminalError::Interrupted) => question
-                .default_key
-                .as_ref()
-                .and_then(|key| question.choices.iter().find(|choice| &choice.key == key)),
+            Ok(Key::Enter | Key::Escape) | Err(TerminalError::Interrupted) => default_choice(question),
             Ok(_) => None,
             Err(error) => return Err(error.into()),
         };
-        if let Some(choice) = chosen {
-            terminal::write_status(&format!(" {}\n", style.dim(&choice.label))).await?;
-            return Ok(choice.key.clone());
+        let Some(choice) = chosen else { continue };
+        if question.needs_confirm(&choice.key) {
+            // An answer that reaches past this question takes Enter too, so
+            // a key typed ahead for something else cannot give it.
+            if interactive {
+                terminal::write_status(&confirm_line(style, choice)).await?;
+            }
+            match terminal::read_key().await {
+                Ok(Key::Enter) => {
+                    terminal::write_status("\n").await?;
+                    return Ok(choice.key.clone());
+                }
+                // Ctrl-C stops the turn: it takes the default, as at the
+                // question itself.
+                Err(TerminalError::Interrupted) => {
+                    if let Some(default) = default_choice(question) {
+                        terminal::write_status(&format!(" {}\n", style.dim(&default.label))).await?;
+                        return Ok(default.key.clone());
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if interactive {
+                let mut again = style.dim(" not confirmed\n");
+                choices(&mut again, style, question);
+                terminal::write_status(&again).await?;
+            }
+            continue;
         }
+        terminal::write_status(&format!(" {}\n", style.dim(&choice.label))).await?;
+        return Ok(choice.key.clone());
     }
+}
+
+fn default_choice(question: &Question) -> Option<&aw::Choice> {
+    question
+        .default_key
+        .as_ref()
+        .and_then(|key| question.choices.iter().find(|choice| &choice.key == key))
+}
+
+/// What follows the choices when the user pressed a key that needs Enter.
+fn confirm_line(style: Style, choice: &aw::Choice) -> String {
+    format!(
+        " {}{}",
+        style.dim(&choice.label),
+        style.bold(": press Enter to confirm, any other key to go back")
+    )
 }
 
 /// A gate includes fallback arguments in its text for other prompt hooks.
@@ -220,6 +261,23 @@ mod tests {
             unicode: true,
         };
         assert!(question_line(rich, &question).0.contains("\x1b[1m[n] no\x1b[0m"));
+    }
+
+    #[test]
+    fn a_choice_that_needs_enter_says_so() {
+        let question = Question::new("Allow shell?")
+            .choice("y", "yes")
+            .choice("a", "always, every shell call this session")
+            .confirm_choice("a");
+        assert!(question.needs_confirm("a"));
+        assert!(!question.needs_confirm("y"));
+        assert_eq!(
+            confirm_line(PLAIN, &question.choices[1]),
+            " always, every shell call this session: press Enter to confirm, any other key to go back"
+        );
+        assert_eq!(default_choice(&question), None);
+        let question = question.choice("n", "no").default_choice("n");
+        assert_eq!(default_choice(&question).map(|choice| choice.key.as_str()), Some("n"));
     }
 
     const PLAIN: Style = Style {

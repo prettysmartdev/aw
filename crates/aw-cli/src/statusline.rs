@@ -260,6 +260,13 @@ impl StatusBlock {
     /// something, a hook's writes to stderr, such as a tool call's final
     /// line, wait until the question is answered.
     pub(crate) fn write_hook(&self, stream: TerminalStream, text: &str) -> io::Result<()> {
+        // A hook may be about to show a question. What was typed while
+        // nothing read the terminal was not typed at it, so it goes before
+        // the text is shown: whatever is typed once the question is on
+        // screen stays.
+        if self.style.terminal && self.unread() {
+            discard_typed_ahead();
+        }
         self.write_from(stream, text, false, true)
     }
 
@@ -434,6 +441,18 @@ impl StatusBlock {
         state.queued = lines;
         let text = self.refresh(&mut state);
         write_stderr(&text);
+    }
+
+    /// Whether nothing reads the terminal now: no line editor, no input
+    /// row, and no question, nor one answered a moment ago (a picker asks
+    /// key after key and redraws in between). What is typed then is typed
+    /// ahead of whatever reads next.
+    pub(crate) fn unread(&self) -> bool {
+        let state = self.lock();
+        !state.reading
+            && state.input.is_none()
+            && state.asking == 0
+            && state.quiet_until.is_none_or(|until| Instant::now() >= until)
     }
 
     /// A question reads keys from now on: the input row is hidden, and
@@ -864,6 +883,16 @@ pub(crate) fn advance(mut column: usize, text: &str, columns: usize) -> usize {
     column
 }
 
+/// Discards what was typed at the terminal and not read yet, without
+/// touching its modes. Best effort: nothing happens when stdin is not a
+/// terminal.
+pub(crate) fn discard_typed_ahead() {
+    #[cfg(unix)]
+    {
+        let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use aw_command::StatusSpan;
@@ -1227,6 +1256,23 @@ mod tests {
                 "fable-5-2 · 41k in / 5.2k out · ctx 18%"
             ]
         );
+    }
+
+    #[test]
+    fn the_terminal_is_unread_unless_something_reads_or_a_question_was_just_answered() {
+        let block = StatusBlock::new(style(false, true), true);
+        assert!(block.unread());
+        block.begin_question();
+        assert!(!block.unread(), "a question reads keys");
+        block.end_question();
+        assert!(!block.unread(), "the next key of a picker is the same question");
+        block.lock().quiet_until = Some(Instant::now());
+        assert!(block.unread(), "a moment later nothing reads");
+        block.lock().input = input("› ", "");
+        assert!(!block.unread(), "an open input row takes what is typed");
+        block.lock().input = None;
+        block.lock().reading = true;
+        assert!(!block.unread(), "the line editor takes what is typed");
     }
 
     #[test]

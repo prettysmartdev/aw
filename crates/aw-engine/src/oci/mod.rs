@@ -118,8 +118,39 @@ impl OciClient {
             });
         }
         std::fs::create_dir_all(self.cache.dir()).map_err(Attempt::write(self.cache.dir()))?;
-        retry(report, || self.download(reference, &digest, size, report)).await?;
+        // One download of a blob at a time, in this process and in every
+        // other that shares the cache: held until the blob is in place or
+        // this fetch gives up, so nothing else writes the partial file.
         let partial = self.cache.partial(&digest);
+        let mut tries = 0;
+        let _downloading = loop {
+            let cache = self.cache.clone();
+            let taken = tokio::task::spawn_blocking(move || cache.download(&digest))
+                .await
+                .map_err(|error| Attempt::write(&partial)(io::Error::other(error)))?
+                .map_err(Attempt::write(&partial))?;
+            if let Some(held) = taken {
+                break held;
+            }
+            // Another download finished it while this one waited.
+            if let Some(bytes) = self.cache.get(&digest) {
+                return Ok(Fetched {
+                    bytes,
+                    digest,
+                    downloaded: false,
+                });
+            }
+            // A blob that did not match its digest is removed by now, and
+            // is downloaded; one that cannot be read stays in the way.
+            tries += 1;
+            if tries == ATTEMPTS {
+                let blob = self.cache.path(&digest);
+                return Err(Attempt::write(&blob)(io::Error::other(
+                    "the cached component is there but cannot be read",
+                )));
+            }
+        };
+        retry(report, || self.download(reference, &digest, size, report)).await?;
         let bytes = std::fs::read(&partial).map_err(Attempt::write(&partial))?;
         let actual = Digest::of(&bytes);
         if actual != digest {
@@ -146,12 +177,9 @@ impl OciClient {
         size: Option<u64>,
         report: &dyn Report,
     ) -> Result<(), Attempt> {
+        // The caller holds the partial file's lock ([`BlobCache::download`]),
+        // so its length is this download's to read and to add to.
         let partial = self.cache.partial(digest);
-        // A link planted at this name would send the download into the file
-        // it points to: drop anything that is not a regular file.
-        if std::fs::symlink_metadata(&partial).is_ok_and(|metadata| !metadata.is_file()) {
-            let _ = std::fs::remove_file(&partial);
-        }
         let limit = download_limit(size)?;
         let mut offset = std::fs::metadata(&partial).map_or(0, |metadata| metadata.len());
         if offset > limit {

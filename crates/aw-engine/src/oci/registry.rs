@@ -175,7 +175,9 @@ impl Registry {
             let authorization = match challenge {
                 Some(Challenge::Bearer { realm, service, scope }) => {
                     let scope = scope.unwrap_or_else(|| format!("repository:{}:pull", reference.repository));
-                    let token = self.token(credential, &realm, service.as_deref(), &scope).await?;
+                    let token = self
+                        .token(credential, &realm, service.as_deref(), &scope, reference.is_loopback())
+                        .await?;
                     Authorization::Bearer(token)
                 }
                 Some(Challenge::Basic) if credential.is_some() => Authorization::Basic,
@@ -196,6 +198,7 @@ impl Registry {
         realm: &str,
         service: Option<&str>,
         scope: &str,
+        local: bool,
     ) -> Result<String, Attempt> {
         let denied = || {
             Attempt::Fatal(FetchFailure::Denied {
@@ -203,7 +206,7 @@ impl Registry {
             })
         };
         let mut url = Url::parse(realm).map_err(|_| denied())?;
-        if !secure(&url) {
+        if !secure(&url, local) {
             return Err(denied());
         }
         url.query_pairs_mut().append_pair("scope", scope);
@@ -225,7 +228,15 @@ impl Registry {
             token: Option<String>,
             access_token: Option<String>,
         }
-        let body = response.bytes().await.map_err(unreachable)?;
+        // A token is small; a service that streams without end is not one.
+        let mut response = response;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
+            if body.len() + chunk.len() > MAX_TOKEN_BYTES {
+                return Err(denied());
+            }
+            body.extend_from_slice(&chunk);
+        }
         let body: Token = serde_json::from_slice(&body).map_err(|_| denied())?;
         body.token.or(body.access_token).ok_or_else(denied)
     }
@@ -234,19 +245,27 @@ impl Registry {
 /// How many redirects one request follows, as reqwest's default policy does.
 const MAX_REDIRECTS: usize = 10;
 
+/// The most bytes read of a token service's answer.
+const MAX_TOKEN_BYTES: usize = 1 << 20;
+
 /// Whether aw may send a request, and credentials, to `url`: over HTTPS,
-/// or over plain HTTP to the loopback interface only. A loopback registry
-/// may still name a token service or redirect elsewhere, so this looks at
-/// the URL's own host, never at the registry's.
-fn secure(url: &Url) -> bool {
+/// or over plain HTTP to the loopback interface, and that only when the
+/// registry asked for is itself on loopback (`local`). A registry on the
+/// network may not send aw, or a credential, to a service on this machine.
+fn secure(url: &Url, local: bool) -> bool {
     match url.scheme() {
         "https" => true,
-        "http" => url.host_str().is_some_and(|host| {
-            let ip = host.trim_start_matches('[').trim_end_matches(']');
-            host.eq_ignore_ascii_case("localhost") || ip.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-        }),
+        "http" => local && loopback(url),
         _ => false,
     }
+}
+
+/// Whether `url` names the loopback interface.
+fn loopback(url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        let ip = host.trim_start_matches('[').trim_end_matches(']');
+        host.eq_ignore_ascii_case("localhost") || ip.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 /// Follows redirects to secure URLs only (see [`secure`]): a registry or
@@ -256,7 +275,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= MAX_REDIRECTS {
             attempt.error("too many redirects")
-        } else if secure(attempt.url()) {
+        } else if secure(attempt.url(), attempt.previous().first().is_some_and(loopback)) {
             attempt.follow()
         } else {
             let refused = format!("refused a redirect to {}, which is not HTTPS", attempt.url());
@@ -430,7 +449,8 @@ mod tests {
 
     #[test]
     fn plain_http_goes_to_loopback_only() {
-        let secure = |url: &str| secure(&Url::parse(url).unwrap());
+        let remote = |url: &str| secure(&Url::parse(url).unwrap(), false);
+        let secure = |url: &str| secure(&Url::parse(url).unwrap(), true);
         for allowed in [
             "https://ghcr.io/token",
             "https://203.0.113.9/token",
@@ -451,6 +471,15 @@ mod tests {
             "file:///etc/passwd",
         ] {
             assert!(!secure(refused), "{refused}");
+        }
+        // A registry on the network cannot name a service on this machine.
+        assert!(remote("https://ghcr.io/token"));
+        for refused in [
+            "http://localhost:5000/token",
+            "http://127.0.0.1:5000/token",
+            "http://[::1]/x",
+        ] {
+            assert!(!remote(refused), "{refused}");
         }
     }
 

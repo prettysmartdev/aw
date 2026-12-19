@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::io::{self, IsTerminal, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use aw_command::{
     Console, ConsoleInfo, ConsoleSettings, Key, LineStart, NamedKey, OutputStyle, SlashCommands, Status, StatusLine,
@@ -138,8 +139,46 @@ fn readline(
     }
 }
 
+/// How long [`drain_typed_ahead`] waits to learn that nothing more is
+/// buffered.
+const TYPED_AHEAD_POLL: Duration = Duration::from_millis(1);
+
+/// Takes the keys already typed out of the terminal's buffer, in raw mode,
+/// when a question opens: typed before it was shown, they were not meant
+/// as its answer. With the turn's input row open in `block` their text goes
+/// into the row; otherwise they are dropped. Whether Ctrl-C was among them.
+pub(crate) fn drain_typed_ahead(block: Option<&StatusBlock>) -> io::Result<bool> {
+    let mut interrupted = false;
+    // Not zero: crossterm's terminal reader never looks at the terminal
+    // when it is given no time at all.
+    while event::poll(TYPED_AHEAD_POLL)? {
+        let event = event::read()?;
+        let in_row =
+            block.and_then(|block| block.edit_input(|line| crate::turninput::apply_typed_ahead(&event, Some(line))));
+        interrupted |= in_row.unwrap_or_else(|| crate::turninput::apply_typed_ahead(&event, None));
+    }
+    Ok(interrupted)
+}
+
+/// Takes the keys already typed out of the terminal's buffer before aw
+/// shows a question of its own, so none of them answers it: their text goes
+/// into the turn's input row when one is open in `block`. Whether Ctrl-C
+/// was among them.
+pub(crate) fn take_typed_ahead(block: &Arc<StatusBlock>) -> io::Result<bool> {
+    let _question = Question::begin(block);
+    crate::turninput::enable_raw()?;
+    let interrupted = drain_typed_ahead(Some(block));
+    if !block.input_open() {
+        crate::turninput::disable_raw()?;
+    }
+    interrupted
+}
+
 /// Reads one keypress in raw mode. Raw mode stays on when the turn's input
 /// row is open in `block`: the row needs it, and takes the keys back after.
+/// The keys typed before the question was shown are gone by now: the input
+/// row took them, or [`StatusBlock::write_hook`] discarded them before it
+/// showed the question's text.
 fn read_key(block: &StatusBlock) -> Result<Key, TerminalError> {
     let io_error = |error: io::Error| TerminalError::Io(error.to_string());
     crate::turninput::enable_raw().map_err(io_error)?;

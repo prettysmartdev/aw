@@ -9,6 +9,11 @@
 //! submits, asks a question it needs answered and runs it again with the
 //! answer. A line that names no command, such as `/etc/hosts: what is
 //! it?`, is a message.
+//!
+//! Commands are dispatched only in a chat, where a person types each line
+//! at the terminal. The prompt of a one-shot run and lines read from a pipe
+//! may be text nobody typed, so there every line is a message, also one
+//! that starts with `/`.
 
 use aw::commands::{CommandError, CommandInfo, Outcome};
 use aw::prelude::*;
@@ -43,10 +48,15 @@ enum Line {
 }
 
 impl Line {
-    fn parse(text: String) -> Self {
+    /// Reads a line. Only `interactive` input, typed by a person in a chat,
+    /// can be a command: anything else is a message as it is.
+    fn parse(text: String, interactive: bool) -> Self {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Line::Blank;
+        }
+        if !interactive {
+            return Line::Message(text);
         }
         let word = trimmed
             .strip_prefix('/')
@@ -99,7 +109,7 @@ impl Input for Stdin {
                 Err(TerminalError::Interrupted) => continue,
                 Err(error) => return Err(error.into()),
             };
-            match Line::parse(text) {
+            match Line::parse(text, info.chat) {
                 Line::Blank => {}
                 Line::Message(text) => return Ok(Some(Message::user(text))),
                 Line::Quit => return Ok(None),
@@ -287,34 +297,57 @@ mod tests {
 
     #[test]
     fn slash_commands_are_dispatched() {
-        assert_eq!(Line::parse("/help".into()), Line::Help);
-        assert_eq!(Line::parse("  /quit \n".into()), Line::Quit);
-        assert_eq!(Line::parse("/nope".into()), Line::Command("/nope".into()));
+        assert_eq!(Line::parse("/help".into(), true), Line::Help);
+        assert_eq!(Line::parse("  /quit \n".into(), true), Line::Quit);
+        assert_eq!(Line::parse("/nope".into(), true), Line::Command("/nope".into()));
         assert_eq!(
-            Line::parse("/model claude-sonnet-5-5\n".into()),
+            Line::parse("/model claude-sonnet-5-5\n".into(), true),
             Line::Command("/model claude-sonnet-5-5".into())
         );
         assert_eq!(
-            Line::parse("/router:route".into()),
+            Line::parse("/router:route".into(), true),
             Line::Command("/router:route".into())
         );
-        assert_eq!(Line::parse(" \n".into()), Line::Blank);
-        assert_eq!(Line::parse("hello".into()), Line::Message("hello".into()));
+        assert_eq!(Line::parse(" \n".into(), true), Line::Blank);
+        assert_eq!(Line::parse("hello".into(), true), Line::Message("hello".into()));
     }
 
     #[test]
     fn paths_are_messages() {
         assert_eq!(
-            Line::parse("/etc/hosts: what is it?".into()),
+            Line::parse("/etc/hosts: what is it?".into(), true),
             Line::Message("/etc/hosts: what is it?".into())
         );
-        assert_eq!(Line::parse("/".into()), Line::Message("/".into()));
-        assert_eq!(Line::parse("/Users/me".into()), Line::Message("/Users/me".into()));
+        assert_eq!(Line::parse("/".into(), true), Line::Message("/".into()));
+        assert_eq!(Line::parse("/Users/me".into(), true), Line::Message("/Users/me".into()));
     }
 
     #[test]
     fn help_lists_every_command() {
         assert_eq!(help(false, &[]), "/help  list these commands\n/quit  end the chat\n");
         assert!(help(true, &[]).starts_with("\x1b[36m/help\x1b[0m  "));
+    }
+
+    #[test]
+    fn input_nobody_typed_is_never_a_command() {
+        for line in [
+            "/help",
+            "/quit",
+            "/set gate.allow [\"shell\"]",
+            "/deploy now",
+            "  /compact\n",
+        ] {
+            assert_eq!(
+                Line::parse(line.to_string(), false),
+                Line::Message(line.to_string()),
+                "{line}"
+            );
+            assert!(
+                !matches!(Line::parse(line.to_string(), true), Line::Message(_)),
+                "{line}"
+            );
+        }
+        assert_eq!(Line::parse(" \n".into(), false), Line::Blank);
+        assert_eq!(Line::parse("hello".into(), false), Line::Message("hello".into()));
     }
 }

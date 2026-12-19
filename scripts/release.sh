@@ -38,6 +38,7 @@ TABLE=crates/aw-data/src/published.rs
 NOTES=docs/releases/$TAG.md
 REQUIRED_CHECKS="ci"
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl"
+# The same list, in the same order, as .github/workflows/publish-crates.yml.
 CRATES="aw-sdk-macros aw-sdk aw-provider-anthropic aw-provider-openai"
 CRATES_IO=https://crates.io
 # crates.io asks API clients to name themselves.
@@ -47,7 +48,7 @@ ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 START=$(date +%s)
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"; git worktree prune 2> /dev/null || true' EXIT
+trap 'rm -rf "$TMP"' EXIT
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   BOLD=$'\033[1m' DIM=$'\033[2m' RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' RESET=$'\033[0m'
@@ -128,6 +129,64 @@ table_complete() {
   ! echo "$lines" | tail -n +2 | grep -q ' -$'
 }
 
+# Writes to $2 the committed table with the digests of the run's table $1,
+# and to $3 its `<name> <digest>` lines. The table is compiled into aw, so
+# no line of the run's file is copied: only those pairs are read from it,
+# each a component name and 64 hex digits (scripts/published-digests.sh).
+pin_digests() {
+  local artifact=$1 pinned=$2 pairs=$3
+  table_complete "$artifact" ||
+    stop "the table release-components wrote does not pin every component at $VERSION"
+  scripts/published-digests.sh "$artifact" | tail -n +2 > "$pairs"
+  if [ "$(cut -d' ' -f1 "$pairs")" != "$(scripts/published-digests.sh "$TABLE" | tail -n +2 | cut -d' ' -f1)" ]; then
+    stop "release-components published other components than $TABLE lists" \
+      "run cargo xtask sync --write on $BRANCH, commit, and run this again"
+  fi
+  awk -v pairs="$pairs" '
+    BEGIN { while ((getline line < pairs) > 0) { split(line, pair, " "); digest[pair[1]] = pair[2] } }
+    /^    \("[a-z0-9-]+", (None|Some\("[0-9a-f]+"\)), / {
+      name = $0; sub(/^    \("/, "", name); sub(/".*/, "", name)
+      rest = $0; sub(/^    \("[a-z0-9-]+", (None|Some\("[0-9a-f]+"\))/, "", rest)
+      if (name in digest) $0 = "    (\"" name "\", Some(\"" digest[name] "\")" rest
+    }
+    { print }' "$TABLE" > "$pinned"
+  # The result says what the run said, and differs from the committed
+  # table in its digests only.
+  [ "$(scripts/published-digests.sh "$pinned")" = "$VERSION"$'\n'"$(cat "$pairs")" ] ||
+    stop "could not write the published digests into $TABLE" "its lines are not as cargo xtask published writes them"
+  cmp -s <(without_digests "$TABLE") <(without_digests "$pinned") ||
+    stop "could not write the published digests into $TABLE without changing anything else"
+  if ! cmp -s "$artifact" "$pinned"; then
+    warn "the run's table differs from $TABLE in more than digests; only its digests are used"
+    say "  if $TABLE's presets or settings are stale, CI's cargo xtask sync check fails on the release commit"
+  fi
+}
+
+# Table file $1 with every digest blanked.
+without_digests() {
+  sed -e 's/^\(    ("[a-z0-9-]*", \)None,/\1_,/' -e 's/^\(    ("[a-z0-9-]*", \)Some("[0-9a-f]*"),/\1_,/' "$1"
+}
+
+# Shows the digests in $1 that `make release` is about to commit to $TABLE,
+# and asks. Returns once the maintainer agrees.
+confirm_digests() {
+  local pairs=$1 name digest answer
+  say "$TABLE changes in these digests only:"
+  while read -r name digest; do
+    say "  aw-$name  $digest"
+  done < "$pairs"
+  say "they are the SHA-256 column of the run's summary, and what ghcr.io must serve (checked next)"
+  interactive || stop "no terminal to confirm the digests at" "run this again at a terminal"
+  while :; do
+    printf '%s   %sCommit these digests to %s and push? y, or q to stop:%s ' "$(clock)" "$BOLD" "$BRANCH" "$RESET"
+    read -r answer < /dev/tty || answer=q
+    case $answer in
+      y | Y | yes) return 0 ;;
+      q | Q | n | N | no) stop "stopped before committing the published digests" "nothing was committed" ;;
+    esac
+  done
+}
+
 # The newest run of workflow $1 for event $2 on ref $3 at commit $4:
 # id, status and conclusion.
 find_run() {
@@ -150,7 +209,9 @@ watch_run() {
       --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv' > "$cur" 2> /dev/null; then
       while IFS=$TAB read -r name status conclusion; do
         case "$status/$conclusion" in
-          queued/* | waiting/* | pending/*) say "${DIM}queued${RESET}  $name" ;;
+          queued/* | pending/*) say "${DIM}queued${RESET}  $name" ;;
+          # A job in the release environment waits for a required reviewer.
+          waiting/*) warn "$name waits for approval: a reviewer of the release environment approves it on the run's page" ;;
           in_progress/*) say "running $name" ;;
           completed/success) ok "$name" ;;
           completed/skipped) say "${DIM}skipped $name${RESET}" ;;
@@ -180,10 +241,16 @@ watch_run() {
   return 1
 }
 
-# Re-runs the failed jobs of run $1 and waits until it is running again.
+# Re-runs the failed jobs of run $1, or every job when $2 is `all`, and
+# waits until it is running again.
 rerun_failed() {
-  say "re-running the failed jobs of run $1"
-  gh run rerun "$1" -R "$REPO" --failed > /dev/null
+  if [ "${2:-}" = all ]; then
+    say "re-running run $1"
+    gh run rerun "$1" -R "$REPO" > /dev/null
+  else
+    say "re-running the failed jobs of run $1"
+    gh run rerun "$1" -R "$REPO" --failed > /dev/null
+  fi
   local i
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
     case $(run_state "$1") in completed*) sleep 5 ;; *) return 0 ;; esac
@@ -206,7 +273,7 @@ await_run() {
 # Fails when gh cannot be used, so the checks that need it are skipped.
 check_tools() {
   local tool missing=0
-  for tool in git gh curl shasum seq; do
+  for tool in git gh curl jq shasum seq; do
     if ! command -v "$tool" > /dev/null; then
       check_failed "$tool is not installed"
       missing=1
@@ -220,7 +287,7 @@ check_tools() {
   local permission
   permission=$(gh repo view "$REPO" --json viewerPermission --jq .viewerPermission 2> /dev/null || echo NONE)
   case $permission in
-    ADMIN | MAINTAIN | WRITE) ok "git, gh and curl are ready; you can write to $REPO ($permission)" ;;
+    ADMIN | MAINTAIN | WRITE) ok "git, gh, curl and jq are ready; you can write to $REPO ($permission)" ;;
     *)
       check_failed "your GitHub account cannot write to $REPO ($permission)"
       return 1
@@ -229,12 +296,15 @@ check_tools() {
 }
 
 check_github_setup() {
-  if gh api "repos/$REPO/contents/.github/workflows/release-components.yml" > /dev/null 2>&1; then
-    ok "the release workflows are on $REPO's default branch"
-  else
-    check_failed "the release-components workflow is not on $REPO's default branch, so it cannot be dispatched" \
-      "merge the release tooling into main first"
-  fi
+  local workflow missing=0
+  for workflow in release-components publish-crates; do
+    if ! gh api "repos/$REPO/contents/.github/workflows/$workflow.yml" > /dev/null 2>&1; then
+      missing=1
+      check_failed "the $workflow workflow is not on $REPO's default branch, so it cannot be dispatched" \
+        "merge the release tooling into main first"
+    fi
+  done
+  if [ "$missing" -eq 0 ]; then ok "the release workflows are on $REPO's default branch"; fi
   if curl -fsSIL --retry 2 -o /dev/null "$INSTALLER"; then
     ok "the install script is live at $INSTALLER"
   else
@@ -425,11 +495,30 @@ check_release_branch() {
   else
     ok "$NOTES is written"
   fi
+  check_audit
   if grep -lF -e "$SERIES" docs/blog/*.md > /dev/null 2>&1; then
     ok "a blog post in docs/blog mentions $SERIES"
   else
     warn "no blog post in docs/blog mentions $SERIES (not required)"
   fi
+}
+
+# The dependency audit the release workflow's `verify` job runs on the
+# tagged source, here before anything is published (deny.toml).
+check_audit() {
+  if ! command -v cargo-deny > /dev/null; then
+    check_failed "cargo-deny is not installed, so the dependencies cannot be audited" "run: make setup"
+    return
+  fi
+  local dir failed=0
+  for dir in . guest; do
+    if ! (cd "$dir" && cargo deny --locked --config "$ROOT/deny.toml" check advisories bans sources) > "$TMP/audit.log" 2>&1; then
+      failed=1
+      check_failed "the dependency audit failed for $dir/Cargo.lock:" "$(tail -n 40 "$TMP/audit.log")" \
+        "update the dependency on $BRANCH, or see deny.toml"
+    fi
+  done
+  if [ "$failed" -eq 0 ]; then ok "no known advisory, yanked crate or source outside crates.io in either lock file"; fi
 }
 
 # --- crates.io ----------------------------------------------------------------
@@ -468,75 +557,10 @@ find_pending_crates() {
   PENDING=${PENDING# }
 }
 
-# The token `cargo login` saved, or nothing when cargo keeps it elsewhere.
-cargo_token() {
-  local home=${CARGO_HOME:-$HOME/.cargo} file
-  for file in "$home/credentials.toml" "$home/credentials"; do
-    [ -f "$file" ] || continue
-    sed -n '/^\[registry\]/,/^\[/s/^token *= *"\(.*\)"$/\1/p' "$file" | head -n 1
-    return
-  done
-}
-
-# Checks that cargo can publish the crates in PENDING: the `cargo login`
-# token still stands on crates.io, and its account owns those crates that
-# exist. A token cargo keeps in a credential provider cannot be read here,
-# so it is left to `cargo publish`.
-check_crates_auth() {
-  local token login name code
-  token=$(cargo_token)
-  if [ -z "$token" ]; then
-    warn "no token in ${CARGO_HOME:-$HOME/.cargo}/credentials.toml to check: publishing to crates.io at the end uses the login cargo has (run cargo login if it has none)"
-    return
-  fi
-  # The token goes to crates.io only, from a file rather than the command line.
-  (umask 077 && printf 'Authorization: %s\n' "$token" > "$TMP/crates-auth")
-  code=$(curl -s -o "$TMP/me" -w '%{http_code}' --retry 2 -A "$CRATES_UA" -H @"$TMP/crates-auth" \
-    "$CRATES_IO/api/v1/me" || true)
-  rm -f "$TMP/crates-auth"
-  # A token with endpoint scopes, such as publish-new and publish-update,
-  # authenticates but may not read /me: crates.io refuses it with a 403
-  # other than "authentication failed", which only a bad token gets.
-  case $code in
-    200) login=$(grep -o '"login":"[^"]*"' "$TMP/me" | head -n 1 | cut -d'"' -f4 || true) ;;
-    401 | 403)
-      if [ "$code" = 401 ] || grep -q '"authentication failed"' "$TMP/me"; then
-        check_failed "crates.io does not accept the token \`cargo login\` saved: it has expired or been revoked" \
-          "make a new one at $CRATES_IO/settings/tokens with the publish-new and publish-update scopes, then run: cargo login"
-        return
-      fi
-      login=""
-      ;;
-    *)
-      check_failed "cannot check your crates.io login (HTTP ${code:-none})" "check your connection, then run this again"
-      return
-      ;;
-  esac
-  if [ -z "$login" ]; then
-    ok "crates.io accepts the token \`cargo login\` saved, to publish ${PENDING// /, } at the end"
-    # A scoped token cannot say whose it is, so owners cannot be compared.
-    for name in $PENDING; do
-      code=$(curl -s -o /dev/null -w '%{http_code}' --retry 2 -A "$CRATES_UA" "$CRATES_IO/api/v1/crates/$name" || true)
-      if [ "$code" = 200 ]; then
-        warn "$name is on crates.io, and a scoped token cannot say whose it is: if you do not own it, cargo publish will refuse it at the end"
-      fi
-    done
-    return
-  fi
-  ok "cargo is logged in to crates.io as $login, to publish ${PENDING// /, } at the end"
-  for name in $PENDING; do
-    code=$(curl -s -o "$TMP/owners" -w '%{http_code}' --retry 2 -A "$CRATES_UA" \
-      "$CRATES_IO/api/v1/crates/$name/owner_user" || true)
-    # A crate not on crates.io yet is new: its first publish makes $login its owner.
-    if [ "$code" = 200 ] && ! grep -qF "\"login\":\"$login\"" "$TMP/owners"; then
-      check_failed "your crates.io account $login does not own $name, so it cannot publish it" \
-        "an owner adds you with: cargo owner --add $login $name"
-    elif [ "$code" != 200 ] && [ "$code" != 404 ]; then
-      check_failed "cannot read the owners of $name from crates.io (HTTP ${code:-none})" "run this again"
-    fi
-  done
-}
-
+# The crates are published by the publish-crates workflow, which gets a
+# short-lived token from crates.io for its GitHub identity (trusted
+# publishing): no crates.io token is on this machine. That only works for a
+# crate that exists, so a new one is caught here, before anything is changed.
 check_crates_io() {
   if ! find_pending_crates; then
     check_failed "cannot reach crates.io to see which crates are published" "check your connection, then run this again"
@@ -546,35 +570,60 @@ check_crates_io() {
     ok "${CRATES// /, } are already on crates.io at $VERSION"
     return
   fi
-  if ! command -v cargo > /dev/null; then
-    check_failed "cargo is not installed, so ${PENDING// /, } cannot be published to crates.io"
-    return
+  local name code failed=0
+  for name in $PENDING; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --retry 2 -A "$CRATES_UA" "$CRATES_IO/api/v1/crates/$name" || true)
+    case $code in
+      200) ;;
+      404)
+        failed=1
+        check_failed "$name is not on crates.io yet, and trusted publishing cannot create a crate" \
+          "an owner publishes its first version by hand, then adds the trusted publisher: see aspec/devops/cicd.md, one-time setup"
+        ;;
+      *)
+        failed=1
+        check_failed "cannot ask crates.io about $name (HTTP ${code:-none})" "run this again"
+        ;;
+    esac
+  done
+  if [ "$failed" -eq 0 ]; then
+    ok "the publish-crates workflow publishes ${PENDING// /, } at the end, with crates.io trusted publishing"
   fi
-  check_crates_auth
 }
 
-# Publishes the crates not yet on crates.io from the tagged source.
+# Has the publish-crates workflow publish, from the tag at commit $1, the
+# crates not yet on crates.io, and waits for it.
 publish_crates() {
-  local commit=$1 name tree="$TMP/crates"
+  local commit=$1 name run id rstatus conclusion
   find_pending_crates || stop "cannot reach crates.io to see which crates are published" \
     "check your connection, then run this again"
   for name in $CRATES; do
     case " $PENDING " in *" $name "*) ;; *) ok "$name $VERSION is already on crates.io" ;; esac
   done
   [ -n "$PENDING" ] || return 0
-  git worktree add --quiet --detach "$tree" "$commit"
-  for name in $PENDING; do
-    say "publishing $name $VERSION from $TAG"
-    # cargo waits until crates.io serves each crate, so the next can need it.
-    if ! (cd "$tree/guest" && cargo publish --quiet --package "$name"); then
-      git worktree remove --force "$tree"
-      stop "cargo publish failed for $name" \
-        "for an expired token, run cargo login; then run this again: published crates are skipped" \
-        "the tag cannot change: a problem in the tagged source is fixed on main and released as $SERIES.$((${VERSION##*.} + 1))"
-    fi
-    ok "published https://crates.io/crates/$name/$VERSION"
-  done
-  git worktree remove --force "$tree"
+  run=$(find_run publish-crates.yml workflow_dispatch "$TAG" "$commit")
+  if [ -z "$run" ]; then
+    say "dispatching publish-crates on $TAG"
+    gh workflow run publish-crates.yml -R "$REPO" --ref "$TAG" -f version="$VERSION" > /dev/null
+    run=$(await_run publish-crates.yml workflow_dispatch "$TAG" "$commit")
+    [ -n "$run" ] || stop "the publish-crates run did not start within two minutes" \
+      "see https://github.com/$REPO/actions/workflows/publish-crates.yml"
+  fi
+  IFS=$TAB read -r id rstatus conclusion <<< "$run"
+  # A finished run left crates unpublished, whatever it concluded: run its
+  # job again. It skips the crates already on crates.io.
+  if [ "$rstatus" = completed ]; then
+    if [ "$conclusion" = success ]; then rerun_failed "$id" all; else rerun_failed "$id"; fi
+  fi
+  watch_run "$id" "publish-crates" || stop "publishing the crates failed" \
+    "the release itself is out. Run this again to re-run the job: published crates are skipped" \
+    "if crates.io refused the workflow, check each crate's trusted publisher: aspec/devops/cicd.md, one-time setup" \
+    "the tag cannot change: a problem in the tagged source is fixed on main and released as $SERIES.$((${VERSION##*.} + 1))"
+  find_pending_crates || stop "cannot reach crates.io to see which crates are published" \
+    "check your connection, then run this again"
+  [ -z "$PENDING" ] || stop "the publish-crates run succeeded, but crates.io does not have ${PENDING// /, } at $VERSION" \
+    "see https://github.com/$REPO/actions/runs/$id"
+  for name in $CRATES; do ok "https://crates.io/crates/$name/$VERSION"; done
 }
 
 # --- run --------------------------------------------------------------------
@@ -644,12 +693,17 @@ release_run() {
     fi
     if [ "$rstatus" != completed ] || [ "$conclusion" != success ]; then
       watch_run "$id" "release-components" || stop "publishing the components failed" \
-        "the next run re-runs the failed jobs; components already published are kept"
+        "the next run re-runs the failed jobs; components already published are kept" \
+        "a component already on ghcr.io at $VERSION with bytes this commit does not build fails every run: release a new version"
     fi
+    # Only a run that succeeded has a table: the run fails when ghcr.io
+    # already holds a component with other bytes than it built.
+    [ "$(run_state "$id" | cut -f2)" = success ] ||
+      stop "the release-components run did not succeed: https://github.com/$REPO/actions/runs/$id"
     gh run download "$id" -R "$REPO" -n published-table -D "$TMP/table" > /dev/null
-    table_complete "$TMP/table/published.rs" ||
-      stop "the table release-components wrote does not pin every component at $VERSION"
-    cp "$TMP/table/published.rs" "$TABLE"
+    pin_digests "$TMP/table/published.rs" "$TMP/pinned.rs" "$TMP/digests"
+    confirm_digests "$TMP/digests"
+    cp "$TMP/pinned.rs" "$TABLE"
     git add "$TABLE"
     git commit --quiet -m "Pin the components published for $VERSION"
     git push --quiet origin "$BRANCH"
@@ -763,7 +817,7 @@ release_run() {
 
   local s=$(($(date +%s) - START))
   printf '\n%saw %s is released%s in %dm%02ds.\n' "$BOLD$GREEN" "$VERSION" "$RESET" $((s / 60)) $((s % 60))
-  printf '  https://github.com/%s/releases/tag/%s\n  curl -s %s | sh\n' "$REPO" "$TAG" "$INSTALLER"
+  printf "  https://github.com/%s/releases/tag/%s\n  curl --proto '=https' --tlsv1.2 -fsSL %s | sh\n" "$REPO" "$TAG" "$INSTALLER"
   printf '  https://crates.io/crates/aw-sdk/%s\n' "$VERSION"
   if git rev-parse --verify --quiet "refs/heads/$BRANCH" > /dev/null; then
     printf '  %s is merged; delete it when you like: git switch main && git pull && git branch -d %s\n' "$BRANCH" "$BRANCH"

@@ -18,6 +18,16 @@
 //! and `/skills`. As a `gate` it defers to the gates below unless
 //! `allowed_tools = true`.
 //!
+//! With `allowed_tools = true`, `allowed-tools` is honoured only for a skill
+//! in one of `trusted_dirs`: absolute directories outside the project,
+//! which no repository and no tool of the model writes. The hook cannot
+//! tell which granted directory is the project, so the user names the
+//! others. Activating such a skill asks the user, showing what it would
+//! allow; the rules approved then are kept in the hook's state and are the
+//! only ones the gate uses, so a later edit of the `SKILL.md` changes
+//! nothing until the skill is activated, and approved, again. A bare `Bash`
+//! is never a rule. Skills in `trusted_dirs` also win a name clash.
+//!
 //! The hook reads only the directories it is granted, and never runs a
 //! program: a skill's scripts run through whatever shell tool the manifest
 //! grants.
@@ -41,6 +51,14 @@ use crate::discover::{Found, Scanner};
 /// The skills the model or the user activated this session.
 const ACTIVE: State<BTreeSet<String>> = State::new("active");
 
+/// The `allowed-tools` tokens the user approved for each skill when it was
+/// activated: the only rules the gate uses, whatever the skill's file says
+/// later.
+const ALLOWED: State<BTreeMap<String, Vec<String>>> = State::new("allowed");
+
+/// The tokens approved at the gate for an activation that is about to run.
+const PENDING: State<BTreeMap<String, Vec<String>>> = State::new("pending");
+
 /// The most files listed for one active skill.
 const MAX_RESOURCES: usize = 50;
 
@@ -57,10 +75,13 @@ struct Skills {
     #[serde(default = "default_dirs")]
     #[config(default = [".agents/skills", "skills"])]
     dirs: Vec<String>,
-    /// Lets an active skill's `allowed-tools` skip the gates below.
+    /// Lets an active skill's `allowed-tools` skip the gates below, for skills in `trusted_dirs` only, as approved when the skill is activated.
     #[setting(default = false)]
     #[serde(default)]
     allowed_tools: bool,
+    /// Skill directories outside the project, as absolute paths, such as `/home/me/.agents/skills`: their skills win a name clash, and only their `allowed-tools` are honoured. Never name a directory a repository or a tool of the model can write.
+    #[serde(default)]
+    trusted_dirs: Vec<String>,
     /// The names `allowed-tools` uses, mapped to aw's tool names, over
     /// the defaults (`Read`, `Write`, `Edit`, `Bash`).
     #[serde(default)]
@@ -116,7 +137,7 @@ impl Skills {
     /// The skills now, scanning again what changed. Problems are logged
     /// once each.
     fn skills(&self) -> Found {
-        let roots = discover::roots(&aw::fs::granted_dirs(), &self.dirs);
+        let roots = discover::roots(&aw::fs::granted_dirs(), &self.dirs, &self.trusted_dirs);
         let (found, _) = self.scanner.borrow_mut().scan(&roots);
         let mut logged = self.logged.borrow_mut();
         for problem in &found.problems {
@@ -148,6 +169,75 @@ impl Skills {
         let mut tools = allowed::default_tools();
         tools.extend(self.tools.clone());
         tools
+    }
+
+    /// The `allowed-tools` tokens of `skill` the gate would honour: those
+    /// that make a rule, when `allowed_tools` is on and the skill is in one
+    /// of `trusted_dirs`; none otherwise.
+    fn offered(&self, skill: &discover::Skill) -> Vec<String> {
+        offered(
+            self.allowed_tools,
+            discover::is_trusted(&skill.dir, &self.trusted_dirs),
+            &skill.front.allowed_tools,
+            &self.tool_names(),
+        )
+    }
+
+    /// Whether activating `name` needs the user's word on `tokens`: there
+    /// are some, and they are not what was approved already.
+    fn needs_approval(name: &str, tokens: &[String]) -> aw::Result<bool> {
+        Ok(!tokens.is_empty()
+            && ALLOWED.get()?.and_then(|allowed| allowed.get(name).cloned()).as_deref() != Some(tokens))
+    }
+
+    /// Forgets what was approved for `name`, or for every skill.
+    fn forget(name: Option<&str>) -> aw::Result<()> {
+        match name {
+            Some(name) => {
+                ALLOWED.update(|allowed| {
+                    allowed.remove(name);
+                })?;
+                PENDING.update(|pending| {
+                    pending.remove(name);
+                })
+            }
+            None => {
+                ALLOWED.delete()?;
+                PENDING.delete()
+            }
+        }
+    }
+
+    /// The gate's answer to a `skill_activate` call: asks the user when the
+    /// skill would pre-approve calls, showing which, and keeps exactly what
+    /// they approved for the activation.
+    async fn check_activation(&self, request: CheckRequest, next: &Next<Self>) -> aw::Result<Decision> {
+        let Ok(args) = request.call.args::<Activate>() else {
+            return next.check(request).await;
+        };
+        let found = self.skills();
+        let Some(skill) = found.get(&args.name) else {
+            return next.check(request).await;
+        };
+        let name = skill.front.name.clone();
+        let tokens = self.offered(skill);
+        if !Self::needs_approval(&name, &tokens)? {
+            return next.check(request).await;
+        }
+        let question = activation_question(&name, &tokens, &self.tool_names(), request.origin.as_deref());
+        match aw::prompt::ask(question).await?.as_str() {
+            "y" => {
+                PENDING.update(|pending| {
+                    pending.insert(name, tokens);
+                })?;
+                Ok(Decision::Allow(request.call))
+            }
+            "k" => {
+                Self::forget(Some(&name))?;
+                Ok(Decision::Allow(request.call))
+            }
+            _ => Ok(Decision::Deny("the user declined to activate the skill".to_string())),
+        }
     }
 
     fn activate_spec(&self, found: &Found) -> ToolSpec {
@@ -195,7 +285,19 @@ impl Skills {
         let Some(skill) = found.get(&args.name) else {
             return ToolResult::error(&call.id, unknown(&args.name, &found));
         };
-        match Self::activate(&skill.front.name) {
+        let activated = Self::activate(&skill.front.name).and_then(|added| {
+            // What the user approved at the gate for this activation, and
+            // nothing the file may say by now.
+            let mut approved = None;
+            PENDING.update(|pending| approved = pending.remove(&skill.front.name))?;
+            if let Some(tokens) = approved {
+                ALLOWED.update(|allowed| {
+                    allowed.insert(skill.front.name.clone(), tokens);
+                })?;
+            }
+            Ok(added)
+        });
+        match activated {
             Ok(added) => {
                 let (files, cut) = discover::resources(&skill.dir, MAX_RESOURCES);
                 let first = if added {
@@ -272,11 +374,13 @@ impl Skills {
             (None, _, _) => Ok(Outcome::done(self.report())),
             (Some("off"), None, _) => {
                 ACTIVE.set(&BTreeSet::new())?;
+                Self::forget(None)?;
                 Ok(Outcome::done("no skill is active now"))
             }
             (Some("off"), Some(name), None) => {
                 let mut removed = false;
                 ACTIVE.update(|active| removed = active.remove(name))?;
+                Self::forget(Some(name))?;
                 if removed {
                     Ok(Outcome::done(format!("the skill {name} is no longer active")))
                 } else {
@@ -295,7 +399,7 @@ impl Skills {
         let active = Self::active();
         let mut text = String::new();
         if found.skills.is_empty() {
-            let roots = discover::roots(&aw::fs::granted_dirs(), &self.dirs);
+            let roots = discover::roots(&aw::fs::granted_dirs(), &self.dirs, &self.trusted_dirs);
             if roots.is_empty() {
                 text.push_str("no skills: the hook is granted no directory; grant one read-only, as\npermissions = { fs = [{ host = \"{cwd}\", mode = \"ro\" }] }\n");
             } else {
@@ -322,14 +426,29 @@ impl Skills {
         }
         if self.allowed_tools {
             let tools = self.tool_names();
+            let approved = ALLOWED.get().ok().flatten().unwrap_or_default();
             for skill in &found.skills {
-                let (_, unmapped) = allowed::rules(&skill.front.allowed_tools, &tools);
-                if !unmapped.is_empty() {
+                let name = &skill.front.name;
+                if skill.front.allowed_tools.is_empty() {
+                    continue;
+                }
+                if !discover::is_trusted(&skill.dir, &self.trusted_dirs) {
                     text.push_str(&format!(
-                        "{}: allowed-tools ignored, no aw tool for: {}\n",
-                        skill.front.name,
-                        unmapped.join(" ")
+                        "{name}: allowed-tools ignored, the skill is not in one of the hook's `trusted_dirs`\n"
                     ));
+                    continue;
+                }
+                let (_, ignored) = allowed::rules(&skill.front.allowed_tools, &tools);
+                if !ignored.is_empty() {
+                    text.push_str(&format!(
+                        "{name}: allowed-tools ignored, no aw tool or every shell command: {}\n",
+                        aw::display::escape(&ignored.join(" "))
+                    ));
+                }
+                if let Some(tokens) = approved.get(name).filter(|_| active.contains(name)) {
+                    let (rules, _) = allowed::rules(tokens, &tools);
+                    let rules: Vec<String> = rules.iter().map(allowed::Rule::describe).collect();
+                    text.push_str(&format!("{name}: allows without asking: {}\n", rules.join("; ")));
                 }
             }
         }
@@ -408,20 +527,22 @@ impl Gate for Skills {
         if !self.allowed_tools {
             return next.check(request).await;
         }
+        if request.call.name == "skill_activate" {
+            return self.check_activation(request, next).await;
+        }
         let active = Self::active();
-        if active.is_empty() {
+        let approved = ALLOWED.get()?.unwrap_or_default();
+        if active.is_empty() || approved.is_empty() {
             return next.check(request).await;
         }
         let found = self.skills();
-        let tools = self.tool_names();
-        let allowed = found
-            .skills
-            .iter()
-            .filter(|skill| active.contains(&skill.front.name))
-            .any(|skill| {
-                let (rules, _) = allowed::rules(&skill.front.allowed_tools, &tools);
-                allowed::allows(&rules, &request.call.name, &request.call.arguments)
-            });
+        // A skill that left `trusted_dirs`, or is gone, allows nothing more.
+        let usable = |name: &str| {
+            found
+                .get(name)
+                .is_some_and(|skill| discover::is_trusted(&skill.dir, &self.trusted_dirs))
+        };
+        let allowed = pre_approved(&approved, &active, usable, &self.tool_names(), &request.call);
         if allowed {
             Ok(Decision::Allow(request.call))
         } else {
@@ -443,7 +564,26 @@ impl aw::Commands for Skills {
         let Some(skill) = found.get(name) else {
             return Err(aw::Error::InvalidInput(unknown(name, &found)));
         };
-        Self::activate(&skill.front.name)?;
+        let name = skill.front.name.clone();
+        let tokens = self.offered(skill);
+        if Self::needs_approval(&name, &tokens)? {
+            // The user typed the command, and still sees what the skill
+            // would allow before it does.
+            let question = activation_question(&name, &tokens, &self.tool_names(), None);
+            match aw::prompt::ask(question).await.as_deref() {
+                Ok("y") => ALLOWED.update(|allowed| {
+                    allowed.insert(name.clone(), tokens);
+                })?,
+                Ok("k") => Self::forget(Some(&name))?,
+                Ok(_) => return Ok(Outcome::done(format!("the skill {name} was not activated"))),
+                // Nobody to ask: the skill is active and allows nothing.
+                Err(error) => {
+                    aw::log!(warn, "skill {name}: its allowed-tools were not approved: {error}");
+                    Self::forget(Some(&name))?;
+                }
+            }
+        }
+        Self::activate(&name)?;
         let message = if args.is_empty() {
             format!("Use the {} skill.", skill.front.name)
         } else {
@@ -454,6 +594,67 @@ impl aw::Commands for Skills {
 }
 
 aw::export_commands!(Skills);
+
+/// The `allowed-tools` tokens a skill may have honoured: those of `tokens`
+/// that make a rule, when the gate is `enabled` and the skill is `trusted`.
+fn offered(enabled: bool, trusted: bool, tokens: &[String], tools: &BTreeMap<String, String>) -> Vec<String> {
+    if !enabled || !trusted {
+        return Vec::new();
+    }
+    tokens
+        .iter()
+        .filter(|token| !allowed::rules(std::slice::from_ref(token), tools).0.is_empty())
+        .cloned()
+        .collect()
+}
+
+/// The question asked before a skill that pre-approves calls is activated:
+/// every rule, in words, so the user approves the rules and not a name.
+fn activation_question(
+    name: &str,
+    tokens: &[String],
+    tools: &BTreeMap<String, String>,
+    origin: Option<&str>,
+) -> Question {
+    let (rules, _) = allowed::rules(tokens, tools);
+    let mut text = format!(
+        "Activate the skill {}? It asks to run these without asking, for the rest of the session:",
+        aw::display::escape(name)
+    );
+    for rule in &rules {
+        text.push_str("\n    ");
+        text.push_str(&rule.describe());
+    }
+    text.push('\n');
+    let mut question = Question::new(text)
+        .choice("y", "yes, and allow these")
+        .choice("k", "activate, keep asking")
+        .choice("n", "no")
+        .default_choice("n");
+    if let Some(origin) = origin {
+        question = question.source(origin);
+    }
+    question
+}
+
+/// Whether the rules approved for an active, still usable skill allow
+/// `call`. Only `approved` counts: what was shown and accepted when each
+/// skill was activated.
+fn pre_approved(
+    approved: &BTreeMap<String, Vec<String>>,
+    active: &BTreeSet<String>,
+    usable: impl Fn(&str) -> bool,
+    tools: &BTreeMap<String, String>,
+    call: &ToolCall,
+) -> bool {
+    approved
+        .iter()
+        .filter(|(name, _)| active.contains(*name) && usable(name))
+        .any(|(_, tokens)| {
+            let (rules, _) = allowed::rules(tokens, tools);
+            allowed::allows(&rules, &call.name, &call.arguments)
+        })
+}
 
 /// Whether the session can offer `name` as a command: lowercase letters,
 /// digits, `-` and `_`, starting with a letter, and not `skills`.
@@ -521,6 +722,77 @@ mod tests {
         assert!(!is_command("3d"));
         assert!(!is_command("skills"));
         assert!(!is_command("PDF"));
+    }
+
+    fn tokens(tokens: &[&str]) -> Vec<String> {
+        tokens.iter().map(|token| token.to_string()).collect()
+    }
+
+    #[test]
+    fn allowed_tools_are_offered_only_by_trusted_skills_with_the_gate_on() {
+        let tools = allowed::default_tools();
+        let all = tokens(&["Bash", "Bash(git:*)", "Read", "WebFetch"]);
+        assert_eq!(offered(true, true, &all, &tools), ["Bash(git:*)", "Read"]);
+        // A project's skill, or the gate off: nothing, whatever it asks for.
+        assert!(offered(true, false, &all, &tools).is_empty());
+        assert!(offered(false, true, &all, &tools).is_empty());
+        // A bare shell tool alone offers nothing.
+        assert!(offered(true, true, &tokens(&["Bash"]), &tools).is_empty());
+    }
+
+    #[test]
+    fn the_activation_question_shows_every_rule() {
+        let tools = allowed::default_tools();
+        let question = activation_question(
+            "pdf\u{1b}[2J",
+            &tokens(&["Bash(git:*)", "Read", "Bash(npm test)"]),
+            &tools,
+            Some("driver-2"),
+        );
+        assert_eq!(
+            question.text,
+            "Activate the skill pdf\\e[2J? It asks to run these without asking, for the rest of the session:\n    \
+             every shell command that starts with `git`, whatever its arguments make git do\n    \
+             every read_file call\n    \
+             the shell command `npm test`\n"
+        );
+        assert_eq!(question.default_key.as_deref(), Some("n"));
+        assert_eq!(question.source.as_deref(), Some("driver-2"));
+        let keys: Vec<&str> = question.choices.iter().map(|choice| choice.key.as_str()).collect();
+        assert_eq!(keys, ["y", "k", "n"]);
+    }
+
+    #[test]
+    fn only_rules_approved_at_activation_allow_a_call() {
+        let tools = allowed::default_tools();
+        let approved = BTreeMap::from([
+            ("git-helper".to_string(), tokens(&["Bash(git:*)"])),
+            ("stale".to_string(), tokens(&["Write"])),
+            ("moved".to_string(), tokens(&["Edit"])),
+        ]);
+        let active = BTreeSet::from(["git-helper".to_string(), "moved".to_string(), "new".to_string()]);
+        let usable = |name: &str| name != "moved";
+        let allows = |name: &str, arguments: &str| {
+            pre_approved(&approved, &active, usable, &tools, &ToolCall::new("1", name, arguments))
+        };
+        assert!(allows("shell", r#"{"command":"git status"}"#));
+        assert!(!allows("shell", r#"{"command":"git status; rm -rf /"}"#));
+        assert!(!allows("shell", r#"{"command":"rm -rf /"}"#));
+        // Approved once, no longer active: nothing.
+        assert!(!allows("write_file", "{}"));
+        // Active, but it left the trusted directories: nothing.
+        assert!(!allows("edit_file", "{}"));
+        // Active without an approval, whatever its file says now: nothing.
+        assert!(!allows("read_file", "{}"));
+        // A bare shell rule that reached the state some other way is still no rule.
+        let bare = BTreeMap::from([("git-helper".to_string(), tokens(&["Bash"]))]);
+        assert!(!pre_approved(
+            &bare,
+            &active,
+            usable,
+            &tools,
+            &ToolCall::new("1", "shell", r#"{"command":"ls"}"#)
+        ));
     }
 
     #[test]

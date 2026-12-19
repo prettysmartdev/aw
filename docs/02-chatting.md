@@ -25,7 +25,7 @@ The first run compiles each component, one spinner line per component, then a si
 
 The input line can show a suggested next message, dim, with `⇥ tab` after it. Tab puts it into the line, where you can edit it or send it with Enter; typing anything else drops it. A suggestion is never sent on its own. The very first run, right after setup, suggests `add a model and usage status line`, which, with the manifest tools setup adds, asks the agent to set up the [status line](#the-status-line). After that, only a hook granted `suggest = true` can suggest a message (see [Capabilities](04-capabilities-and-limits.md#grants)), and only for the next line.
 
-Slash commands are never sent to the model. The input hook answers its own and sends the rest to the session's command registry, which routes each to whoever offers it. With the default hooks you have:
+Slash commands work in a chat, where you type each line at the terminal. The prompt of a one-shot run (`-p`) and lines piped into aw are never commands: a line such as `/set …` in piped text is sent as a message, so text nobody typed cannot change the session. In a chat, slash commands are never sent to the model. The input hook answers its own and sends the rest to the session's command registry, which routes each to whoever offers it. With the default hooks you have:
 
 | Command | Comes from | Does |
 |---|---|---|
@@ -63,7 +63,7 @@ Any other `/word` is answered with `unknown command /word; /help lists the comma
 Let me look.
 ? Allow read_file?
     path = "notes.txt"
-  [y] yes  [n] no  [a] always this session yes
+  [y] yes  [n] no  [a] always, every read_file call this session yes
 ✓ read_file path = "notes.txt"  0.1s
 The notes say **buy milk**.
 ```
@@ -204,15 +204,19 @@ context: 32.7k of 200k tokens (16%)
 
 The default gate asks before every tool call. The prompt names the tool, shows its arguments and identifies the calling hook when applicable. A single `args` list of strings appears as shell-quoted program arguments. A single `command` string appears as a shell command. Other arguments appear as named values. The display escapes control and invisible characters.
 
-The preview shortens long values and nested structures. Press `e` when offered to expand them before choosing. Binary-like values may still appear as a size. Only arguments supplied in the call appear. Fixed program prefixes from configuration, environment variables and secrets resolved by the host are excluded. Arguments themselves can contain sensitive data.
+The preview shortens long values and nested structures. Press `e` when offered to expand them before choosing. A value that looks like binary data, such as a long run of base64, is shown as its size (`<base64, 3.5 KB>`) in the preview and written out in full when expanded. A shell `command` and a program's `args` are never replaced by a size: what would run is always shown as text. Only arguments supplied in the call appear. Fixed program prefixes from configuration, environment variables and secrets resolved by the host are excluded. Arguments themselves can contain sensitive data.
 
-Answer with one key.
+Answer with one key; `a` also takes Enter.
 
 | Key | Does |
 |---|---|
 | `y` | Runs this call. |
 | `n`, Enter, Esc | Refuses it. The model is told the call was refused and can carry on. |
-| `a` | Runs it, and every later call of the same tool this session. |
+| `a`, then Enter | Runs it, and every later call of the same tool this session, whatever its arguments: `a` on `shell` allows every later command. Any key other than Enter goes back to the question. The answer covers calls from the same caller only (the agent itself, or the hook the prompt names); a call of the same tool from another hook is asked about again. It also covers the tool only as it was offered when you answered: if its description or input schema changes later, as when an MCP server changes the tool, you are asked again. |
+
+Only `a` needs Enter, because it reaches past the call you are looking at: a key you typed ahead for something else cannot give it.
+
+Keys typed before a question appeared never answer it. While a turn runs, what you type goes into the input row as the next message. Where there is no input row, as while aw starts or in a one-shot `aw run -p` at a terminal, aw discards what was typed each time the agent prints, so only keys pressed with the question on screen count; text typed ahead for your shell during such a run is lost.
 
 To allow tools without asking, give the gate an `allow` list:
 

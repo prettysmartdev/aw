@@ -36,6 +36,7 @@ permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
 | See what a component exports and asks for | `aw inspect <file.wasm or source>` |
 | Validate without running | `aw check` (`--json` for tools) |
 | Pin rebuilt components or moved tags | `aw update` |
+| Approve a project manifest (`./aw.toml`, `$AW_MANIFEST`) without running it | `aw trust` (`--yes` without a terminal, `--forget` to be asked again) |
 | Explain an error code | `aw explain AW0213` |
 
 Prefer `aw add` over writing an entry by hand: it pins the digest in the lock file and offers the permissions the component requests.
@@ -49,6 +50,7 @@ Prefer `aw add` over writing an entry by hand: it pins the digest in the lock fi
 - `https` is the only scheme a hook has by default; plain HTTP needs `schemes = ["http"]` beside the `http` grant (Ollama: `http = ["localhost:11434"], schemes = ["http"]`).
 - `[[plugin]]` loads an Agent Plugin (`path` or `name`); its parts become hooks `<plugin>:skills`, `<plugin>:mcp` and `<plugin>:<hook>`, with only the grants the entry gives (`permissions` for MCP servers, `hooks.<name>.permissions` for its own hooks). See the `aw-plugins` skill.
 - `conversation = "write"` lets a hook other than the driver rewrite what the model is told; grant it only to hooks that need it, such as `aw-context-compact`.
+- `./aw.toml` and a path in `$AW_MANIFEST` are approved by the user before anything of them is fetched or run (`aw`, `aw update` and `aw trust` ask; without a terminal AW0152, so CI runs `aw trust --yes` first or names the manifest with `-m`). `aw check` reads an unapproved one offline. A widening change asks again, and so does a change to the `file` of MCP servers a hook with a `process` grant names. Never approve for the user.
 - After changing a component, run `aw update`; a digest that differs from the lock file is an error, never a warning.
 - A private registry needs `AW_REGISTRY_AUTH=<registry>=<token>` in the environment, never a token in the manifest.
 - `status = N` lets a hook keep N status lines on screen (at most 8); grant only what the component requests.

@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw_untrusted(&home).arg(\"trust\"))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0152]: [TMP]/work/aw.toml is not a manifest you chose with -m, and you have not approved it as it is now, but aw cannot ask you here
+help: run `aw trust` in a terminal in that directory to read and approve it (`aw trust --yes` approves it unread), or name it yourself with -m <path>

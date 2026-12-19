@@ -128,6 +128,7 @@ impl Tests {
 - The methods are synchronous, return nothing and never fail. A report nobody reads (a call made with `ToolCall::new`, or after the call returned) is dropped, so a tool works the same with or without a reader.
 - Progress goes only to the output stack; the model sees only the result. Keep the result the same as it would be without progress.
 - Send output as it comes, not at the end. aw cuts each item to 16 KiB and the driver sends at most one item per call every 100 ms, joining what came in between, so many small reports cost little.
+- Give each tool a name no other hook of the agent uses. aw lists every tools hook's tools when a session starts and after a reload, and refuses to start when two hooks of one stack offer the same name (AW0154). When the name is the user's to choose, make it a config field. A hook that starts to offer another hook's tool name later has that tool left out, with a warning.
 - Ctrl-C cancels the call: the SDK drops the method's future, with every `Child` it holds, which kills those programs; aw kills any the call still holds 250 ms later. Do not catch or delay it.
 
 ## Kind-specific guidance

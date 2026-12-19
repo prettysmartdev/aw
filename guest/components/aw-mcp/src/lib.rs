@@ -1,6 +1,9 @@
 //! Tools from MCP servers. Servers are given in the Agent Plugins `mcp.json`
 //! format, inline as `mcpServers` or in a `file` in a granted directory;
-//! their tools are offered as `<server>__<tool>`.
+//! their tools are offered as `<server>__<tool>`. A relative `file` is a
+//! path in the hook's first granted directory; one starting with `/` is a
+//! path as the hook sees it. Neither may have a `..` part. aw makes the file
+//! part of what you approve when you trust the manifest.
 //!
 //! ```toml
 //! [[hook]]
@@ -186,9 +189,17 @@ impl Mcp {
     /// The inline entries, then those of `file` whose names are not taken.
     fn entries(&self) -> BTreeMap<String, Value> {
         let mut entries = self.servers.clone();
-        let Some(path) = &self.file else {
+        let Some(file) = &self.file else {
             return entries;
         };
+        let path = match file_path(file, &aw::fs::granted_dirs()) {
+            Ok(path) => path,
+            Err(error) => {
+                aw::log!(warn, "could not read MCP servers from {file}: {error}");
+                return entries;
+            }
+        };
+        let path = &path;
         let from_file = std::fs::read_to_string(path)
             .map_err(|error| error.to_string())
             .and_then(|text| servers::from_file(&text));
@@ -211,6 +222,28 @@ impl Mcp {
         }
         entries
     }
+}
+
+/// The path `file` names, as the hook sees it: a path starting with `/` as
+/// written, any other in the first of the `granted` directories. A `..`
+/// part is refused, so the file is the one the path spells and the one aw
+/// read when the manifest was approved.
+fn file_path(file: &str, granted: &[String]) -> Result<String, String> {
+    if file.is_empty() {
+        return Err("`file` is empty".to_string());
+    }
+    if file.split('/').any(|part| part == "..") {
+        return Err("`file` may not have a `..` part".to_string());
+    }
+    if file.starts_with('/') {
+        return Ok(file.to_string());
+    }
+    let Some(first) = granted.first() else {
+        return Err(
+            "a relative `file` is read in the first granted directory, and `permissions.fs` grants none".to_string(),
+        );
+    };
+    Ok(format!("{}/{file}", first.trim_end_matches('/')))
 }
 
 /// The name a tool is offered as: `<server>__<tool>`, with characters model
@@ -238,5 +271,44 @@ mod tests {
         assert_eq!(tool_name("github", "search_issues"), "github__search_issues");
         assert_eq!(tool_name("my server", "get.thing"), "my_server__get_thing");
         assert_eq!(tool_name("s", &"x".repeat(100)).len(), MAX_NAME);
+    }
+
+    #[test]
+    fn a_relative_file_is_read_in_the_first_granted_directory() {
+        let granted = ["/work".to_string(), "/home/me/.aw".to_string()];
+        assert_eq!(file_path(".mcp.json", &granted).unwrap(), "/work/.mcp.json");
+        assert_eq!(file_path("conf/mcp.json", &granted).unwrap(), "/work/conf/mcp.json");
+        assert_eq!(file_path("./mcp.json", &granted).unwrap(), "/work/./mcp.json");
+        assert_eq!(file_path("mcp.json", &["/".to_string()]).unwrap(), "/mcp.json");
+        assert_eq!(
+            file_path("mcp.json", &["/work/".to_string()]).unwrap(),
+            "/work/mcp.json"
+        );
+    }
+
+    #[test]
+    fn an_absolute_file_is_read_as_written() {
+        let granted = ["/work".to_string(), "/home/me/.aw".to_string()];
+        assert_eq!(
+            file_path("/home/me/.aw/mcp.json", &granted).unwrap(),
+            "/home/me/.aw/mcp.json"
+        );
+        assert_eq!(file_path("/etc/mcp.json", &[]).unwrap(), "/etc/mcp.json");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_placed_is_refused() {
+        let granted = ["/work".to_string()];
+        assert_eq!(file_path("", &granted).unwrap_err(), "`file` is empty");
+        for file in ["../mcp.json", "a/../../mcp.json", "/work/../etc/mcp.json", ".."] {
+            assert_eq!(
+                file_path(file, &granted).unwrap_err(),
+                "`file` may not have a `..` part"
+            );
+        }
+        assert_eq!(
+            file_path("mcp.json", &[]).unwrap_err(),
+            "a relative `file` is read in the first granted directory, and `permissions.fs` grants none"
+        );
     }
 }

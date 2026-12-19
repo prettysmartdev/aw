@@ -1,0 +1,15 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw_untrusted(&home).arg(\"check\"))"
+---
+exit: 0
+--- stdout
+driver   driver  sha256:[DIGEST]
+input    input   sha256:[DIGEST]
+model    model   sha256:[DIGEST]
+output   output  sha256:[DIGEST]
+sandbox  tools   sha256:[DIGEST]
+                 fs /work = . (read-only)
+                 env TERM
+--- stderr
+aw.toml  is valid: 5 hooks  approved

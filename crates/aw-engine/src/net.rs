@@ -67,6 +67,12 @@ fn non_public_v4(ip: Ipv4Addr) -> Option<&'static str> {
         Some("a multicast address")
     } else if ip.is_broadcast() {
         Some("the broadcast address")
+    } else if a == 192 && b == 0 && ip.octets()[2] == 0 {
+        Some("a protocol-assignment (192.0.0.0/24) address")
+    } else if a == 198 && (18..20).contains(&b) {
+        Some("a benchmarking (198.18.0.0/15) address")
+    } else if a >= 240 {
+        Some("a reserved address")
     } else {
         None
     }
@@ -89,6 +95,18 @@ fn non_public_v6(ip: Ipv6Addr) -> Option<&'static str> {
     if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
         return non_public_v4(embedded(segments[6], segments[7]));
     }
+    // Local-use NAT64 (64:ff9b:1::/48): the network chooses what it maps to.
+    if segments[..3] == [0x64, 0xff9b, 1] {
+        return Some("a local-use NAT64 address");
+    }
+    // IPv4-translated (::ffff:0:a.b.c.d).
+    if segments[..4] == [0; 4] && segments[4] == 0xffff && segments[5] == 0 {
+        return non_public_v4(embedded(segments[6], segments[7]));
+    }
+    // Teredo (2001::/32) tunnels to an IPv4 host the address hides.
+    if segments[0] == 0x2001 && segments[1] == 0 {
+        return Some("a Teredo tunnel address");
+    }
     // 6to4 (2002::/16) of an address that is not public.
     if segments[0] == 0x2002 {
         return non_public_v4(embedded(segments[1], segments[2]));
@@ -97,6 +115,8 @@ fn non_public_v6(ip: Ipv6Addr) -> Option<&'static str> {
         Some("a private (unique local) address")
     } else if segments[0] & 0xffc0 == 0xfe80 {
         Some("a link-local address")
+    } else if segments[0] & 0xffc0 == 0xfec0 {
+        Some("a site-local address")
     } else if segments[0] & 0xff00 == 0xff00 {
         Some("a multicast address")
     } else {
@@ -368,6 +388,14 @@ mod tests {
                 "a link-local address, where cloud metadata services live",
             ),
             ("2002:0a00:0001::1", "a private address"),
+            ("192.0.0.8", "a protocol-assignment (192.0.0.0/24) address"),
+            ("198.18.0.1", "a benchmarking (198.18.0.0/15) address"),
+            ("198.19.255.255", "a benchmarking (198.18.0.0/15) address"),
+            ("240.0.0.1", "a reserved address"),
+            ("64:ff9b:1::10.0.0.1", "a local-use NAT64 address"),
+            ("::ffff:0:10.0.0.1", "a private address"),
+            ("2001::1", "a Teredo tunnel address"),
+            ("fec0::1", "a site-local address"),
         ] {
             let ip: IpAddr = address.parse().unwrap();
             assert_eq!(non_public(ip), Some(reason), "{address}");

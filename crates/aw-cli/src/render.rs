@@ -29,6 +29,22 @@ pub(crate) struct Painter {
     style: OutputStyle,
 }
 
+/// The colour codes [`Painter::paint`] uses. While a line is built each is
+/// one private-use character, so that [`Painter::finish`] can tell the
+/// painter's own codes from escape sequences in the text it was given: the
+/// marks become codes, and anything else that would act on the terminal is
+/// written out. Text that holds a mark itself gets only one of these
+/// colours.
+const CODES: [&str; 6] = ["1;31", "1;33", "32", "36", "2", "1"];
+const START: char = '\u{f8f0}';
+const RESET: char = '\u{f8f6}';
+
+/// The mark that starts `code`.
+fn start(code: &str) -> char {
+    let index = CODES.iter().position(|known| *known == code).unwrap_or(0);
+    char::from_u32(START as u32 + index as u32).unwrap_or(START)
+}
+
 impl Painter {
     pub(crate) fn new(style: OutputStyle) -> Self {
         Self { style }
@@ -51,7 +67,99 @@ impl Painter {
             Paint::Dim => "2",
             Paint::Bold => "1",
         };
-        format!("\x1b[{code}m{text}\x1b[0m")
+        format!("{}{text}{RESET}", start(code))
+    }
+
+    /// What is written to the terminal: `text` as the `raw_` methods built
+    /// it, with the painter's own marks turned into colour codes and every
+    /// other control, escape or invisible character written as its escape
+    /// (`\u{1b}`). The text shown comes from manifests, components and
+    /// providers; none of it may act on the terminal.
+    fn finish(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                '\n' => out.push(c),
+                RESET => out.push_str("\x1b[0m"),
+                c if (START..RESET).contains(&c) => {
+                    let code = CODES.get(c as usize - START as usize).copied().unwrap_or("0");
+                    out.push_str(&format!("\x1b[{code}m"));
+                }
+                c if aw_command::is_hidden(c) => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// A suggested message as the line editor shows it in the empty input
+    /// line: the text dim, then a dim hint naming the key that takes it,
+    /// `add a retry hook  ⇥ tab`.
+    pub(crate) fn suggestion(&self, text: &str, key: &str) -> String {
+        self.finish(&self.raw_suggestion(text, key))
+    }
+
+    /// An error in the standard shape.
+    pub(crate) fn report(&self, report: &Report, verbose: bool) -> String {
+        self.finish(&self.raw_report(report, verbose))
+    }
+
+    /// A progress or summary line.
+    pub(crate) fn status(&self, status: &Status) -> String {
+        self.finish(&self.raw_status(status))
+    }
+
+    /// A row of the live block: a [`StatusKind::Working`] line with a
+    /// spinner frame for `tick`, or a [`StatusKind::Transfer`] line with a
+    /// bar. The subject is padded to `subject_width` and the row cut to
+    /// `width` columns.
+    pub(crate) fn row(&self, status: &Status, subject_width: usize, tick: usize, width: usize) -> String {
+        self.finish(&self.raw_row(status, subject_width, tick, width))
+    }
+
+    /// A log record from a hook.
+    pub(crate) fn log(&self, level: LogLevel, source: &str, message: &str) -> String {
+        self.finish(&self.raw_log(level, source, message))
+    }
+
+    /// The hooks of a checked manifest and their grants.
+    pub(crate) fn check(&self, report: &CheckReport) -> String {
+        self.finish(&self.raw_check(report))
+    }
+
+    /// A warning the command continued after.
+    pub(crate) fn warning(&self, text: &str) -> String {
+        self.finish(&self.raw_warning(text))
+    }
+
+    /// A reload to approve: what is asked, each change (the widening ones
+    /// marked), the diff with removals in red and additions in green, then
+    /// the question with its keys, the default last.
+    pub(crate) fn approval(&self, request: &ApprovalRequest) -> String {
+        self.finish(&self.raw_approval(request))
+    }
+
+    /// A question being asked, one line per answer, the selected one marked.
+    pub(crate) fn question(&self, question: &Question, selected: usize) -> Vec<String> {
+        self.raw_question(question, selected)
+            .iter()
+            .map(|line| self.finish(line))
+            .collect()
+    }
+
+    /// A question once answered, on one line.
+    pub(crate) fn answered(&self, question: &Question, picked: usize) -> String {
+        self.finish(&self.raw_answered(question, picked))
+    }
+
+    /// The named manifests.
+    pub(crate) fn manifests(&self, list: &ManifestList) -> String {
+        self.finish(&self.raw_manifests(list))
+    }
+
+    /// A component, as `aw inspect` shows it.
+    pub(crate) fn inspection(&self, report: &Inspection) -> String {
+        self.finish(&self.raw_inspection(report))
     }
 
     /// `text` with every `` `name` `` styled as a name.
@@ -73,10 +181,7 @@ impl Painter {
         out
     }
 
-    /// A suggested message as the line editor shows it in the empty input
-    /// line: the text dim, then a dim hint naming the key that takes it,
-    /// `add a retry hook  ⇥ tab`.
-    pub(crate) fn suggestion(&self, text: &str, key: &str) -> String {
+    fn raw_suggestion(&self, text: &str, key: &str) -> String {
         format!(
             "{}  {}",
             self.paint(text, Paint::Dim),
@@ -88,8 +193,7 @@ impl Painter {
         if self.style.unicode { unicode } else { ascii }
     }
 
-    /// An error in the standard shape.
-    pub(crate) fn report(&self, report: &Report, verbose: bool) -> String {
+    fn raw_report(&self, report: &Report, verbose: bool) -> String {
         let mut out = String::new();
         let _ = writeln!(
             out,
@@ -145,8 +249,7 @@ impl Painter {
         out
     }
 
-    /// A progress or summary line.
-    pub(crate) fn status(&self, status: &Status) -> String {
+    fn raw_status(&self, status: &Status) -> String {
         let mut parts = Vec::new();
         if let Some(subject) = &status.subject {
             parts.push(self.paint(subject, Paint::Name));
@@ -181,11 +284,7 @@ impl Painter {
         }
     }
 
-    /// A row of the live block: a [`StatusKind::Working`] line with a
-    /// spinner frame for `tick`, or a [`StatusKind::Transfer`] line with a
-    /// bar. The subject is padded to `subject_width` and the row cut to
-    /// `width` columns.
-    pub(crate) fn row(&self, status: &Status, subject_width: usize, tick: usize, width: usize) -> String {
+    fn raw_row(&self, status: &Status, subject_width: usize, tick: usize, width: usize) -> String {
         const UNICODE: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         const ASCII: [&str; 4] = ["|", "/", "-", "\\"];
         const BAR: u64 = 20;
@@ -234,8 +333,7 @@ impl Painter {
         row
     }
 
-    /// A log record from a hook.
-    pub(crate) fn log(&self, level: LogLevel, source: &str, message: &str) -> String {
+    fn raw_log(&self, level: LogLevel, source: &str, message: &str) -> String {
         let label = match level {
             LogLevel::Error => self.paint("error:", Paint::Error),
             LogLevel::Warn => self.paint("warning:", Paint::Warning),
@@ -244,8 +342,7 @@ impl Painter {
         format!("{label} {}: {message}\n", self.paint(source, Paint::Name))
     }
 
-    /// The hooks of a checked manifest and their grants.
-    pub(crate) fn check(&self, report: &CheckReport) -> String {
+    fn raw_check(&self, report: &CheckReport) -> String {
         let name_width = report.hooks.iter().map(|hook| hook.name.len()).max().unwrap_or(0);
         let kind_width = report.hooks.iter().map(|hook| hook.kind.len()).max().unwrap_or(0);
         let mut out = String::new();
@@ -281,15 +378,11 @@ impl Painter {
 }
 
 impl Painter {
-    /// A warning the command continued after.
-    pub(crate) fn warning(&self, text: &str) -> String {
+    fn raw_warning(&self, text: &str) -> String {
         format!("{} {}\n", self.paint("warning:", Paint::Warning), self.names(text))
     }
 
-    /// A reload to approve: what is asked, each change (the widening ones
-    /// marked), the diff with removals in red and additions in green, then
-    /// the question with its keys, the default last.
-    pub(crate) fn approval(&self, request: &ApprovalRequest) -> String {
+    fn raw_approval(&self, request: &ApprovalRequest) -> String {
         let mut out = format!(
             "{} {}\n",
             self.paint("?", Paint::Warning),
@@ -333,8 +426,7 @@ impl Painter {
         out
     }
 
-    /// A question being asked, one line per answer, the selected one marked.
-    pub(crate) fn question(&self, question: &Question, selected: usize) -> Vec<String> {
+    fn raw_question(&self, question: &Question, selected: usize) -> Vec<String> {
         let prompt = format!(
             "{} {}  ",
             self.paint("?", Paint::Success),
@@ -374,8 +466,7 @@ impl Painter {
             .collect()
     }
 
-    /// A question once answered, on one line.
-    pub(crate) fn answered(&self, question: &Question, picked: usize) -> String {
+    fn raw_answered(&self, question: &Question, picked: usize) -> String {
         let answer = question.options.get(picked).map_or("", |answer| answer.label.as_str());
         format!(
             "{} {} {} {}\n",
@@ -386,8 +477,7 @@ impl Painter {
         )
     }
 
-    /// The named manifests.
-    pub(crate) fn manifests(&self, list: &ManifestList) -> String {
+    fn raw_manifests(&self, list: &ManifestList) -> String {
         let width = list
             .manifests
             .iter()
@@ -406,8 +496,7 @@ impl Painter {
             .collect()
     }
 
-    /// A component, as `aw inspect` shows it.
-    pub(crate) fn inspection(&self, report: &Inspection) -> String {
+    fn raw_inspection(&self, report: &Inspection) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "{}", self.paint(&report.path, Paint::Name));
         let field = |out: &mut String, label: &str, value: &str| {
@@ -480,6 +569,19 @@ mod tests {
             ),
             causes: vec!["the cause".into()],
         }
+    }
+
+    #[test]
+    fn text_from_elsewhere_cannot_act_on_the_terminal() {
+        let painter = painter(true);
+        let text = painter.log(LogLevel::Warn, "hook\u{1b}]0;title\u{7}", "a\u{1b}[2Jb\u{202e}c\rd");
+        assert!(!text.contains("\u{1b}]") && !text.contains("\u{1b}[2J"), "{text:?}");
+        assert!(text.contains("\\u{1b}]0;title\\u{7}"), "{text:?}");
+        assert!(text.contains("a\\u{1b}[2Jb\\u{202e}c\\u{d}d"), "{text:?}");
+        // The painter's own colours are still codes.
+        assert!(text.starts_with("\x1b[1;33mwarning:\x1b[0m"), "{text:?}");
+        let warning = painter.warning("`x\u{1b}[31m` asks");
+        assert!(warning.contains("`\x1b[36mx\\u{1b}[31m\x1b[0m`"), "{warning:?}");
     }
 
     #[test]
