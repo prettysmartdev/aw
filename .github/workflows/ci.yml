@@ -84,7 +84,7 @@ jobs:
         if: runner.os == 'macOS'
         env: *archive-profile
         run: make test-extra
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ runner.os }}
           path: target/tests.tar.zst
@@ -93,7 +93,7 @@ jobs:
           if-no-files-found: error
       - name: Keep the test archive out of the Rust cache
         run: rm target/tests.tar.zst
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: components-${{ runner.os }}
           path: target/wasm32-wasip3/release/*.wasm
@@ -102,7 +102,7 @@ jobs:
       - name: Guest component digests
         shell: bash
         run: shasum -a 256 target/wasm32-wasip3/release/*.wasm | tee guest-digests.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: guest-digests-${{ env.RUNNER_LABEL }}
           path: guest-digests.txt
@@ -134,11 +134,11 @@ jobs:
           tool: cargo-nextest@0.9.154
       - name: Fetch dependencies for offline scaffold builds
         run: cd guest && cargo fetch --locked
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tests-${{ runner.os }}
           path: target
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: components-${{ runner.os }}
           path: target/wasm32-wasip3/release
@@ -150,7 +150,7 @@ jobs:
         run: |
           make -s test-shard SHARD=${{ matrix.shard }}/${{ strategy.job-total }} |
             jq -s '[.[] | select(.type == "test" and .event == "ok")] | length' > "$RUNNER_OS-${{ matrix.shard }}.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: count-${{ runner.os }}-${{ matrix.shard }}
           path: ${{ runner.os }}-${{ matrix.shard }}.json
@@ -181,7 +181,7 @@ jobs:
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
           jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: count-*
           merge-multiple: true

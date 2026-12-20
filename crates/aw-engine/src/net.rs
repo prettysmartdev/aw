@@ -203,6 +203,10 @@ pub(crate) async fn send(
             let roots = rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.into(),
             };
+            // rustls 0.23.49 deprecates `builder()` and the ring provider
+            // (no post-quantum key exchange). Moving to aws-lc-rs is a
+            // separate decision; until then keep the implicit ring provider.
+            #[allow(deprecated)]
             let config = rustls::ClientConfig::builder()
                 .with_root_certificates(roots)
                 .with_no_client_auth();

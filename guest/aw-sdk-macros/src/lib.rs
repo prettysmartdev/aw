@@ -12,7 +12,7 @@ use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{
     Attribute, DeriveInput, Error, Expr, FnArg, ImplItem, ImplItemFn, ItemImpl, Lit, LitStr, Meta, Pat, PathArguments,
-    ReturnType, Token, Type, parse_macro_input, parse_quote,
+    ReceiverKind, ReturnType, Token, Type, parse_macro_input, parse_quote,
 };
 
 use crate::metadata::Args;
@@ -63,7 +63,7 @@ pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 fn expand_hook(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
-    let Some((_, path, _)) = &item.trait_ else {
+    let Some((path, _)) = &item.trait_ else {
         return Err(Error::new(
             item.self_ty.span(),
             "#[aw::hook] goes on an implementation of a hook trait, such as `impl Gate for MyHook`",
@@ -295,7 +295,7 @@ impl syn::parse::Parse for CommandMarks {
 }
 
 fn expand_commands(mut item: ItemImpl) -> syn::Result<TokenStream2> {
-    if let Some((_, path, _)) = &item.trait_ {
+    if let Some((path, _)) = &item.trait_ {
         return Err(Error::new(
             path.span(),
             "#[aw::commands] goes on an inherent impl block, such as `impl MyHook { … }`",
@@ -392,7 +392,7 @@ fn command(method: &mut ImplItemFn) -> syn::Result<Command> {
     let sig = &method.sig;
     let mut inputs = sig.inputs.iter();
     match inputs.next() {
-        Some(FnArg::Receiver(receiver)) if receiver.reference.is_some() && receiver.mutability.is_none() => {}
+        Some(FnArg::Receiver(receiver)) if matches!(receiver.kind, ReceiverKind::Reference(_, _, None)) => {}
         _ => {
             return Err(Error::new(
                 sig.ident.span(),
@@ -512,7 +512,7 @@ fn expand_tools(item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
     if let Some(span) = args.setup_span.or(args.commands.as_ref().map(|(span, _)| *span)) {
         return Err(Error::new(span, "#[aw::tools] takes only `permissions(…)`"));
     }
-    if let Some((_, path, _)) = &item.trait_ {
+    if let Some((path, _)) = &item.trait_ {
         return Err(Error::new(
             path.span(),
             "#[aw::tools] goes on an inherent impl block, such as `impl MyTools { … }`",
@@ -608,7 +608,7 @@ fn tool(method: &ImplItemFn) -> syn::Result<Tool> {
     let sig = &method.sig;
     let mut inputs = sig.inputs.iter();
     match inputs.next() {
-        Some(FnArg::Receiver(receiver)) if receiver.reference.is_some() && receiver.mutability.is_none() => {}
+        Some(FnArg::Receiver(receiver)) if matches!(receiver.kind, ReceiverKind::Reference(_, _, None)) => {}
         _ => {
             return Err(Error::new(
                 sig.ident.span(),
