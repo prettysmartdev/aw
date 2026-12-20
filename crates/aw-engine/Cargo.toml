@@ -24,7 +24,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
-toml = "0.9"
+toml = "1.2"
 uuid = { version = "1", features = ["v7"] }
 wasmparser = "0.264"
 webpki-roots = "1"

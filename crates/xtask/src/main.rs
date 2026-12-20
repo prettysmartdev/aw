@@ -6,7 +6,6 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 /// WIT packages in dependency order: each may depend only on those before it.
 const WIT_PACKAGES: &[&str] = &[
@@ -99,7 +98,7 @@ fn published(root: &Path, dir: &Path) -> Result<()> {
     for name in guest_components(root)? {
         let bytes = component_bytes(dir, &name)?;
         rows.push(Row {
-            digest: Some(format!("{:x}", Sha256::digest(&bytes))),
+            digest: Some(aw_data::Digest::of(&bytes).to_string()),
             setup: metadata_array(&bytes, "setup").with_context(|| format!("aw-{name}'s `aw:metadata`"))?,
             settings: metadata_array(&bytes, "settings").with_context(|| format!("aw-{name}'s `aw:metadata`"))?,
             info: info(root, &name, &bytes)
