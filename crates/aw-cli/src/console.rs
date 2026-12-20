@@ -20,7 +20,7 @@ use rustyline::hint::Hinter;
 use rustyline::history::FileHistory;
 use rustyline::validate::Validator;
 use rustyline::{
-    Cmd, ConditionalEventHandler, Config, Editor, EventContext, EventHandler, KeyEvent, Modifiers, Movement,
+    Cmd, ColorMode, ConditionalEventHandler, Config, Editor, EventContext, EventHandler, KeyEvent, Modifiers, Movement,
     RepeatCount,
 };
 
@@ -68,7 +68,11 @@ fn editor(
     block: Arc<StatusBlock>,
     pending: Option<Arc<Pending>>,
 ) -> Result<Editor<ChatHelper, FileHistory>, ReadlineError> {
+    // aw decides colour (`--color`, NO_COLOR, the terminal) and styles the
+    // prompt to match; rustyline must not decide again, or NO_COLOR with
+    // `--color always` would lose the styled prompt.
     let config = Config::builder()
+        .color_mode(ColorMode::Forced)
         .auto_add_history(true)
         .bracketed_paste(true)
         .max_history_size(settings.history_size)?
