@@ -263,6 +263,27 @@ path = "../target/wasm32-wasip3/release/aw_gate_ask.wasm"
 config = { allow = ["read_file", "list_dir"] }
 ```
 
+### Approval modes
+
+`--approval` picks how the default gate decides for one run of `aw` or `aw run`:
+
+| Mode | What the gate does |
+|---|---|
+| `ask` (default) | Tools in `allow` run; any other call is asked about, as above. |
+| `allowlist` | Tools in `allow` run. Any other call is refused without asking, and the model is told `only tools in the gate's allow list run (approval mode allowlist)`. With no `allow` list, no tool runs. |
+| `allow-all` | Every call runs without asking. The gate logs one warning, `approvals are off (approval mode allow-all): tool calls run without asking`. |
+
+```sh
+aw run -p "fix the failing test" --approval allow-all
+aw run -p "summarise notes.txt" --approval allowlist
+```
+
+- `allow-all` removes the question, not the sandbox: each tool still reaches only what its manifest entry grants. A granted program, such as the shell, runs outside the sandbox with your rights, so use `allow-all` where that is safe, such as a container. See [Capabilities and limits](04-capabilities-and-limits.md#approvals-and-the-sandbox).
+- aw's own questions are not tool approvals. A manifest edit or a reload that widens what the agent can do is still asked about in every mode, and still refused without a chat ([AW0230](08-error-reference.md#aw0230)).
+- "Always" answers count only in `ask`. The other modes neither use nor change them, so they still hold when you resume the session in `ask`.
+- The mode is fixed for the session: neither `/set` nor another command changes it. Other gates in the stack still decide for themselves.
+- To always use a mode, set `mode` in the gate's config; `settings.mode = { flag = false }` takes the flag away. A manifest that replaces or removes the default gate does not have the flag.
+
 ## Stopping
 
 Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns.
@@ -309,7 +330,15 @@ aw run -p "summarise notes.txt"
 echo "summarise notes.txt" | aw run
 ```
 
-`-p`, or piped stdin, runs one prompt to completion and exits. Only the final answer goes to stdout, as plain text, so it can be piped on; tool lines go to stderr. A failed turn ends the run with exit code 1. Nobody is there to approve tool calls, so a call the gate would ask about fails with [AW0501](08-error-reference.md#aw0501); allow the tools the run needs in the gate's config instead.
+`-p`, or piped stdin, runs one prompt to completion and exits. Only the final answer goes to stdout, as plain text, so it can be piped on; tool lines go to stderr. A failed turn ends the run with exit code 1. Nobody is there to approve tool calls, so a call the gate would ask about fails with [AW0501](08-error-reference.md#aw0501); allow the tools the run needs in the gate's config, or choose another [approval mode](#approval-modes): `--approval allowlist` refuses such a call and lets the model go on, `--approval allow-all` runs it.
+
+`--append-system "…"` adds text after the system prompt for one run, in a chat too, without editing the manifest:
+
+```sh
+aw run -p "summarise notes.txt" --append-system "Answer in French."
+```
+
+It comes after the default context hook's own prompt; a context hook you add, such as `aw-skills`, puts its text after that. Text that starts with `-` needs `=`: `--append-system="- be brief"`. The operating system limits how long one argument may be (128 KiB on Linux).
 
 ## Serving an agent over stdio
 

@@ -10,6 +10,7 @@ mod common;
 use assert_cmd::Command;
 use aw_test::{FakeAnthropic, FakeOpenAi, Reply, TestHome, component};
 use common::{aw, example, example_file, transcript};
+use serde_json::json;
 
 /// A gate that allows `read_file` without asking, replacing the default one.
 fn allow_reads() -> String {
@@ -283,4 +284,158 @@ fn a_resumed_prompt_continues_the_conversation_with_the_sessions_own_manifest_an
     let sent = request.transcript();
     assert!(sent.contains("user: text \"hi\"\nassistant: "), "{sent}");
     assert!(sent.ends_with("user: text \"thanks\""), "{sent}");
+}
+
+/// The aw.toml in the working directory.
+fn manifest(home: &TestHome) -> String {
+    std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap()
+}
+
+fn stderr_of(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn allow_all_finishes_a_prompt_that_calls_tools_with_nobody_at_the_terminal() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("read_notes"),
+        Reply::tool_use("write_file", json!({"path": "copy.txt", "content": "buy milk"})),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    home.write("notes.txt", "buy milk\n");
+    let before = manifest(&home);
+    let output = run(&home)
+        .args(["-p", "copy my notes", "--approval", "allow-all"])
+        .output()
+        .unwrap();
+    let stderr = stderr_of(&output);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Done.\n");
+    assert_eq!(
+        std::fs::read_to_string(home.work_dir().join("copy.txt")).unwrap(),
+        "buy milk"
+    );
+    let warning = "approvals are off (approval mode allow-all): tool calls run without asking";
+    assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
+    assert_eq!(manifest(&home), before);
+}
+
+#[test]
+fn allowlist_refuses_a_tool_that_is_not_listed_and_the_prompt_goes_on() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("read_notes"),
+        Reply::tool_use("write_file", json!({"path": "copy.txt", "content": "buy milk"})),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, &allow_reads());
+    home.write("notes.txt", "buy milk\n");
+    let output = run(&home)
+        .args(["-p", "copy my notes", "--approval=allowlist"])
+        .output()
+        .unwrap();
+    let stderr = stderr_of(&output);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Done.\n");
+    let reason = "only tools in the gate's allow list run (approval mode allowlist)";
+    assert!(stderr.contains(reason), "{stderr}");
+    assert!(!home.work_dir().join("copy.txt").exists());
+    let requests = fake.requests();
+    let read = requests[1].transcript();
+    assert!(read.contains(r#"tool_result "buy milk\n""#), "{read}");
+    let refused = requests[2].transcript();
+    assert!(refused.contains(reason), "{refused}");
+}
+
+/// `allow-all` covers tool calls, never aw's own question about a manifest
+/// edit that widens what the agent can do (`security.md` rules 23 and 24).
+#[test]
+fn allow_all_never_approves_a_widening_manifest_edit() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_use(
+            "manifest_set_permissions",
+            json!({
+                "hook": "fs",
+                "toml": "fs = [{ host = \"{cwd}\", mode = \"rw\" }]\nhttp = [\"evil.example:443\"]",
+            }),
+        ),
+        Reply::fixture("done"),
+    ]);
+    let tools = format!(
+        "\n[[hook]]\nname = \"manifest\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ manifest = true }}\n",
+        component("aw-tools-manifest").display()
+    );
+    example(&home, &fake, &tools);
+    let before = manifest(&home);
+    let output = run(&home)
+        .args(["-p", "give yourself the network", "--approval", "allow-all"])
+        .output()
+        .unwrap();
+    let stderr = stderr_of(&output);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("error[AW0230]"), "{stderr}");
+    assert_eq!(manifest(&home), before);
+    let refused = fake.requests()[1].transcript();
+    assert!(refused.contains("Nobody is at the terminal"), "{refused}");
+}
+
+#[test]
+fn append_system_reaches_the_model_after_the_manifests_prompt() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    let context = format!(
+        "\n[[hook]]\nname = \"context\"\nreplace = true\nkind = \"context\"\npath = '{}'\nconfig = {{ system = \"You are a poet.\" }}\n",
+        component("aw-context-basic").display()
+    );
+    example(&home, &fake, &context);
+    let before = manifest(&home);
+    run(&home)
+        .args(["-p", "hi", "--append-system", "Answer in verse.\nRhyme."])
+        .assert()
+        .success();
+    let sent = fake.requests()[0].body["system"].to_string();
+    let own = sent.find("You are a poet.").unwrap_or_else(|| panic!("{sent}"));
+    let appended = sent
+        .find("Answer in verse.\\nRhyme.")
+        .unwrap_or_else(|| panic!("{sent}"));
+    assert!(own < appended, "{sent}");
+    assert_eq!(manifest(&home), before);
+}
+
+#[test]
+fn a_manifest_without_the_default_hooks_or_with_the_flag_off_does_not_take_the_flags() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    let gate = allow_reads().replace("config = ", "settings.mode = { flag = false }\nconfig = ");
+    example(&home, &fake, &gate);
+    let refused = |flag: &str, value: &str| {
+        let output = run(&home).args(["-p", "hi", flag, value]).output().unwrap();
+        let stderr = stderr_of(&output);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains(&format!("error[AW0500]: unknown flag `{flag}`")),
+            "{stderr}"
+        );
+    };
+    refused("--approval", "allow-all");
+    example(&home, &fake, "");
+    let text = manifest(&home).replacen("manifest = 1", "manifest = 1\nremove = [\"context\"]", 1);
+    home.write("aw.toml", &text);
+    refused("--append-system", "Be brief.");
+    assert!(fake.requests().is_empty());
+}
+
+#[test]
+fn an_unknown_approval_mode_is_refused_before_anything_starts() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, "");
+    let output = run(&home).args(["-p", "hi", "--approval", "yolo"]).output().unwrap();
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("ask, allowlist, allow-all"), "{stderr}");
+    assert!(fake.requests().is_empty());
 }

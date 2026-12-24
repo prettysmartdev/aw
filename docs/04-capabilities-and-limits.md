@@ -52,6 +52,16 @@ A granted program runs natively, outside the sandbox, with your rights: grant on
 
 An `fs` grant confines the component, not the programs it starts: a granted program follows symbolic links and reaches any file you can. No grant lets a component follow a link out of a granted directory, since following one would grant the directory it points to; to let a hook reach that directory, grant it too.
 
+### Approvals and the sandbox
+
+A gate decides whether a tool call runs; grants decide what it can reach. They are separate, and `--approval allow-all` ([Approval modes](02-chatting.md#approval-modes)) removes only the question:
+
+- Every tool still runs in its sandbox with exactly its grants. No approval mode adds a grant.
+- aw still sends every call through the gates, so another gate in the stack can still refuse it.
+- A reload or a manifest edit that widens a grant is still asked about by aw itself, and refused without a chat.
+
+What a grant allows then happens without anyone looking: a tool with `mode = "rw"` can overwrite files, and a granted program runs outside the sandbox with your rights. Before a run with `allow-all`, grant only what the run needs, or run aw in a container.
+
 ## Secrets
 
 A component never reads aw's environment: without an `env` grant it sees no variables. The one other way a variable reaches a hook is a secret reference in its `config`, `{ env = "NAME" }` or `{ env = "NAME", format = "Bearer {}" }` ([Secrets](03-manifests.md#secrets)), and it is bounded on every side:

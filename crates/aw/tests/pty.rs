@@ -667,6 +667,14 @@ fn help_lists_the_flags_of_the_manifest() {
     expect(&mut aw, "From your manifest:");
     expect_re(
         &mut aw,
+        r"--append-system <APPEND-SYSTEM>\s+Text to add after the system prompt \[hook: context\]",
+    );
+    expect_re(
+        &mut aw,
+        r"--approval <APPROVAL>\s+How tool calls are approved: ask, allowlist, allow-all \[hook: gate\]",
+    );
+    expect_re(
+        &mut aw,
         r"--effort <EFFORT>\s+How much effort the model spends: low, medium, high, xhigh, max \[hook: anthropic\]",
     );
     expect_re(&mut aw, r"--model <MODEL>\s+The model to use: claude-");
@@ -2681,6 +2689,50 @@ fn an_always_answer_survives_a_resume_with_a_warning() {
     aw.send("\x04").unwrap();
     expect(&mut aw, "(resumed)");
     assert_eq!(exit_code(&mut aw), 0);
+}
+
+/// Only `ask` reads the stored "always" answers: `allowlist` refuses the call
+/// one covers, and leaves the answer as it was for a later run.
+#[test]
+fn a_stored_always_answer_counts_only_when_the_gate_asks() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("read_notes"),
+        Reply::fixture("summary"),
+        Reply::fixture("read_notes"),
+        Reply::fixture("done"),
+        Reply::fixture("read_notes"),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    home.write("notes.txt", "buy milk\n");
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+    aw.send("what do my notes say?\r").unwrap();
+    answer(&mut aw, "Allow read_file?", "a");
+    expect(&mut aw, "press Enter to confirm");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "milk**.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let again = |mode: &str| {
+        let mut aw = spawn(
+            &home,
+            &["run", "--resume", "last", "-p", "read them again", "--approval", mode],
+        );
+        expect(&mut aw, "Done.");
+        assert_eq!(exit_code(&mut aw), 0);
+        tool_results(fake.requests().last().unwrap())
+    };
+    let reason = "only tools in the gate's allow list run (approval mode allowlist)";
+    let refused = again("allowlist");
+    assert_eq!(refused.matches(reason).count(), 1, "{refused}");
+    let asked = again("ask");
+    assert_eq!(asked.matches(reason).count(), 1, "only the run before: {asked}");
+    assert_eq!(asked.matches("buy milk").count(), 2, "{asked}");
 }
 
 #[test]

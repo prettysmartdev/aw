@@ -13,7 +13,15 @@
 //! path = "components/aw_gate_ask.wasm"
 //! config = { allow = ["read_file", "list_dir"] }
 //! ```
+//!
+//! `mode`, also the flag `--approval`, says what happens to a call that
+//! `allow` does not name: `ask` (the default) asks, `allowlist` denies it and
+//! `allow-all` runs it. Only `ask` reads or writes the "always" answers. The
+//! mode is fixed when the hook starts: a hook granted `terminal` can run
+//! slash commands, so a mode that changed at run time could turn approvals
+//! off without the question a manifest change gets.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use aw::display::{CallView, Limits};
@@ -120,21 +128,60 @@ fn spec_digest(spec: Option<&ToolSpec>) -> String {
     hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The gate's config.
-#[derive(Deserialize, aw::Config)]
+/// Why `allowlist` denies a call, as the user and the model see it.
+const NOT_ALLOWED: &str = "only tools in the gate's allow list run (approval mode allowlist)";
+
+/// What the gate logs once in `allow-all`.
+const APPROVALS_OFF: &str = "approvals are off (approval mode allow-all): tool calls run without asking";
+
+/// The gate's config. `mode` is a setting: `--approval` sets it for a run.
+#[derive(Deserialize, aw::Config, aw::Settings)]
 #[serde(deny_unknown_fields)]
 struct Ask {
     /// Tools that run without asking.
     #[serde(default)]
     allow: BTreeSet<String>,
+    /// How tool calls are approved: `ask` asks about each call `allow` does
+    /// not name, `allowlist` denies it, `allow-all` runs every call.
+    #[serde(default)]
+    #[config(one_of = ["ask", "allowlist", "allow-all"], default = "ask")]
+    #[setting(
+        doc = "How tool calls are approved",
+        flag = "approval",
+        one_of = ["ask", "allowlist", "allow-all"],
+        default = "ask"
+    )]
+    mode: Mode,
+    /// Whether this instance has logged [`APPROVALS_OFF`].
+    #[serde(skip)]
+    warned: Cell<bool>,
+}
+
+/// How calls are approved.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Mode {
+    #[default]
+    Ask,
+    Allowlist,
+    AllowAll,
 }
 
 #[aw::hook]
 impl Gate for Ask {
     async fn check(&self, request: CheckRequest) -> aw::Result<Decision> {
+        if self.mode == Mode::AllowAll && !self.warned.replace(true) {
+            aw::log!(warn, "{APPROVALS_OFF}");
+        }
+        if self.mode == Mode::AllowAll || self.allow.contains(&request.call.name) {
+            return Ok(Decision::Allow(request.call));
+        }
+        if self.mode == Mode::Allowlist {
+            return Ok(Decision::Deny(NOT_ALLOWED.to_string()));
+        }
         let always = Always::of(&request);
         let call = request.call;
-        if self.allow.contains(&call.name) || ALWAYS.get()?.is_some_and(|stored| stored.covers(&always)) {
+        if ALWAYS.get()?.is_some_and(|stored| stored.covers(&always)) {
             return Ok(Decision::Allow(call));
         }
         let answer = prompt::ask(approval_question(&call, request.origin)).await?;

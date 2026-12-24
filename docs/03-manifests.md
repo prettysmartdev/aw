@@ -137,8 +137,8 @@ A hook with the same name and `replace = true` replaces a default in place, with
 | Component | `config` | Default |
 |---|---|---|
 | `aw-driver-default` | `max_steps`: model calls in one turn before it stops; `queued`: when messages you send during a turn reach the model, `"between-steps"` (after the tool results of each step, in the same turn) or `"next-turn"` (each as a turn of its own, after this one); see [Typing while the agent works](02-chatting.md#typing-while-the-agent-works). `reload` controls [when manifest reloads apply](#reloading) and takes `"next-step"` or `"next-turn"`. | `100`, `"between-steps"`, `"next-step"` |
-| `aw-context-basic` | `system`: the system prompt; `max_tokens`: a cap on each answer | a short assistant prompt; none |
-| `aw-gate-ask` | `allow`: tool names allowed without asking, e.g. `["read_file", "list_dir"]`. An "always" answer in a chat is kept for the session per tool, per caller and per the tool's description and input schema: when an MCP server changes a tool, or another hook starts answering the name with a different tool, the gate asks again. `allow` goes by the name alone. | `[]` |
+| `aw-context-basic` | `system`: the system prompt; `append_system`: text added after it and after what the context hooks below add, also when `system` is `""` (also with `--append-system`), white space alone adding nothing; `max_tokens`: a cap on each answer | a short assistant prompt; `""`; none |
+| `aw-gate-ask` | `allow`: tool names allowed without asking, e.g. `["read_file", "list_dir"]`. An "always" answer in a chat is kept for the session per tool, per caller and per the tool's description and input schema: when an MCP server changes a tool, or another hook starts answering the name with a different tool, the gate asks again. `allow` goes by the name alone. `mode` (also with `--approval`): what happens to a call `allow` does not name, `"ask"` (ask), `"allowlist"` (refuse it) or `"allow-all"` (run it); see [Approval modes](02-chatting.md#approval-modes). | `[]`; `"ask"` |
 | `aw-output-cli` | `show_thinking`: stream the model's thinking dim instead of `thought for 6s`; `live_lines`: how many of a running tool's latest output lines to show under its line, from `0` (none; the line still shows the time, status and deadline) to `20`. `aw check` checks only that `live_lines` is an integer: a value out of range is refused when the hook starts. See [Live tool output](02-chatting.md#live-tool-output). | `false`; `5` |
 | `aw-status-usage` (not a default: add it, see [The status line](02-chatting.md#the-status-line)) | `show_usage`: show the usage fields after the provider and model (also with `/show-usage` during a session); `fields`: the usage fields, in order, from `tokens`, `cache`, `cost`, `context` (also with `/set usage.fields [...]` during a session); `turn_summary`: print a line after each turn (needs `terminal = true`); `session_summary`: print the totals per model when the session ends (needs `terminal = true`); `prices`: `{ "<model>" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } }` in US dollars per million tokens, over the model hook's; `context_windows`: `{ "<model>" = 200000 }`, over the model hook's; `jsonl`: a guest path to append one JSON record per completion to (needs an `fs` grant that can write it) | `false`; all four; `false`; `false`; `{}`; `{}`; none |
 | `aw-model-anthropic` | `model`, `api_key` (required); `max_tokens`; `effort` (`low` … `max`); `base_url` | `64000`; the model's default; `https://api.anthropic.com` |
@@ -277,6 +277,8 @@ Some config keys are *settings*: the component declares them (`aw inspect` lists
 |---|---|---|---|
 | `aw-model-anthropic` | `model`; `effort` (`low` … `max`) | `--model`; `--effort` | `/model`; `/effort` |
 | `aw-model-openai` | `model`; `reasoning_effort` (`minimal` … `high`) | `--model`; `--effort` | `/model`; `/effort` |
+| `aw-gate-ask` | `mode` (`ask`, `allowlist`, `allow-all`) | `--approval` | none: fixed for the session |
+| `aw-context-basic` | `append_system` | `--append-system` | none: fixed for the session |
 
 A setting's value comes from, lowest first: the component's default, the manifest's `config`, a flag, and a change made in the chat. Flags apply to `aw` and `aw run`, and `aw --help` lists those of your manifest under "From your manifest". A value from a flag or the chat is checked against the setting's type and against what its config key takes, at every depth, before anything starts ([AW0138](08-error-reference.md#aw0138)), and is always literal: `--model '{ env = "X" }'`, or any value with an `env` key at any depth, is refused ([AW0139](08-error-reference.md#aw0139)). A key that takes secrets is never a setting. On reload, a run-time value is retained only if it also fits the new nested schema. `aw check` lists each hook's settings, their values, and where each comes from.
 
@@ -302,6 +304,8 @@ dream = "tone:dream"      # /dream runs the tone hook's
 ```
 
 The other hook keeps its setting as `/set <hook>.<key>` and its command as `/<hook>:<command>`. No setting or alias may take a name aw uses itself, such as `--manifest` or `/set` ([AW0136](08-error-reference.md#aw0136)). Settings never change what a hook may touch: they are config only.
+
+The default gate and context hooks claim `--approval` and `--append-system`, so a manifest or plugin that adds a second `aw-gate-ask` or `aw-context-basic` beside them needs such an entry: `approval = "gate.mode"`, `append-system = "context.append_system"`.
 
 ### `permissions` and `limits`
 

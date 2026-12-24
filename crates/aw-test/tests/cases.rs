@@ -65,10 +65,10 @@ macro_rules! golden_cases {
 }
 
 golden_cases! {
-    context_basic ("aw-context-basic") { prepare },
+    context_basic ("aw-context-basic") { append, append_alone, append_blank, prepare },
     context_compact ("aw-context-compact") { short },
     driver_default ("aw-driver-default") { error, tools, turn },
-    gate_ask ("aw-gate-ask") { allow, ask },
+    gate_ask ("aw-gate-ask") { allow, ask, mode_allow_all, mode_allowlist, mode_allowlist_empty, mode_ask },
     input_stdin ("aw-input-stdin") { commands, next },
     mcp ("aw-mcp") { skipped },
     model_anthropic ("aw-model-anthropic") { denied },
