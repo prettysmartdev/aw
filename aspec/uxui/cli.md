@@ -125,7 +125,20 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Enter sends. Alt-Enter or Ctrl-J inserts a newline; pasted multi-line text stays one message.
 - A suggested next message shows in the empty input line as a dim placeholder followed by a dim `⇥ tab` (`tab` without Unicode). Tab puts it into the line, Enter then sends it; typing anything else replaces it, and it never sends itself. Layer 2 decides what is suggested and when, the host's first-run onboarding or a hook granted `suggest = true` (`aw:host/terminal.suggest`); the frontend only draws it and binds Tab. It applies to the next line read only, and never to a one-shot run.
 - Tab completes slash commands and file paths; completing a command's arguments is planned (no issue yet). The slash commands are the session's registry (`aw:host/commands`): the main input hook's own, the built-in `/set`, each setting's command and each hook's commands, never a list in the host's frontend.
-- The line editor returns each line as typed, and the input hook dispatches slash commands, in a chat only: the prompt of a one-shot run and piped input are text nobody typed at the prompt, so there every line is a message, also one that starts with `/`. `aw-input-stdin` handles `/help`, which lists every slash command with its arguments, a one-line summary and where it comes from, and `/quit`; it sends any other `/word` line to the registry. A command's text is shown as it returns; a command that submits a message starts a turn with it; a command that asks a question shows the picker, then runs with the answer. The input hook answers a name no one offers with `unknown command /word; /help lists the commands`, and sends a line such as `/etc/hosts: what is it?` as a message.
+- The line editor returns each line as typed, and the input hook dispatches slash commands, in a chat only: the prompt of a one-shot run and piped input are text nobody typed at the prompt, so there every line is a message, also one that starts with `/`. `aw-input-stdin` handles `/help`, which lists every slash command with its arguments, a one-line summary and where it comes from, and `/quit`; it sends any other `/word` line to the registry. A command's text is shown as it returns; a command that submits a message starts a turn with it; a command that asks a question shows the picker, then runs with the answer. A line that names no command is read by the slash rule below.
+- **Slash rule.** People start messages with `/` too, so `aw-input-stdin` takes only a lone unknown `/word` for a mistyped command:
+
+  | Line | Result |
+  |---|---|
+  | `/modle` (unknown, nothing after it) | `unknown command /modle; /help lists the commands` |
+  | `/fix the bug` (unknown, with text after it) | sent to the model as a message |
+  | `/review this PR` (a command that exists) | runs the command |
+  | `/help me debug this` | sent as a message: `/help` and `/quit` are commands only on their own |
+  | `/etc/hosts: what is it?` | sent as a message |
+
+  The rule is for lines the user sent; the answer to a command's question is never sent as a message. During a turn any queued line that starts with `/` still waits for the turn boundary, where the rule decides what it is.
+- `aw --message TEXT` (also on `aw run`) starts the chat with a message and leaves it open. The message is a line already sent when the input hook first reads: it is printed as a normal user line (`› fix the failing test`), its turn starts at once, and it is read as if typed, so a slash command runs and the slash rule applies. aw's own questions (trust, first-run setup) come first and never take it, nor does a question a hook asks. It is delivered once and never stored: if aw stops before it is read, it is lost. No suggestion shows with it, the first run's included. Ctrl-C before it is read puts it into the prompt to edit. Control characters in it are not drawn.
+- `--message` conflicts with `-p` and `-s`, and text of only white space is `the message given with --message is empty` (AW0500). Without a terminal on stdin there is no chat to start, so it is refused before anything runs: `--message starts a chat, which needs a terminal to type in` (AW0500), with `aw -p <TEXT>` as the fix.
 - A refused command (a value of the wrong type, a reference, an unknown setting, a failing hook command) is shown as an error, with its code and fix, and the chat goes on. A setting changed with `/set <hook>.<key> <value>` or its command (`/model claude-sonnet-5-5`) answers `llm.model is now claude-sonnet-5-5, from the next turn`; `/set` alone lists the settings that may change, their values and where each comes from. A setting command without a value toggles a `bool` setting (it answers `<hook>.<key> is now true, from the next turn`, then `false` the next time); for any other type, such as `/model`, it opens a picker of its values with the current one marked and chosen by Enter; `/model` lists the models the hook's backend offers, else its preset's suggestions.
 - Pickers read single keys: characters, Enter, Escape, Tab, the arrows, and named keys such as `page-up` or `f1`. A question whose answers have one-character keys takes the key; a longer list is one line, `? The model to use.  ‹ Claude Opus 5.5 (current) ›  2/4  ↑↓ enter`, the setting's doc as the question, that the arrows and Tab move through, Enter picks and Escape cancels.
 
@@ -246,7 +259,20 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   ```
 - When Ctrl-C stops a turn, or the turn fails, the messages still queued come back into the input line as editable text: the next prompt starts with the text typed and not sent, then each queued message, oldest first, on lines of its own, then anything sent after the stop, the cursor at the end. From the stop on, the driver can no longer take them, and nothing more goes out until the user presses Enter, which sends the whole line as one message. Messages the driver already took are part of the conversation and do not come back. The restored text takes the place of any suggestion.
 - Ctrl-C on an empty prompt shows `Press Ctrl-C again to exit`; a second within two seconds exits. Ctrl-D exits.
-- On exit, one dim line with the session id, so the session can be found in the aw home.
+- On exit, one dim line with the session id, so the session can be found in the aw home and resumed: `session 0193f3c2-…`, and ` (resumed)` after it for a session that was.
+
+### Resuming
+- `--resume <id|last>`, on `aw` and `aw run`, carries on an earlier session, also with `-p`, piped input and `-s`. `<id>` is a session's id or a prefix of at least 8 characters that only it has. `last` is the most recently used session of the selected manifest that ran in the current directory and has a message.
+- aw never starts a new session when it cannot resume: no match is AW0409 (exit 4), several matches AW0508, which lists them, a manifest named that is not the session's AW0509, naming both, an unknown record version AW0155, and a session another aw runs AW0221.
+- Before the prompt, in this order, each line only when it applies but the first. All are dim but the warning:
+  ```
+  resumed session 0193f3c2-…, 14 messages
+  warning: "always" approvals from this session still apply (gate); start a new session to be asked again
+  the driver changed since this session last ran
+  this session last ran in ~/src/a and now runs in ~/src/b
+  ```
+  The warning names each hook that joins only `gate` and has stored state.
+- `aw ls --sessions` lists the sessions that can be resumed, the most recently used first: id, manifest, directory, when it was last used (UTC, to the minute), and `in use` when another aw runs it. `--json` gives `{"sessions": [{"id", "manifest", "directory", "last_used", "in_use"}]}`.
 
 ### Non-interactive runs
 - `aw run -p "…"` runs one prompt to completion and exits.
@@ -267,6 +293,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Named manifests live in `manifests/<name>.toml` with `<name>.lock` beside them. A project's `aw.toml` keeps its `aw.lock` beside it.
 - Manifest selection, first match wins: `-m, --manifest <path>` → `aw run <name>` → `$AW_MANIFEST` (path or name) → `./aw.toml` → `manifests/default.toml`.
 - Session state, logs, plugin data (`<data>/plugins/<name>`) and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest, except the cache: a manifest cannot move it (`[aw.paths] cache` is AW0102), because aw runs the compiled code in it natively.
+- Each session lives in `sessions/<id>/` in the state directory: its conversation, its hooks' state, its lock and its record `session.json`, which `--resume` and `aw ls --sessions` read (`docs/06-wit-interfaces.md`). The record names the manifest, so `--resume <id>` needs no selection; naming another manifest is an error.
 - A manifest aw picked up without being told to (`./aw.toml`, or a path in `$AW_MANIFEST`) is approved before anything of it is fetched, written or run. The first time, aw prints what it adds to the defaults and its text, and asks:
   ```
   ? aw has not run ./aw.toml before. It is not one you chose with -m, and it decides what the agent can do:
@@ -291,6 +318,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - `aw --help` fits on one screen: the five most-used commands first, then the rest.
 - Every command's help starts with one sentence, then usage, then flags, then one or two examples.
 - Flags use `--kebab-case`; boolean flags have no value; every flag with an environment variable shows it.
+- `--message` and `-p` take free text: the argument after them is always their value, also `--help`, `-p`, `--` or `- fix the tests`. The value of any other flag cannot start with `-` unless it is written with `=`.
 - Flags a manifest's hooks declare (settings, such as `--model`) apply to `aw` and `aw run` only. `aw --help` and `aw run --help` list them after aw's own, under "From your manifest:", each with its doc, its choices and the hook that declares it; they come from the components' metadata (local files, the cache, or the published table for default components), so an uncached registry component adds none until it is fetched. A switch (`bool`) takes no value, or `--flag=false`. A flag's value is checked against its type before anything starts (AW0138), and a flag no hook declares is the unknown-flag usage error.
 - `aw --version` (`-V`) prints `aw <version>`; like every flag it comes from the catalogue.
 - A command line aw cannot read is AW0500 with one sentence naming what is wrong (an unknown command or flag, a missing value or argument, a value outside its choices, listing them) and a fix pointing at `aw --help` or the command's own help. The parser's own words are never shown.

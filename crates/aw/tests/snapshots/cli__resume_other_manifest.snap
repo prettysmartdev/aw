@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"--resume\", &id, \"-m\", \"other.toml\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0509]: session [SESSION] runs [TMP]/work/aw.toml, not [TMP]/work/other.toml
+help: leave the manifest out, the session names its own:
+      aw --resume [SESSION]

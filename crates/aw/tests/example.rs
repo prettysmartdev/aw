@@ -94,6 +94,43 @@ fn an_empty_prompt_is_a_usage_error() {
     assert!(fake.requests().is_empty());
 }
 
+#[test]
+fn a_message_that_cannot_start_a_chat_is_a_usage_error() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, "");
+    snapshot!(
+        "message_empty",
+        transcript(&home, run(&home).args(["--message", " \n"]))
+    );
+    snapshot!(
+        "message_and_prompt",
+        transcript(&home, run(&home).args(["--message", "hi", "-p", "hi"]))
+    );
+    snapshot!(
+        "message_and_stdio",
+        transcript(&home, run(&home).args(["--message", "hi", "-s"]))
+    );
+    snapshot!("message_missing", transcript(&home, run(&home).arg("--message")));
+    // stdin is not a terminal here, so nobody could go on chatting.
+    snapshot!(
+        "message_no_terminal",
+        transcript(&home, run(&home).args(["--message", "hi"]))
+    );
+    assert!(fake.requests().is_empty());
+    assert!(!home.work_dir().join("aw.lock").exists(), "nothing ran");
+}
+
+#[test]
+fn a_prompt_may_start_with_a_dash() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    example(&home, &fake, "");
+    run(&home).args(["-p", "- say done"]).assert().success();
+    let sent = fake.requests()[0].transcript();
+    assert!(sent.ends_with("user: text \"- say done\""), "{sent}");
+}
+
 /// `examples/openai.toml` talking to `fake`.
 fn openai_example(home: &TestHome, fake: &FakeOpenAi) {
     example_file(
@@ -210,4 +247,40 @@ fn a_prompt_shows_each_tool_call_as_a_start_line_and_an_end_line() {
     let failed = failed.unwrap_or_else(|| panic!("{stderr}"));
     assert!(lines.contains(&"probe fail = \"boom\": started"), "{stderr}");
     assert_eq!(lines[failed + 1].trim(), "boom", "{stderr}");
+}
+
+#[test]
+fn a_resumed_prompt_continues_the_conversation_with_the_sessions_own_manifest_and_flags() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("hello"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    run(&home).args(["-p", "hi"]).assert().success();
+    let session = std::fs::read_dir(home.aw_home().join("state/sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .next()
+        .unwrap();
+
+    // Elsewhere, where no manifest is found: `--model` is a flag of the
+    // session's manifest.
+    let there = home.root().join("there");
+    std::fs::create_dir(&there).unwrap();
+    run(&home)
+        .current_dir(&there)
+        .args([
+            "--resume",
+            &session[..13],
+            "--model",
+            "claude-haiku-5-5",
+            "-p",
+            "thanks",
+        ])
+        .assert()
+        .success()
+        .stdout("Done.\n");
+    let request = &fake.requests()[1];
+    assert_eq!(request.body["model"], "claude-haiku-5-5");
+    let sent = request.transcript();
+    assert!(sent.contains("user: text \"hi\"\nassistant: "), "{sent}");
+    assert!(sent.ends_with("user: text \"thanks\""), "{sent}");
 }

@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/example.rs
+expression: "transcript(&home, run(&home).args([\"--message\", \" \\n\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: the message given with --message is empty
+help: run `aw --help` to see the commands and flags

@@ -1,6 +1,22 @@
-# The host returns lines as typed; this hook dispatches the slash commands.
+# The host returns lines as typed; this hook dispatches the slash commands. A
+# command no one offers is a mistake when it stands alone and a message when
+# text follows it.
 permissions = { terminal = true }
-input = ["/help", "/nope", "/etc/hosts: what is it?", "/quit"]
+input = [
+  "/help",
+  "/nope",
+  "/reload now",
+  "/fix the bug",
+  "/help me debug this",
+  "/etc/hosts: what is it?",
+  "/quit",
+]
+
+[[call]]
+next = true
+
+[[call]]
+next = true
 
 [[call]]
 next = true

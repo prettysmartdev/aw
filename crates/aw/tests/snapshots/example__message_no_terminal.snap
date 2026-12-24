@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/example.rs
+expression: "transcript(&home, run(&home).args([\"--message\", \"hi\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: --message starts a chat, which needs a terminal to type in
+help: run aw in a terminal, or run one prompt without a chat with `aw -p <TEXT>`

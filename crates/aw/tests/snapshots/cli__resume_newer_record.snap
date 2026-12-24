@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"--resume\", &id]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0155]: the session record [TMP]/home/state/sessions/[SESSION]/session.json has format version 2, which this aw does not read
+help: update aw: a newer version wrote this session's record; or start a new session

@@ -78,6 +78,8 @@ pub enum FlagId {
     Model,
     /// `-p, --prompt <text>`.
     Prompt,
+    /// `--message <text>`.
+    Message,
     /// `--json`.
     Json,
     /// `--global <name>`.
@@ -98,6 +100,10 @@ pub enum FlagId {
     Stdio,
     /// `--forget`.
     Forget,
+    /// `--resume <id|last>`.
+    Resume,
+    /// `--sessions`.
+    Sessions,
 }
 
 /// What a flag takes.
@@ -135,6 +141,9 @@ pub struct FlagSpec {
     pub env: Option<&'static str>,
     /// The flags it cannot be given with.
     pub conflicts: &'static [FlagId],
+    /// Whether its value is free text: the argument after the flag is
+    /// always its value, also one that starts with `-`.
+    pub free_text: bool,
 }
 
 /// One positional argument.
@@ -226,6 +235,7 @@ const fn value(id: FlagId, long: &'static str, name: &'static str, help: &'stati
         help,
         env: None,
         conflicts: &[],
+        free_text: false,
     }
 }
 
@@ -238,6 +248,7 @@ const fn switch(id: FlagId, long: &'static str, help: &'static str) -> FlagSpec 
         help,
         env: None,
         conflicts: &[],
+        free_text: false,
     }
 }
 
@@ -250,11 +261,23 @@ const MANIFEST_NAME: ArgSpec = arg(
 
 const PROMPT: FlagSpec = FlagSpec {
     short: Some('p'),
+    free_text: true,
     ..value(
         FlagId::Prompt,
         "prompt",
         "TEXT",
         "Run this one prompt to completion, print the answer and exit",
+    )
+};
+
+const MESSAGE: FlagSpec = FlagSpec {
+    conflicts: &[FlagId::Prompt, FlagId::Stdio],
+    free_text: true,
+    ..value(
+        FlagId::Message,
+        "message",
+        "TEXT",
+        "Start the chat with this message, sent as if you had typed it, and stay open for more",
     )
 };
 
@@ -267,6 +290,13 @@ const STDIO: FlagSpec = FlagSpec {
         "Run until stdin ends, speaking the hook's protocol (such as Open Responses) over stdin and stdout",
     )
 };
+
+const RESUME: FlagSpec = value(
+    FlagId::Resume,
+    "resume",
+    "ID|last",
+    "Carry on an earlier session: its id, the first 8 or more characters of it, or `last` for the latest one here",
+);
 
 const JSON: FlagSpec = switch(FlagId::Json, "json", "Print the result as JSON");
 
@@ -290,13 +320,21 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: "run",
             about: "Run an agent: load its manifest, link its hooks and start its driver.",
             args: &[MANIFEST_NAME],
-            flags: &[PROMPT, STDIO],
+            flags: &[PROMPT, MESSAGE, STDIO, RESUME],
             examples: &[
                 ("aw", "chat with the agent of the manifest selected from this directory"),
                 ("aw run work", "chat with manifests/work.toml from the aw home"),
                 (
+                    "aw --message \"fix the failing test\"",
+                    "start a chat with this message and stay in it",
+                ),
+                (
                     "aw run -p \"summarise README.md\"",
                     "run one prompt and print the answer",
+                ),
+                (
+                    "aw --resume last",
+                    "carry on the latest session of this manifest and directory",
                 ),
                 (
                     "aw -s -m agent.toml",
@@ -401,10 +439,23 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
         CommandSpec {
             id: CommandId::Ls,
             name: "ls",
-            about: "List the named manifests in the aw home.",
+            about: "List the named manifests in the aw home, or the sessions that can be resumed.",
             args: &[],
-            flags: &[JSON],
-            examples: &[("aw ls", "show each manifest's name and path")],
+            flags: &[
+                switch(
+                    FlagId::Sessions,
+                    "sessions",
+                    "List the sessions `aw --resume` can carry on, the latest first",
+                ),
+                JSON,
+            ],
+            examples: &[
+                ("aw ls", "show each manifest's name and path"),
+                (
+                    "aw ls --sessions",
+                    "show each session's id, manifest, directory and last use",
+                ),
+            ],
         },
         CommandSpec {
             id: CommandId::New,

@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"--resume\", \"0193f3c2\"]))"
+---
+exit: 4
+--- stdout
+--- stderr
+error[AW0409]: no session matches 0193f3c2
+help: list the sessions that can be resumed:
+      aw ls --sessions

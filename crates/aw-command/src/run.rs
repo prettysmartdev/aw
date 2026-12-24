@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use aw_data::session::same_path;
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{
     Boundary, EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest, Reconfigured, ReloadAnswer,
@@ -30,6 +31,15 @@ pub trait RunFrontend: Frontend + ReloadApproval + TrustFrontend {
     /// The user's console, its line editor set up as `settings` say.
     fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console>;
 
+    /// Whether stdin is a terminal a person types at, so a run can be a
+    /// chat: what the console's [`ConsoleInfo::input_terminal`] will say,
+    /// asked before anything of the manifest runs. By default nobody is.
+    ///
+    /// [`ConsoleInfo::input_terminal`]: crate::ConsoleInfo::input_terminal
+    fn input_terminal(&self) -> bool {
+        false
+    }
+
     /// Tells the terminal the session's state changed, as `signal` says.
     /// Called only when the terminal is to be told; a frontend without a
     /// terminal ignores it.
@@ -52,11 +62,15 @@ pub struct RunCommand {
     defaults: Defaults,
     manifest: ResolvedManifest,
     prompt: Option<String>,
+    /// The message the chat starts with.
+    message: Option<String>,
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
     suggestion: Option<String>,
     /// Stdio mode (`aw -s`).
     stdio: bool,
+    /// The id of the session it carries on, instead of starting one.
+    resume: Option<String>,
 }
 
 /// Builds a [`RunCommand`].
@@ -66,10 +80,13 @@ pub struct RunCommandBuilder {
     target: ManifestTarget,
     defaults: Defaults,
     prompt: Option<String>,
+    /// The message the chat starts with.
+    message: Option<String>,
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
     suggestion: Option<String>,
     stdio: bool,
+    resume: Option<String>,
 }
 
 /// How a run that completed ended.
@@ -92,10 +109,12 @@ impl RunCommand {
             env,
             target: ManifestTarget::default(),
             prompt: None,
+            message: None,
             flags: BTreeMap::new(),
             interrupts: Interrupts::default(),
             suggestion: None,
             stdio: false,
+            resume: None,
         }
     }
 
@@ -109,6 +128,11 @@ impl RunCommand {
     pub async fn run_with_frontend(mut self, frontend: &mut dyn RunFrontend) -> Result<RunOutcome, AwError> {
         if self.stdio {
             frontend.stdio_mode();
+        }
+        // Without a chat nothing would read the message: say so rather
+        // than lose it.
+        if self.message.is_some() && !frontend.input_terminal() {
+            return Err(UsageError::MessageWithoutTerminal.into());
         }
         // Before anything of a manifest the user did not choose is
         // fetched, compiled, written or run. In stdio mode stdin is a
@@ -188,6 +212,9 @@ impl RunCommand {
             // Shown only in a chat; the terminal drops it otherwise.
             terminal.suggest(text);
         }
+        if let Some(message) = self.message {
+            terminal.start_with(message);
+        }
         let turns = terminal.turns();
         let mut session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
             .settings(settings)
@@ -195,7 +222,13 @@ impl RunCommand {
         if let Some(guard) = crate::trust::guard(&self.env, &self.manifest) {
             session = session.guard(guard);
         }
+        if let Some(id) = &self.resume {
+            session = session.resume(id);
+        }
         let session = session.build()?;
+        if let Some(resumed) = session.resumed() {
+            crate::resume::announce(session.id(), resumed, &self.manifest, &self.env, frontend);
+        }
         let boundary = session.reloads();
         let manifest_path = self.manifest.manifest_path().to_path_buf();
         if let Err(error) = check_watchable(&manifest_path) {
@@ -238,7 +271,11 @@ impl RunCommand {
             kind: StatusKind::Info,
             subject: None,
             text: "session".to_string(),
-            detail: Some(outcome.id.clone()),
+            detail: Some(if self.resume.is_some() {
+                format!("{} (resumed)", outcome.id)
+            } else {
+                outcome.id.clone()
+            }),
         });
         Ok(RunOutcome { session_id: outcome.id })
     }
@@ -254,6 +291,13 @@ impl RunCommandBuilder {
     /// Runs `prompt` to completion instead of chatting.
     pub fn prompt(mut self, prompt: Option<String>) -> Self {
         self.prompt = prompt;
+        self
+    }
+
+    /// Starts the chat with `message`, read as if the user had typed it,
+    /// and keeps chatting.
+    pub fn message(mut self, message: Option<String>) -> Self {
+        self.message = message;
         self
     }
 
@@ -296,8 +340,16 @@ impl RunCommandBuilder {
         self
     }
 
-    /// Checks the prompt, then finds and resolves the manifest.
-    pub fn build(self) -> Result<RunCommand, AwError> {
+    /// Carries on the session `resume` names, an id, the start of one or
+    /// `last`, instead of starting one. Its manifest is the one it runs.
+    pub fn resume(mut self, resume: Option<String>) -> Self {
+        self.resume = resume;
+        self
+    }
+
+    /// Checks the prompt and the message, finds the session to resume, if
+    /// any, then finds and resolves the manifest.
+    pub fn build(mut self) -> Result<RunCommand, AwError> {
         if self.stdio && self.prompt.is_some() {
             return Err(UsageError::Conflicts {
                 a: "-s/--stdio".to_string(),
@@ -308,17 +360,50 @@ impl RunCommandBuilder {
         if self.prompt.as_ref().is_some_and(|prompt| prompt.trim().is_empty()) {
             return Err(UsageError::EmptyPrompt.into());
         }
-        let manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        if let Some(message) = &self.message {
+            let other = match (&self.prompt, self.stdio) {
+                (Some(_), _) => Some("-p/--prompt"),
+                (None, true) => Some("-s/--stdio"),
+                (None, false) => None,
+            };
+            if let Some(other) = other {
+                return Err(UsageError::Conflicts {
+                    a: "--message".to_string(),
+                    b: other.to_string(),
+                }
+                .into());
+            }
+            if message.trim().is_empty() {
+                return Err(UsageError::EmptyMessage.into());
+            }
+        }
+        let mut resume = None;
+        if let Some(wanted) = &self.resume {
+            let (session, target) = crate::resume::find(wanted, &self.target, &self.env, &self.defaults)?;
+            self.target = target;
+            resume = Some(session);
+        }
+        let mut manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        if let Some(session) = &resume
+            && !same_path(manifest.paths().state_dir(), &session.state_dir)
+        {
+            // The manifest keeps its state elsewhere now; the session stays
+            // where it is.
+            self.target.overrides.state_dir = Some(session.state_dir.clone());
+            manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        }
         Ok(RunCommand {
             env: self.env,
             target: self.target,
             defaults: self.defaults,
             manifest,
             prompt: self.prompt,
+            message: self.message,
             flags: self.flags,
             interrupts: self.interrupts,
             suggestion: self.suggestion,
             stdio: self.stdio,
+            resume: resume.map(|session| session.id),
         })
     }
 }

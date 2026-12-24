@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"--resume\", \"last\"]))"
+---
+exit: 4
+--- stdout
+--- stderr
+error[AW0409]: there is no session to resume here: [TMP]/work/aw.toml has none with a message that ran in this directory
+help: list the sessions that can be resumed:
+      aw ls --sessions

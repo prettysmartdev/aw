@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! sessions/<id>/
+//! ├── session.json           what the session runs, see `SessionRecord`
 //! ├── lock                   held by the aw process using the session
 //! ├── conversation.jsonl     the conversation, see `ConversationLog`
 //! ├── blobs/<sha256>         the bytes of each blob part, named by their hash
@@ -13,6 +14,9 @@
 //! name that holds `:` or differs from another only in case is safe on every
 //! file system.
 
+mod record;
+
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -20,6 +24,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::Digest;
+
+pub use record::{
+    MIN_ID_PREFIX, RECORD_FILE, RECORD_VERSION, RecordedDriver, RecordedManifest, SessionLookupError, SessionRecord,
+    SessionRecordError, SessionStore, StoredSession, recorded_path, same_path,
+};
 
 /// The conversation's log in a session directory.
 pub const CONVERSATION_FILE: &str = "conversation.jsonl";
@@ -62,6 +71,71 @@ pub fn path_segment(name: &str) -> String {
         }
     }
     out
+}
+
+/// The name [`path_segment`] made `segment` from; none when it made no such
+/// file name.
+fn segment_name(segment: &str) -> Option<String> {
+    let mut name = Vec::with_capacity(segment.len());
+    let mut bytes = segment.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let digits = [bytes.next()?, bytes.next()?];
+            name.push(u8::from_str_radix(std::str::from_utf8(&digits).ok()?, 16).ok()?);
+        } else {
+            name.push(byte);
+        }
+    }
+    let name = String::from_utf8(name).ok()?;
+    (path_segment(&name) == segment).then_some(name)
+}
+
+/// Each hook's state in `session_dir`, by hook and key; empty for a session
+/// without any. Files aw does not name so, such as a temporary file a crash
+/// left, are passed over.
+pub fn read_hook_state(session_dir: &Path) -> Result<BTreeMap<String, BTreeMap<String, Vec<u8>>>, StateReadError> {
+    fn entries(dir: &Path) -> Result<Vec<(String, PathBuf)>, StateReadError> {
+        let io = |source| StateReadError {
+            path: dir.to_path_buf(),
+            source,
+        };
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(io(error)),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io)?;
+            if let Some(name) = entry.file_name().to_str().and_then(segment_name) {
+                found.push((name, entry.path()));
+            }
+        }
+        Ok(found)
+    }
+    let mut hooks = BTreeMap::new();
+    for (hook, dir) in entries(&session_dir.join("hooks"))? {
+        let mut values = BTreeMap::new();
+        for (key, path) in entries(&dir)? {
+            let value = std::fs::read(&path).map_err(|source| StateReadError { path, source })?;
+            values.insert(key, value);
+        }
+        if !values.is_empty() {
+            hooks.insert(hook, values);
+        }
+    }
+    Ok(hooks)
+}
+
+/// A hook's stored state could not be read.
+#[derive(Debug, thiserror::Error)]
+#[error("could not read {}", path.display())]
+pub struct StateReadError {
+    /// The file or directory.
+    pub path: PathBuf,
+    /// The I/O error.
+    #[source]
+    pub source: io::Error,
 }
 
 /// An exclusive lock on a session, held by the one aw process that uses it
@@ -678,6 +752,25 @@ mod tests {
         assert_eq!(path_segment("%3A"), "%253%41");
         let dir = hook_state_dir(Path::new("/s"), "p:h");
         assert_eq!(state_file(&dir, "k"), Path::new("/s/hooks/p%3Ah/k"));
+    }
+
+    #[test]
+    fn hook_state_is_read_back_under_its_names() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_hook_state(dir.path()).unwrap().is_empty());
+        for (hook, key) in [("gate", "always-by-origin"), ("p:Gate", "Key.a"), ("con", "k")] {
+            let file = state_file(&hook_state_dir(dir.path(), hook), key);
+            crate::write_atomic_private(&file, key.as_bytes()).unwrap();
+        }
+        std::fs::write(dir.path().join("hooks/gate/.k.1.0.tmp"), b"torn").unwrap();
+        std::fs::create_dir(dir.path().join("hooks/empty")).unwrap();
+        let state = read_hook_state(dir.path()).unwrap();
+        assert_eq!(state.keys().collect::<Vec<_>>(), ["con", "gate", "p:Gate"]);
+        assert_eq!(state["gate"].keys().collect::<Vec<_>>(), ["always-by-origin"]);
+        assert_eq!(state["p:Gate"]["Key.a"], b"Key.a");
+        for name in ["%", "%4", "%zz", "%61", ".x", "A"] {
+            assert_eq!(segment_name(name), None, "{name}");
+        }
     }
 
     fn text(text: &str) -> Message {

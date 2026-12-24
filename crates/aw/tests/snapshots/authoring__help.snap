@@ -13,7 +13,7 @@ Commands:
   init     Set up an agent by answering up to three questions, and save it as a named manifest.
   add      Add a component to a manifest as a hook, pinning its digest and granting the permissions you accept.
   check    Validate a manifest and its components, and show what each hook asks for and is granted.
-  ls       List the named manifests in the aw home.
+  ls       List the named manifests in the aw home, or the sessions that can be resumed.
 
   new      Create a hook crate with a test case, and print the manifest entry that runs its hook.
   test     Build a hook crate and run its test cases against scripted neighbours, comparing golden files.

@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use aw_data::session::ConversationError;
+use aw_data::session::{ConversationError, SessionRecordError};
 use aw_data::{
     HomeError, HookKind, InvalidEndpoint, LocateError, Location, LockError, ManifestError, MetadataError, ProcessEnv,
     SettingError,
@@ -266,6 +266,41 @@ pub enum AwError {
         /// The manifest.
         path: PathBuf,
     },
+    /// `--resume last` found no session: the manifest selected here has none
+    /// started in this directory with a message, or there is no manifest.
+    #[error("there is no session to resume here: {}", match manifest {
+        Some(path) => format!("{} has none with a message that ran in this directory", path.display()),
+        None => "no manifest was found".to_string(),
+    })]
+    NoLastSession {
+        /// The manifest selected, if there is one.
+        manifest: Option<PathBuf>,
+    },
+    /// The session to resume was made by an aw that kept no record of it.
+    #[error("session {id} cannot be resumed: an aw from before `--resume` made it, and it has no record")]
+    UnrecordedSession {
+        /// The session's id.
+        id: String,
+    },
+    /// The prefix given to `--resume` is that of several sessions.
+    #[error("`{prefix}` matches {} sessions: {}", ids.len(), ids.join(", "))]
+    AmbiguousSession {
+        /// The prefix as given.
+        prefix: String,
+        /// The ids it matches, oldest first.
+        ids: Vec<String>,
+    },
+    /// The manifest named on the command line is not the one the session
+    /// to resume runs.
+    #[error("session {id} runs {}, not {}", recorded.display(), named.display())]
+    SessionManifest {
+        /// The session's id.
+        id: String,
+        /// The manifest named on the command line.
+        named: PathBuf,
+        /// The session's.
+        recorded: PathBuf,
+    },
     /// A hook asked to edit a manifest entry no hook may edit through
     /// `aw:host/manifest`: its own, or one that holds the `manifest`
     /// grant. Nothing changed.
@@ -455,6 +490,9 @@ impl AwError {
             AwError::ManifestEditDenied { .. } => ("AW0234", Runtime),
             AwError::ManifestConflict { .. } => ("AW0235", Runtime),
             AwError::NothingToUndo { .. } => ("AW0236", Runtime),
+            AwError::NoLastSession { .. } | AwError::UnrecordedSession { .. } => ("AW0409", NotFound),
+            AwError::AmbiguousSession { .. } => ("AW0508", Usage),
+            AwError::SessionManifest { .. } => ("AW0509", Usage),
             AwError::ManifestUntrusted { .. } => ("AW0152", Usage),
             AwError::ManifestDeclined { .. } => ("AW0153", Usage),
             AwError::Usage(_) => ("AW0500", Usage),
@@ -613,6 +651,14 @@ impl AwError {
                 "wait for the changed file to reload, then make the edit again".to_string()
             }
             AwError::NothingToUndo { .. } => "edit the manifest file to change it back".to_string(),
+            AwError::NoLastSession { .. } | AwError::UnrecordedSession { .. } => LIST_SESSIONS.to_string(),
+            AwError::AmbiguousSession { ids, .. } => format!(
+                "give more of the id of the one you mean:\naw --resume {}",
+                ids.last().map_or("<id>", String::as_str)
+            ),
+            AwError::SessionManifest { id, .. } => {
+                format!("leave the manifest out, the session names its own:\naw --resume {id}")
+            }
             AwError::ManifestUntrusted { chosen: true, .. } => {
                 "run `aw trust` in a terminal to read and approve it, or approve it unread with `aw trust --yes`"
                     .to_string()
@@ -852,6 +898,8 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
         EngineError::Read { .. } => ("AW0225", Runtime),
         EngineError::Write { .. } => ("AW0205", Runtime),
         EngineError::SessionInUse { .. } => ("AW0221", Runtime),
+        EngineError::NoSession { .. } => ("AW0409", NotFound),
+        EngineError::Record(_) => ("AW0155", Usage),
         EngineError::Conversation(error) => match error {
             ConversationError::Io { .. } => ("AW0205", Runtime),
             ConversationError::MissingHeader { .. }
@@ -1106,6 +1154,9 @@ fn locate_help(error: &LocateError) -> String {
     }
 }
 
+/// The fix when there is no session to resume.
+const LIST_SESSIONS: &str = "list the sessions that can be resumed:\naw ls --sessions";
+
 /// The fix for a hook that was not started because a file its config
 /// names is not as the user approved it (`security.md` rule 26).
 const REVIEW_FILE: &str = "read the file, then approve it as it is now (or put it back as it was):\n/reload";
@@ -1137,6 +1188,8 @@ fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
         | EngineError::NoDriver
         | EngineError::NeedsRestart { .. }
         | EngineError::SessionInUse { .. }
+        | EngineError::NoSession { .. }
+        | EngineError::Record(_)
         | EngineError::Conversation(_)
         | EngineError::Manifest(_)
         | EngineError::Settings(_) => None,
@@ -1209,6 +1262,11 @@ fn engine_help(error: &EngineError) -> Option<String> {
         EngineError::SessionInUse { .. } => {
             "another aw is using this session: close it, or start a new session".to_string()
         }
+        EngineError::NoSession { .. } => LIST_SESSIONS.to_string(),
+        EngineError::Record(SessionRecordError::UnknownVersion { .. }) => {
+            "update aw: a newer version wrote this session's record; or start a new session".to_string()
+        }
+        EngineError::Record(_) => "the session cannot be resumed; start a new one".to_string(),
         EngineError::Conversation(error) => match error {
             ConversationError::Io { path, .. } => {
                 format!("check that {} is writable, or move it with a path flag", dir_of(path))
@@ -2043,6 +2101,61 @@ mod tests {
                 "AW0221",
                 Runtime,
                 "another aw is using this session: close it, or start a new session",
+            ),
+            (
+                e(EngineError::NoSession { id: "0193f3c2".into() }),
+                "AW0409",
+                NotFound,
+                "aw ls --sessions",
+            ),
+            (
+                AwError::NoLastSession { manifest: None },
+                "AW0409",
+                NotFound,
+                "aw ls --sessions",
+            ),
+            (
+                AwError::UnrecordedSession { id: "0193f3c2".into() },
+                "AW0409",
+                NotFound,
+                "aw ls --sessions",
+            ),
+            (
+                AwError::AmbiguousSession {
+                    prefix: "0193f3c2".into(),
+                    ids: vec!["0193f3c2-a".into(), "0193f3c2-b".into()],
+                },
+                "AW0508",
+                Usage,
+                "aw --resume 0193f3c2-b",
+            ),
+            (
+                AwError::SessionManifest {
+                    id: "0193f3c2-a".into(),
+                    named: path(),
+                    recorded: path(),
+                },
+                "AW0509",
+                Usage,
+                "aw --resume 0193f3c2-a",
+            ),
+            (
+                e(EngineError::Record(SessionRecordError::UnknownVersion {
+                    path: path(),
+                    version: 2,
+                })),
+                "AW0155",
+                Usage,
+                "update aw",
+            ),
+            (
+                e(EngineError::Record(SessionRecordError::Invalid {
+                    path: path(),
+                    reason: "eof".into(),
+                })),
+                "AW0155",
+                Usage,
+                "start a new one",
             ),
             (
                 e(EngineError::Conversation(ConversationError::CorruptLine {

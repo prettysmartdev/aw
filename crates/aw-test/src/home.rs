@@ -10,7 +10,7 @@ use std::sync::Arc;
 use aw_data::{AwHome, Defaults, Lockfile, Manifest, ProcessEnv, ResolvedManifest};
 use aw_engine::{
     Activity, Boundary, ComponentStore, EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest,
-    Prepared, Reconfigured, ReloadAnswer, ReloadTrigger, Runtime, Session, SessionEvent, SessionFrontend,
+    Prepared, Reconfigured, ReloadAnswer, ReloadTrigger, Resumed, Runtime, Session, SessionEvent, SessionFrontend,
     SessionOutcome,
 };
 use futures::future::LocalBoxFuture;
@@ -226,12 +226,12 @@ impl TestHome {
 
     /// Prepares and runs a session of `manifest` in `env`.
     pub fn run_in(&self, manifest: &ResolvedManifest, env: &ProcessEnv) -> Run {
-        self.run_session(manifest, env, None, None)
+        self.run_session(manifest, env, None, None, None)
     }
 
     /// Prepares and runs a session of `manifest` in `env` on `terminal`.
     pub fn run_on(&self, manifest: &ResolvedManifest, env: &ProcessEnv, terminal: &ScriptedTerminal) -> Run {
-        self.run_session(manifest, env, Some(Arc::new(terminal.clone())), None)
+        self.run_session(manifest, env, Some(Arc::new(terminal.clone())), None, None)
     }
 
     /// Prepares and runs a session of `manifest` in `env`, on `terminal`
@@ -250,7 +250,13 @@ impl TestHome {
         terminal: Option<&ScriptedTerminal>,
     ) -> Run {
         let terminal = terminal.map(|terminal| Arc::new(terminal.clone()));
-        self.run_session(manifest, env, terminal, Some(defaults))
+        self.run_session(manifest, env, terminal, Some(defaults), None)
+    }
+
+    /// Prepares `manifest` and carries on the session `id` with it, as
+    /// `aw --resume` does; [`Run::resumed`] says what changed.
+    pub fn resume(&self, manifest: &ResolvedManifest, env: &ProcessEnv, id: &str) -> Run {
+        self.run_session(manifest, env, None, None, Some(id))
     }
 
     fn run_session(
@@ -259,9 +265,11 @@ impl TestHome {
         env: &ProcessEnv,
         terminal: Option<Arc<ScriptedTerminal>>,
         reloading: Option<Defaults>,
+        resume: Option<&str>,
     ) -> Run {
         let runtime = Runtime::new().unwrap();
         let mut recorder = Recorder::default();
+        let mut resumed = None;
         let result = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -273,7 +281,11 @@ impl TestHome {
                 if let Some(terminal) = terminal {
                     builder = builder.terminal(terminal);
                 }
+                if let Some(id) = resume {
+                    builder = builder.resume(id);
+                }
                 let session = builder.build()?;
+                resumed = session.resumed().cloned();
                 if let Some(defaults) = reloading {
                     recorder.editor = Some(Editor::new(
                         runtime.clone(),
@@ -287,6 +299,7 @@ impl TestHome {
             });
         Run {
             result,
+            resumed,
             events: recorder.events,
             activity: recorder.activity,
             offers: recorder.editor.map(|editor| editor.offers).unwrap_or_default(),
@@ -304,6 +317,8 @@ impl TestHome {
 pub struct Run {
     /// How the session ended.
     pub result: Result<SessionOutcome, EngineError>,
+    /// What the session carried on with: only for [`TestHome::resume`].
+    pub resumed: Option<Resumed>,
     /// What the frontend was shown, in order, but the session's activity.
     pub events: Vec<SessionEvent>,
     /// The session's activity, in order: what the terminal's state is made

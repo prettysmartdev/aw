@@ -10,6 +10,11 @@ call's result is `[interrupted by the user]`, every later call of the same
 model message is recorded as `not run: the turn was interrupted` without
 starting, and the turn ends as it does when a completion is interrupted.
 
+When a session is resumed (`aw --resume`) after aw was killed during a
+turn, the driver first records `not run: the session ended before this call
+finished` for each tool call without a result, then waits for a message. It
+runs no call again and does not send the last message again.
+
 The `queued` setting decides when messages submitted during a turn enter
 the conversation:
 

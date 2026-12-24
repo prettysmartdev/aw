@@ -14,6 +14,10 @@ pub struct ManifestTarget {
     pub path: Option<PathBuf>,
     /// A named manifest in the aw home.
     pub name: Option<String>,
+    /// Whether `path` or `name` is not the user's choice now, so the
+    /// manifest needs approval like one aw picked up itself: the manifest
+    /// of a session that is resumed, as its record says.
+    pub needs_approval: bool,
     /// Role directories moved by flags.
     pub overrides: PathOverrides,
 }
@@ -24,6 +28,7 @@ impl ManifestTarget {
         Self {
             path: path(FlagId::Manifest),
             name: invocation.args.get(&ArgId::ManifestName).cloned(),
+            needs_approval: false,
             overrides: PathOverrides {
                 state_dir: path(FlagId::StateDir),
                 data_dir: path(FlagId::DataDir),
@@ -73,7 +78,7 @@ impl ManifestTarget {
             .defaults(defaults)
             .overrides(self.overrides.clone())
             .name(located.name)
-            .needs_approval(located.needs_approval)
+            .needs_approval(located.needs_approval || self.needs_approval)
             .build()?)
     }
 }

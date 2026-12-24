@@ -545,3 +545,100 @@ fn a_file_of_mcp_servers_is_part_of_what_is_approved() {
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("error[AW0152]"), "{stderr}");
 }
+
+#[test]
+fn sessions_are_listed_and_resumed_or_refused_by_id() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    snapshot!("sessions_none", transcript(&home, aw(&home).args(["ls", "--sessions"])));
+    snapshot!(
+        "resume_not_found",
+        transcript(&home, aw(&home).args(["--resume", "0193f3c2"]))
+    );
+    snapshot!(
+        "resume_none_here",
+        transcript(&home, aw(&home).args(["--resume", "last"]))
+    );
+    snapshot!(
+        "resume_short_id",
+        transcript(&home, aw(&home).args(["--resume", "0193"]))
+    );
+    aw(&home).assert().success();
+    let id = only_session(&home);
+    insta::with_settings!({
+        filters => vec![(id.as_str(), "[SESSION]"), (r"\d{4}-\d\d-\d\d \d\d:\d\d UTC", "[MINUTE]")],
+    }, {
+        insta::assert_snapshot!("sessions", transcript(&home, aw(&home).args(["ls", "--sessions"])));
+    });
+    let json = aw(&home).args(["ls", "--sessions", "--json"]).output().unwrap();
+    let list: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let session = &list["sessions"][0];
+    assert_eq!(session["id"], id.as_str());
+    assert_eq!(session["in_use"], false);
+    assert!(session["last_used"].as_str().unwrap().ends_with('Z'), "{session}");
+
+    snapshot!("resume", transcript(&home, aw(&home).args(["--resume", &id])));
+    // One session, resumed: no new one.
+    assert_eq!(only_session(&home), id);
+    home.write("other.toml", &agent());
+    snapshot!(
+        "resume_other_manifest",
+        transcript(&home, aw(&home).args(["--resume", &id, "-m", "other.toml"]))
+    );
+
+    let there = home.root().join("there");
+    std::fs::create_dir(&there).unwrap();
+    let moved = transcript(&home, aw(&home).current_dir(&there).args(["--resume", &id]));
+    assert!(moved.contains("this session last ran in "), "{moved}");
+    assert!(moved.contains("/there"), "{moved}");
+
+    let record = home.aw_home().join("state/sessions").join(&id).join("session.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replace("\"version\":1", "\"version\":2")).unwrap();
+    snapshot!(
+        "resume_newer_record",
+        transcript(&home, aw(&home).args(["--resume", &id]))
+    );
+}
+
+/// The id of the only session in the test's aw home.
+fn only_session(home: &TestHome) -> String {
+    let sessions: Vec<_> = std::fs::read_dir(home.aw_home().join("state/sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    sessions[0].clone()
+}
+
+#[test]
+fn a_resumed_sessions_manifest_needs_the_approval_it_needed() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    aw(&home).assert().success();
+    let id = only_session(&home);
+    // The project's manifest asks for more now, and nobody is there to say
+    // yes: resuming by id, from anywhere, is no way around the question.
+    home.write(
+        "aw.toml",
+        &format!("{}{}", agent(), hook("extra", "context", "context", "")).replace(
+            "[[hook]]\nname = \"extra\"",
+            "[[hook]]\npermissions = { process = [\"sh\"] }\nname = \"extra\"",
+        ),
+    );
+    let record = home.aw_home().join("state/sessions").join(&id).join("session.json");
+    let before = std::fs::read(&record).unwrap();
+    let there = home.root().join("there");
+    std::fs::create_dir(&there).unwrap();
+    for dir in [home.work_dir(), there] {
+        let output = aw_untrusted(&home)
+            .current_dir(dir)
+            .args(["--resume", &id])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("AW0152"), "{stderr}");
+    }
+    assert_eq!(std::fs::read(&record).unwrap(), before);
+}

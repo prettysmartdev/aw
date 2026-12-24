@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"--resume\", \"0193\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: `0193` is too short for --resume: give at least 8 characters of the session's id, or `last`
+help: list the sessions and their ids:
+      aw ls --sessions

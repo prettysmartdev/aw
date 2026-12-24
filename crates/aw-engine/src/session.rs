@@ -196,6 +196,21 @@ pub struct Session {
     core: Core,
     receivers: Receivers,
     session_dir: PathBuf,
+    resumed: Option<Resumed>,
+}
+
+/// What a session that was resumed carries on with, and what changed since
+/// it last ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Resumed {
+    /// How many messages its conversation holds.
+    pub messages: usize,
+    /// Whether its driver is not the one it last ran with: another hook, or
+    /// another build of its component.
+    pub driver_changed: bool,
+    /// The directory it last ran in, when it now runs in another.
+    pub moved_from: Option<PathBuf>,
 }
 
 /// The hooks of a session and what they share.
@@ -267,6 +282,7 @@ pub struct SessionBuilder<'a> {
     conversation: Vec<Message>,
     settings: Option<Settings>,
     guard: Option<Arc<dyn InstanceGuard>>,
+    resume: Option<String>,
 }
 
 impl Session {
@@ -288,6 +304,7 @@ impl Session {
             conversation: Vec::new(),
             settings: None,
             guard: None,
+            resume: None,
         }
     }
 
@@ -305,6 +322,12 @@ impl Session {
     /// The session's id, a UUIDv7.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// What the session carries on with, when it was built with
+    /// [`SessionBuilder::resume`].
+    pub fn resumed(&self) -> Option<&Resumed> {
+        self.resumed.as_ref()
     }
 
     /// Where reloads wait for the next boundary: a step boundary the
@@ -374,6 +397,7 @@ impl Session {
                     mut manifest,
                 },
             session_dir,
+            ..
         } = self;
         let driver = driver.ok_or(EngineError::NoDriver)?;
         core.services.run();
@@ -544,7 +568,19 @@ impl SessionBuilder<'_> {
         self
     }
 
-    /// Creates the session's state and log, and links its hooks.
+    /// Carries on the session `id` instead of starting one: opens its
+    /// directory, conversation and hooks' state as they are, under its
+    /// lock. Building fails, and creates nothing, when there is no such
+    /// session or it has no record; it fails without touching the session
+    /// when another aw is using it.
+    pub fn resume(mut self, id: impl Into<String>) -> Self {
+        self.resume = Some(id.into());
+        self
+    }
+
+    /// Creates the session's state and log, or opens those of the session
+    /// it resumes, links its hooks and writes its record
+    /// ([`session::SessionRecord`]).
     pub fn build(self) -> Result<Session, EngineError> {
         let settings = match self.settings {
             Some(settings) => settings,
@@ -566,17 +602,28 @@ impl SessionBuilder<'_> {
             command_hooks(manifest, self.prepared),
             manifest.driver().map(|driver| driver.name.clone()),
         );
-        let id = uuid::Uuid::now_v7().to_string();
         let paths = manifest.paths();
         let log = manifest.log();
+        let id = match &self.resume {
+            // Before the lock, which would create the directory.
+            Some(id) if !paths.session_dir(id).join(session::RECORD_FILE).is_file() => {
+                return Err(EngineError::NoSession { id: id.clone() });
+            }
+            Some(id) => id.clone(),
+            None => uuid::Uuid::now_v7().to_string(),
+        };
         let session_dir = paths.session_dir(&id);
         let (sender, events) = crate::events::channel();
         let (abort_sender, aborts) = mpsc::unbounded_channel();
         let (manifest_sender, manifest_calls) = mpsc::unbounded_channel();
         let lock = session::SessionLock::acquire(&session_dir)?;
+        let last = match self.resume {
+            Some(_) => session::SessionRecord::load(&session_dir)?,
+            None => None,
+        };
         let services = Arc::new(Services {
             _lock: lock,
-            state: StateStore::new(session_dir.clone()),
+            state: StateStore::new(session_dir.clone())?,
             conversation: ConversationStore::new(&session_dir, self.conversation)?,
             status: StatusBoard::new(manifest),
             log: LogSink::new(
@@ -606,8 +653,23 @@ impl SessionBuilder<'_> {
         services.registry.attach(graph.handles().clone());
         let (reload_sender, reloads) = mpsc::unbounded_channel();
         services.registry.boundary.serve_reloads(reload_sender);
+        let record = record(&id, manifest, self.prepared, self.env, last.as_ref());
+        if let Some(record) = &record
+            && last.as_ref() != Some(record)
+        {
+            record.save(&session_dir).map_err(|source| EngineError::Write {
+                path: session_dir.join(session::RECORD_FILE),
+                source,
+            })?;
+        }
+        let resumed = last.map(|last| Resumed {
+            messages: services.conversation.length(),
+            driver_changed: record.is_some_and(|record| record.driver != last.driver),
+            moved_from: (!session::same_path(&last.cwd, self.env.cwd())).then_some(last.cwd),
+        });
         Ok(Session {
             id,
+            resumed,
             driver: manifest.driver().map(HookRef::of),
             core: Core {
                 graph,
@@ -623,6 +685,43 @@ impl SessionBuilder<'_> {
             session_dir,
         })
     }
+}
+
+/// The record of session `id` as it runs now: what `last` says of when it
+/// started and how its manifest was found stays. None without a driver, as
+/// in a hook's tests: nothing would carry such a session on.
+fn record(
+    id: &str,
+    manifest: &ResolvedManifest,
+    prepared: &Prepared,
+    env: &ProcessEnv,
+    last: Option<&session::SessionRecord>,
+) -> Option<session::SessionRecord> {
+    let driver = manifest.driver()?;
+    let cwd = match last {
+        Some(last) if session::same_path(&last.cwd, env.cwd()) => last.cwd.clone(),
+        _ => session::recorded_path(env.cwd()),
+    };
+    Some(session::SessionRecord {
+        id: id.to_string(),
+        created: last.map_or_else(
+            || aw_data::rfc3339_millis(std::time::SystemTime::now()),
+            |last| last.created.clone(),
+        ),
+        cwd,
+        manifest: last.map_or_else(
+            || session::RecordedManifest {
+                path: session::recorded_path(manifest.manifest_path()),
+                name: manifest.label().to_string(),
+                chosen: !manifest.needs_approval(),
+            },
+            |last| last.manifest.clone(),
+        ),
+        driver: session::RecordedDriver {
+            hook: driver.name.clone(),
+            digest: prepared.digest(&driver.name)?.to_string(),
+        },
+    })
 }
 
 /// A hook's error as a sentence fragment. The message is the hook's own

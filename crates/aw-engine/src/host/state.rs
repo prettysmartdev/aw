@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use aw_data::session;
 
 use crate::bindings::state::{self, Error};
+use crate::error::EngineError;
 use crate::sandbox::HookCtx;
 
 /// The largest value one key may hold.
@@ -28,11 +29,14 @@ pub(crate) struct StateStore {
 }
 
 impl StateStore {
-    pub(crate) fn new(session_dir: PathBuf) -> Self {
-        Self {
+    /// The state of the session in `session_dir`, with what its hooks
+    /// stored when it ran before.
+    pub(crate) fn new(session_dir: PathBuf) -> Result<Self, EngineError> {
+        let hooks = session::read_hook_state(&session_dir)?;
+        Ok(Self {
             session_dir,
-            hooks: Mutex::new(BTreeMap::new()),
-        }
+            hooks: Mutex::new(hooks),
+        })
     }
 
     fn hooks(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeMap<String, Vec<u8>>>> {
@@ -136,12 +140,15 @@ mod tests {
     #[test]
     fn values_persist_under_the_hook() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StateStore::new(dir.path().to_path_buf());
+        let store = StateStore::new(dir.path().to_path_buf()).unwrap();
         store.set("gate", "seen", b"hello".to_vec()).unwrap();
         store.set("gate", "usage.total", b"3".to_vec()).unwrap();
         assert_eq!(store.get("gate", "seen").unwrap(), Some(b"hello".to_vec()));
         assert_eq!(std::fs::read(dir.path().join("hooks/gate/seen")).unwrap(), b"hello");
         assert_eq!(store.keys("gate", "usage"), vec!["usage.total".to_string()]);
+        // A session opened again finds them.
+        let store = StateStore::new(dir.path().to_path_buf()).unwrap();
+        assert_eq!(store.get("gate", "usage.total").unwrap(), Some(b"3".to_vec()));
         store.delete("gate", "seen").unwrap();
         store.delete("gate", "seen").unwrap();
         assert_eq!(store.get("gate", "seen").unwrap(), None);
@@ -151,7 +158,7 @@ mod tests {
     #[test]
     fn hooks_see_only_their_own_keys() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StateStore::new(dir.path().to_path_buf());
+        let store = StateStore::new(dir.path().to_path_buf()).unwrap();
         store.set("gate", "always", b"[\"shell\"]".to_vec()).unwrap();
         store.set("plugin:tools", "always", b"[]".to_vec()).unwrap();
         assert_eq!(store.get("tools", "always").unwrap(), None);
@@ -165,7 +172,7 @@ mod tests {
     #[test]
     fn a_hook_stores_only_so_much() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StateStore::new(dir.path().to_path_buf());
+        let store = StateStore::new(dir.path().to_path_buf()).unwrap();
         let chunk = vec![0; MAX_VALUE_BYTES];
         for key in ["a", "b", "c", "d"] {
             store.set("h", key, chunk.clone()).unwrap();
@@ -181,7 +188,7 @@ mod tests {
         store.delete("h", "a").unwrap();
         store.set("h", "e", vec![0]).unwrap();
 
-        let store = StateStore::new(dir.path().join("keys"));
+        let store = StateStore::new(dir.path().join("keys")).unwrap();
         for index in 0..MAX_HOOK_KEYS {
             store.set("h", &format!("k{index}"), Vec::new()).unwrap();
         }
@@ -195,7 +202,7 @@ mod tests {
     #[test]
     fn keys_cannot_escape_the_hook() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StateStore::new(dir.path().to_path_buf());
+        let store = StateStore::new(dir.path().to_path_buf()).unwrap();
         for key in ["", "../x", "a/b", ".hidden", &"k".repeat(129)] {
             assert!(
                 matches!(store.set("h", key, Vec::new()), Err(Error::InvalidKey(_))),
@@ -207,7 +214,7 @@ mod tests {
     #[test]
     fn values_are_capped() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StateStore::new(dir.path().to_path_buf());
+        let store = StateStore::new(dir.path().to_path_buf()).unwrap();
         assert!(matches!(
             store.set("h", "big", vec![0; MAX_VALUE_BYTES + 1]),
             Err(Error::TooLarge)

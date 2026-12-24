@@ -175,10 +175,10 @@ pub trait Console: Send + Sync {
     }
 
     /// `lines` left the queue for the session, oldest first: shown in the
-    /// transcript as lines the user sent, at this point. [`queued`](Self::queued)
-    /// follows with what is still queued.
-    fn taken(&self, lines: Vec<String>) {
-        let _ = lines;
+    /// transcript as lines the user sent at `prompt`, at this point.
+    /// [`queued`](Self::queued) follows with what is still queued.
+    fn taken(&self, prompt: &str, lines: Vec<String>) {
+        let _ = (prompt, lines);
     }
 
     /// Reads one keypress. [`TerminalError::Interrupted`] on Ctrl-C.
@@ -466,7 +466,8 @@ pub(crate) struct Shared {
 
 #[derive(Default)]
 struct Queue {
-    /// Lines sent during a turn that nothing took yet, oldest first.
+    /// Lines nothing took yet, oldest first: the message the chat starts
+    /// with, then those sent during a turn.
     lines: VecDeque<String>,
     /// Lines a stopped or failed turn gave back, oldest first: the next
     /// prompt starts with them.
@@ -630,7 +631,7 @@ impl Shared {
         let count = count.min(queue.lines.len());
         let taken: Vec<String> = queue.lines.drain(..count).collect();
         if !taken.is_empty() {
-            self.console.taken(taken.clone());
+            self.console.taken(&queue.prompt, taken.clone());
             self.console.queued(queue.shown());
         }
         taken
@@ -756,6 +757,16 @@ impl ChatTerminal {
             chat: false,
             suggestion: Arc::new(Mutex::new(None)),
             live: Mutex::default(),
+        }
+    }
+
+    /// Starts the chat with `message`: it waits in the queue as a line the
+    /// user already sent, so the input hook's first
+    /// [`read_line`](Terminal::read_line) returns it at once, and no
+    /// question takes it. Nothing without a chat.
+    pub(crate) fn start_with(&self, message: String) {
+        if self.chat {
+            self.shared.queue().lines.push_back(message);
         }
     }
 
@@ -916,11 +927,12 @@ impl Terminal for ChatTerminal {
                 self.console.queued(Vec::new());
                 LineStart::Text(text)
             } else if let Some(line) = queue.lines.pop_front() {
-                // Sent during the turn: returned without reading, and the
-                // suggestion, made for a read, is dropped.
+                // Sent during the turn, or the message the chat starts
+                // with: returned without reading, and the suggestion, made
+                // for a read, is dropped.
                 queue.instant_reads += 1;
                 let shown = queue.shown();
-                self.console.taken(vec![line.clone()]);
+                self.console.taken(&prompt, vec![line.clone()]);
                 self.console.queued(shown);
                 return Box::pin(async move { Ok(Some(line)) });
             } else if !queue.typed.is_empty() {
@@ -1137,6 +1149,8 @@ mod tests {
         queued: Mutex<Vec<Vec<String>>>,
         /// The lines shown as taken from the queue.
         taken: Mutex<Vec<String>>,
+        /// The prompt they were shown at, each time some were taken.
+        taken_at: Mutex<Vec<String>>,
     }
 
     /// A scripted turn input.
@@ -1234,7 +1248,8 @@ mod tests {
             self.queued.lock().unwrap().push(lines);
         }
 
-        fn taken(&self, lines: Vec<String>) {
+        fn taken(&self, prompt: &str, lines: Vec<String>) {
+            self.taken_at.lock().unwrap().push(prompt.to_string());
             self.taken.lock().unwrap().extend(lines);
         }
     }
@@ -1606,6 +1621,90 @@ mod tests {
             turns.on(Activity::Reading),
             "with nothing queued, aw waits for the user"
         );
+    }
+
+    #[test]
+    fn a_chat_that_starts_with_a_message_sends_it_once_then_reads() {
+        let (script, terminal) = chat(vec![line("more")]);
+        terminal.suggest(ONBOARDING_SUGGESTION.into());
+        terminal.start_with("- fix the tests".into());
+        assert_eq!(
+            block_on(terminal.read_line("> ".into())),
+            Ok(Some("- fix the tests".into()))
+        );
+        assert!(script.starts.lock().unwrap().is_empty(), "the console read nothing");
+        assert_eq!(script.taken.lock().unwrap().as_slice(), ["- fix the tests"]);
+        assert_eq!(
+            script.taken_at.lock().unwrap().as_slice(),
+            ["> "],
+            "shown at the prompt, though no line was read there yet"
+        );
+        assert!(terminal.queued().is_empty());
+
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("more".into())));
+        assert_eq!(
+            script.starts.lock().unwrap().as_slice(),
+            [LineStart::Empty],
+            "the suggestion went with the message"
+        );
+        assert_eq!(script.taken.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_message_a_chat_starts_with_never_answers_a_question() {
+        let (script, terminal) = chat(vec![line("the answer")]);
+        terminal.start_with("fix it".into());
+        assert_eq!(
+            block_on(ChatTerminal::read_answer(&terminal, "? ".into())),
+            Ok(Some("the answer".into()))
+        );
+        assert!(script.taken.lock().unwrap().is_empty());
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("fix it".into())));
+    }
+
+    #[test]
+    fn a_chat_that_starts_with_a_message_is_working_before_it_is_ever_idle() {
+        use crate::terminal_state::{StateMachine, TerminalState};
+        // The read is reported before it begins, or after.
+        for read_first in [false, true] {
+            let (_, terminal) = chat(vec![]);
+            terminal.start_with("fix it".into());
+            let turns = terminal.turns();
+            let mut machine = StateMachine::default();
+            let mut states = Vec::new();
+            let mut report = |activity| {
+                if turns.on(activity) {
+                    states.extend(machine.on(activity));
+                }
+            };
+            if read_first {
+                block_on(terminal.read_line("> ".into())).unwrap();
+            }
+            report(Activity::Reading);
+            if !read_first {
+                block_on(terminal.read_line("> ".into())).unwrap();
+            }
+            terminal.turn_started();
+            report(Activity::TurnStarted);
+            report(Activity::TurnEnded);
+            report(Activity::Reading);
+            assert_eq!(states, [TerminalState::Working, TerminalState::Idle]);
+        }
+    }
+
+    #[test]
+    fn ctrl_c_before_the_first_read_gives_the_message_back_to_edit() {
+        let interrupts = Interrupts::default();
+        let script = Arc::new(Script::default());
+        let terminal = ChatTerminal::new(script.clone(), interrupts.clone(), None);
+        terminal.start_with("fix it".into());
+        interrupts.press();
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(None));
+        assert_eq!(
+            script.starts.lock().unwrap().as_slice(),
+            [LineStart::Text("fix it".into())]
+        );
+        assert!(script.taken.lock().unwrap().is_empty());
     }
 
     #[test]

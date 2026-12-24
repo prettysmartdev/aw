@@ -267,3 +267,29 @@ fn stdio_cannot_be_given_with_a_prompt() {
     );
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn a_resumed_session_continues_its_last_response() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("summary"), Reply::fixture("done")]);
+    manifest(&home, &fake);
+    let mut client = Client::start(&home);
+    client.send(&create("one", None));
+    let first = client.last("response.completed")["response"]["id"].clone();
+    let (code, stderr) = client.finish();
+    assert_eq!(code, Some(0), "{stderr}");
+
+    let output = aw(&home)
+        .args(["-s", "--resume", "last"])
+        .env("ANTHROPIC_API_KEY", "sk-test")
+        .write_stdin(format!("{}\n", create("two", Some(&first))))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert_jsonl(&stderr);
+    assert!(stderr.contains("resumed session "), "{stderr}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("response.completed"), "{stdout}");
+    assert!(fake.requests()[1].transcript().contains("user: text \"one\""));
+}
