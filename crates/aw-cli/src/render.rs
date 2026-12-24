@@ -152,8 +152,10 @@ impl Painter {
     }
 
     /// A question being asked, one line per answer, the selected one marked.
-    pub(crate) fn question(&self, question: &Question, selected: usize) -> Vec<String> {
-        self.raw_question(question, selected)
+    /// On a terminal too narrow (`columns`) for that, the question has a
+    /// line of its own above the answers.
+    pub(crate) fn question(&self, question: &Question, selected: usize, columns: usize) -> Vec<String> {
+        self.raw_question(question, selected, columns)
             .iter()
             .map(|line| self.finish(line))
             .collect()
@@ -448,9 +450,9 @@ impl Painter {
         )
     }
 
-    fn raw_question(&self, question: &Question, selected: usize) -> Vec<String> {
+    fn raw_question(&self, question: &Question, selected: usize, columns: usize) -> Vec<String> {
         let prompt = format!(
-            "{} {}  ",
+            "{} {}",
             self.paint("?", Paint::Success),
             self.paint(&question.text, Paint::Bold)
         );
@@ -461,12 +463,23 @@ impl Painter {
             .map(|answer| answer.label.chars().count())
             .max()
             .unwrap_or(0);
-        question
+        let answers = question
             .options
             .iter()
-            .enumerate()
-            .map(|(index, answer)| {
-                let lead = if index == 0 { prompt.clone() } else { " ".repeat(indent) };
+            .map(|answer| 2 + width + answer.note.as_ref().map_or(0, |note| note.chars().count() + 4))
+            .max()
+            .unwrap_or(0);
+        let above = indent + answers > columns;
+        let indent = if above { 2 } else { indent };
+        let first = if above { None } else { Some(format!("{prompt}  ")) };
+        above
+            .then_some(prompt)
+            .into_iter()
+            .chain(question.options.iter().enumerate().map(|(index, answer)| {
+                let lead = first
+                    .clone()
+                    .filter(|_| index == 0)
+                    .unwrap_or_else(|| " ".repeat(indent));
                 let marker = if index == selected {
                     self.symbol("›", ">")
                 } else {
@@ -484,7 +497,7 @@ impl Painter {
                     .map(|note| format!("  {}", self.paint(&format!("({note})"), Paint::Dim)))
                     .unwrap_or_default();
                 format!("{lead}{marker} {label}{note}").trim_end().to_string()
-            })
+            }))
             .collect()
     }
 

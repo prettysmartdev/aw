@@ -148,7 +148,7 @@ pub fn reference() -> HookReference {
                 r#"a list of { host = "<dir>", guest = "<path>", mode = "ro" or "rw" }, `guest` and `mode` optional"#,
                 None,
                 r#"fs = [{ host = "{cwd}", mode = "rw" }]"#,
-                "Directories the hook may use. `{cwd}` is the directory aw was started in and `{home}` the user's home; a relative `host` is relative to the manifest's directory. The hook sees each at its host path, or at `guest` when given. `mode` is `ro` (the default) or `rw`. Programs the hook starts run in its first granted directory.",
+                "Directories the hook may use. `{cwd}` is the directory aw was started in, `{home}` the user's home, and `{add-dir}` (the whole `host`, without `guest`) every directory given with `--add-dir`; a relative `host` is relative to the manifest's directory. The hook sees each at its host path, or at `guest` when given. `mode` is `ro` (the default) or `rw`. Programs the hook starts run in its first granted directory.",
             ),
             key(
                 "http",

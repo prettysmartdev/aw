@@ -8,10 +8,10 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use super::{
-    Alias, AliasTarget, ConversationAccess, Exposure, FsGrant, FsMode, HookConfig, HookEntry, HookKind, LimitOverrides,
-    LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR, Permissions,
-    PluginEntry, PluginHookGrants, PluginSource, Removal, SettingOverride, SourceRef, StackName, TerminalSettings,
-    validate_env_name, validate_name, validate_namespaced_name, validate_program, validate_scheme,
+    ADD_DIR, Alias, AliasTarget, ConversationAccess, Exposure, FsGrant, FsMode, HookConfig, HookEntry, HookKind,
+    LimitOverrides, LogSettings, MAX_STATUS_LINES, Manifest, ManifestError, ManifestPaths, NAMESPACE_SEPARATOR,
+    Permissions, PluginEntry, PluginHookGrants, PluginSource, Removal, SettingOverride, SourceRef, StackName,
+    TerminalSettings, validate_env_name, validate_name, validate_namespaced_name, validate_program, validate_scheme,
 };
 use crate::config::ConfigLocations;
 use crate::oci::InvalidReference;
@@ -836,6 +836,7 @@ impl Parser<'_> {
             message,
             location: self.file.location(span),
         };
+        let mut adds_dirs = false;
         let fs = raw
             .fs
             .into_iter()
@@ -878,6 +879,33 @@ impl Parser<'_> {
                         placeholder,
                         location: self.file.location(span),
                     });
+                }
+                if grant.host.contains(ADD_DIR) {
+                    // It can stand for several directories, or none, so
+                    // nothing may be made of its path.
+                    if grant.host != ADD_DIR {
+                        return Err(invalid(
+                            format!(
+                                "`{ADD_DIR}` must be the whole `host` of an fs grant, not a part of `{}`",
+                                grant.host
+                            ),
+                            span,
+                        ));
+                    }
+                    if grant.guest.is_some() {
+                        return Err(invalid(
+                            format!(
+                                "the fs grant of `{ADD_DIR}` takes no `guest`: it can stand for several directories, each seen at its own path"
+                            ),
+                            span,
+                        ));
+                    }
+                    if std::mem::replace(&mut adds_dirs, true) {
+                        return Err(invalid(
+                            format!("fs grants `{ADD_DIR}` twice: keep the one with the mode the hook should have"),
+                            span,
+                        ));
+                    }
                 }
                 Ok(FsGrant {
                     host: grant.host,
@@ -1009,7 +1037,7 @@ impl Parser<'_> {
 }
 
 /// The first `{…}` in an fs grant's host path that is not a placeholder aw
-/// knows (`{cwd}`, `{home}`), with its braces.
+/// knows (`{cwd}`, `{home}`, `{add-dir}`), with its braces.
 fn unknown_placeholder(host: &str) -> Option<String> {
     let mut rest = host;
     while let Some(start) = rest.find('{') {
@@ -1032,6 +1060,8 @@ mod tests {
         assert_eq!(unknown_placeholder("{cwd}/docs"), None);
         assert_eq!(unknown_placeholder("{home}/.agents/skills"), None);
         assert_eq!(unknown_placeholder("plain/{cwd}"), None);
+        assert_eq!(unknown_placeholder("{add-dir}"), None);
+        assert_eq!(unknown_placeholder("{add_dir}").as_deref(), Some("{add_dir}"));
         assert_eq!(unknown_placeholder("{config}/skills").as_deref(), Some("{config}"));
         assert_eq!(unknown_placeholder("{cwd}/{nope").as_deref(), Some("{nope"));
     }
@@ -1251,6 +1281,12 @@ permissions.terminal = true
             "permissions.fs = [{ host = \".\", guest = \"/work\", mode = \"rwx\" }]",
             "permissions.fs = [{ host = \"\", guest = \"/work\" }]",
             "permissions.fs = [{ host = \"\" }]",
+            "permissions.fs = [{ host = \"{add-dir}/src\", mode = \"rw\" }]",
+            "permissions.fs = [{ host = \"/srv/{add-dir}\" }]",
+            "permissions.fs = [{ host = \"./{add-dir}\" }]",
+            "permissions.fs = [{ host = \"{add-dir}{add-dir}\" }]",
+            "permissions.fs = [{ host = \"{add-dir}\", guest = \"/more\" }]",
+            "permissions.fs = [{ host = \"{add-dir}\" }, { host = \"{add-dir}\", mode = \"rw\" }]",
             "permissions = { process = [\"\"] }",
             "permissions = { process = [\"./bin/server\"] }",
             "permissions = { process = [\"/usr/../bin/sh\"] }",

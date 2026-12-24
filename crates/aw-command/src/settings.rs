@@ -57,7 +57,7 @@ pub fn component_flags(invocation: &Invocation, env: &ProcessEnv) -> Result<Vec<
     if invocation.command != CommandId::Run {
         return Ok(Vec::new());
     }
-    let mut target = ManifestTarget::from_invocation(invocation, env);
+    let mut target = ManifestTarget::from_invocation(invocation, env)?;
     if let Some(wanted) = invocation.text(FlagId::Resume) {
         // A resumed session's manifest is its own.
         (_, target) = crate::resume::find(wanted, &target, env, &Defaults::builtin(env))?;

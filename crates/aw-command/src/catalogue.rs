@@ -104,6 +104,8 @@ pub enum FlagId {
     Resume,
     /// `--sessions`.
     Sessions,
+    /// `--add-dir <dir>`.
+    AddDir,
 }
 
 /// What a flag takes.
@@ -117,6 +119,11 @@ pub enum FlagKind {
         choices: Option<&'static [&'static str]>,
         /// The value when the flag is absent, shown in help.
         default: Option<&'static str>,
+    },
+    /// A value for each time it is given, e.g. `--add-dir <dir>`.
+    Values {
+        /// The placeholder shown in help.
+        name: &'static str,
     },
     /// A switch that is on when given, e.g. `--json`.
     Switch,
@@ -298,6 +305,16 @@ const RESUME: FlagSpec = value(
     "Carry on an earlier session: its id, the first 8 or more characters of it, or `last` for the latest one here",
 );
 
+const ADD_DIR: FlagSpec = FlagSpec {
+    kind: FlagKind::Values { name: "DIR" },
+    ..value(
+        FlagId::AddDir,
+        "add-dir",
+        "DIR",
+        "Also give this directory, for this run, to the hooks whose fs grants name `{add-dir}`; can be given more than once",
+    )
+};
+
 const JSON: FlagSpec = switch(FlagId::Json, "json", "Print the result as JSON");
 
 /// The `--color` values.
@@ -320,7 +337,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: "run",
             about: "Run an agent: load its manifest, link its hooks and start its driver.",
             args: &[MANIFEST_NAME],
-            flags: &[PROMPT, MESSAGE, STDIO, RESUME],
+            flags: &[PROMPT, MESSAGE, STDIO, RESUME, ADD_DIR],
             examples: &[
                 ("aw", "chat with the agent of the manifest selected from this directory"),
                 ("aw run work", "chat with manifests/work.toml from the aw home"),
@@ -335,6 +352,10 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
                 (
                     "aw --resume last",
                     "carry on the latest session of this manifest and directory",
+                ),
+                (
+                    "aw --add-dir ../api --add-dir ../docs",
+                    "let the agent work in two more directories",
                 ),
                 (
                     "aw -s -m agent.toml",
@@ -738,6 +759,8 @@ impl CommandCatalogue {
 pub enum FlagValue {
     /// The value of a [`FlagKind::Value`] flag.
     Text(String),
+    /// The values of a [`FlagKind::Values`] flag, in the order given.
+    Texts(Vec<String>),
     /// A [`FlagKind::Switch`] flag that was given.
     On,
     /// How often a [`FlagKind::Count`] flag was given.
@@ -804,6 +827,13 @@ impl Invocation {
         match self.flags.get(&flag) {
             Some(FlagValue::Text(text)) => Some(text),
             _ => None,
+        }
+    }
+
+    pub(crate) fn texts(&self, flag: FlagId) -> &[String] {
+        match self.flags.get(&flag) {
+            Some(FlagValue::Texts(texts)) => texts,
+            _ => &[],
         }
     }
 

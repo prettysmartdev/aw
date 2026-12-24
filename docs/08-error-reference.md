@@ -173,10 +173,10 @@ An fs grant without `guest` lets the hook see the directory at its host path, sy
 permissions = { fs = [{ host = "{cwd}", guest = "/work" }] }
 ```
 
-The hook then reports paths under `/work`, which programs it starts do not see.
+The hook then reports paths under `/work`, which programs it starts do not see. A directory given with `--add-dir` is always seen at its own path; grant one like this in the manifest instead.
 
 ## AW0144
-Two fs grants of one hook would show their directories at the same path inside the sandbox, so one would hide the other. A grant without `guest` is seen at its host path, symbolic links resolved, so two grants of the same directory clash too. Remove one of the grants, or give one a different `guest` path.
+Two fs grants of one hook would show their directories at the same path inside the sandbox, so one would hide the other. A grant without `guest` is seen at its host path, symbolic links resolved, so two grants of the same directory clash too. Remove one of the grants, or give one a different `guest` path. A directory given with `--add-dir` that the hook is granted already is no error: it keeps the grant the manifest names. It is one only when another grant's `guest` is that directory's own path.
 
 ## AW0145
 `[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). `program_status` is "on" or "off": whether aw reports its state with OSC 7501, which `osc = "off"` turns off too. Use one of those values and placeholders; an empty `title` leaves the title alone.
@@ -229,7 +229,7 @@ Each session keeps a record of what it runs, `session.json` in its directory, an
 `AW_PROGRAM_STATUS` says whether a chat reports its state to the terminal with OSC 7501: `on` or `1`, or `off` or `0`. It goes before the manifest's `[aw.terminal] program_status`, but not before `osc = "off"`, which turns off everything aw tells the terminal. Set one of those values, or unset the variable to follow the manifest.
 
 ## AW0160
-An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
+An fs grant's `host` path may hold three placeholders: `{cwd}`, the directory aw was started in, `{home}`, your home directory, and `{add-dir}`, every directory given with `--add-dir`, which must be the whole path and takes no `guest`. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the three, or write the path out:
 
 ```toml
 permissions = { fs = [{ host = "{cwd}", mode = "ro" }, { host = "{home}/.agents/skills", mode = "ro" }] }
@@ -237,6 +237,15 @@ permissions = { fs = [{ host = "{cwd}", mode = "ro" }, { host = "{home}/.agents/
 
 ## AW0161
 An fs grant's `host` path uses `{home}`, and aw found no home directory for the user running it (`HOME` is unset). Write the directory out in full instead, or set `HOME`.
+
+## AW0162
+`--add-dir` names more directories for one run, and the manifest says which hooks get them and with what access: those with an fs grant of `{add-dir}`. No hook of this manifest has one, so the agent could not open the directories, and nothing ran. Add the grant to each hook that should have them, such as the file tools:
+
+```toml
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }] }
+```
+
+`mode = "ro"` lets the hook only read them. `aw init` writes this grant when you let the agent edit files; a manifest made by an older aw does not have it. aw 0.2 refuses a manifest that does, with AW0160. See [03-manifests.md](03-manifests.md).
 
 ## AW0170
 A `[[plugin]]` entry grants a program as `./path`, which names a file in the plugin's directory, and that path does not resolve to a file inside it, symbolic links resolved. Grant a program the plugin ships, a program name found on PATH, or an absolute path.
@@ -506,7 +515,7 @@ No manifest with that name is in the aw home's `manifests/` directory. The fix l
 A hook's component file does not exist. Build it, or fix `path`.
 
 ## AW0404
-A directory granted with `permissions.fs` does not exist.
+A directory granted with `permissions.fs` does not exist, or is not a directory. When the message names `--add-dir`, it is a directory given with that flag: a relative path starts in the directory aw was started in. During a session it also means that a directory given with the flag was removed, or that its path now leads somewhere else; the agent runs on as before.
 
 ## AW0405
 `aw test` needs the directory of a hook crate, with a `Cargo.toml`. Run it in the crate, or pass its path.

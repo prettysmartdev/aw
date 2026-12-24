@@ -112,7 +112,7 @@ fn flag_table<'a>(flags: impl Iterator<Item = &'a FlagSpec>) -> String {
                 .short
                 .map_or_else(|| "    ".to_string(), |short| format!("-{short}, "));
             let value = match flag.kind {
-                FlagKind::Value { name, .. } => format!(" <{name}>"),
+                FlagKind::Value { name, .. } | FlagKind::Values { name } => format!(" <{name}>"),
                 FlagKind::Switch | FlagKind::Count => String::new(),
             };
             let mut help = flag.help.to_string();

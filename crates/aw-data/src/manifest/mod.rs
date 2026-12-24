@@ -337,8 +337,13 @@ impl FromStr for StackName {
 pub struct InvalidName;
 
 /// The placeholders an fs grant's host path may hold: the directory aw was
-/// started in, and the user's home directory.
-pub const PLACEHOLDERS: [&str; 2] = ["{cwd}", "{home}"];
+/// started in, the user's home directory, and, as the whole path, the
+/// directories given with `--add-dir`.
+pub const PLACEHOLDERS: [&str; 3] = ["{cwd}", "{home}", ADD_DIR];
+
+/// The `host` of an fs grant that stands for every directory the user gives
+/// a run with `--add-dir` ([`crate::AddedDirs`]): none, one or several.
+pub const ADD_DIR: &str = "{add-dir}";
 
 /// The separator of a namespaced hook name, `<plugin>:<hook>`. Only hooks
 /// from plugins are named with it, and an entry that replaces one.
@@ -485,7 +490,8 @@ pub fn validate_program(program: &str) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FsGrant {
     /// The host directory as written; `{cwd}` stands for the directory aw was
-    /// started in and `{home}` for the user's home directory, and relative
+    /// started in, `{home}` for the user's home directory and a whole
+    /// `{add-dir}` for the directories given with `--add-dir`, and relative
     /// paths resolve against the manifest.
     pub host: String,
     /// The absolute path the hook sees, as written; when left out, the hook
@@ -505,6 +511,16 @@ pub enum FsMode {
     ReadOnly,
     /// Read and write.
     ReadWrite,
+}
+
+impl FsMode {
+    /// The access in words: `read-only` or `read-write`.
+    pub fn as_text(self) -> &'static str {
+        match self {
+            FsMode::ReadOnly => "read-only",
+            FsMode::ReadWrite => "read-write",
+        }
+    }
 }
 
 impl fmt::Display for FsMode {

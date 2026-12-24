@@ -322,6 +322,130 @@ fn allow_all_finishes_a_prompt_that_calls_tools_with_nobody_at_the_terminal() {
     assert_eq!(manifest(&home), before);
 }
 
+/// `examples/aw.toml` with the grants of its file tools replaced by `fs`,
+/// and a directory `api` with `notes.txt` beside the working directory.
+fn example_with_fs(home: &TestHome, fake: &FakeAnthropic, fs: &str) -> std::path::PathBuf {
+    example(home, fake, "");
+    let from = r#"fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }]"#;
+    let text = manifest(home);
+    assert!(text.contains(from), "{text}");
+    home.write("aw.toml", &text.replace(from, &format!("fs = [{fs}]")));
+    std::fs::create_dir(home.root().join("api")).unwrap();
+    let notes = home.root().canonicalize().unwrap().join("api/notes.txt");
+    std::fs::write(&notes, "buy milk\n").unwrap();
+    notes
+}
+
+#[test]
+fn only_a_hook_with_the_opt_in_reaches_an_added_directory() {
+    // The hook that has it is another one, which offers no tool here.
+    let other = |mode: &str| {
+        format!(
+            "\n[[hook]]\nname = \"probe\"\nkind = \"tools\"\npath = '{}'\nconfig = {{ tool = \"probe\", result = \"done\" }}\npermissions.fs = [{{ host = \"{{add-dir}}\", mode = \"{mode}\" }}]\n",
+            aw_test::fixture("tools").display()
+        )
+    };
+    let cwd = r#"{ host = "{cwd}", mode = "rw" }"#;
+    let with = r#"{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }"#;
+    for (fs, reached) in [(cwd, false), (with, true)] {
+        let home = TestHome::new();
+        let path = home.root().canonicalize().unwrap().join("api/notes.txt");
+        let fake = FakeAnthropic::start([
+            Reply::tool_use("read_file", json!({"path": path})),
+            Reply::tool_use("write_file", json!({"path": path, "content": "buy bread\n"})),
+            Reply::fixture("done"),
+        ]);
+        let notes = example_with_fs(&home, &fake, fs);
+        home.write("aw.toml", &format!("{}{}", manifest(&home), other("rw")));
+        let output = run(&home)
+            .args(["-p", "edit the notes", "--approval", "allow-all", "--add-dir", "../api"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        let requests = fake.requests();
+        for request in &requests[1..] {
+            let text = request.transcript();
+            let refused = text.lines().last().unwrap().contains("tool_result error");
+            assert_eq!(refused, !reached, "{text}");
+            assert_eq!(text.contains("buy milk"), reached, "{text}");
+        }
+        let expected = if reached { "buy bread\n" } else { "buy milk\n" };
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), expected);
+    }
+}
+
+#[test]
+fn a_read_only_opt_in_refuses_every_write_to_an_added_directory() {
+    let home = TestHome::new();
+    let root = home.root().canonicalize().unwrap();
+    std::fs::create_dir(root.join("docs")).unwrap();
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("read_file", json!({"path": root.join("api/notes.txt")})),
+        Reply::tool_use(
+            "write_file",
+            json!({"path": root.join("api/notes.txt"), "content": "buy bread\n"}),
+        ),
+        Reply::tool_use("write_file", json!({"path": root.join("docs/new.txt"), "content": "x"})),
+        Reply::fixture("done"),
+    ]);
+    let fs = r#"{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "ro" }"#;
+    let notes = example_with_fs(&home, &fake, fs);
+    let output = run(&home)
+        .args(["-p", "edit the notes", "--approval", "allow-all"])
+        .args(["--add-dir", "../api", "--add-dir", "../docs"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let requests = fake.requests();
+    let read = requests[1].transcript();
+    assert!(read.contains(r#"tool_result "buy milk\n""#), "{read}");
+    for request in &requests[2..] {
+        let refused = request.transcript();
+        assert!(
+            refused.lines().last().unwrap().contains("tool_result error"),
+            "{refused}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "buy milk\n");
+    assert!(!root.join("docs/new.txt").exists());
+}
+
+#[test]
+fn adding_the_working_directory_leaves_it_read_only() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("write_file", json!({"path": "new.txt", "content": "x"})),
+        Reply::fixture("done"),
+    ]);
+    let fs = r#"{ host = "{add-dir}", mode = "rw" }, { host = "{cwd}", mode = "ro" }"#;
+    example_with_fs(&home, &fake, fs);
+    let output = run(&home)
+        .args(["-p", "write a file", "--approval", "allow-all", "--add-dir", "."])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let refused = fake.requests()[1].transcript();
+    assert!(refused.contains("tool_result error"), "{refused}");
+    assert!(!home.work_dir().join("new.txt").exists());
+}
+
+#[test]
+fn an_added_directory_nothing_takes_or_that_is_missing_stops_aw() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example_with_fs(&home, &fake, r#"{ host = "{cwd}", mode = "rw" }"#);
+    snapshot!(
+        "add_dir_not_taken",
+        transcript(&home, run(&home).args(["-p", "hi", "--add-dir", "../api"]))
+    );
+    snapshot!(
+        "add_dir_missing",
+        transcript(&home, run(&home).args(["-p", "hi", "--add-dir", "../nope"]))
+    );
+    assert!(fake.requests().is_empty());
+    assert!(!home.work_dir().join("aw.lock").exists(), "nothing ran");
+}
+
 #[test]
 fn allowlist_refuses_a_tool_that_is_not_listed_and_the_prompt_goes_on() {
     let home = TestHome::new();

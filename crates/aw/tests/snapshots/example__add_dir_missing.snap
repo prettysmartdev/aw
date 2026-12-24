@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/example.rs
+expression: "transcript(&home, run(&home).args([\"-p\", \"hi\", \"--add-dir\", \"../nope\"]))"
+---
+exit: 4
+--- stdout
+--- stderr
+error[AW0404]: --add-dir ../nope is not a directory that exists
+help: create the directory, or fix the path given with --add-dir; a relative one starts in the current directory

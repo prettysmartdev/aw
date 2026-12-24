@@ -25,7 +25,7 @@ export ANTHROPIC_API_KEY=...
 aw
 ```
 
-The first time, `aw` sets up an agent by asking up to three questions: which provider to use, which of its models, and whether the agent may edit files in the current directory. It saves the answers as `manifests/default.toml` in the [aw home](07-command-reference.md#the-aw-home), then starts a chat. To answer the questions again, or to set up another agent, run `aw init` (`aw init --global work` saves `manifests/work.toml`, which `aw run work` runs).
+The first time, `aw` sets up an agent by asking up to three questions: which provider to use, which of its models, and whether the agent may edit files in the current directory (and in any you name with [`--add-dir`](02-chatting.md#working-in-more-directories)). It saves the answers as `manifests/default.toml` in the [aw home](07-command-reference.md#the-aw-home), then starts a chat. To answer the questions again, or to set up another agent, run `aw init` (`aw init --global work` saves `manifests/work.toml`, which `aw run work` runs).
 
 The first run fetches aw's components from `ghcr.io/prettysmartdev` and compiles them, one spinner line each, then prints `Ready`. Later runs use the cache and start at once.
 

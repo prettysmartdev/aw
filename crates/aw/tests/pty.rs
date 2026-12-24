@@ -287,9 +287,12 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     expect(&mut aw, "(recommended)");
     aw.send("\r").unwrap();
     expect_re(&mut aw, r"\? Model [›>] claude-fable-5-2\r\n");
-    expect(&mut aw, "Let the agent read and edit files in the current directory");
+    expect(
+        &mut aw,
+        "Let the agent read and edit files in the current directory, and in any you name with --add-dir",
+    );
     aw.send("\r").unwrap();
-    expect_re(&mut aw, r"current directory [›>] Yes\r\n");
+    expect_re(&mut aw, r"with --add-dir [›>] Yes\r\n");
     expect(&mut aw, "Let the agent add hooks and change its own setup");
     aw.send("k\r").unwrap();
     expect_re(&mut aw, r"its own setup [›>] Yes\r\n");
@@ -300,7 +303,10 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     expect(&mut aw, "tab");
     let manifest = std::fs::read_to_string(home.aw_home().join("manifests/default.toml")).unwrap();
     assert!(manifest.contains(r#"model = "claude-fable-5-2""#), "{manifest}");
-    assert!(manifest.contains(r#"host = "{cwd}""#), "{manifest}");
+    assert!(
+        manifest.contains(r#"fs = [{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }]"#),
+        "{manifest}"
+    );
     assert!(
         manifest.contains("aw_tools_manifest.wasm\"\npermissions = { manifest = true }"),
         "{manifest}"
@@ -401,6 +407,76 @@ fn the_message_a_chat_starts_with_waits_for_first_run_setup_and_replaces_its_sug
         "{}",
         requests[0].transcript()
     );
+}
+
+#[test]
+fn the_agent_a_first_run_sets_up_edits_a_file_in_an_added_directory() {
+    let home = TestHome::new();
+    std::fs::create_dir(home.root().join("api")).unwrap();
+    std::fs::write(home.root().join("api/notes.txt"), "buy milk\n").unwrap();
+    let notes = home.root().canonicalize().unwrap().join("api/notes.txt");
+    let edit = || {
+        Reply::tool_use(
+            "write_file",
+            serde_json::json!({"path": notes, "content": "buy bread\n"}),
+        )
+    };
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("read_file", serde_json::json!({"path": notes})),
+        edit(),
+        Reply::fixture("done"),
+        edit(),
+        Reply::fixture("done"),
+    ]);
+    let url = fake.url();
+    let vars = [("ANTHROPIC_BASE_URL", url.as_str())];
+    let mut aw = spawn_with(&home, &["--message", "edit the notes", "--add-dir", "../api"], &vars);
+
+    expect(&mut aw, "ANTHROPIC_API_KEY found");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "(recommended)");
+    aw.send("\r").unwrap();
+    // The question is wider than the terminal, and drawn again in place.
+    expect_re(&mut aw, r"with --add-dir\r\n  › Yes\r\n    No\r\n");
+    aw.send("j").unwrap();
+    expect_re(
+        &mut aw,
+        r"\x1b\[4A\r\x1b\[J\? Let .*with --add-dir\r\n    Yes\r\n  › No\r\n",
+    );
+    aw.send("k\r").unwrap();
+    expect(&mut aw, "its own setup");
+    aw.send("\r").unwrap();
+    answer(&mut aw, "Allow read_file", "y");
+    answer(&mut aw, "Allow write_file", "y");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+    let requests = fake.requests();
+    assert!(
+        requests[1].transcript().contains(r#"tool_result "buy milk\n""#),
+        "{}",
+        requests[1].transcript()
+    );
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "buy bread\n");
+
+    // The resumed session does not have the directory unless it is given
+    // again: the same call is refused.
+    std::fs::write(&notes, "buy milk\n").unwrap();
+    let mut again = spawn_with(&home, &["--resume", "last", "--message", "again"], &vars);
+    answer(&mut again, "Allow write_file", "y");
+    expect(&mut again, "Done.");
+    expect(&mut again, PROMPT);
+    again.send("\x04").unwrap();
+    expect(&mut again, "session ");
+    assert_eq!(exit_code(&mut again), 0);
+    let refused = fake.requests()[4].transcript();
+    assert!(
+        refused.lines().last().unwrap().contains("tool_result error"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "buy milk\n");
 }
 
 /// The first message the very first run suggests.

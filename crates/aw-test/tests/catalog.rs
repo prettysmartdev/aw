@@ -25,6 +25,7 @@ fn entry(path: std::path::PathBuf, config: &str, http: &[&str]) -> CatalogEntry 
                 .map(|grant| PermissionRequest::Http(grant.parse().unwrap()))
                 .chain([PermissionRequest::Scheme("http".into())])
                 .collect(),
+            add_dirs: None,
         },
         sha256: None,
     }

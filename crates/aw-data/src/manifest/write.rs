@@ -1,6 +1,6 @@
 //! Writing manifest entries, for `aw init` and `aw add`.
 
-use crate::manifest::{ConversationAccess, FsMode, HookKind, SourceRef};
+use crate::manifest::{ADD_DIR, ConversationAccess, FsMode, HookKind, SourceRef};
 use crate::metadata::PermissionRequest;
 
 /// The `[aw]` table at the top of the manifests aw creates.
@@ -26,6 +26,10 @@ pub struct NewHook {
     pub config: toml::Table,
     /// What it is granted; `fs` grants use [`REQUESTED_FS_HOST`].
     pub grants: Vec<PermissionRequest>,
+    /// Its access to the directories given with `--add-dir`, granted after
+    /// its other `fs` grants; none leaves the opt-in out. No component can
+    /// ask for it.
+    pub add_dirs: Option<FsMode>,
 }
 
 impl NewHook {
@@ -86,9 +90,11 @@ impl NewHook {
         }
         let fs = fs
             .into_iter()
-            .map(|(guest, mode)| {
+            .map(|(guest, mode)| (REQUESTED_FS_HOST, guest.as_ref(), mode))
+            .chain(self.add_dirs.map(|mode| (ADD_DIR, None, mode)))
+            .map(|(host, guest, mode)| {
                 let mut table = toml::Table::new();
-                table.insert("host".into(), REQUESTED_FS_HOST.into());
+                table.insert("host".into(), host.into());
                 if let Some(guest) = guest {
                     table.insert("guest".into(), guest.as_str().into());
                 }
@@ -166,6 +172,7 @@ mod tests {
                 PermissionRequest::Status(2),
                 PermissionRequest::Terminal,
             ],
+            add_dirs: None,
         };
         let text = format!("{NEW_MANIFEST_HEADER}{}", hook.to_toml());
         assert!(text.contains("\n[[hook]]\nname = \"fs\"\nkind = \"tools\"\n"), "{text}");
@@ -191,6 +198,35 @@ mod tests {
     }
 
     #[test]
+    fn the_opt_in_to_added_directories_comes_after_the_other_fs_grants() {
+        let hook = |grants: Vec<PermissionRequest>| NewHook {
+            name: "fs".into(),
+            kind: None,
+            source: SourceRef::path("fs.wasm", Path::new("/")),
+            config: toml::Table::new(),
+            grants,
+            add_dirs: Some(FsMode::ReadOnly),
+        };
+        let cwd = PermissionRequest::Fs {
+            guest: None,
+            mode: FsMode::ReadWrite,
+        };
+        let text = hook(vec![cwd]).to_toml();
+        assert!(
+            text.ends_with(
+                "permissions = { fs = [{ host = \"{cwd}\", mode = \"rw\" }, { host = \"{add-dir}\", mode = \"ro\" }] }\n"
+            ),
+            "{text}"
+        );
+        let alone = format!("{NEW_MANIFEST_HEADER}{}", hook(Vec::new()).to_toml());
+        let manifest = Manifest::parse(SourceFile::new("/m/aw.toml", alone)).unwrap();
+        let [grant] = manifest.hooks[0].permissions.fs.as_slice() else {
+            panic!("one grant")
+        };
+        assert_eq!((grant.host.as_str(), grant.mode), (ADD_DIR, FsMode::ReadOnly));
+    }
+
+    #[test]
     fn entries_without_config_or_grants_are_short() {
         let hook = NewHook {
             name: "gate".into(),
@@ -198,6 +234,7 @@ mod tests {
             source: SourceRef::path("gate.wasm", Path::new("/")),
             config: toml::Table::new(),
             grants: Vec::new(),
+            add_dirs: None,
         };
         assert_eq!(hook.to_toml(), "\n[[hook]]\nname = \"gate\"\npath = \"gate.wasm\"\n");
         let published = NewHook {

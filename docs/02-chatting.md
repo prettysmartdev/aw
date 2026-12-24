@@ -26,6 +26,18 @@ The argument after `--message` is always the message, also when it starts with `
 
 `--message` needs a terminal and goes with neither `-p` nor `-s`. To run one prompt without a chat, use [`-p`](#one-prompt).
 
+### Working in more directories
+
+An agent set up by `aw` or `aw init` with a yes to the question about files works in the directory aw starts in. `--add-dir` gives it more for one run:
+
+```sh
+aw --add-dir ../api --add-dir ../docs
+```
+
+The flag works on `aw` and `aw run`, also with `-p`, piped input and `-s`. A relative path starts in the directory aw was started in, and a directory that does not exist stops aw ([AW0404](08-error-reference.md#aw0404)). The agent sees each directory at its own path, the one `pwd` prints there; relative paths, and the programs the agent starts, still start in the current directory. The list is fixed while aw runs: only the command line sets it, and a resumed session has the directories you give when you resume it, not those it had before.
+
+The manifest decides which hooks get the directories, and whether they may write there: those with an `fs` grant of `{add-dir}` ([`permissions` and `limits`](03-manifests.md#permissions-and-limits)). When no hook has one, aw says so and does not start ([AW0162](08-error-reference.md#aw0162)). A manifest made by an older aw needs the line that error shows. The flag never changes what the manifest grants by itself: `--add-dir .` leaves a read-only current directory read-only. A directory above or below it is one you name, though, so with `mode = "rw"` for `{add-dir}`, `--add-dir ..` lets the agent write everywhere under the parent, the current directory included.
+
 ## Typing
 
 | Key | Does |
@@ -316,6 +328,7 @@ resumed session 0193f3c2-6b1e-7c40-9a51-2f0d8c7e4b19, 14 messages
 
 - `--resume last` takes the most recently used session of the manifest `aw` would run here (or of the one you name with `-m` or `aw run <name>`) that ran in this directory and has a message. When there is none, aw says so ([AW0409](08-error-reference.md#aw0409)); it never starts a new session instead.
 - `--resume <id>` works from any directory. The session brings its own manifest, so leave out `-m`; naming another manifest is an error ([AW0509](08-error-reference.md#aw0509)). The agent then works in the directory you are in now, `{cwd}` in the manifest's grants included, and aw says when that is not where the session last ran.
+- Directories given with [`--add-dir`](#working-in-more-directories) are not kept with the session: give them again, or the agent works without them.
 - The manifest is read as it is now, and approved as for a new session. If its driver is no longer the one the session last ran with, aw says so and goes on.
 - What you answered with "always" is kept with the session, and aw warns you of it, naming the gate that remembers: `this session has saved "always" approvals (gate); a new session starts without them`. The default gate uses those answers in approval mode `ask` only, so they do not apply to a run with `--approval allowlist` or `allow-all`.
 - Settings changed with a flag or in the chat are not kept: give the flags again.

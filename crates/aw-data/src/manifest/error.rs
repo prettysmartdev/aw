@@ -287,7 +287,7 @@ pub enum ManifestError {
     #[error(
         "hook `{hook}` is granted {} without a `guest` path, and the hook cannot see it at the same path: {}",
         path.display(),
-        if path.to_str().is_some() { "it does not start with `/`" } else { "its path is not UTF-8" }
+        not_a_guest_path(path)
     )]
     GrantGuestPath {
         /// The host directory, resolved: not UTF-8, or not starting with
@@ -297,6 +297,23 @@ pub enum ManifestError {
         hook: String,
         /// The grant.
         location: Location,
+    },
+    /// A path given with `--add-dir` is not a directory, or no longer the
+    /// one it was when it was given.
+    #[error("--add-dir {} is not a directory that exists", AddedPath(path))]
+    AddedDirMissing {
+        /// The path as given, or the directory it was.
+        path: PathBuf,
+    },
+    /// A directory given with `--add-dir` has a path no hook can see it at.
+    #[error(
+        "no hook can see --add-dir {} at its own path: {}",
+        AddedPath(path),
+        not_a_guest_path(path)
+    )]
+    AddedDirPath {
+        /// The directory, resolved: not UTF-8, or not starting with `/`.
+        path: PathBuf,
     },
     /// Two filesystem grants of one hook map to the same guest path.
     #[error("hook `{hook}` is granted two directories at the guest path {guest}")]
@@ -480,11 +497,36 @@ pub enum ManifestError {
     },
 }
 
+/// A path as given to `--add-dir`, with an empty one still to be seen.
+struct AddedPath<'a>(&'a std::path::Path);
+
+impl std::fmt::Display for AddedPath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.as_os_str().is_empty() {
+            return f.write_str("\"\"");
+        }
+        write!(f, "{}", self.0.display())
+    }
+}
+
+/// Why `path` cannot be the path a hook sees a directory at.
+fn not_a_guest_path(path: &std::path::Path) -> &'static str {
+    if path.to_str().is_some() {
+        "it does not start with `/`"
+    } else {
+        "its path is not UTF-8"
+    }
+}
+
 impl ManifestError {
     /// Where in the manifest the error is, when it is in one place.
     pub fn location(&self) -> Option<&Location> {
         match self {
-            ManifestError::Read { .. } | ManifestError::NoDriver { .. } | ManifestError::NotInFile { .. } => None,
+            ManifestError::Read { .. }
+            | ManifestError::NoDriver { .. }
+            | ManifestError::NotInFile { .. }
+            | ManifestError::AddedDirMissing { .. }
+            | ManifestError::AddedDirPath { .. } => None,
             ManifestError::MultipleDrivers { location, .. } | ManifestError::NameTaken { location, .. } => {
                 location.as_ref()
             }

@@ -269,6 +269,13 @@ pub enum AwError {
         /// The manifest.
         path: PathBuf,
     },
+    /// `--add-dir` was given, and no hook of the manifest takes the
+    /// directories: none has an `fs` grant of `{add-dir}`. Nothing ran.
+    #[error("no hook of {} takes --add-dir", path.display())]
+    AddDirNotTaken {
+        /// The manifest.
+        path: PathBuf,
+    },
     /// `--resume last` found no session: the manifest selected here has none
     /// started in this directory with a message, or there is no manifest.
     #[error("there is no session to resume here: {}", match manifest {
@@ -498,6 +505,7 @@ impl AwError {
             AwError::AmbiguousSession { .. } => ("AW0508", Usage),
             AwError::SessionManifest { .. } => ("AW0509", Usage),
             AwError::ManifestUntrusted { .. } => ("AW0152", Usage),
+            AwError::AddDirNotTaken { .. } => ("AW0162", Usage),
             AwError::ManifestDeclined { .. } => ("AW0153", Usage),
             AwError::Usage(_) => ("AW0500", Usage),
             AwError::Terminal(_) => ("AW0226", Runtime),
@@ -667,6 +675,10 @@ impl AwError {
             AwError::SessionManifest { id, .. } => {
                 format!("leave the manifest out, the session names its own:\naw --resume {id}")
             }
+            AwError::AddDirNotTaken { .. } => {
+                "let a hook use the directories you name, for example the file tools:\npermissions = { fs = [{ host = \"{cwd}\", mode = \"rw\" }, { host = \"{add-dir}\", mode = \"rw\" }] }"
+                    .to_string()
+            }
             AwError::ManifestUntrusted { chosen: true, .. } => {
                 "run `aw trust` in a terminal to read and approve it, or approve it unread with `aw trust --yes`"
                     .to_string()
@@ -813,6 +825,8 @@ fn manifest_code(error: &ManifestError) -> (&'static str, ExitClass) {
         ManifestError::InvalidDigest { .. } => ("AW0115", Usage),
         ManifestError::DriverStack { .. } => ("AW0116", Usage),
         ManifestError::GrantPathMissing { .. } => ("AW0404", NotFound),
+        ManifestError::AddedDirMissing { .. } => ("AW0404", NotFound),
+        ManifestError::AddedDirPath { .. } => ("AW0143", Usage),
         ManifestError::UnknownSetting { .. } => ("AW0133", Usage),
         ManifestError::SettingCollision { .. } => ("AW0134", Usage),
         ManifestError::InvalidAlias { .. } => ("AW0135", Usage),
@@ -1064,7 +1078,7 @@ fn manifest_help(error: &ManifestError) -> String {
             format!("add a {kind} hook with `stack = \"{stack}\"`, or remove `{kind}` from `uses`")
         }
         ManifestError::InvalidName { .. } => "rename it, for example `my-hook`".to_string(),
-        ManifestError::InvalidGrant { .. } => "grants look like:\npermissions = { fs = [{ host = \"{cwd}\", mode = \"ro\" }], http = [\"api.example.com:443\"], env = [\"NAME\"] }\nan fs grant may add `guest = \"/path\"`, an absolute path the hook sees the directory at".to_string(),
+        ManifestError::InvalidGrant { .. } => "grants look like:\npermissions = { fs = [{ host = \"{cwd}\", mode = \"ro\" }], http = [\"api.example.com:443\"], env = [\"NAME\"] }\nan fs grant may add `guest = \"/path\"`, an absolute path the hook sees the directory at; `{ host = \"{add-dir}\", mode = \"rw\" }`, alone and once, is every directory given with --add-dir".to_string(),
         ManifestError::InvalidLimit { .. } => {
             "use `memory_mb` from 1 to 4096 and `call_timeout_ms` from 1 to 3600000".to_string()
         }
@@ -1081,8 +1095,15 @@ fn manifest_help(error: &ManifestError) -> String {
                 .to_string()
         }
         ManifestError::GrantPathMissing { .. } => "create the directory, or fix `host` in the grant".to_string(),
+        ManifestError::AddedDirMissing { .. } => {
+            "create the directory, or fix the path given with --add-dir; a relative one starts in the current directory"
+                .to_string()
+        }
+        ManifestError::AddedDirPath { .. } => {
+            "grant the directory in the manifest instead, with the absolute path the hook should see it at:\nfs = [{ host = \"/path/to/dir\", guest = \"/work\" }]".to_string()
+        }
         ManifestError::UnknownPlaceholder { .. } => {
-            "use `{cwd}` for the directory aw runs in or `{home}` for your home directory, or write the path out:\nfs = [{ host = \"{home}/.agents/skills\", mode = \"ro\" }]".to_string()
+            "use `{cwd}` for the directory aw runs in, `{home}` for your home directory or `{add-dir}`, alone, for the directories given with --add-dir, or write the path out:\nfs = [{ host = \"{home}/.agents/skills\", mode = \"ro\" }]".to_string()
         }
         ManifestError::NoHomeForGrant { .. } => {
             "write the directory out in full instead of `{home}`, or set HOME".to_string()
@@ -1838,6 +1859,24 @@ mod tests {
                 "AW0404",
                 NotFound,
                 "create the directory",
+            ),
+            (
+                m(ManifestError::AddedDirMissing { path: path() }),
+                "AW0404",
+                NotFound,
+                "given with --add-dir",
+            ),
+            (
+                m(ManifestError::AddedDirPath { path: path() }),
+                "AW0143",
+                Usage,
+                "guest = \"/work\"",
+            ),
+            (
+                AwError::AddDirNotTaken { path: path() },
+                "AW0162",
+                Usage,
+                "{ host = \"{add-dir}\", mode = \"rw\" }",
             ),
             (
                 m(ManifestError::GrantGuestPath {

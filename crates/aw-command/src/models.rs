@@ -97,6 +97,7 @@ pub(crate) async fn offered_models(
             source: component.source.clone(),
             config: preset.config(&suggested, env)?,
             grants: preset.grants(env)?,
+            add_dirs: None,
         },
         sha256: component.sha256,
     };

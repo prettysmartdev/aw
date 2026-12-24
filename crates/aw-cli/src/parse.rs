@@ -114,7 +114,7 @@ fn without_unknown_flags(catalogue: &CommandCatalogue, args: &[OsString]) -> (Ve
 }
 
 fn takes_value(flag: &FlagSpec) -> bool {
-    matches!(flag.kind, FlagKind::Value { .. })
+    matches!(flag.kind, FlagKind::Value { .. } | FlagKind::Values { .. })
 }
 
 /// Whether the value of a short flag in `word` is the next word: `-p`, or
@@ -242,6 +242,10 @@ fn arg(flag: &FlagSpec) -> Arg {
             .value_name(name)
             .allow_hyphen_values(flag.free_text)
             .action(ArgAction::Set),
+        FlagKind::Values { name } => arg
+            .value_name(name)
+            .allow_hyphen_values(flag.free_text)
+            .action(ArgAction::Append),
         FlagKind::Switch => arg.action(ArgAction::SetTrue),
         FlagKind::Count => arg.action(ArgAction::Count),
     }
@@ -289,6 +293,9 @@ fn invocation(
     for flag in catalogue.global_flags.iter().chain(command_flags) {
         let value = match flag.kind {
             FlagKind::Value { .. } => matched.get_one::<String>(flag.long).cloned().map(FlagValue::Text),
+            FlagKind::Values { .. } => matched
+                .get_many::<String>(flag.long)
+                .map(|values| FlagValue::Texts(values.cloned().collect())),
             FlagKind::Switch => matched.get_flag(flag.long).then_some(FlagValue::On),
             FlagKind::Count => {
                 Some(FlagValue::Count(matched.get_count(flag.long))).filter(|count| *count != FlagValue::Count(0))
@@ -370,6 +377,63 @@ mod tests {
                 flag: "-p".into(),
                 command: Some(CommandId::Check)
             }
+        );
+    }
+
+    #[test]
+    fn a_repeatable_flag_keeps_every_value_in_order() {
+        let dirs = |dirs: &[&str]| FlagValue::Texts(dirs.iter().map(ToString::to_string).collect());
+        assert_eq!(
+            parse_ok(&[
+                "aw",
+                "--add-dir",
+                "../b",
+                "-p",
+                "hi",
+                "--add-dir=../a",
+                "--add-dir",
+                "../b"
+            ]),
+            Invocation::bare()
+                .with_flag(FlagId::Prompt, FlagValue::Text("hi".into()))
+                .with_flag(FlagId::AddDir, dirs(&["../b", "../a", "../b"]))
+        );
+        assert_eq!(
+            parse_ok(&["aw", "run", "work", "--add-dir", "check"]),
+            Invocation::new(CommandId::Run)
+                .with_arg(ArgId::ManifestName, "work")
+                .with_flag(FlagId::AddDir, dirs(&["check"])),
+            "a value is never a command"
+        );
+        for args in [
+            &["aw", "--add-dir"][..],
+            &["aw", "--add-dir", "a", "--add-dir"],
+            &["aw", "--add-dir", "--prompt", "x"],
+        ] {
+            assert_eq!(
+                parse_err(args),
+                UsageError::MissingValue {
+                    flag: "--add-dir".into()
+                },
+                "{args:?}"
+            );
+        }
+        for command in ["check", "trust", "update", "init", "add"] {
+            assert_eq!(
+                parse_err(&["aw", command, "--add-dir", "a"]),
+                UsageError::UnknownFlag {
+                    flag: "--add-dir".into(),
+                    command: CommandCatalogue::get().command_named(command).map(|spec| spec.id)
+                }
+            );
+        }
+        // Its value is kept with it while the manifest's flags are found.
+        let catalogue = CommandCatalogue::get();
+        let args = words(&["aw", "--add-dir", "run", "--model", "sonnet", "--add-dir", "b"]);
+        assert_eq!(command_named(catalogue, &args), None);
+        assert_eq!(
+            without_unknown_flags(catalogue, &args),
+            (words(&["aw", "--add-dir", "run", "--add-dir", "b"]), true)
         );
     }
 

@@ -110,6 +110,7 @@ impl NewCommand {
             source: SourceRef::path(wasm.to_string_lossy(), &self.dir),
             config: toml::Table::new(),
             grants: Vec::new(),
+            add_dirs: None,
         }
     }
 
