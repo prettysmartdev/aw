@@ -504,7 +504,7 @@ RUN useradd --create-home agent
 
 # The user the agent runs as: the cache is in its home and only it may use it.
 USER agent
-RUN curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh -s -- -y
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh
 ENV PATH="/home/agent/.local/bin:$PATH"
 
 RUN mkdir /home/agent/work
