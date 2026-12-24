@@ -34,6 +34,13 @@ fn spawn_with(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> Session 
 
 /// [`spawn_with`], without approving the working directory's `aw.toml`.
 fn spawn_untrusted(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> Session {
+    let mut session = Session::spawn(command_untrusted(home, args, vars)).unwrap();
+    session.set_expect_timeout(Some(EXPECT_TIMEOUT));
+    session
+}
+
+/// The command [`spawn_untrusted`] runs.
+fn command_untrusted(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> std::process::Command {
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("aw"));
     command
         .args(args)
@@ -56,9 +63,7 @@ fn spawn_untrusted(home: &TestHome, args: &[&str], vars: &[(&str, &str)]) -> Ses
     for (name, value) in vars {
         command.env(name, value);
     }
-    let mut session = Session::spawn(command).unwrap();
-    session.set_expect_timeout(Some(EXPECT_TIMEOUT));
-    session
+    command
 }
 
 /// How long a test waits for what it expects. A test with its own cache
@@ -1866,6 +1871,230 @@ fn nothing_is_sent_to_an_unknown_terminal_or_when_the_manifest_turns_it_off() {
         assert!(!seen.contains("\x1b]2;"), "{vars:?}: {seen:?}");
         assert!(!seen.contains("\x1b[22;0t"), "{vars:?}: {seen:?}");
     }
+}
+
+/// The OSC 7501 reports in `output`, in order, without what is the same
+/// in each.
+fn program_statuses(output: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(output)
+        .split("\x1b]7501;")
+        .skip(1)
+        .map(|rest| rest.split("\x1b\\").next().unwrap().to_string())
+        .collect()
+}
+
+/// `example`'s manifest with `settings` as its `[aw.terminal]`.
+fn with_terminal(home: &TestHome, settings: &str) {
+    let text = std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap();
+    home.write(
+        "aw.toml",
+        &text.replacen(
+            "manifest = 1\n",
+            &format!("manifest = 1\n\n[aw.terminal]\n{settings}\n"),
+            1,
+        ),
+    );
+}
+
+/// What aw wrote until it exited, after `seen`; its exit code.
+fn rest(session: &mut Session, seen: &mut Vec<u8>) -> i32 {
+    let deadline = Instant::now() + EXIT_TIMEOUT;
+    while !read_available(session, seen) && Instant::now() < deadline {
+        if matches!(session.get_process().status(), Ok(WaitStatus::Exited(..))) {
+            // The last of its output is still to be read.
+            std::thread::sleep(Duration::from_millis(50));
+            read_available(session, seen);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    exit_code(session)
+}
+
+#[test]
+fn a_chat_that_starts_with_a_message_reports_working_first() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    example(&home, &fake, "");
+    let mut aw = spawn(&home, &["--message", "say done"]);
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "Done.", &mut seen);
+    expect_seen(&mut aw, READING, &mut seen);
+    aw.send("/quit\r").unwrap();
+    assert_eq!(rest(&mut aw, &mut seen), 0);
+    // No idle before the turn: the message was waiting when the chat began.
+    assert_eq!(
+        program_statuses(&seen),
+        ["app=aw:state=working", "app=aw:state=done", "state=clear"],
+        "{}",
+        tail(&seen)
+    );
+}
+
+/// A chat in a terminal aw does not recognise, one of whose turns asks to
+/// approve a call, until `/quit`; everything it wrote.
+fn approved_chat(manifest: &str, vars: &[(&str, &str)]) -> Vec<u8> {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("summary")]);
+    example(&home, &fake, "");
+    if !manifest.is_empty() {
+        with_terminal(&home, manifest);
+    }
+    home.write("notes.txt", "buy milk\n");
+    let mut aw = spawn_with(&home, &[], vars);
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, READING, &mut seen);
+    aw.send("what do my notes say?\r").unwrap();
+    expect_seen(&mut aw, "call this session", &mut seen);
+    // As `answer_asked`, keeping what is read.
+    aw.set_expect_timeout(Some(ASKING_TIMEOUT));
+    if let Ok(found) = aw.expect(ASKING) {
+        seen.extend_from_slice(found.before());
+    }
+    aw.set_expect_timeout(Some(EXPECT_TIMEOUT));
+    aw.send("y").unwrap();
+    expect_seen(&mut aw, "milk**.", &mut seen);
+    expect_seen(&mut aw, READING, &mut seen);
+    aw.send("/quit\r").unwrap();
+    assert_eq!(rest(&mut aw, &mut seen), 0);
+    seen
+}
+
+#[test]
+fn a_chat_reports_its_program_status_to_any_terminal() {
+    let seen = approved_chat("", &[]);
+    assert_eq!(
+        program_statuses(&seen),
+        [
+            "app=aw:state=idle",
+            "app=aw:state=working",
+            "app=aw:state=blocked:kind=permission",
+            "app=aw:state=working",
+            "app=aw:state=done",
+            "state=clear",
+        ],
+        "{}",
+        tail(&seen)
+    );
+    let text = String::from_utf8_lossy(&seen);
+    assert!(!text.contains("\x1b]9;4") && !text.contains("\x1b]2;"), "nothing else");
+}
+
+#[test]
+fn each_switch_silences_the_program_status() {
+    for (manifest, vars) in [
+        ("", &[("AW_PROGRAM_STATUS", "off")][..]),
+        ("program_status = \"off\"", &[]),
+        ("osc = \"off\"", &[("AW_PROGRAM_STATUS", "on")]),
+    ] {
+        let seen = approved_chat(manifest, vars);
+        assert_eq!(program_statuses(&seen), [] as [&str; 0], "{manifest} {vars:?}");
+    }
+    // The variable goes before the manifest.
+    let seen = approved_chat("program_status = \"off\"", &[("AW_PROGRAM_STATUS", "1")]);
+    assert_eq!(program_statuses(&seen).last().unwrap(), "state=clear");
+}
+
+#[test]
+fn no_program_status_without_a_chat_or_with_stderr_redirected() {
+    for (args, redirected) in [(&["-p", "hello"][..], false), (&["-s"], false), (&[], true)] {
+        let home = TestHome::new();
+        let fake = FakeAnthropic::start([Reply::fixture("done")]);
+        example(&home, &fake, "");
+        let mut aw = if redirected {
+            home.trust();
+            // The shell leaves aw the terminal for stdin and stdout only.
+            let mut command = command_untrusted(&home, &[], &[]);
+            let program = command.get_program().to_owned();
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell
+                .args(["-c", "exec \"$0\" 2> stderr.txt"])
+                .arg(program)
+                .env_clear()
+                .envs(command.get_envs().filter_map(|(name, value)| Some((name, value?))))
+                .current_dir(home.work_dir());
+            command = shell;
+            let mut session = Session::spawn(command).unwrap();
+            session.set_expect_timeout(Some(EXPECT_TIMEOUT));
+            session
+        } else {
+            spawn(&home, args)
+        };
+        let mut seen = Vec::new();
+        if redirected {
+            expect_seen(&mut aw, "› ", &mut seen);
+            aw.send("hello\r").unwrap();
+            expect_seen(&mut aw, "Done.", &mut seen);
+            expect_seen(&mut aw, "› ", &mut seen);
+            aw.send("/quit\r").unwrap();
+        }
+        if args == ["-s"] {
+            // Whether or not the manifest serves stdio, nothing is reported.
+            aw.send("\x04").unwrap();
+        }
+        rest(&mut aw, &mut seen);
+        if redirected {
+            seen.extend(std::fs::read(home.work_dir().join("stderr.txt")).unwrap());
+        }
+        assert!(!seen.is_empty(), "{args:?}");
+        assert_eq!(program_statuses(&seen), [] as [&str; 0], "{args:?} {}", tail(&seen));
+    }
+}
+
+#[test]
+fn the_program_status_says_how_a_turn_and_aw_ended() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::error(401, "authentication_error", "invalid x-api-key"),
+        Reply::stall_after("summary", 3),
+        Reply::stall_after("summary", 3),
+    ]);
+    example(&home, &fake, "");
+    let mut aw = chat(&home);
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, READING, &mut seen);
+    aw.send("hello\r").unwrap();
+    expect_seen(&mut aw, "state=error", &mut seen);
+    expect_seen(&mut aw, READING, &mut seen);
+    aw.send("what do my notes say?\r").unwrap();
+    expect_seen(&mut aw, "The notes say", &mut seen);
+    aw.send("\x03").unwrap();
+    expect_seen(&mut aw, "state=idle", &mut seen);
+    expect_seen(&mut aw, READING, &mut seen);
+    // Ended from outside while the turn runs, as Ctrl-C twice does: the
+    // session cannot say so itself.
+    aw.send("again\r").unwrap();
+    expect_seen(&mut aw, "The notes say", &mut seen);
+    aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+    assert_eq!(rest(&mut aw, &mut seen), 130);
+    assert_eq!(
+        program_statuses(&seen),
+        [
+            "app=aw:state=idle",
+            "app=aw:state=working",
+            "app=aw:state=error",
+            "app=aw:state=working",
+            "app=aw:state=idle",
+            "app=aw:state=working",
+            "state=clear",
+        ]
+    );
+}
+
+#[test]
+fn an_unknown_program_status_variable_stops_aw_before_it_starts() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, "");
+    let mut aw = spawn_with(&home, &[], &[("AW_PROGRAM_STATUS", "yes")]);
+    let mut seen = Vec::new();
+    assert_eq!(rest(&mut aw, &mut seen), 2);
+    let text = String::from_utf8_lossy(&seen);
+    assert!(
+        text.contains("error[AW0156]: AW_PROGRAM_STATUS is `on` or `1`, `off` or `0`, not `yes`"),
+        "{text}"
+    );
+    assert_eq!(program_statuses(&seen), [] as [&str; 0]);
 }
 
 /// The fixture tool `probe`, which waits for the `ms` its arguments give

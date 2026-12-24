@@ -1268,11 +1268,13 @@ path = "second.wasm"
     fn terminal_settings_are_neutral() {
         let fixture = Fixture::new();
         let before = fixture.resolve("", BASE);
-        let after = fixture.resolve("[aw.terminal]\nosc = \"off\"", BASE);
-        let classification = classify(&before, &after);
-        assert_eq!(classification.class, Class::Neutral);
-        assert_eq!(classification.changes[0].to_string(), "[aw.terminal] changed");
-        assert!(classification.restart.is_empty());
+        for setting in ["osc", "program_status"] {
+            let after = fixture.resolve(&format!("[aw.terminal]\n{setting} = \"off\""), BASE);
+            let classification = classify(&before, &after);
+            assert_eq!(classification.class, Class::Neutral, "{setting}");
+            assert_eq!(classification.changes[0].to_string(), "[aw.terminal] changed");
+            assert!(classification.restart.is_empty(), "{setting}");
+        }
     }
 
     #[test]

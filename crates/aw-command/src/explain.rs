@@ -257,7 +257,7 @@ The hook then reports paths under `/work`, which programs it starts do not see."
     ErrorDoc {
         code: "AW0145",
         summary: "the manifest's `[aw.terminal]` table is not valid",
-        explanation: r#"`[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). Use one of those values and placeholders; an empty `title` leaves the title alone."#,
+        explanation: r#"`[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). `program_status` is "on" or "off": whether aw reports its state with OSC 7501, which `osc = "off"` turns off too. Use one of those values and placeholders; an empty `title` leaves the title alone."#,
     },
     ErrorDoc {
         code: "AW0146",
@@ -322,6 +322,11 @@ headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "B
         code: "AW0155",
         summary: "a session's record cannot be used",
         explanation: r#"Each session keeps a record of what it runs, `session.json` in its directory, and `--resume` reads it. This one states a format version this aw does not know, so a newer aw wrote it, or it is not a record aw wrote at all. aw resumes nothing from a record it cannot read whole. Update aw to carry the session on, or start a new session. See [06-wit-interfaces.md](06-wit-interfaces.md) for the format."#,
+    },
+    ErrorDoc {
+        code: "AW0156",
+        summary: "`AW_PROGRAM_STATUS` holds a value aw does not know",
+        explanation: r#"`AW_PROGRAM_STATUS` says whether a chat reports its state to the terminal with OSC 7501: `on` or `1`, or `off` or `0`. It goes before the manifest's `[aw.terminal] program_status`, but not before `osc = "off"`, which turns off everything aw tells the terminal. Set one of those values, or unset the variable to follow the manifest."#,
     },
     ErrorDoc {
         code: "AW0160",

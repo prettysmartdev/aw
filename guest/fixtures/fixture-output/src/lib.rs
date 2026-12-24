@@ -17,6 +17,8 @@
 //! It also exports a prompt, which answers with the first choice's key,
 //! or, with `tool_call`, tries that call first and answers with its
 //! outcome, so one component serves both kinds as `aw-output-cli` does.
+//! With `pass = "true"` it is a prompt middleware instead: it passes the
+//! question down.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
 // imports and exports. Its invariants are wit-bindgen's and the component
@@ -56,8 +58,8 @@ mod bindings {
 
 use bindings::*;
 
-use aw::hooks::tools;
 use aw::hooks::types::{Event, HookError, ModelEvent, OutputStream, Question, ToolActivity, ToolCall};
+use aw::hooks::{prompt, tools};
 use aw::host::state;
 use wit_bindgen::StreamReader;
 
@@ -132,6 +134,9 @@ impl exports::aw::hooks::prompt::Guest for Output {
     async fn ask(question: Question) -> Result<String, HookError> {
         if let Some(outcome) = try_call().await {
             return Ok(outcome);
+        }
+        if config("pass").as_deref() == Some("true") {
+            return prompt::ask(question).await;
         }
         question
             .choices

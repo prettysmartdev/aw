@@ -1,8 +1,10 @@
 //! `[aw.terminal]`: how aw reports its state to the terminal it runs in,
-//! with OSC progress and window-title sequences.
+//! with OSC progress, window-title and program-status sequences.
 
 use std::fmt;
 use std::str::FromStr;
+
+use crate::{ProcessEnv, vars};
 
 /// When aw reports its state to the terminal (`[aw.terminal] osc`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,6 +38,57 @@ impl fmt::Display for OscMode {
             Self::On => "on",
             Self::Off => "off",
         })
+    }
+}
+
+/// Whether aw reports its state with OSC 7501 (`[aw.terminal]
+/// program_status`), in a chat whose stderr is a terminal and unless
+/// [`OscMode::Off`] turns off everything aw tells the terminal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProgramStatusMode {
+    /// To every terminal: one that does not know the sequence ignores it.
+    #[default]
+    On,
+    /// Never.
+    Off,
+}
+
+impl FromStr for ProgramStatusMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            other => Err(format!("`program_status` is \"on\" or \"off\", not \"{other}\"")),
+        }
+    }
+}
+
+/// `AW_PROGRAM_STATUS` holds a value aw does not know.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{} is `on` or `1`, `off` or `0`, not `{}`",
+    vars::AW_PROGRAM_STATUS,
+    crate::visible(value)
+)]
+pub struct InvalidProgramStatus {
+    /// The variable's value.
+    pub value: String,
+}
+
+impl ProgramStatusMode {
+    /// What `AW_PROGRAM_STATUS` says in `env`, which goes before the
+    /// manifest; `None` when it is not set.
+    pub fn from_env(env: &ProcessEnv) -> Result<Option<Self>, InvalidProgramStatus> {
+        match env.var(vars::AW_PROGRAM_STATUS) {
+            None => Ok(None),
+            Some("on" | "1") => Ok(Some(Self::On)),
+            Some("off" | "0") => Ok(Some(Self::Off)),
+            Some(other) => Err(InvalidProgramStatus {
+                value: other.to_string(),
+            }),
+        }
     }
 }
 
@@ -121,6 +174,8 @@ pub struct TerminalSettings {
     pub osc: OscMode,
     /// The window title's template.
     pub title: TitleTemplate,
+    /// Whether aw reports its state with OSC 7501.
+    pub program_status: ProgramStatusMode,
 }
 
 #[cfg(test)]
@@ -133,6 +188,40 @@ mod tests {
         assert_eq!("on".parse(), Ok(OscMode::On));
         assert_eq!("off".parse(), Ok(OscMode::Off));
         assert!("yes".parse::<OscMode>().unwrap_err().contains("\"yes\""));
+    }
+
+    #[test]
+    fn program_status_parses() {
+        assert_eq!("on".parse(), Ok(ProgramStatusMode::On));
+        assert_eq!("off".parse(), Ok(ProgramStatusMode::Off));
+        let error = "auto".parse::<ProgramStatusMode>().unwrap_err();
+        assert!(
+            error.contains("\"on\" or \"off\"") && error.contains("\"auto\""),
+            "{error}"
+        );
+        assert_eq!(TerminalSettings::default().program_status, ProgramStatusMode::On);
+    }
+
+    #[test]
+    fn the_program_status_variable_takes_on_and_off_and_refuses_the_rest() {
+        let read =
+            |value: &str| ProgramStatusMode::from_env(&ProcessEnv::default().with_var(vars::AW_PROGRAM_STATUS, value));
+        assert_eq!(ProgramStatusMode::from_env(&ProcessEnv::default()), Ok(None));
+        assert_eq!(read(""), Ok(None), "an empty variable counts as unset");
+        for value in ["on", "1"] {
+            assert_eq!(read(value), Ok(Some(ProgramStatusMode::On)), "{value}");
+        }
+        for value in ["off", "0"] {
+            assert_eq!(read(value), Ok(Some(ProgramStatusMode::Off)), "{value}");
+        }
+        for value in ["yes", "OFF", "auto"] {
+            assert_eq!(
+                read(value).unwrap_err().to_string(),
+                format!("AW_PROGRAM_STATUS is `on` or `1`, `off` or `0`, not `{value}`")
+            );
+        }
+        let error = read("\u{1b}[2J").unwrap_err().to_string();
+        assert!(!error.contains('\u{1b}'), "{error:?}");
     }
 
     #[test]

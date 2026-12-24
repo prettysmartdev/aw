@@ -21,7 +21,9 @@ pub use error::ManifestError;
 pub use history::{Backup, HISTORY_DIR, ManifestHistory, ManifestLock};
 pub use kind::{HookKind, UnknownKind};
 pub use reference::{HookReference, ManifestKey, reference};
-pub use terminal::{MAX_TITLE, OscMode, TITLE_PLACEHOLDERS, TerminalSettings, TitleTemplate};
+pub use terminal::{
+    InvalidProgramStatus, MAX_TITLE, OscMode, ProgramStatusMode, TITLE_PLACEHOLDERS, TerminalSettings, TitleTemplate,
+};
 pub use write::{NEW_MANIFEST_HEADER, NewHook, REQUESTED_FS_HOST};
 
 use crate::digest::Digest;

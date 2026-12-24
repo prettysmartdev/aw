@@ -20,6 +20,9 @@ pub const AW_REGISTRY_AUTH: &str = "AW_REGISTRY_AUTH";
 /// A directory of locally built components to use instead of the published
 /// ones, for developing aw itself.
 pub const AW_DEV_COMPONENTS: &str = "AW_DEV_COMPONENTS";
+/// Whether aw reports its state to the terminal with OSC 7501: `on` or
+/// `1`, `off` or `0`.
+pub const AW_PROGRAM_STATUS: &str = "AW_PROGRAM_STATUS";
 /// Turns colour off when set.
 pub const NO_COLOR: &str = "NO_COLOR";
 /// Turns colour on when set to anything but `0`.

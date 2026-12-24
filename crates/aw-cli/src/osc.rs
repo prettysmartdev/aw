@@ -1,5 +1,6 @@
-//! The bytes that tell the terminal the session's state: OSC 9;4 progress
-//! and the window title, as [`TerminalSignal`]s say.
+//! The bytes that tell the terminal the session's state: OSC 9;4 progress,
+//! the window title and the OSC 7501 program status, as [`TerminalSignal`]s
+//! say.
 //!
 //! aw remembers what it changed, so [`reset`] can put the terminal back on
 //! every way out of the process: a normal exit, an error, an interrupt or a
@@ -8,7 +9,7 @@
 use std::io::Write;
 use std::sync::{Mutex, PoisonError};
 
-use aw_command::{Progress, TerminalSignal, TitleChange};
+use aw_command::{AskReason, ProgramStatus, Progress, SessionEnd, TerminalSignal, TerminalState, TitleChange};
 
 /// String terminator.
 const ST: &str = "\x1b\\";
@@ -20,11 +21,14 @@ struct Changed {
     progress: bool,
     /// The title the terminal showed is saved on its stack.
     title: bool,
+    /// The program status last reported, until the session's last one.
+    program: Option<ProgramStatus>,
 }
 
 static CHANGED: Mutex<Changed> = Mutex::new(Changed {
     progress: false,
     title: false,
+    program: None,
 });
 
 /// The bytes for `signal`, remembering what they change so [`reset`] can
@@ -57,6 +61,11 @@ fn encode(signal: &TerminalSignal, changed: &mut Changed) -> String {
         text.push_str(&progress_sequence(progress));
         changed.progress = progress != Progress::Clear;
     }
+    if let Some(status) = signal.program {
+        text.push_str(program_sequence(status));
+        // The session's last report stands: there is none to follow it.
+        changed.program = (!matches!(signal.state, TerminalState::Done(_))).then_some(status);
+    }
     text
 }
 
@@ -70,8 +79,23 @@ fn progress_sequence(progress: Progress) -> String {
     format!("\x1b]9;4;{state};0{ST}")
 }
 
-/// The bytes that undo what aw changed, and forgets it changed them.
-fn undo(changed: &mut Changed) -> String {
+/// The root record of the Program Status Protocol, in fixed words only: no
+/// text from a hook, a model or a manifest can reach it.
+fn program_sequence(status: ProgramStatus) -> &'static str {
+    match status {
+        ProgramStatus::Working => "\x1b]7501;app=aw:state=working\x1b\\",
+        ProgramStatus::Blocked(AskReason::Permission) => "\x1b]7501;app=aw:state=blocked:kind=permission\x1b\\",
+        ProgramStatus::Blocked(AskReason::Question) => "\x1b]7501;app=aw:state=blocked:kind=question\x1b\\",
+        ProgramStatus::Idle => "\x1b]7501;app=aw:state=idle\x1b\\",
+        ProgramStatus::Done => "\x1b]7501;app=aw:state=done\x1b\\",
+        ProgramStatus::Error => "\x1b]7501;app=aw:state=error\x1b\\",
+        ProgramStatus::Clear => "\x1b]7501;state=clear\x1b\\",
+    }
+}
+
+/// The bytes that undo what aw changed and report that aw ended as `end`
+/// says, if it reported a status before; forgets both.
+fn undo(changed: &mut Changed, end: SessionEnd) -> String {
     let mut text = String::new();
     if std::mem::take(&mut changed.progress) {
         text.push_str(&progress_sequence(Progress::Clear));
@@ -79,18 +103,23 @@ fn undo(changed: &mut Changed) -> String {
     if std::mem::take(&mut changed.title) {
         text.push_str("\x1b[23;0t");
     }
+    let last = end.program_status();
+    if changed.program.take().is_some_and(|told| told != last) {
+        text.push_str(program_sequence(last));
+    }
     text
 }
 
 /// Puts the terminal back as it was before aw told it anything: clears
-/// progress and restores the title. Does nothing when aw changed nothing,
+/// progress, restores the title and reports the last program status, as
+/// `end` says, unless the session already did. Does nothing when aw changed nothing,
 /// so it is safe to call on every exit and from a panic hook.
-pub fn reset() {
+pub fn reset(end: SessionEnd) {
     let text = {
         // A panic while the lock was held leaves what it guards whole: the
         // flags are plain values.
         let mut changed = CHANGED.lock().unwrap_or_else(PoisonError::into_inner);
-        undo(&mut changed)
+        undo(&mut changed, end)
     };
     if !text.is_empty() {
         let mut stderr = std::io::stderr().lock();
@@ -101,14 +130,67 @@ pub fn reset() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aw_command::TerminalState;
-
     fn signal(progress: Option<Progress>, title: Vec<TitleChange>) -> TerminalSignal {
         TerminalSignal {
             state: TerminalState::Working,
             progress,
             title,
+            program: None,
         }
+    }
+
+    fn program(state: TerminalState, status: ProgramStatus) -> TerminalSignal {
+        TerminalSignal {
+            state,
+            program: Some(status),
+            ..signal(None, vec![])
+        }
+    }
+
+    #[test]
+    fn program_status_is_osc_7501() {
+        let mut changed = Changed::default();
+        let cases = [
+            (ProgramStatus::Working, "\x1b]7501;app=aw:state=working\x1b\\"),
+            (
+                ProgramStatus::Blocked(AskReason::Permission),
+                "\x1b]7501;app=aw:state=blocked:kind=permission\x1b\\",
+            ),
+            (
+                ProgramStatus::Blocked(AskReason::Question),
+                "\x1b]7501;app=aw:state=blocked:kind=question\x1b\\",
+            ),
+            (ProgramStatus::Idle, "\x1b]7501;app=aw:state=idle\x1b\\"),
+            (ProgramStatus::Done, "\x1b]7501;app=aw:state=done\x1b\\"),
+            (ProgramStatus::Error, "\x1b]7501;app=aw:state=error\x1b\\"),
+            (ProgramStatus::Clear, "\x1b]7501;state=clear\x1b\\"),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(encode(&program(TerminalState::Working, status), &mut changed), expected);
+        }
+    }
+
+    #[test]
+    fn the_last_program_status_is_reported_once_and_only_after_another() {
+        for (end, last) in [
+            (SessionEnd::Clean, "\x1b]7501;state=clear\x1b\\"),
+            (SessionEnd::Failed, "\x1b]7501;app=aw:state=error\x1b\\"),
+        ] {
+            let mut changed = Changed::default();
+            assert_eq!(undo(&mut changed, end), "", "nothing was reported");
+            encode(&program(TerminalState::Working, ProgramStatus::Working), &mut changed);
+            assert_eq!(undo(&mut changed, end), last);
+            assert_eq!(undo(&mut changed, end), "");
+            // The session reported its own end.
+            encode(&program(TerminalState::Working, ProgramStatus::Working), &mut changed);
+            let text = encode(&program(TerminalState::Done(end), end.program_status()), &mut changed);
+            assert_eq!(text, last);
+            assert_eq!(undo(&mut changed, end), "");
+        }
+        // A failed turn already says what a failed exit would.
+        let mut changed = Changed::default();
+        encode(&program(TerminalState::Error, ProgramStatus::Error), &mut changed);
+        assert_eq!(undo(&mut changed, SessionEnd::Failed), "");
     }
 
     #[test]
@@ -149,7 +231,7 @@ mod tests {
     fn undo_clears_progress_and_restores_the_title_once() {
         let mut changed = Changed::default();
         encode(&signal(Some(Progress::Busy), vec![TitleChange::Push]), &mut changed);
-        assert_eq!(undo(&mut changed), "\x1b]9;4;0;0\x1b\\\x1b[23;0t");
-        assert_eq!(undo(&mut changed), "");
+        assert_eq!(undo(&mut changed, SessionEnd::Clean), "\x1b]9;4;0;0\x1b\\\x1b[23;0t");
+        assert_eq!(undo(&mut changed, SessionEnd::Clean), "");
     }
 }

@@ -653,6 +653,10 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             help: "A directory of default components built from source, used instead of the published ones",
         },
         EnvVarSpec {
+            name: vars::AW_PROGRAM_STATUS,
+            help: "Whether a chat reports its state to the terminal with OSC 7501: on or 1, off or 0; goes before the manifest's program_status",
+        },
+        EnvVarSpec {
             name: vars::NO_COLOR,
             help: "Set to anything to turn colour off, unless --color says otherwise",
         },

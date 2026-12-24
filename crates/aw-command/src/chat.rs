@@ -4,7 +4,7 @@
 //! The frontend provides the raw [`Console`]; [`ChatTerminal`] decides what
 //! it means and is what hooks reach through `aw:host/terminal`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -489,6 +489,13 @@ struct Queue {
     /// [`ChatTurns::on`] saw.
     instant_reads: u64,
     instant_seen: u64,
+    /// How many turns started, and how many starts [`ChatTurns::on`] saw:
+    /// the session's events arrive after the calls that count here.
+    turns_started: u64,
+    turns_seen: u64,
+    /// The turns Ctrl-C stopped, by their number, whose events may still be
+    /// on their way.
+    interrupted: BTreeSet<u64>,
 }
 
 impl Queue {
@@ -502,6 +509,11 @@ impl Queue {
     /// queued and no stopped turn gives the queue back.
     fn next_is_queued(&self) -> bool {
         !self.lines.is_empty() && !self.stopped && self.restored.is_empty()
+    }
+
+    /// Ctrl-C stopped the last turn that started.
+    fn interrupted(&mut self) {
+        self.interrupted.insert(self.turns_started);
     }
 }
 
@@ -537,9 +549,17 @@ impl Shared {
         self.line_queued.notify_waiters();
     }
 
+    /// Ctrl-C stopped the running turn.
+    fn stop_turn(&self) {
+        if self.chat {
+            self.queue().interrupted();
+            self.give_back();
+        }
+    }
+
     /// The running turn stopped (Ctrl-C) or failed: what is queued goes
     /// back into the next prompt, and nothing can take it.
-    fn stop_turn(&self) {
+    fn give_back(&self) {
         if !self.chat {
             return;
         }
@@ -553,6 +573,7 @@ impl Shared {
     /// The driver started a turn: the console keeps the input line open
     /// until the next read.
     fn start_turn(self: &Arc<Self>) {
+        self.queue().turns_started += 1;
         self.open_turn_input(true);
     }
 
@@ -620,6 +641,24 @@ impl Shared {
         queue.next_is_queued() || queue.instant_reads > queue.instant_seen
     }
 
+    /// The session reported the start of a turn.
+    fn turn_seen(&self) {
+        let mut queue = self.queue();
+        queue.turns_seen = queue.turns_started.min(queue.turns_seen + 1);
+        let seen = queue.turns_seen;
+        queue.interrupted.retain(|turn| *turn >= seen);
+    }
+
+    /// Whether Ctrl-C stopped the last turn whose start was reported.
+    fn seen_turn_interrupted(&self) -> bool {
+        let queue = self.queue();
+        // A press nothing took yet is about the last turn that started.
+        // The next read takes it with the queue locked, so it is never
+        // missed between the two.
+        let pressed = queue.turns_seen == queue.turns_started && self.interrupts.0.borrow().turn.is_some();
+        pressed || queue.interrupted.contains(&queue.turns_seen)
+    }
+
     fn take(&self, count: usize) -> Vec<String> {
         if !self.chat {
             return Vec::new();
@@ -680,6 +719,7 @@ impl ChatTurns {
             return true;
         }
         match activity {
+            Activity::TurnStarted => self.0.turn_seen(),
             // Turn lifecycle callbacks arrive synchronously through
             // Terminal, before reads can race these presentation events.
             Activity::Reading => return !self.0.reads_from_queue(),
@@ -688,6 +728,12 @@ impl ChatTurns {
             _ => {}
         }
         true
+    }
+
+    /// Whether the user stopped the turn [`on`](Self::on) follows with
+    /// Ctrl-C: once it is over, it did not finish.
+    pub(crate) fn interrupted(&self) -> bool {
+        self.0.chat && self.0.seen_turn_interrupted()
     }
 }
 
@@ -872,7 +918,14 @@ impl Terminal for ChatTerminal {
     }
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
-        let stopped = self.interrupts.new_turn();
+        let stopped = {
+            let mut queue = self.shared.queue();
+            let stopped = self.interrupts.new_turn();
+            if stopped.is_some() {
+                queue.interrupted();
+            }
+            stopped
+        };
         // A suggestion is for this line only, taken or not.
         let suggestion = self
             .suggestion
@@ -1067,7 +1120,7 @@ impl Terminal for ChatTerminal {
 
     fn turn_failed(&self) {
         self.turn_ended();
-        self.shared.stop_turn();
+        self.shared.give_back();
     }
 
     fn turn_started(&self) {
@@ -1124,6 +1177,7 @@ mod tests {
     use futures::executor::block_on;
 
     use super::*;
+    use crate::terminal_state::{StateMachine, TerminalState};
 
     /// A console that replays scripted lines and records what is shown.
     #[derive(Default)]
@@ -1688,7 +1742,7 @@ mod tests {
             report(Activity::TurnStarted);
             report(Activity::TurnEnded);
             report(Activity::Reading);
-            assert_eq!(states, [TerminalState::Working, TerminalState::Idle]);
+            assert_eq!(states, [TerminalState::Working, TerminalState::Finished]);
         }
     }
 
@@ -1705,6 +1759,95 @@ mod tests {
             [LineStart::Text("fix it".into())]
         );
         assert!(script.taken.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_turn_is_told_from_a_finished_one_however_it_was_stopped() {
+        let stops: [fn(&Script, &ChatTerminal, &Interrupts); 4] = [
+            // Ctrl-C in the turn's input line, as a signal, at a hook's
+            // question, and as a signal the next read takes first.
+            |script, _, _| sink(script).interrupt(),
+            |_, _, interrupts| interrupts.press(),
+            |_, terminal, _| assert_eq!(block_on(terminal.read_key()), Err(TerminalError::Interrupted)),
+            |_, terminal, interrupts| {
+                interrupts.press();
+                block_on(terminal.read_line("> ".into())).unwrap();
+            },
+        ];
+        for (n, stop) in stops.into_iter().enumerate() {
+            let (script, terminal, interrupts) = in_turn(vec![line("first"), line("next"), line("last")]);
+            let turns = terminal.turns();
+            assert!(!turns.interrupted(), "{n}");
+            stop(&script, &terminal, &interrupts);
+            assert!(turns.on(Activity::TurnEnded), "{n}");
+            assert!(turns.interrupted(), "{n}");
+            // Also when its end is reported after the next turn started.
+            block_on(terminal.read_line("> ".into())).unwrap();
+            terminal.turn_started();
+            assert!(turns.interrupted(), "{n}");
+            assert!(turns.on(Activity::TurnStarted));
+            assert!(!turns.interrupted(), "{n}: the next turn runs");
+        }
+    }
+
+    #[test]
+    fn a_failed_turn_was_not_stopped_by_the_user() {
+        let (_, terminal, _) = in_turn(vec![line("first")]);
+        terminal.turn_failed();
+        assert!(!terminal.turns().interrupted());
+    }
+
+    /// The states the terminal is told as the engine reports `activity`,
+    /// with `turns` deciding what the chat's queue makes of it.
+    fn told(turns: &ChatTurns, machine: &mut StateMachine, activity: Activity) -> Option<TerminalState> {
+        if !turns.on(activity) {
+            return None;
+        }
+        if turns.interrupted() {
+            machine.stopped();
+        }
+        machine.on(activity)
+    }
+
+    #[test]
+    fn a_chat_that_starts_with_a_queued_line_is_working_first() {
+        let (_, terminal) = chat(vec![line("later")]);
+        let turns = terminal.turns();
+        let mut machine = StateMachine::default();
+        terminal.shared.submit("hello".into());
+        assert_eq!(told(&turns, &mut machine, Activity::Reading), None);
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("hello".into())));
+        terminal.turn_started();
+        assert_eq!(
+            told(&turns, &mut machine, Activity::TurnStarted),
+            Some(TerminalState::Working)
+        );
+        assert_eq!(
+            told(&turns, &mut machine, Activity::TurnEnded),
+            Some(TerminalState::Finished)
+        );
+        assert_eq!(told(&turns, &mut machine, Activity::Reading), None);
+    }
+
+    #[test]
+    fn a_turn_that_starts_from_the_queue_goes_on_working() {
+        let (script, terminal, _) = in_turn(vec![line("first")]);
+        let turns = terminal.turns();
+        let mut machine = StateMachine::default();
+        machine.on(Activity::TurnStarted);
+        sink(&script).submit("second".into());
+        for activity in [Activity::TurnEnded, Activity::Reading] {
+            assert_eq!(told(&turns, &mut machine, activity), None, "{activity:?}");
+        }
+        block_on(terminal.read_line("> ".into())).unwrap();
+        terminal.turn_started();
+        assert_eq!(told(&turns, &mut machine, Activity::TurnStarted), None);
+        // Nothing is queued now; Ctrl-C stops this one.
+        sink(&script).interrupt();
+        assert_eq!(
+            told(&turns, &mut machine, Activity::TurnEnded),
+            Some(TerminalState::Idle)
+        );
     }
 
     #[test]

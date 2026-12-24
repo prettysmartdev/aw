@@ -808,6 +808,7 @@ mod tests {
             lifecycle: None,
             caller: Some(Arc::new(caller)),
             asker: None,
+            asks: crate::session::AskReason::Question,
         }
     }
 

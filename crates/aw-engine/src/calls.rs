@@ -23,6 +23,7 @@ use wasmtime::component::{TaskGroupHook, TaskGroupId};
 
 use crate::bindings::types::ToolCall;
 use crate::host::KillHandle;
+use crate::session::AskReason;
 
 /// Tells that a call was cancelled, or that it is over. Cheap to clone;
 /// every clone is told.
@@ -136,6 +137,8 @@ struct Started {
     passed: bool,
     /// Only an output middleware handling this update can relay it.
     progress_id: Option<String>,
+    /// Set on a call of `prompt.ask`: why the user is asked.
+    asks: Option<AskReason>,
     cancelled: bool,
     children: Vec<KillHandle>,
     calls: Vec<Weak<Canceller>>,
@@ -158,6 +161,16 @@ impl CallGroup {
 
     pub(crate) fn relays(&self, id: &str) -> bool {
         lock(&self.0).progress_id.as_deref() == Some(id)
+    }
+
+    /// Marks the call as one that asks the user for `reason`.
+    pub(crate) fn asks(&self, reason: AskReason) {
+        lock(&self.0).asks = Some(reason);
+    }
+
+    /// Why the call asks the user, when it is one of `prompt.ask`.
+    pub(crate) fn ask_reason(&self) -> Option<AskReason> {
+        lock(&self.0).asks
     }
 
     pub(crate) fn enter(&self, call: ToolCall, end: Stop) -> Forwarded {
@@ -246,6 +259,14 @@ impl Calls {
     pub(crate) fn current(&self) -> Option<CallGroup> {
         let record = lock(&self.0);
         record.groups.get(&record.current?).cloned()
+    }
+
+    /// Why the call whose code runs now asks the user: as the host marked
+    /// it, else a question.
+    pub(crate) fn ask_reason(&self) -> AskReason {
+        self.current()
+            .and_then(|group| group.ask_reason())
+            .unwrap_or(AskReason::Question)
     }
 
     pub(crate) fn group(&self, id: TaskGroupId) -> Option<CallGroup> {

@@ -45,7 +45,7 @@ With no `-m` or `aw run <name>`, aw uses `./aw.toml` from the directory it start
 | `log` | `{ level, stderr, file }`: the lowest level written to the session log (default `info`), the lowest level also shown on stderr (default `warn`), and a log file replacing the default one. Levels are `trace`, `debug`, `info`, `warn`, `error`. |
 | `paths` | `{ state, data }`: move these directories for this manifest. The cache is not a manifest's to move, because aw runs the compiled code in it natively: use `--cache-dir` or `AW_CACHE_DIR`. A path may not hold control or invisible characters. See [Files and locations](07-command-reference.md#files-and-locations). |
 | `aliases` | `[aw.aliases]`: which hook owns a flag or command name that several claim. See [`settings` and flags](#settings-and-flags). |
-| `terminal` | `[aw.terminal]`: progress and title sent to the terminal. See [`[aw.terminal]`](#awterminal). |
+| `terminal` | `[aw.terminal]`: progress, title and program status sent to the terminal. See [`[aw.terminal]`](#awterminal). |
 
 ### `[aw.terminal]`
 
@@ -53,10 +53,11 @@ What aw tells the terminal during a chat (see [Chatting with an agent](02-chatti
 
 | Field | Meaning |
 |---|---|
-| `osc` | `"auto"` (default): progress and titles in terminals aw recognises from their environment variables. `"on"`: also in others, progress only. `"off"`: never. |
+| `osc` | `"auto"` (default): progress and titles in terminals aw recognises from their environment variables. `"on"`: also in others, progress only. `"off"`: never, and no program status either. |
 | `title` | The window title while aw runs. Default `"aw · {state}"`. `{state}` is `working`, `needs you`, `error`, or empty when idle (a separator such as ` · ` next to it goes too); `{manifest}` is the manifest's name. `""` leaves the title alone. |
+| `program_status` | `"on"` (default): report the chat's state with OSC 7501, to any terminal. `"off"`: do not. [`AW_PROGRAM_STATUS`](07-command-reference.md#environment-variables) goes before it. |
 
-An unknown `osc` value or placeholder is [AW0145](08-error-reference.md#aw0145). A change applies on reload without asking.
+An unknown `osc` or `program_status` value or placeholder is [AW0145](08-error-reference.md#aw0145). A change applies on reload without asking.
 
 ## `[[hook]]`
 

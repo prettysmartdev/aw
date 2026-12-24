@@ -3,19 +3,21 @@
 //! `SIGHUP`, which reloads the manifest, and `SIGTERM`, which ends a stdio
 //! session cleanly) into [`Interrupts`] and hands the
 //! arguments to the terminal frontend. A panic first puts back the
-//! terminal state aw changed (progress, title).
+//! terminal state aw changed (progress, title) and reports the error to it
+//! (OSC 7501).
 //! Diagnostics go to each session's log, which the engine writes; the
 //! binary installs no logger of its own.
 
 use std::process::ExitCode;
 
-use aw_cli::{Interrupts, ProcessEnv};
+use aw_cli::{Interrupts, ProcessEnv, SessionEnd};
 
 fn main() -> ExitCode {
-    // A panic must not leave the terminal showing progress or aw's title.
+    // A panic must not leave the terminal showing progress, aw's title or
+    // a status that says it works.
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        aw_cli::reset_terminal();
+        aw_cli::reset_terminal(SessionEnd::Failed);
         report(info);
     }));
     let env = match ProcessEnv::capture() {

@@ -176,7 +176,16 @@ osc = "off"                       # "auto" (default), "on" or "off"
 title = "{manifest} · {state}"    # "" leaves the title alone
 ```
 
-Nothing is sent with `-p`, piped input or output on stderr that is not a terminal. See [Manifests](03-manifests.md#awterminal).
+aw also reports its state with OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status), for terminals, multiplexers and programs that run aw: `working`, `blocked` on a permission or a question, `done` when a turn has finished, `error` when it failed, and `idle` before the first turn or after you stop one with Ctrl-C. It clears the status when it exits, or leaves `error` if it exits with one. This needs no setup and is sent to every terminal; those that do not know it ignore it. Turn it off in the manifest, or for one run with `AW_PROGRAM_STATUS=off`, which goes before the manifest:
+
+```toml
+[aw.terminal]
+program_status = "off"            # "on" (default) or "off"
+```
+
+`osc = "off"` turns this off too, whatever `AW_PROGRAM_STATUS` says.
+
+Nothing is sent with `-p`, `-s`, piped input or output on stderr that is not a terminal. See [Manifests](03-manifests.md#awterminal).
 
 ## The status line
 

@@ -24,7 +24,7 @@ use std::pin::pin;
 use futures::future::{self, Either};
 
 use aw_command::{AwError, Command, GlobalOptions, OutputStyle};
-pub use aw_command::{Interrupts, ProcessEnv};
+pub use aw_command::{Interrupts, ProcessEnv, SessionEnd};
 
 use crate::frontend::Terminal;
 use crate::parse::parse;
@@ -69,7 +69,7 @@ pub async fn run(args: Vec<OsString>, env: ProcessEnv, interrupts: Interrupts) -
         Err(error) => Err(error),
     };
     // Whatever ended the command, the terminal is left as aw found it.
-    reset_terminal();
+    reset_terminal(SessionEnd::of(&result));
     match result {
         Ok(()) => 0,
         Err(error) => {
@@ -80,11 +80,12 @@ pub async fn run(args: Vec<OsString>, env: ProcessEnv, interrupts: Interrupts) -
 }
 
 /// Leaves the raw mode the input line of a turn entered, if it is open,
-/// clears the progress and restores the window title aw set, if it set any.
-/// The binary also calls it from its panic hook.
-pub fn reset_terminal() {
+/// clears the progress, restores the window title aw set, if it set any, and
+/// reports the last program status, if it reported one: aw ends as `end`
+/// says. The binary also calls it from its panic hook.
+pub fn reset_terminal(end: SessionEnd) {
     turninput::restore();
-    osc::reset();
+    osc::reset(end);
 }
 
 fn terminal(

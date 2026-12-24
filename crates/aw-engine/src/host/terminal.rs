@@ -11,7 +11,7 @@ use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
 use crate::host::text::{Keep, cut, sanitize};
 use crate::host::{StatusLine, StdioError};
 use crate::sandbox::{HookCtx, Services};
-use crate::session::{Activity, SessionEvent};
+use crate::session::{Activity, AskReason, SessionEvent};
 
 /// How text written to one stream may be decorated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -402,6 +402,12 @@ pub(super) fn terminal_of<T>(accessor: &Accessor<T, HasSelf<HookCtx>>) -> Result
     })
 }
 
+/// Why the user is asked by the call whose code runs now. Ask before
+/// anything is awaited: afterwards another call's code may run.
+fn ask_reason<T>(accessor: &Accessor<T, HasSelf<HookCtx>>) -> AskReason {
+    accessor.with(|mut access| access.get().calls.ask_reason())
+}
+
 /// The session's terminal if the hook is granted it; otherwise the error
 /// naming the grant, the user told once per instance.
 fn granted(ctx: &mut HookCtx) -> Result<Arc<dyn Terminal>, Error> {
@@ -610,6 +616,7 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
     /// for it, never by a line the user queued, text they were typing, a
     /// suggestion or a one-shot prompt, which stay for the input hook.
     async fn read_line(accessor: &Accessor<T, Self>, prompt: String) -> Result<Option<String>, Error> {
+        let reason = ask_reason(accessor);
         let (terminal, hook, services) = terminal_of(accessor)?;
         // Each read waits with its prompt for as long as the user takes,
         // so an instance has a bounded number of them, each with a
@@ -623,7 +630,7 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
             let _ = services.events.send(SessionEvent::Activity(Activity::Reading));
             return terminal.read_line(prompt).await.map_err(wit_error);
         }
-        let _ = services.events.send(SessionEvent::Activity(Activity::Asking));
+        let _ = services.events.send(SessionEvent::Activity(Activity::Asking(reason)));
         let answer = terminal.read_answer(prompt).await;
         let _ = services.events.send(SessionEvent::Activity(Activity::Answered));
         match answer {
@@ -633,8 +640,9 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
     }
 
     async fn read_key(accessor: &Accessor<T, Self>) -> Result<WitKey, Error> {
+        let reason = ask_reason(accessor);
         let (terminal, hook, services) = terminal_of(accessor)?;
-        let _ = services.events.send(SessionEvent::Activity(Activity::Asking));
+        let _ = services.events.send(SessionEvent::Activity(Activity::Asking(reason)));
         let key = terminal.read_key().await;
         let _ = services.events.send(SessionEvent::Activity(Activity::Answered));
         match key {
@@ -958,7 +966,11 @@ mod tests {
         for kind in ["prompt", "tools", "output", "driver"] {
             let (read, activity) = read_line_as(kind).await;
             assert_eq!(read.unwrap().as_deref(), Some("typed for the question"), "{kind}");
-            assert_eq!(activity, [Activity::Asking, Activity::Answered], "{kind}");
+            assert_eq!(
+                activity,
+                [Activity::Asking(AskReason::Question), Activity::Answered],
+                "{kind}"
+            );
         }
     }
 

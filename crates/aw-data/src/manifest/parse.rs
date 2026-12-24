@@ -95,6 +95,7 @@ struct RawLog {
 struct RawTerminal {
     osc: Option<Spanned<String>>,
     title: Option<Spanned<String>>,
+    program_status: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -409,6 +410,9 @@ impl Parser<'_> {
         }
         if let Some(title) = raw.title {
             terminal.title = title.get_ref().parse().map_err(|e| invalid(e, title.span()))?;
+        }
+        if let Some(status) = raw.program_status {
+            terminal.program_status = status.get_ref().parse().map_err(|e| invalid(e, status.span()))?;
         }
         Ok(terminal)
     }
@@ -1377,6 +1381,15 @@ permissions.terminal = true
         let (error, line) = error_line("[aw]\nmanifest = 1\n[aw.terminal]\nosc = \"on\"\ntitle = \"{cwd}\"\n");
         assert!(error.to_string().contains("`{cwd}`"), "{error}");
         assert_eq!(line, 5);
+        let manifest = parse_text("[aw]\nmanifest = 1\n[aw.terminal]\nprogram_status = \"off\"\n").unwrap();
+        assert_eq!(
+            manifest.terminal.program_status,
+            crate::manifest::ProgramStatusMode::Off
+        );
+        let (error, line) = error_line("[aw]\nmanifest = 1\n[aw.terminal]\nprogram_status = \"auto\"\n");
+        assert!(matches!(error, ManifestError::InvalidTerminal { .. }), "{error:?}");
+        assert!(error.to_string().contains("`program_status`"), "{error}");
+        assert_eq!(line, 4);
         let (error, _) = error_line("[aw]\nmanifest = 1\n[aw.terminal]\nbell = true\n");
         assert!(matches!(error, ManifestError::Invalid { .. }), "{error:?}");
     }
