@@ -495,7 +495,7 @@ The lock file sits beside its manifest: `aw.toml` keeps `aw.lock`, `manifests/wo
 
 ## Preparing a container image
 
-`aw update` fetches, pins and compiles everything a manifest needs, starts no hook and needs no API key. Run it when you build an image, and the agent starts without reaching a registry. Give the agent its key only when it runs:
+`aw check` fetches every component a manifest needs by the digest in its lock file and compiles it. It starts no hook, needs no API key and never writes the lock file. Run it when you build an image, and the agent starts without reaching a registry, on the pins you reviewed. Give the agent its key only when it runs:
 
 ```dockerfile
 FROM debian:stable-slim
@@ -510,7 +510,7 @@ ENV PATH="/home/agent/.local/bin:$PATH"
 RUN mkdir /home/agent/work
 WORKDIR /home/agent/work
 COPY --chown=agent agent.toml agent.lock ./
-RUN aw update -m agent.toml
+RUN aw check -m agent.toml
 
 ENTRYPOINT ["aw", "run", "-m", "agent.toml"]
 ```
@@ -520,7 +520,7 @@ docker build -t my-agent .
 docker run --rm -e ANTHROPIC_API_KEY my-agent -p "hello"
 ```
 
-- **Which components the image gets.** `aw update` pins what each tag names when the image is built, and changes the image's `agent.lock` when a tag has moved. To keep the image on the pins you reviewed, commit the lock file and run `aw check -m agent.toml` in the build instead. It fetches each component by the digest in the lock file, compiles it, and never writes the lock file. A hook the lock file does not pin yet is fetched again when the agent runs, so run `aw update` after changing the manifest and commit the result.
+- **Which components the image gets.** Those the committed `agent.lock` pins: `aw check` fetches by digest, also when a tag has moved since. `aw check` passes when the lock file does not pin a hook yet, and that hook is then fetched when the agent runs. So after you change the manifest, run `aw update -m agent.toml` and commit the lock file before you build. To take what each tag names when the image is built instead, run `aw update -m agent.toml` in the build: it needs no API key either, and it changes the image's `agent.lock` when a tag has moved.
 - **Compiled components fit one aw version and one CPU architecture.** Build the image on the architecture it runs on, and again after updating aw. Otherwise aw compiles the components again when it starts, still without the registry.
 - **The home directory must stay.** aw keeps the cache in the [aw home](07-command-reference.md#the-aw-home) and writes sessions there. A volume mounted over it hides the cache; to put it elsewhere, set `AW_CACHE_DIR` both in the build and when the agent runs.
 - **A private registry** still needs its token in `AW_REGISTRY_AUTH` while the image is built. Pass it as a build secret, so it does not stay in the image.
