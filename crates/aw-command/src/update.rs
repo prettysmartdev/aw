@@ -6,7 +6,7 @@ use aw_engine::{LockPolicy, Runtime};
 use crate::error::{AwError, display_path};
 use crate::frontend::{Status, StatusKind, count};
 use crate::prepare::prepare;
-use crate::target::ManifestTarget;
+use crate::target::{ManifestTarget, ResolveInputs};
 use crate::trust::TrustFrontend;
 
 /// What `aw update` shows, and how it asks whether to trust a manifest
@@ -110,9 +110,11 @@ impl UpdateCommandBuilder {
         self
     }
 
-    /// Finds and resolves the manifest.
+    /// Finds and resolves the manifest. A variable it reads need not be set.
     pub fn build(self) -> Result<UpdateCommand, AwError> {
-        let manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        let manifest = self
+            .target
+            .resolve_from(&self.env, ResolveInputs::new(self.defaults.clone()).report_unset())?;
         Ok(UpdateCommand {
             env: self.env,
             target: self.target,

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::config::ResolvedConfig;
+use crate::config::{ConfigPath, ResolvedConfig, UnsetVariables};
 use crate::defaults::{DefaultHook, Defaults};
 use crate::digest::Digest;
 use crate::env::ProcessEnv;
@@ -98,7 +98,8 @@ pub struct ResolvedHook {
     /// Named stacks its imports bind to, by kind; other kinds bind to the
     /// main stack.
     pub uses: BTreeMap<HookKind, StackName>,
-    /// Config for `wasi:config`, secrets resolved.
+    /// Config for `wasi:config`, secrets resolved; see
+    /// [`ResolvedManifest::unset`] for one without all of them.
     pub config: ResolvedConfig,
     /// Granted capabilities.
     pub grants: Grants,
@@ -126,7 +127,28 @@ pub struct WrittenAt {
     pub config_locations: crate::config::ConfigLocations,
 }
 
+/// A secret reference in a hook's config whose variable is not set; see
+/// [`ResolvedManifest::unset`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsetReference {
+    /// The hook.
+    pub hook: String,
+    /// The environment variable.
+    pub var: String,
+    /// Where the reference is in the hook's config.
+    pub path: ConfigPath,
+    /// Where it is written, else the `config` field.
+    pub location: Location,
+}
+
 impl ResolvedHook {
+    /// The config its component gets, in key order, or
+    /// [`ManifestError::MissingSecret`] when a variable it reads is not
+    /// set.
+    pub fn config_values(&self) -> Result<Vec<(String, String)>, ManifestError> {
+        self.config.values().map_err(|unset| unset.missing(&self.name))
+    }
+
     /// The manifest entry the hook comes from, if any.
     pub fn location(&self) -> Option<&Location> {
         match &self.origin {
@@ -293,6 +315,7 @@ pub struct ResolvedManifestBuilder<'a> {
     name: Option<String>,
     driver_required: bool,
     needs_approval: bool,
+    unset: UnsetVariables,
 }
 
 impl ResolvedManifest {
@@ -307,6 +330,7 @@ impl ResolvedManifest {
             name: None,
             driver_required: true,
             needs_approval: false,
+            unset: UnsetVariables::default(),
         }
     }
 
@@ -480,6 +504,30 @@ impl ResolvedManifest {
         &self.warnings
     }
 
+    /// Every secret reference whose variable is not set, by hook in
+    /// manifest order. Only a manifest resolved with
+    /// [`UnsetVariables::Reported`] has any, and none of a hook a later
+    /// layer replaced or removed.
+    pub fn unset(&self) -> Vec<UnsetReference> {
+        self.hooks
+            .iter()
+            .flat_map(|hook| {
+                hook.config.unset().map(|unset| UnsetReference {
+                    hook: hook.name.clone(),
+                    var: unset.reference.var.clone(),
+                    path: unset.reference.path.clone(),
+                    location: unset.location.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Fails with [`ManifestError::MissingSecret`] when a hook's config
+    /// reads a variable that is not set: before a session is made of it.
+    pub fn require_variables(&self) -> Result<(), ManifestError> {
+        self.hooks.iter().try_for_each(|hook| hook.config_values().map(drop))
+    }
+
     /// Creates each plugin's data directory, `<data>/plugins/<name>`,
     /// which its hooks are granted. Resolving a manifest only names the
     /// directory; it is made here, when the manifest's components are
@@ -604,6 +652,14 @@ impl ResolvedManifestBuilder<'_> {
         self
     }
 
+    /// Treats references to unset variables as `unset` says: an error by
+    /// default, or listed by [`ResolvedManifest::unset`] for a command that
+    /// starts no hook.
+    pub fn unset_variables(mut self, unset: UnsetVariables) -> Self {
+        self.unset = unset;
+        self
+    }
+
     /// Accepts a manifest without a driver, for running single hooks, as
     /// the hook test harness does. More than one driver is still an error.
     pub fn without_driver(mut self) -> Self {
@@ -689,7 +745,7 @@ impl ResolvedManifestBuilder<'_> {
             source: entry.source.clone(),
             sha256: entry.sha256,
             uses: entry.uses.clone(),
-            config: ResolvedConfig::resolve(&entry.config, &entry.name, self.env)?,
+            config: ResolvedConfig::resolve(&entry.config, &entry.name, self.env, self.unset)?,
             grants: self.grants(entry)?,
             limits: Limits {
                 memory_mb: entry.limits.memory_mb.unwrap_or(defaults.memory_mb),
@@ -842,7 +898,7 @@ impl ResolvedManifestBuilder<'_> {
                 source,
                 sha256,
                 uses: BTreeMap::new(),
-                config: ResolvedConfig::resolve(&config, hook, self.env)?,
+                config: ResolvedConfig::resolve(&config, hook, self.env, self.unset)?,
                 grants,
                 limits: Limits::default(),
                 origin: origin.clone(),
@@ -1739,6 +1795,59 @@ mod tests {
             .unwrap();
         assert_eq!(resolved.hook("model").unwrap().config.get("key"), Some("k"));
         assert_eq!(resolved.hook("driver").unwrap().config.get("key"), None);
+    }
+
+    #[test]
+    fn reported_unset_variables_are_listed_by_hook_with_their_location() {
+        let f = Fixture::new();
+        let with = |name: &str, kind: &str, var: &str| {
+            format!(
+                "{}config = {{ headers = {{ x = {{ env = \"{var}\" }} }} }}\n",
+                hook(name, kind)
+            )
+        };
+        let plugin = write_plugin(
+            &f,
+            "p",
+            r#","extensions": {"dev.prettysmart.aw": {"hooks": [
+                {"name": "lint", "path": "lint.wasm"}, {"name": "gone", "path": "lint.wasm"}
+            ]}}"#,
+        );
+        let base = plugin.join("dev.prettysmart.aw");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("lint.wasm"), b"").unwrap();
+        // `p:gone` is removed by a later layer, so it does not run.
+        let text = format!(
+            "[aw]\nmanifest = 1\nremove = [\"p:gone\"]\n{}{}{}[[plugin]]\npath = \"{}\"\nskills = false\nmcp = false\nhooks.lint.config.key = {{ env = \"LINT_KEY\" }}\nhooks.gone.config.key = {{ env = \"GONE_KEY\" }}\n",
+            hook("driver", "driver"),
+            with("model", "model", "KEY"),
+            with("other", "tools", "SET"),
+            plugin.display(),
+        );
+        let env = f.env.clone().with_var("SET", "s");
+        let manifest = || Manifest::parse(SourceFile::new(f.dir.path().join("aw.toml"), text.clone())).unwrap();
+        let resolved = ResolvedManifest::builder(manifest(), &env, &f.home)
+            .defaults(Defaults::default())
+            .unset_variables(UnsetVariables::Reported)
+            .build()
+            .unwrap();
+        let unset = resolved.unset();
+        let listed: Vec<String> = unset
+            .iter()
+            .map(|unset| format!("{} {} {}", unset.hook, unset.path, unset.var))
+            .collect();
+        assert_eq!(listed, ["model headers.x KEY", "p:lint key LINT_KEY"]);
+        assert_eq!(unset[0].location.line, 12);
+        // It cannot be made a session of; Required stops at once.
+        for error in [
+            resolved.require_variables().unwrap_err(),
+            ResolvedManifest::builder(manifest(), &env, &f.home)
+                .defaults(Defaults::default())
+                .build()
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, ManifestError::MissingSecret { .. }), "{error:?}");
+        }
     }
 
     #[test]

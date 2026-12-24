@@ -79,7 +79,7 @@ Values, file formats and resolution rules. No Wasmtime, no network, no terminal.
 - `layers`: the ordered layer stack and its one merge (add, `replace = true`, `remove`), used by every source of hooks.
 - `manifest::edit`: structured edits of a manifest file (add, remove, move or bind a hook; set or unset a config key; replace its permissions or limits) written with `toml_edit`, keeping comments and order; `aw add` and `aw:host/manifest` write through it. `manifest::ManifestHistory` and `ManifestLock`: the numbered backups of the edits a hook made (`<state>/manifest-history/`) and the exclusive lock an edit holds on the file.
 - `manifest::classify`: a pure comparison of two resolved manifests for reloads: its class (narrowing, neutral, widening), one line per capability gained or lost, what happens to each hook, what needs a restart, and the file's unified diff (`security.md` rule 23).
-- `ResolvedManifest`: the defaults, plugins and the manifest merged through `layers` and validated, ready for the engine; `extends` bases and overrides (planned: #10, #20) will merge through the same function.
+- `ResolvedManifest`: the defaults, plugins and the manifest merged through `layers` and validated, ready for the engine. A reference to a variable that is not set is an error, unless the builder is told to report it (`UnsetVariables::Reported`, for commands that start no hook): then the config key has no value, `ResolvedManifest::unset` lists the reference, and a config gives its values only when it has all of them, so `Session` refuses the manifest. `extends` bases and overrides (planned: #10, #20) will merge through the same function.
 - The manifest's `[aw] requires` and the metadata's `requires`, checked against aw's own version before anything else in the file.
 
 ### Layer 1: engine (`crates/aw-engine`)
@@ -107,6 +107,7 @@ What aw does, independent of how it is shown.
 - One type per command (`RunCommand`, `InitCommand`, `AddCommand`, `CheckCommand`, `InspectCommand`, `LsCommand`, `UpdateCommand`, `TrustCommand`, `CacheCommand`, `NewCommand`, `TestCommand`), built with everything it needs and run with its own frontend trait.
 - `AwError`: the error taxonomy. Each variant carries a stable code, an exit-code class, a message, an optional manifest span and a fix. Exit-code mapping is an exhaustive `match`.
 - First run: detecting that no manifest exists and driving setup through `InitFrontend`.
+- `ManifestTarget` finds and resolves the manifest a command works on; what a resolve takes besides the environment is one `ResolveInputs`. `CheckCommand`, `UpdateCommand` and `TrustCommand` have unset variables reported; every other command requires them.
 - `UsageError`: what is wrong with a command line, typed by the frontend's parser and worded here, with the choices a value takes checked from the catalogue.
 - `Command`: the parsed invocation, built into its command type and run through one dispatch, `Command::run_with_frontend`, with `HelpCommand` for help and version text.
 - Component flags (`component_flags`) and the settings a run starts with (flags applied, collisions reported), and the slash-command list a frontend completes from.

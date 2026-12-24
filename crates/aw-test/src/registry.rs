@@ -60,6 +60,7 @@ struct State {
     blobs: BTreeMap<Digest, Vec<u8>>,
     faults: VecDeque<Fault>,
     requests: Vec<Request>,
+    unreachable: bool,
 }
 
 /// A loopback OCI registry.
@@ -181,6 +182,12 @@ impl FakeRegistry {
         self.state.lock().unwrap().faults.push_back(fault);
     }
 
+    /// Closes every connection from now on without an answer, as a network
+    /// that blocks the registry does. Requests are still recorded.
+    pub fn block(&self) {
+        self.state.lock().unwrap().unreachable = true;
+    }
+
     /// Every request served so far, token requests included.
     pub fn requests(&self) -> Vec<Request> {
         self.state.lock().unwrap().requests.clone()
@@ -209,7 +216,13 @@ impl Handler {
         let Some(request) = read_request(&mut reader) else {
             return;
         };
-        self.state.lock().unwrap().requests.push(request.clone());
+        {
+            let mut state = self.state.lock().unwrap();
+            state.requests.push(request.clone());
+            if state.unreachable {
+                return;
+            }
+        }
         let mut stream = stream;
         let _ = self.answer(&request, &mut stream);
     }

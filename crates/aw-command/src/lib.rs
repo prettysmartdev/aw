@@ -67,7 +67,7 @@ pub use chat::{
     ChatTerminal, Console, ConsoleInfo, ConsoleSettings, DOUBLE_PRESS, HISTORY_SIZE, Interrupts, LineStart,
     ONBOARDING_SUGGESTION, SlashCommand, SlashCommands, Suggestion, TurnInput, TurnSink,
 };
-pub use check::{Approval, CheckCommand, CheckCommandBuilder, CheckFrontend, CheckReport, CheckedHook};
+pub use check::{Approval, CheckCommand, CheckCommandBuilder, CheckFrontend, CheckReport, CheckedHook, UnsetVar};
 pub use docs::{commands_markdown, errors_markdown};
 pub use error::{AwError, ExitClass, Report, ReportLocation};
 pub use explain::{ERRORS, ErrorDoc, ExplainCommand, ExplainCommandBuilder, error_doc};

@@ -328,3 +328,64 @@ fn the_instance_guard_is_asked_before_a_hook_starts_while_the_session_runs() {
             live.stop().await;
         });
 }
+
+/// A manifest resolved for `aw check` or `aw update`, with a variable its
+/// hook reads not set, never becomes a session, nor the next state of one.
+#[test]
+fn a_session_refuses_a_manifest_with_an_unset_reference() {
+    use aw_data::{ManifestError, ProcessEnv, UnsetVariables};
+    use aw_engine::{EngineError, Runtime, Session};
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let home = TestHome::new();
+        let env = home.env();
+        let set = env.clone().with_var("TONE", "calm");
+        let path = home.write(
+            "aw.toml",
+            &format!(
+                "{MANIFEST_HEADER}{}",
+                hook("ctx", "context", "context", "config = { tag = { env = \"TONE\" } }")
+            ),
+        );
+        let aw_home = aw_data::AwHome::resolve(&env).unwrap();
+        let resolve = |env: &ProcessEnv| {
+            aw_data::ResolvedManifest::builder(aw_data::Manifest::load(&path).unwrap(), env, &aw_home)
+                .defaults(aw_data::Defaults::default())
+                .without_driver()
+                .unset_variables(UnsetVariables::Reported)
+                .build()
+                .unwrap()
+        };
+        let refused = |error: EngineError| match error {
+            EngineError::Manifest(error) => match *error {
+                ManifestError::MissingSecret { hook, var, .. } => {
+                    assert_eq!((hook.as_str(), var.as_str()), ("ctx", "TONE"));
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        let runtime = Runtime::new().unwrap();
+        // It can be prepared: its components are fetched and compiled.
+        let mut unset = resolve(&env);
+        let prepared = home.prepare(&runtime, &mut unset).await.unwrap();
+        // The session's own environment does not matter: the reference was
+        // not resolved.
+        let Err(error) = Session::builder(&runtime, &unset, &prepared, &set).build() else {
+            panic!("a session was built");
+        };
+        refused(error);
+        assert!(!home.aw_home().join("state/sessions").exists(), "nothing was written");
+
+        // Nor may a running session change to it.
+        let mut complete = resolve(&set);
+        let prepared = home.prepare(&runtime, &mut complete).await.unwrap();
+        let mut session = Session::builder(&runtime, &complete, &prepared, &set).build().unwrap();
+        let settings = session.settings();
+        refused(session.reconfigure(unset, &prepared, settings).await.unwrap_err());
+    });
+}

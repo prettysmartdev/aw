@@ -499,7 +499,7 @@ pub fn check_config(hook: &ResolvedHook, metadata: &ComponentMetadata) -> Result
         })?;
     }
     for decl in decls.iter().filter(|decl| decl.required) {
-        let set = hook.config.get(&decl.key).is_some();
+        let set = hook.config.contains(&decl.key);
         let setting = metadata.settings.iter().any(|setting| setting.key == decl.key);
         if !set && !setting {
             return Err(error(

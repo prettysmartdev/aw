@@ -26,6 +26,7 @@ use crate::error::AwError;
 use crate::frontend::Notice;
 use crate::reload::{Ask, Reloader, Staged, Staging};
 use crate::run::RunFrontend;
+use crate::target::ResolveInputs;
 
 /// Why an edit changed nothing, with the error that says so.
 #[derive(Debug)]
@@ -170,7 +171,7 @@ impl Reloader<'_> {
     fn resolve(&self, text: String) -> Result<(ResolvedManifest, Lockfile), Refused> {
         let mut manifest = self
             .target
-            .resolve_text(&self.env, self.defaults.clone(), text)
+            .resolve_from(&self.env, ResolveInputs::new(self.defaults.clone()).text(text))
             .map_err(Refused::Invalid)?;
         let lock = Lockfile::load(&manifest.lock_path()).map_err(|error| Refused::Failed(error.into()))?;
         manifest.pin(&lock);

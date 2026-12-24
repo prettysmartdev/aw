@@ -265,7 +265,7 @@ With `GH_TOKEN` set to `ghp_x`, the hook gets the header `Authorization: Bearer 
 - **`format`** is literal text: `{}` is the value, `{{` and `}}` are a literal `{` and `}`, and any other brace is refused. It holds exactly one `{}`, no control characters (no line break or tab, so it cannot split a header), and at most 256 bytes; `format = "{}"` is the same as none. An invalid `format` is [AW0151](08-error-reference.md#aw0151), found before the variable is read. The variable's value is put in as it is: the component checks it, as `aw-tools-fetch` refuses a header value with a line break.
 - **Malformed references are refused.** At a secret position, a table such as `{ env = "GH_TOKEN", prefix = "Bearer " }` is refused ([AW0149](08-error-reference.md#aw0149)), never passed on as plain text. Case mistakes such as `Env` and non-string variable names are refused too, including inside opaque values that accept secrets. An MCP server's `env` dictionary remains data, with each value checked recursively. A table with a string `env` (case mistakes included) and a non-string `format` is refused before either could read a variable. Ordinary maps and opaque values without secrets may otherwise contain literal `env` keys; an exact reference shape is still a reference and is refused there.
 - **Only where the component takes one.** A component declares where its config takes secrets: a key that takes *a string or a secret*, at any depth, such as the model components' `api_key` or every header value of `aw-tools-fetch` (`headers.*.*`), or a value it reads as a whole with secrets anywhere in it, such as each server of `aw-mcp` (`mcpServers.*.**`). `aw inspect` shows them, as `secrets at headers.*.*`. A reference anywhere else is refused with [AW0150](08-error-reference.md#aw0150), whose fix lists them, so a secret never goes where the component did not mean to hold one. A component with no `config` declaration takes references anywhere.
-- **Read when aw starts.** An unset variable stops the hook from loading ([AW0114](08-error-reference.md#aw0114)), pointing at the reference. The hook whose config names it gets only the final text: never the variable's name or the `format`. A secret never reaches the hook's environment, the lock file, logs or error messages. Templates are redacted from manifest diffs and Debug output; diagnostics for a manifest containing a template keep file locations but omit source excerpts. TOML syntax errors also omit excerpts because the host cannot reliably inspect malformed text for templates.
+- **Read when aw starts.** An unset variable stops `aw run` before any hook starts ([AW0114](08-error-reference.md#aw0114)), pointing at the reference. `aw check`, `aw update` and `aw trust` start no hook and need no variable; `aw check` warns about each one that is not set. The hook whose config names it gets only the final text: never the variable's name or the `format`. A secret never reaches the hook's environment, the lock file, logs or error messages. Templates are redacted from manifest diffs and Debug output; diagnostics for a manifest containing a template keep file locations but omit source excerpts. TOML syntax errors also omit excerpts because the host cannot reliably inspect malformed text for templates.
 
 `aw check` lists each hook's references by path, never their values: `config headers."api.github.com".Authorization reads $GH_TOKEN`. A reference at a new path, or one reading a new variable, is a widening change when the manifest [reloads](#reloading).
 
@@ -492,5 +492,38 @@ Before each edit, aw saves the file as it was in its state directory, under `man
 ## The lock file
 
 The lock file sits beside its manifest: `aw.toml` keeps `aw.lock`, `manifests/work.toml` keeps `manifests/work.lock`. It records the source and SHA-256 of each of the manifest's hooks the first time it loads; the default hooks are pinned by the release instead. On every later load the component must match ([AW0301](08-error-reference.md#aw0301)), and a registry component is fetched by that digest even if its tag has moved. Run `aw update` after changing a component on purpose or to move tags to what they name now. Commit the lock file with the manifest.
+
+## Preparing a container image
+
+`aw update` fetches, pins and compiles everything a manifest needs, starts no hook and needs no API key. Run it when you build an image, and the agent starts without reaching a registry. Give the agent its key only when it runs:
+
+```dockerfile
+FROM debian:stable-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+RUN useradd --create-home agent
+
+# The user the agent runs as: the cache is in its home and only it may use it.
+USER agent
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh -s -- -y
+ENV PATH="/home/agent/.local/bin:$PATH"
+
+RUN mkdir /home/agent/work
+WORKDIR /home/agent/work
+COPY --chown=agent agent.toml agent.lock ./
+RUN aw update -m agent.toml
+
+ENTRYPOINT ["aw", "run", "-m", "agent.toml"]
+```
+
+```sh
+docker build -t my-agent .
+docker run --rm -e ANTHROPIC_API_KEY my-agent -p "hello"
+```
+
+- **Which components the image gets.** `aw update` pins what each tag names when the image is built, and changes the image's `agent.lock` when a tag has moved. To keep the image on the pins you reviewed, commit the lock file and run `aw check -m agent.toml` in the build instead. It fetches each component by the digest in the lock file, compiles it, and never writes the lock file. A hook the lock file does not pin yet is fetched again when the agent runs, so run `aw update` after changing the manifest and commit the result.
+- **Compiled components fit one aw version and one CPU architecture.** Build the image on the architecture it runs on, and again after updating aw. Otherwise aw compiles the components again when it starts, still without the registry.
+- **The home directory must stay.** aw keeps the cache in the [aw home](07-command-reference.md#the-aw-home) and writes sessions there. A volume mounted over it hides the cache; to put it elsewhere, set `AW_CACHE_DIR` both in the build and when the agent runs.
+- **A private registry** still needs its token in `AW_REGISTRY_AUTH` while the image is built. Pass it as a build secret, so it does not stay in the image.
+- **Name the manifest** with `-m`, as above. aw asks before it uses an `aw.toml` it only [found in its directory](#manifests-you-didnt-choose), and a build has nobody to answer.
 
 [← Chatting with an agent](02-chatting.md) · [Back to contents](contents.md) · [Next: Capabilities and limits →](04-capabilities-and-limits.md)

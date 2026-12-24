@@ -2,7 +2,7 @@
 //! and compare what each component asks for with what it is granted.
 
 use aw_data::manifest::FsMode;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aw_data::{
     ConversationAccess, Defaults, Digest, HookOrigin, Lockfile, PermissionRequest, ProcessEnv, ResolvedHook,
@@ -15,7 +15,7 @@ use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
 use crate::settings::settings_of;
-use crate::target::ManifestTarget;
+use crate::target::{ManifestTarget, ResolveInputs};
 use crate::trust::Standing;
 
 /// What `aw check` shows.
@@ -55,6 +55,21 @@ pub struct CheckReport {
     pub approval: Option<Approval>,
     /// Its hooks, in stack order.
     pub hooks: Vec<CheckedHook>,
+    /// The variables the hooks' configs read that are not set, one for each
+    /// reference: nothing is wrong with the manifest, but `aw run` needs
+    /// them.
+    pub unset: Vec<UnsetVar>,
+}
+
+/// A reference to a variable that is not set; see [`CheckReport::unset`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnsetVar {
+    /// The hook whose config reads it.
+    pub hook: String,
+    /// The variable.
+    pub var: String,
+    /// Where in the hook's config, such as `headers."api.github.com".Authorization`.
+    pub path: String,
 }
 
 /// Where a manifest aw asks about stands; see [`CheckReport::approval`].
@@ -160,6 +175,7 @@ impl CheckCommand {
         for warning in self.manifest.warnings() {
             frontend.notice(Notice::Warning(crate::error::warning_text(warning)));
         }
+        let unset = self.unset(frontend);
         // Two hooks claiming one flag or command fail the check here.
         let settings = settings_of(&self.manifest, &prepared, &BTreeMap::new())?;
         let hooks = self
@@ -207,6 +223,7 @@ impl CheckCommand {
             manifest: display_path(self.manifest.manifest_path(), &self.env),
             approval,
             hooks,
+            unset,
         };
         if self.json {
             frontend.print(&crate::json(&report));
@@ -222,12 +239,39 @@ impl CheckCommand {
         Ok(report)
     }
 
+    /// The variables the manifest reads that are not set. Warns about each
+    /// once a hook, unless the report is printed as JSON, which has them.
+    fn unset(&self, frontend: &mut dyn CheckFrontend) -> Vec<UnsetVar> {
+        let unset: Vec<UnsetVar> = self
+            .manifest
+            .unset()
+            .into_iter()
+            .map(|unset| UnsetVar {
+                hook: unset.hook,
+                var: unset.var,
+                path: unset.path.to_string(),
+            })
+            .collect();
+        if !self.json {
+            let mut warned = BTreeSet::new();
+            for UnsetVar { hook, var, .. } in &unset {
+                if warned.insert((hook, var)) {
+                    frontend.notice(Notice::Warning(format!(
+                        "hook `{hook}` reads {var}, which is not set; `aw run` needs it"
+                    )));
+                }
+            }
+        }
+        unset
+    }
+
     /// The report of a manifest that is not approved: what the file and
     /// its plugins say, with nothing fetched, compiled or run.
     fn offline(self, frontend: &mut dyn CheckFrontend) -> CheckReport {
         for warning in self.manifest.warnings() {
             frontend.notice(Notice::Warning(crate::error::warning_text(warning)));
         }
+        let unset = self.unset(frontend);
         let hooks = self
             .manifest
             .hooks()
@@ -264,6 +308,7 @@ impl CheckCommand {
             manifest: display_path(self.manifest.manifest_path(), &self.env),
             approval: Some(Approval::NotApproved),
             hooks,
+            unset,
         };
         if self.json {
             frontend.print(&crate::json(&report));
@@ -365,9 +410,11 @@ impl CheckCommandBuilder {
         self
     }
 
-    /// Finds and resolves the manifest.
+    /// Finds and resolves the manifest. A variable it reads need not be set.
     pub fn build(self) -> Result<CheckCommand, AwError> {
-        let manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        let manifest = self
+            .target
+            .resolve_from(&self.env, ResolveInputs::new(self.defaults.clone()).report_unset())?;
         Ok(CheckCommand {
             env: self.env,
             target: self.target,

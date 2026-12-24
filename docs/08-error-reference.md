@@ -80,6 +80,8 @@ More than one hook is a driver. A hook joins every kind its component exports, s
 ## AW0114
 A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. The error points at the reference, at any depth of the config. Set it before running aw. The value is passed only to that hook.
 
+The commands that start hooks need the variable: `aw`, `aw run` and `aw test`, and a reload or a manifest edit while an agent runs. `aw check`, `aw update` and `aw trust` do not: they start no hook, so they work without it, and `aw check` warns about each variable that is not set. A variable set to an empty value counts as not set.
+
 ## AW0115
 `sha256` is not a SHA-256 digest. Use 64 lowercase hex digits, as `sha256sum` prints them.
 
