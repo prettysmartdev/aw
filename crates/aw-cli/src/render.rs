@@ -139,6 +139,17 @@ impl Painter {
         self.finish(&self.raw_approval(request))
     }
 
+    /// The last line of [`approval`](Self::approval) alone: the question
+    /// with its keys, to return to it unanswered.
+    pub(crate) fn approval_question(&self, request: &ApprovalRequest) -> String {
+        self.finish(&self.raw_approval_question(request))
+    }
+
+    /// What follows the question once `y` is pressed, until Enter.
+    pub(crate) fn approval_confirm(&self, request: &ApprovalRequest) -> String {
+        self.finish(&self.paint(&request.confirm, Paint::Bold))
+    }
+
     /// A question being asked, one line per answer, the selected one marked.
     pub(crate) fn question(&self, question: &Question, selected: usize) -> Vec<String> {
         self.raw_question(question, selected)
@@ -417,13 +428,18 @@ impl Painter {
                 out.push_str(&format!("{}\n", self.paint(line, paint)));
             }
         }
-        out.push_str(&format!(
-            "\n{} {}  {}  ",
+        out.push('\n');
+        out.push_str(&self.raw_approval_question(request));
+        out
+    }
+
+    fn raw_approval_question(&self, request: &ApprovalRequest) -> String {
+        format!(
+            "{} {}  {}  ",
             self.paint("?", Paint::Warning),
             request.question,
             self.paint("[y/N]", Paint::Dim)
-        ));
-        out
+        )
     }
 
     fn raw_question(&self, question: &Question, selected: usize) -> Vec<String> {

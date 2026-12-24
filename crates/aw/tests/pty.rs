@@ -867,6 +867,61 @@ fn set_manifest_model(model: &str) -> Reply {
 }
 
 #[test]
+fn approving_a_widening_edit_shows_what_y_did_and_what_to_press_next() {
+    let home = TestHome::new();
+    let path = aw_test::component("aw-tools-fs");
+    let fake = FakeAnthropic::start([
+        Reply::tool_use(
+            "manifest_add_hook",
+            serde_json::json!({
+                "hook": "files",
+                "toml": format!("kind = \"tools\"\npath = '{}'\n{FS_GRANT}", path.display()),
+            }),
+        ),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    let running = manifest(&home);
+    let (before_fs, _) = running.split_once("[[hook]]\nname = \"fs\"").unwrap();
+    home.write("aw.toml", &format!("{before_fs}{}", manifest_tools()));
+    let mut aw = chat(&home);
+    const CONFIRM: &str = "yes: press Enter to apply, any other key to go back";
+
+    expect(&mut aw, PROMPT);
+    aw.send("add file tools\r").unwrap();
+    expect(&mut aw, "Hook `manifest` asks to change the manifest");
+    answer(&mut aw, "Apply?", "y");
+    expect(&mut aw, CONFIRM);
+    // A second `y` neither declines nor applies; another key clears the
+    // line and asks again, with nothing answered.
+    aw.send("y").unwrap();
+    aw.send("x").unwrap();
+    let between = match aw.expect("\x1b[2K") {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => fail(&mut aw, &format!("waiting for the line to clear: {error}")),
+    };
+    assert!(
+        !between.contains("declined") && !between.contains("manifest reloaded"),
+        "a second y answered: {between:?}"
+    );
+    expect(&mut aw, "Apply?");
+    assert!(
+        !manifest(&home).contains("name = \"files\""),
+        "written before the answer"
+    );
+    aw.send("y").unwrap();
+    expect(&mut aw, CONFIRM);
+    aw.send("\r").unwrap();
+    expect(&mut aw, "✓ manifest_add_hook hook = \"files\"");
+    expect(&mut aw, "↻ manifest reloaded: files added to tools  hook edit");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+    assert!(manifest(&home).contains("name = \"files\""));
+}
+
+#[test]
 fn the_agent_adds_and_uses_an_approved_tool_in_one_turn() {
     let home = TestHome::new();
     let path = aw_test::component("aw-tools-fs");

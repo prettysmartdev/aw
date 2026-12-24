@@ -42,8 +42,12 @@ use crate::terminal_state::SharedStates;
 /// component, and never a gate or a remembered answer.
 pub trait ReloadApproval {
     /// Shows `request`'s lines, then its diff with removals and additions
-    /// marked, then asks its question. True only when the user answers
-    /// yes; anything else, and a terminal that cannot be read, is no.
+    /// marked, then asks its question. Yes takes two keys, so one key
+    /// typed for the chat cannot give it: `y` shows `request.confirm` on
+    /// the question's line, then Enter applies, another `y` changes
+    /// nothing and any other key returns to the question unanswered. At
+    /// the question any other key, Enter alone included, is no, as is a
+    /// terminal that cannot be read.
     fn approve<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Result<bool, TerminalError>> {
         let _ = request;
         Box::pin(async { Ok(false) })
@@ -61,6 +65,10 @@ pub struct ApprovalRequest {
     pub diff: String,
     /// The question, answered yes or no: `Apply?`.
     pub question: String,
+    /// What a question answered by keys shows on its line once `y` is
+    /// pressed, until Enter confirms it or another key takes it back. A
+    /// question answered by a whole line shows none.
+    pub confirm: String,
 }
 
 /// One line of an [`ApprovalRequest`].
@@ -88,6 +96,7 @@ impl ApprovalRequest {
                 .collect(),
             diff: aw_data::visible_lines(&classification.diff),
             question: "Apply?".to_string(),
+            confirm: "yes: press Enter to apply, any other key to go back".to_string(),
         }
     }
 }
