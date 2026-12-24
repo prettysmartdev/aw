@@ -90,6 +90,12 @@ pub enum UsageError {
         /// The id as given.
         given: String,
     },
+    /// The message given with `--message` is empty.
+    #[error("the message given with --message is empty")]
+    EmptyMessage,
+    /// `--message` starts a chat, and no one is at a terminal to chat.
+    #[error("--message starts a chat, which needs a terminal to type in")]
+    MessageWithoutTerminal,
     /// The command line is not text aw can read.
     #[error("the command line is not valid UTF-8")]
     NotUtf8,
@@ -103,6 +109,9 @@ impl UsageError {
     pub fn help(&self) -> String {
         if let UsageError::SessionIdTooShort { .. } = self {
             return "list the sessions and their ids:\naw ls --sessions".to_string();
+        }
+        if matches!(self, UsageError::MessageWithoutTerminal) {
+            return "run aw in a terminal, or run one prompt without a chat with `aw -p <TEXT>`".to_string();
         }
         let command = match self {
             UsageError::UnknownFlag { command, .. } | UsageError::UnexpectedArgument { command, .. } => *command,
@@ -249,6 +258,22 @@ mod tests {
             "{error}"
         );
         assert!(error.help().contains("aw ls --sessions"));
+    }
+
+    #[test]
+    fn a_message_starts_a_chat_so_it_goes_with_no_other_mode() {
+        let message = Invocation::bare().with_flag(FlagId::Message, FlagValue::Text("hi".into()));
+        assert!(check(&message).is_ok());
+        let prompt = message.clone().with_flag(FlagId::Prompt, FlagValue::Text("hi".into()));
+        assert_eq!(
+            check(&prompt).unwrap_err().to_string(),
+            "--message cannot be given with -p/--prompt"
+        );
+        let stdio = message.with_flag(FlagId::Stdio, FlagValue::On);
+        assert_eq!(
+            check(&stdio).unwrap_err().to_string(),
+            "--message cannot be given with -s/--stdio"
+        );
     }
 
     #[test]

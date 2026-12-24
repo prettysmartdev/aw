@@ -78,6 +78,8 @@ pub enum FlagId {
     Model,
     /// `-p, --prompt <text>`.
     Prompt,
+    /// `--message <text>`.
+    Message,
     /// `--json`.
     Json,
     /// `--global <name>`.
@@ -139,6 +141,9 @@ pub struct FlagSpec {
     pub env: Option<&'static str>,
     /// The flags it cannot be given with.
     pub conflicts: &'static [FlagId],
+    /// Whether its value is free text: the argument after the flag is
+    /// always its value, also one that starts with `-`.
+    pub free_text: bool,
 }
 
 /// One positional argument.
@@ -230,6 +235,7 @@ const fn value(id: FlagId, long: &'static str, name: &'static str, help: &'stati
         help,
         env: None,
         conflicts: &[],
+        free_text: false,
     }
 }
 
@@ -242,6 +248,7 @@ const fn switch(id: FlagId, long: &'static str, help: &'static str) -> FlagSpec 
         help,
         env: None,
         conflicts: &[],
+        free_text: false,
     }
 }
 
@@ -254,11 +261,23 @@ const MANIFEST_NAME: ArgSpec = arg(
 
 const PROMPT: FlagSpec = FlagSpec {
     short: Some('p'),
+    free_text: true,
     ..value(
         FlagId::Prompt,
         "prompt",
         "TEXT",
         "Run this one prompt to completion, print the answer and exit",
+    )
+};
+
+const MESSAGE: FlagSpec = FlagSpec {
+    conflicts: &[FlagId::Prompt, FlagId::Stdio],
+    free_text: true,
+    ..value(
+        FlagId::Message,
+        "message",
+        "TEXT",
+        "Start the chat with this message, sent as if you had typed it, and stay open for more",
     )
 };
 
@@ -301,10 +320,14 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: "run",
             about: "Run an agent: load its manifest, link its hooks and start its driver.",
             args: &[MANIFEST_NAME],
-            flags: &[PROMPT, STDIO, RESUME],
+            flags: &[PROMPT, MESSAGE, STDIO, RESUME],
             examples: &[
                 ("aw", "chat with the agent of the manifest selected from this directory"),
                 ("aw run work", "chat with manifests/work.toml from the aw home"),
+                (
+                    "aw --message \"fix the failing test\"",
+                    "start a chat with this message and stay in it",
+                ),
                 (
                     "aw run -p \"summarise README.md\"",
                     "run one prompt and print the answer",

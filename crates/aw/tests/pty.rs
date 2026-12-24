@@ -320,6 +320,84 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
     assert_eq!(exit_code(&mut again), 0);
 }
 
+#[test]
+fn a_chat_that_starts_with_a_message_runs_it_then_takes_a_typed_follow_up() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("read_notes"),
+        Reply::fixture("summary"),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    home.write("notes.txt", "buy milk\n");
+    let mut aw = spawn_with(&home, &["--message", "- what do my notes say?"], &[("WT_SESSION", "1")]);
+    let mut seen = Vec::new();
+
+    // Shown as a line the user sent, and its turn starts with no key typed.
+    expect_seen(&mut aw, "› - what do my notes say?\r\n", &mut seen);
+    expect_seen(&mut aw, &title("aw · working"), &mut seen);
+    let before = String::from_utf8_lossy(&seen);
+    assert!(!before.contains(&title("aw")), "never idle first: {before:?}");
+    assert!(!before.contains(PROMPT), "no prompt first: {before:?}");
+    answer(&mut aw, "Allow read_file?", "y");
+    expect(&mut aw, "milk**.");
+
+    // The chat goes on.
+    expect(&mut aw, PROMPT);
+    aw.send("thanks\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[0]
+            .transcript()
+            .ends_with("user: text \"- what do my notes say?\""),
+        "{}",
+        requests[0].transcript()
+    );
+    let last = requests[2].transcript();
+    assert!(last.ends_with("user: text \"thanks\""), "{last}");
+    assert_eq!(last.matches("what do my notes say?").count(), 1, "{last}");
+}
+
+#[test]
+fn the_message_a_chat_starts_with_waits_for_first_run_setup_and_replaces_its_suggestion() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    let url = fake.url();
+    let mut aw = spawn_with(&home, &["--message", "hello there"], &[("ANTHROPIC_BASE_URL", &url)]);
+    let mut seen = Vec::new();
+
+    expect_seen(&mut aw, "ANTHROPIC_API_KEY found", &mut seen);
+    aw.send("\r").unwrap();
+    expect_seen(&mut aw, "(recommended)", &mut seen);
+    aw.send("\r").unwrap();
+    expect_seen(&mut aw, "current directory", &mut seen);
+    aw.send("\r").unwrap();
+    expect_seen(&mut aw, "its own setup", &mut seen);
+    aw.send("\r").unwrap();
+    expect_seen(&mut aw, "› hello there\r\n", &mut seen);
+    expect_seen(&mut aw, "Done.", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    aw.send("\x04").unwrap();
+    expect_seen(&mut aw, "session ", &mut seen);
+    assert_eq!(exit_code(&mut aw), 0);
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(!seen.contains(ONBOARDING), "{seen:?}");
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].transcript().ends_with("user: text \"hello there\""),
+        "{}",
+        requests[0].transcript()
+    );
+}
+
 /// The first message the very first run suggests.
 const ONBOARDING: &str = "add a model and usage status line";
 
@@ -2374,6 +2452,45 @@ fn an_always_answer_survives_a_resume_with_a_warning() {
     aw.send("\x04").unwrap();
     expect(&mut aw, "(resumed)");
     assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn a_message_given_with_a_resume_is_the_sessions_next_message_once() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+    aw.send("first\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let id = only_session(&home);
+    let mut aw = spawn(&home, &["--resume", "last", "--message", "and then?"]);
+    // The notice comes before the message, which starts a turn unasked.
+    expect(&mut aw, &format!("resumed session {id}, 2 messages"));
+    expect(&mut aw, "› and then?\r\n");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "(resumed)");
+    assert_eq!(exit_code(&mut aw), 0);
+    let second = fake.requests()[1].transcript();
+    assert!(
+        second.ends_with("user: text \"first\"\nassistant: text \"Done.\"\nuser: text \"and then?\""),
+        "{second}"
+    );
+
+    // The message was that run's alone: resuming again sends nothing.
+    let mut aw = spawn(&home, &["--resume", "last"]);
+    expect(&mut aw, &format!("resumed session {id}, 4 messages"));
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+    assert_eq!(fake.requests().len(), 2);
 }
 
 #[test]

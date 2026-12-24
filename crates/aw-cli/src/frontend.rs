@@ -281,6 +281,10 @@ impl<O: Write, E: Write> RunFrontend for Terminal<O, E> {
         console
     }
 
+    fn input_terminal(&self) -> bool {
+        std::io::stdin().is_terminal()
+    }
+
     fn stdio_mode(&mut self) {
         self.end_live();
         self.jsonl = true;

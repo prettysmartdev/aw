@@ -229,7 +229,8 @@ pub struct FirstRunCommand {
 impl FirstRunCommand {
     /// Setup with `init`, then `run` on the manifest it saves. The chat that
     /// follows suggests its first message, [`ONBOARDING_SUGGESTION`], to
-    /// show that the agent can change itself; later runs suggest nothing.
+    /// show that the agent can change itself; later runs suggest nothing. A
+    /// message `run` starts with is sent instead of anything being suggested.
     pub fn new(init: InitCommand, run: RunCommandBuilder) -> Self {
         Self {
             init,
@@ -283,6 +284,7 @@ impl Command {
                 let run = RunCommand::builder(env.clone())
                     .target(target.clone())
                     .prompt(invocation.text(FlagId::Prompt).map(str::to_string))
+                    .message(invocation.text(FlagId::Message).map(str::to_string))
                     .stdio(invocation.switch(FlagId::Stdio))
                     .resume(invocation.text(FlagId::Resume).map(str::to_string))
                     .flags(invocation.settings.clone())

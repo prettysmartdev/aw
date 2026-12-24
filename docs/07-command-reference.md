@@ -70,15 +70,17 @@ aw run [NAME] [OPTIONS]
 | Flag | Meaning |
 |---|---|
 | `-p, --prompt <TEXT>` | Run this one prompt to completion, print the answer and exit. |
+| `--message <TEXT>` | Start the chat with this message, sent as if you had typed it, and stay open for more. |
 | `-s, --stdio` | Run until stdin ends, speaking the hook's protocol (such as Open Responses) over stdin and stdout. |
 | `--resume <ID|last>` | Carry on an earlier session: its id, the first 8 or more characters of it, or `last` for the latest one here. |
 
 ```sh
-aw                               # chat with the agent of the manifest selected from this directory
-aw run work                      # chat with manifests/work.toml from the aw home
-aw run -p "summarise README.md"  # run one prompt and print the answer
-aw --resume last                 # carry on the latest session of this manifest and directory
-aw -s -m agent.toml              # serve the agent over stdin and stdout, to a program that speaks its hook's protocol
+aw                                   # chat with the agent of the manifest selected from this directory
+aw run work                          # chat with manifests/work.toml from the aw home
+aw --message "fix the failing test"  # start a chat with this message and stay in it
+aw run -p "summarise README.md"      # run one prompt and print the answer
+aw --resume last                     # carry on the latest session of this manifest and directory
+aw -s -m agent.toml                  # serve the agent over stdin and stdout, to a program that speaks its hook's protocol
 ```
 
 ## `aw init`

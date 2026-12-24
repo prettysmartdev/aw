@@ -26,7 +26,7 @@ use rustyline::{
 
 use crate::render::Painter;
 use crate::statusline::{QueuedLine, StatusBlock};
-use crate::turninput::TurnRow;
+use crate::turninput::{LineBuffer, TurnRow};
 
 /// The process's terminal.
 pub(crate) struct ChatConsole {
@@ -35,9 +35,6 @@ pub(crate) struct ChatConsole {
     err_style: OutputStyle,
     painter: Painter,
     block: Arc<StatusBlock>,
-    /// The prompt of the last line read, which the turn's input row and the
-    /// lines taken from the queue show too.
-    prompt: std::sync::Mutex<String>,
 }
 
 impl ChatConsole {
@@ -55,7 +52,6 @@ impl ChatConsole {
             err_style,
             painter: Painter::new(err_style),
             block,
-            prompt: std::sync::Mutex::new(String::new()),
         }
     }
 }
@@ -262,7 +258,6 @@ impl Console for ChatConsole {
     }
 
     fn read_line(&self, prompt: String, start: LineStart) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
-        prompt.clone_into(&mut self.prompt.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let (suggestion, initial) = starting(start);
         let settings = self
             .settings
@@ -294,7 +289,6 @@ impl Console for ChatConsole {
         if !self.err_style.terminal || !io::stdin().is_terminal() {
             return Box::new(Typed(text));
         }
-        prompt.clone_into(&mut self.prompt.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         match TurnRow::start(Arc::clone(&self.block), &prompt, &text, sink) {
             Some(row) => Box::new(row),
             None => Box::new(Typed(text)),
@@ -311,17 +305,13 @@ impl Console for ChatConsole {
         self.block.set_queued(queued_lines(lines, &commands));
     }
 
-    fn taken(&self, lines: Vec<String>) {
-        let prompt = self
-            .prompt
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+    fn taken(&self, prompt: &str, lines: Vec<String>) {
         // As the line editor leaves a line it read: the prompt, the line.
         for line in lines {
-            let _ = self
-                .block
-                .write_line(TerminalStream::Output, &format!("{prompt}{line}\n"));
+            let _ = self.block.write_line(
+                TerminalStream::Output,
+                &format!("{prompt}{}\n", without_controls(&line)),
+            );
         }
     }
 
@@ -383,6 +373,12 @@ impl Console for ChatConsole {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .commands = commands;
     }
+}
+
+/// `line` as the terminal shows it: a line of `--message` may hold control
+/// characters that the line editor would never have taken.
+fn without_controls(line: &str) -> String {
+    LineBuffer::new(line).text().to_string()
 }
 
 /// How a line starts: its suggestion, and the text the editor starts with. A
@@ -566,6 +562,14 @@ mod tests {
     use rustyline::history::DefaultHistory;
 
     use super::*;
+
+    #[test]
+    fn a_line_shown_as_sent_keeps_its_lines_and_no_controls() {
+        assert_eq!(
+            without_controls("- fix\x1b[2J it\x07\r\n- and\u{9b}that"),
+            "- fix[2J it\n- andthat"
+        );
+    }
 
     #[test]
     fn prompts_lose_their_escapes_for_width() {

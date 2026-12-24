@@ -61,7 +61,6 @@ fn without_unknown_flags(catalogue: &CommandCatalogue, args: &[OsString]) -> (Ve
         .iter()
         .chain(catalogue.command(command).map_or(&[][..], |spec| spec.flags))
         .collect();
-    let takes_value = |flag: &FlagSpec| matches!(flag.kind, FlagKind::Value { .. });
     let mut kept = Vec::with_capacity(args.len());
     let mut dropped = false;
     let mut words = args.iter().peekable();
@@ -105,9 +104,7 @@ fn without_unknown_flags(catalogue: &CommandCatalogue, args: &[OsString]) -> (Ve
             continue;
         }
         kept.push(arg.clone());
-        let short = word.strip_prefix('-').filter(|short| short.chars().count() == 1);
-        if let Some(short) = short.and_then(|short| short.chars().next())
-            && flags.iter().any(|flag| flag.short == Some(short) && takes_value(flag))
+        if short_takes_next(word, &flags)
             && let Some(value) = words.next()
         {
             kept.push(value.clone());
@@ -116,20 +113,42 @@ fn without_unknown_flags(catalogue: &CommandCatalogue, args: &[OsString]) -> (Ve
     (kept, dropped)
 }
 
+fn takes_value(flag: &FlagSpec) -> bool {
+    matches!(flag.kind, FlagKind::Value { .. })
+}
+
+/// Whether the value of a short flag in `word` is the next word: `-p`, or
+/// `-vp`, but not `-phello`.
+fn short_takes_next(word: &str, flags: &[&FlagSpec]) -> bool {
+    let Some(shorts) = word.strip_prefix('-') else {
+        return false;
+    };
+    let value = shorts
+        .char_indices()
+        .find(|(_, short)| flags.iter().any(|flag| flag.short == Some(*short) && takes_value(flag)));
+    value.is_some_and(|(at, short)| at + short.len_utf8() == shorts.len())
+}
+
 /// The command the arguments name: the first word that is not a flag or a
-/// flag's value.
+/// flag's value. The flags before it are the default command's.
 fn command_named(catalogue: &CommandCatalogue, args: &[OsString]) -> Option<CommandId> {
-    let takes_value = |word: &str| {
-        catalogue.global_flags.iter().any(|flag| {
-            matches!(flag.kind, FlagKind::Value { .. })
-                && (word.strip_prefix("--") == Some(flag.long)
-                    || flag.short.is_some_and(|short| word == format!("-{short}")))
-        })
+    let flags: Vec<&FlagSpec> = catalogue
+        .global_flags
+        .iter()
+        .chain(
+            catalogue
+                .command(catalogue.default_command)
+                .map_or(&[][..], |spec| spec.flags),
+        )
+        .collect();
+    let takes_next = |word: &str| match word.strip_prefix("--") {
+        Some(long) => flags.iter().any(|flag| flag.long == long && takes_value(flag)),
+        None => short_takes_next(word, &flags),
     };
     let mut words = args.iter().skip(1).filter_map(|arg| arg.to_str());
     while let Some(word) = words.next() {
         if word.starts_with('-') {
-            if takes_value(word) {
+            if takes_next(word) {
                 words.next();
             }
             continue;
@@ -219,7 +238,10 @@ fn arg(flag: &FlagSpec) -> Arg {
         arg = arg.short(short);
     }
     match flag.kind {
-        FlagKind::Value { name, .. } => arg.value_name(name).action(ArgAction::Set),
+        FlagKind::Value { name, .. } => arg
+            .value_name(name)
+            .allow_hyphen_values(flag.free_text)
+            .action(ArgAction::Set),
         FlagKind::Switch => arg.action(ArgAction::SetTrue),
         FlagKind::Count => arg.action(ArgAction::Count),
     }
@@ -349,6 +371,87 @@ mod tests {
                 command: Some(CommandId::Check)
             }
         );
+    }
+
+    #[test]
+    fn free_text_may_start_with_a_dash() {
+        let text = |id, text: &str| Invocation::bare().with_flag(id, FlagValue::Text(text.into()));
+        for (flag, id) in [
+            ("--message", FlagId::Message),
+            ("--prompt", FlagId::Prompt),
+            ("-p", FlagId::Prompt),
+        ] {
+            for value in [
+                "- fix the tests",
+                "-x",
+                "-p",
+                "--",
+                "--help",
+                "--color",
+                "--nope",
+                "--message",
+                "run",
+                "",
+            ] {
+                assert_eq!(parse_ok(&["aw", flag, value]), text(id, value), "{flag} {value}");
+                let joined = format!("{flag}={value}");
+                assert_eq!(parse_ok(&["aw", &joined]), text(id, value), "{joined}");
+                // What follows the text is parsed as ever.
+                assert_eq!(
+                    parse_ok(&["aw", flag, value, "--color", "never", "-v"]),
+                    text(id, value)
+                        .with_flag(FlagId::Color, FlagValue::Text("never".into()))
+                        .with_flag(FlagId::Verbose, FlagValue::Count(1)),
+                    "{flag} {value}"
+                );
+            }
+            let long = if flag == "-p" { "--prompt" } else { flag };
+            assert_eq!(
+                parse_err(&["aw", "run", flag]),
+                UsageError::MissingValue { flag: long.into() }
+            );
+        }
+        assert_eq!(
+            parse_ok(&["aw", "run", "work", "--message", "- a\n- b"]),
+            Invocation::new(CommandId::Run)
+                .with_arg(ArgId::ManifestName, "work")
+                .with_flag(FlagId::Message, FlagValue::Text("- a\n- b".into()))
+        );
+        assert_eq!(
+            parse_err(&["aw", "--message", "-p", "x"]),
+            UsageError::UnknownCommand { name: "x".into() },
+            "the message is `-p`"
+        );
+        assert_eq!(
+            parse_err(&["aw", "-m", "--message", "x"]),
+            UsageError::MissingValue {
+                flag: "--manifest".into()
+            },
+            "only free text may start with a dash"
+        );
+    }
+
+    #[test]
+    fn free_text_is_never_read_as_a_flag_or_a_command() {
+        let catalogue = CommandCatalogue::get();
+        for flag in ["--message", "--prompt", "-p", "-vp"] {
+            for value in ["--fix it", "--", "-p", "check", "run"] {
+                let args = words(&["aw", flag, value]);
+                assert_eq!(command_named(catalogue, &args), None, "{flag} {value}");
+                assert_eq!(without_unknown_flags(catalogue, &args), (args.clone(), false));
+                let args = words(&["aw", flag, value, "--model", "sonnet"]);
+                assert_eq!(
+                    without_unknown_flags(catalogue, &args),
+                    (words(&["aw", flag, value]), true)
+                );
+                assert_eq!(
+                    parse_with(catalogue, args, &[self::flag("model", Some("MODEL"))])
+                        .unwrap()
+                        .settings["model"],
+                    "sonnet"
+                );
+            }
+        }
     }
 
     #[test]

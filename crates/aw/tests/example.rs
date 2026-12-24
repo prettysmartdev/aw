@@ -94,6 +94,43 @@ fn an_empty_prompt_is_a_usage_error() {
     assert!(fake.requests().is_empty());
 }
 
+#[test]
+fn a_message_that_cannot_start_a_chat_is_a_usage_error() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, "");
+    snapshot!(
+        "message_empty",
+        transcript(&home, run(&home).args(["--message", " \n"]))
+    );
+    snapshot!(
+        "message_and_prompt",
+        transcript(&home, run(&home).args(["--message", "hi", "-p", "hi"]))
+    );
+    snapshot!(
+        "message_and_stdio",
+        transcript(&home, run(&home).args(["--message", "hi", "-s"]))
+    );
+    snapshot!("message_missing", transcript(&home, run(&home).arg("--message")));
+    // stdin is not a terminal here, so nobody could go on chatting.
+    snapshot!(
+        "message_no_terminal",
+        transcript(&home, run(&home).args(["--message", "hi"]))
+    );
+    assert!(fake.requests().is_empty());
+    assert!(!home.work_dir().join("aw.lock").exists(), "nothing ran");
+}
+
+#[test]
+fn a_prompt_may_start_with_a_dash() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    example(&home, &fake, "");
+    run(&home).args(["-p", "- say done"]).assert().success();
+    let sent = fake.requests()[0].transcript();
+    assert!(sent.ends_with("user: text \"- say done\""), "{sent}");
+}
+
 /// `examples/openai.toml` talking to `fake`.
 fn openai_example(home: &TestHome, fake: &FakeOpenAi) {
     example_file(

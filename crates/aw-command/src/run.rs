@@ -31,6 +31,15 @@ pub trait RunFrontend: Frontend + ReloadApproval + TrustFrontend {
     /// The user's console, its line editor set up as `settings` say.
     fn console(&mut self, settings: ConsoleSettings) -> Arc<dyn Console>;
 
+    /// Whether stdin is a terminal a person types at, so a run can be a
+    /// chat: what the console's [`ConsoleInfo::input_terminal`] will say,
+    /// asked before anything of the manifest runs. By default nobody is.
+    ///
+    /// [`ConsoleInfo::input_terminal`]: crate::ConsoleInfo::input_terminal
+    fn input_terminal(&self) -> bool {
+        false
+    }
+
     /// Tells the terminal the session's state changed, as `signal` says.
     /// Called only when the terminal is to be told; a frontend without a
     /// terminal ignores it.
@@ -53,6 +62,8 @@ pub struct RunCommand {
     defaults: Defaults,
     manifest: ResolvedManifest,
     prompt: Option<String>,
+    /// The message the chat starts with.
+    message: Option<String>,
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
     suggestion: Option<String>,
@@ -69,6 +80,8 @@ pub struct RunCommandBuilder {
     target: ManifestTarget,
     defaults: Defaults,
     prompt: Option<String>,
+    /// The message the chat starts with.
+    message: Option<String>,
     flags: BTreeMap<String, String>,
     interrupts: Interrupts,
     suggestion: Option<String>,
@@ -96,6 +109,7 @@ impl RunCommand {
             env,
             target: ManifestTarget::default(),
             prompt: None,
+            message: None,
             flags: BTreeMap::new(),
             interrupts: Interrupts::default(),
             suggestion: None,
@@ -114,6 +128,11 @@ impl RunCommand {
     pub async fn run_with_frontend(mut self, frontend: &mut dyn RunFrontend) -> Result<RunOutcome, AwError> {
         if self.stdio {
             frontend.stdio_mode();
+        }
+        // Without a chat nothing would read the message: say so rather
+        // than lose it.
+        if self.message.is_some() && !frontend.input_terminal() {
+            return Err(UsageError::MessageWithoutTerminal.into());
         }
         // Before anything of a manifest the user did not choose is
         // fetched, compiled, written or run. In stdio mode stdin is a
@@ -192,6 +211,9 @@ impl RunCommand {
         if let Some(text) = self.suggestion {
             // Shown only in a chat; the terminal drops it otherwise.
             terminal.suggest(text);
+        }
+        if let Some(message) = self.message {
+            terminal.start_with(message);
         }
         let turns = terminal.turns();
         let mut session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
@@ -272,6 +294,13 @@ impl RunCommandBuilder {
         self
     }
 
+    /// Starts the chat with `message`, read as if the user had typed it,
+    /// and keeps chatting.
+    pub fn message(mut self, message: Option<String>) -> Self {
+        self.message = message;
+        self
+    }
+
     /// Sets the hooks' settings with `flags`: values by flag name, as
     /// typed. Each is checked against its setting once the components are
     /// loaded.
@@ -318,8 +347,8 @@ impl RunCommandBuilder {
         self
     }
 
-    /// Checks the prompt, finds the session to resume, if any, then finds
-    /// and resolves the manifest.
+    /// Checks the prompt and the message, finds the session to resume, if
+    /// any, then finds and resolves the manifest.
     pub fn build(mut self) -> Result<RunCommand, AwError> {
         if self.stdio && self.prompt.is_some() {
             return Err(UsageError::Conflicts {
@@ -330,6 +359,23 @@ impl RunCommandBuilder {
         }
         if self.prompt.as_ref().is_some_and(|prompt| prompt.trim().is_empty()) {
             return Err(UsageError::EmptyPrompt.into());
+        }
+        if let Some(message) = &self.message {
+            let other = match (&self.prompt, self.stdio) {
+                (Some(_), _) => Some("-p/--prompt"),
+                (None, true) => Some("-s/--stdio"),
+                (None, false) => None,
+            };
+            if let Some(other) = other {
+                return Err(UsageError::Conflicts {
+                    a: "--message".to_string(),
+                    b: other.to_string(),
+                }
+                .into());
+            }
+            if message.trim().is_empty() {
+                return Err(UsageError::EmptyMessage.into());
+            }
         }
         let mut resume = None;
         if let Some(wanted) = &self.resume {
@@ -352,6 +398,7 @@ impl RunCommandBuilder {
             defaults: self.defaults,
             manifest,
             prompt: self.prompt,
+            message: self.message,
             flags: self.flags,
             interrupts: self.interrupts,
             suggestion: self.suggestion,

@@ -10,6 +10,22 @@ target/debug/aw -m examples/aw.toml
 
 The first run compiles each component, one spinner line per component, then a single `Ready` line. Later runs use the compiled cache and print nothing before the prompt.
 
+### Starting with a message
+
+`--message` hands the agent a task and leaves you in the chat:
+
+```sh
+aw --message "fix the failing test"
+aw run work --message "/review this PR"
+aw --message "$(cat task.md)"
+```
+
+The message shows as a line you sent (`› fix the failing test`) and its turn starts at once, with the usual approvals; when it ends, the prompt waits for your next message. It is read as if you had typed it at the prompt, so a [slash command](#typing) runs. If aw has something to ask first, such as whether to trust the manifest or the questions of the first run, you answer that and the message follows; it never answers a question. It is sent once: if aw stops before it is read, it is gone.
+
+The argument after `--message` is always the message, also when it starts with `-`, as a Markdown list does: `aw --message "- fix the tests"`. The same goes for `-p`. Put other flags before it or after it, not between the two.
+
+`--message` needs a terminal and goes with neither `-p` nor `-s`. To run one prompt without a chat, use [`-p`](#one-prompt).
+
 ## Typing
 
 | Key | Does |
@@ -25,7 +41,7 @@ The first run compiles each component, one spinner line per component, then a si
 
 The input line can show a suggested next message, dim, with `⇥ tab` after it. Tab puts it into the line, where you can edit it or send it with Enter; typing anything else drops it. A suggestion is never sent on its own. The very first run, right after setup, suggests `add a model and usage status line`, which, with the manifest tools setup adds, asks the agent to set up the [status line](#the-status-line). After that, only a hook granted `suggest = true` can suggest a message (see [Capabilities](04-capabilities-and-limits.md#grants)), and only for the next line.
 
-Slash commands work in a chat, where you type each line at the terminal. The prompt of a one-shot run (`-p`) and lines piped into aw are never commands: a line such as `/set …` in piped text is sent as a message, so text nobody typed cannot change the session. In a chat, slash commands are never sent to the model. The input hook answers its own and sends the rest to the session's command registry, which routes each to whoever offers it. With the default hooks you have:
+Slash commands work in a chat, where you type each line at the terminal. The prompt of a one-shot run (`-p`) and lines piped into aw are never commands: a line such as `/set …` in piped text is sent as a message, so text nobody typed cannot change the session. In a chat, a slash command is never sent to the model. The input hook answers its own and sends the rest to the session's command registry, which routes each to whoever offers it. With the default hooks you have:
 
 | Command | Comes from | Does |
 |---|---|---|
@@ -53,7 +69,16 @@ error[AW0138]: setting `anthropic.effort` cannot be `huge`: it takes one of low,
 
 Values are typed as they are, never `{ env = "NAME" }`: a setting changed in the chat or by a flag never reads the environment ([AW0139](08-error-reference.md#aw0139)). Changes last for the session and are not written to the manifest. When two hooks offer a command of the same name, type it with the hook's name, such as `/compact:compact` for the `compact` hook's `/compact`.
 
-Any other `/word` is answered with `unknown command /word; /help lists the commands`. A line that only starts with `/`, such as `/etc/hosts: what is it?`, is a message. Tab completes every command in the registry. History keeps the last 1000 messages.
+A line that starts with `/` but names no command is read like this:
+
+| You type | aw |
+|---|---|
+| `/modle`: no such command, and nothing after it | answers `unknown command /modle; /help lists the commands` |
+| `/fix the bug`: no such command, with text after it | sends it to the model as a message |
+| `/help me debug this`, `/quit smoking`: `/help` and `/quit` are commands only on their own | sends it as a message |
+| `/etc/hosts: what is it?`: not a command's name | sends it as a message |
+
+So a mistyped command with a value, such as `/modle claude-sonnet-5-5`, goes to the model. Tab completes every command in the registry. History keeps the last 1000 messages.
 
 ## What you see
 

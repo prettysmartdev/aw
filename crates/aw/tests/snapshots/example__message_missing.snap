@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/example.rs
+expression: "transcript(&home, run(&home).arg(\"--message\"))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: --message needs a value
+help: run `aw --help` to see the commands and flags

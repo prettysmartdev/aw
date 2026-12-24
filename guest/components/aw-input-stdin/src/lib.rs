@@ -7,8 +7,12 @@
 //! other `/word` goes to the session's commands, such as `/model` or
 //! `/compact`; the hook shows what a command says, sends a message it
 //! submits, asks a question it needs answered and runs it again with the
-//! answer. A line that names no command, such as `/etc/hosts: what is
-//! it?`, is a message.
+//! answer.
+//!
+//! A line that only looks like a command is a message: `/etc/hosts: what is
+//! it?`, `/fix the bug` when no one offers `/fix`, and `/help me debug
+//! this`, since `/help` and `/quit` stand alone. Only an unknown `/word`
+//! with nothing after it is answered as a mistyped command.
 //!
 //! Commands are dispatched only in a chat, where a person types each line
 //! at the terminal. The prompt of a one-shot run and lines read from a pipe
@@ -70,6 +74,8 @@ impl Line {
         match word {
             Some("help") if trimmed == "/help" => Line::Help,
             Some("quit") if trimmed == "/quit" => Line::Quit,
+            // Followed by text, which neither takes.
+            Some("help" | "quit") => Line::Message(text),
             Some(_) => Line::Command(trimmed.to_string()),
             None => Line::Message(text),
         }
@@ -156,14 +162,25 @@ async fn wait_for_messages<F: std::future::Future<Output = ()>>(
     }
 }
 
-/// Runs `line` through the session's commands and acts on the outcome,
+/// Whether anything follows the command `line` names.
+fn has_text(line: &str) -> bool {
+    line.split_whitespace().nth(1).is_some()
+}
+
+/// Runs `typed` through the session's commands and acts on the outcome,
 /// asking the user and running the command again when it needs an answer.
-async fn command(line: &str) -> aw::Result<Next> {
-    let mut line = line.to_string();
+/// A command no one offers is a message when the user typed text after it.
+async fn command(typed: &str) -> aw::Result<Next> {
+    let mut line = typed.to_string();
     for _ in 0..MAX_QUESTIONS {
         let outcome = match aw::commands::run(&line).await {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return Ok(Next::Send(Message::user(line))),
+            // Only what the user typed is a message, never the answer to
+            // a command's question.
+            Err(CommandError::Unknown(_)) if line == typed && has_text(typed) => {
+                return Ok(Next::Send(Message::user(line)));
+            }
             Err(CommandError::Unknown(name)) => {
                 terminal::write_status(&format!("unknown command /{name}; /help lists the commands\n")).await?;
                 return Ok(Next::Read);
@@ -310,6 +327,20 @@ mod tests {
         );
         assert_eq!(Line::parse(" \n".into(), true), Line::Blank);
         assert_eq!(Line::parse("hello".into(), true), Line::Message("hello".into()));
+    }
+
+    #[test]
+    fn help_and_quit_followed_by_text_are_messages() {
+        for line in ["/help me debug this", "/quit smoking: a plan", "/help\nwith this"] {
+            assert_eq!(Line::parse(line.into(), true), Line::Message(line.into()), "{line}");
+        }
+    }
+
+    #[test]
+    fn only_a_command_with_text_after_it_can_be_a_message() {
+        assert!(has_text("/fix the bug"));
+        assert!(has_text("/fix\n- the bug"));
+        assert!(!has_text("/modle"));
     }
 
     #[test]
