@@ -177,7 +177,7 @@ The hook then reports paths under `/work`, which programs it starts do not see.
 Two fs grants of one hook would show their directories at the same path inside the sandbox, so one would hide the other. A grant without `guest` is seen at its host path, symbolic links resolved, so two grants of the same directory clash too. Remove one of the grants, or give one a different `guest` path.
 
 ## AW0145
-`[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). Use one of those values and placeholders; an empty `title` leaves the title alone.
+`[aw.terminal]` says what aw tells the terminal during a chat: `osc` is "auto" (only terminals aw knows show progress and titles), "on" or "off", and `title` is the window title while aw runs, using `{state}` (working, needs you, error, or nothing when idle) and `{manifest}` (the manifest's name). `program_status` is "on" or "off": whether aw reports its state with OSC 7501, which `osc = "off"` turns off too. Use one of those values and placeholders; an empty `title` leaves the title alone.
 
 ## AW0146
 A component built with aw-sdk declares every config key it reads, with its type and whether it is required, and aw checks a hook's `config` against that before the hook starts: when the agent starts, and before a manifest edit is written. The error names the key: it is not one the component reads, its value is of the wrong type (such as a string where the component takes a list of strings), it is not one of the values the key takes, or a required key is missing. The fix shows the key written correctly and what it does. `aw inspect <component>` lists every key; the model sees them through `manifest_available`.
@@ -222,6 +222,9 @@ The model calls a tool by its name, and the hooks of a tools stack are asked in 
 
 ## AW0155
 Each session keeps a record of what it runs, `session.json` in its directory, and `--resume` reads it. This one states a format version this aw does not know, so a newer aw wrote it, or it is not a record aw wrote at all. aw resumes nothing from a record it cannot read whole. Update aw to carry the session on, or start a new session. See [06-wit-interfaces.md](06-wit-interfaces.md) for the format.
+
+## AW0156
+`AW_PROGRAM_STATUS` says whether a chat reports its state to the terminal with OSC 7501: `on` or `1`, or `off` or `0`. It goes before the manifest's `[aw.terminal] program_status`, but not before `osc = "off"`, which turns off everything aw tells the terminal. Set one of those values, or unset the variable to follow the manifest.
 
 ## AW0160
 An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:

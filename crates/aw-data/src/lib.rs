@@ -50,8 +50,9 @@ pub use locate::{
 };
 pub use lock::{LockError, Lockfile, Pin, lock_path};
 pub use manifest::{
-    Alias, AliasTarget, ConversationAccess, Exposure, HookKind, LogLevel, Manifest, ManifestError, OscMode,
-    PluginEntry, PluginSource, SettingOverride, StackName, TerminalSettings, TitleTemplate,
+    Alias, AliasTarget, ConversationAccess, Exposure, HookKind, InvalidProgramStatus, LogLevel, Manifest,
+    ManifestError, OscMode, PluginEntry, PluginSource, ProgramStatusMode, SettingOverride, StackName, TerminalSettings,
+    TitleTemplate,
 };
 pub use metadata::{ComponentMetadata, METADATA_SECTION, MetadataError, PermissionRequest};
 pub use oci::{

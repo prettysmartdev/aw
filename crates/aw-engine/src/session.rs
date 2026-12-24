@@ -57,10 +57,21 @@ pub enum Activity {
     /// A hook waits for the user's next line.
     Reading,
     /// A hook waits for the user to press a key: a question, an approval
-    /// or a picker.
-    Asking,
+    /// or a picker, for this reason.
+    Asking(AskReason),
     /// The key was pressed, or reading it failed.
     Answered,
+}
+
+/// Why the user is asked something. The host decides it from who asks
+/// (`security.md` rule 9), so no hook can choose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskReason {
+    /// A gate asks the user through the prompt stack, about a call it
+    /// judges.
+    Permission,
+    /// Anything else: a question of another hook, a picker, or aw's own.
+    Question,
 }
 
 /// Why a slash command, or the change it asked for, did not happen.

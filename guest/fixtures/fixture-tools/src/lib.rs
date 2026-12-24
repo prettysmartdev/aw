@@ -22,6 +22,8 @@
 //! - `pass = "changed"`: it passes calls down with other arguments.
 //! - `invent = "<tool>"`: its tool also calls `<tool>` itself, with id
 //!   `invented`, and appends the outcome to its answer.
+//! - `ask = "true"`: its tool also asks the user `really?` through the
+//!   prompt stack, and appends ` | asked: <answer>` to its answer.
 //! - `step = "true"`: its tool also calls `aw:host/turn.step`, as only a
 //!   driver should, and appends ` | step: <outcome>` to its answer.
 //! - `sleep_ms = "<ms>"`: its tool waits this long before it answers, so
@@ -73,10 +75,10 @@ mod bindings {
 use bindings::*;
 
 use aw::hooks::types::{
-    CheckRequest, Decision, HookError, OutputStream, ResultPart, ToolCall, ToolDeadline, ToolOutput, ToolProgress,
-    ToolResult, ToolSpec,
+    CheckRequest, Choice, Decision, HookError, OutputStream, Question, ResultPart, ToolCall, ToolDeadline, ToolOutput,
+    ToolProgress, ToolResult, ToolSpec,
 };
-use aw::hooks::{gate, tools};
+use aw::hooks::{gate, prompt, tools};
 use aw::host::{state, turn};
 use serde::Deserialize;
 use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
@@ -222,6 +224,20 @@ async fn run(call: ToolCall, writer: &mut StreamWriter<ToolProgress>) -> Result<
         };
         let (_, result) = tools::call(invented).await;
         content.push_str(&format!(" | {}", outcome(result.await)));
+    }
+    if config("ask").as_deref() == Some("true") {
+        let question = Question {
+            text: "really?".to_string(),
+            choices: vec![Choice {
+                key: "y".to_string(),
+                label: "yes".to_string(),
+            }],
+            default_key: None,
+            source: None,
+            ext: Vec::new(),
+        };
+        let answer = prompt::ask(question).await.unwrap_or_else(|error| format!("{error:?}"));
+        content.push_str(&format!(" | asked: {answer}"));
     }
     if config("step").as_deref() == Some("true") {
         let outcome = match turn::step().await {

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aw_data::session::same_path;
-use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
+use aw_data::{Defaults, Lockfile, ProcessEnv, ProgramStatusMode, ResolvedManifest};
 use aw_engine::{
     Boundary, EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest, Reconfigured, ReloadAnswer,
     ReloadTrigger, Runtime, Session, SessionEvent, SessionFrontend, Terminal, TurnBoundary,
@@ -21,7 +21,7 @@ use crate::prepare::prepare;
 use crate::reload::{HostWrites, ReloadApproval, Reloader, check_watchable, watch};
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
-use crate::terminal_state::{SharedStates, TerminalSignal, TerminalStates};
+use crate::terminal_state::{SessionEnd, SharedStates, TerminalSignal, TerminalStates};
 use crate::trust::TrustFrontend;
 use crate::usage::UsageError;
 
@@ -71,6 +71,8 @@ pub struct RunCommand {
     stdio: bool,
     /// The id of the session it carries on, instead of starting one.
     resume: Option<String>,
+    /// What `AW_PROGRAM_STATUS` says, if it is set.
+    program_status: Option<ProgramStatusMode>,
 }
 
 /// Builds a [`RunCommand`].
@@ -197,6 +199,7 @@ impl RunCommand {
         let can_approve = chat && console.info().status.terminal;
         let states = TerminalStates::new(
             self.manifest.terminal(),
+            self.program_status,
             &self.env,
             chat,
             console.info().status.terminal,
@@ -264,7 +267,11 @@ impl RunCommand {
             Either::Left((outcome, _)) => outcome,
             Either::Right((_, run)) => run.await,
         };
-        events.states.borrow_mut().done(&mut *events.frontend);
+        let outcome = outcome.map_err(AwError::from);
+        events
+            .states
+            .borrow_mut()
+            .done(SessionEnd::of(&outcome), &mut *events.frontend);
         let outcome = outcome?;
         let frontend = events.frontend;
         frontend.status(Status {
@@ -347,7 +354,7 @@ impl RunCommandBuilder {
         self
     }
 
-    /// Checks the prompt and the message, finds the session to resume, if
+    /// Checks the prompt, the message and `AW_PROGRAM_STATUS`, finds the session to resume, if
     /// any, then finds and resolves the manifest.
     pub fn build(mut self) -> Result<RunCommand, AwError> {
         if self.stdio && self.prompt.is_some() {
@@ -360,6 +367,7 @@ impl RunCommandBuilder {
         if self.prompt.as_ref().is_some_and(|prompt| prompt.trim().is_empty()) {
             return Err(UsageError::EmptyPrompt.into());
         }
+        let program_status = ProgramStatusMode::from_env(&self.env)?;
         if let Some(message) = &self.message {
             let other = match (&self.prompt, self.stdio) {
                 (Some(_), _) => Some("-p/--prompt"),
@@ -404,6 +412,7 @@ impl RunCommandBuilder {
             suggestion: self.suggestion,
             stdio: self.stdio,
             resume: resume.map(|session| session.id),
+            program_status,
         })
     }
 }
@@ -453,7 +462,10 @@ impl SessionFrontend for Events<'_, '_> {
                 if !self.turns.on(activity) {
                     return;
                 }
-                return self.states.borrow_mut().on(activity, &mut *self.frontend);
+                return self
+                    .states
+                    .borrow_mut()
+                    .on(activity, self.turns.interrupted(), &mut *self.frontend);
             }
         };
         self.frontend.notice(notice);

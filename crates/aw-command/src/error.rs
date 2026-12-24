@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use aw_data::session::{ConversationError, SessionRecordError};
 use aw_data::{
-    HomeError, HookKind, InvalidEndpoint, LocateError, Location, LockError, ManifestError, MetadataError, ProcessEnv,
-    SettingError,
+    HomeError, HookKind, InvalidEndpoint, InvalidProgramStatus, LocateError, Location, LockError, ManifestError,
+    MetadataError, ProcessEnv, SettingError,
 };
 use aw_engine::harness::HarnessError;
 use aw_engine::{
@@ -111,6 +111,9 @@ pub enum AwError {
     /// The variable that moves a model's endpoint holds no address.
     #[error(transparent)]
     InvalidEndpoint(#[from] InvalidEndpoint),
+    /// `AW_PROGRAM_STATUS` holds a value aw does not know.
+    #[error(transparent)]
+    InvalidProgramStatus(#[from] InvalidProgramStatus),
     /// A model component offers no setup presets to set it up with.
     #[error("{component} declares no model setup presets")]
     NoSetup {
@@ -459,6 +462,7 @@ impl AwError {
             AwError::ManifestExists { .. } => ("AW0122", Usage),
             AwError::MissingKey { .. } => ("AW0123", Usage),
             AwError::InvalidEndpoint(_) => ("AW0130", Usage),
+            AwError::InvalidProgramStatus(_) => ("AW0156", Usage),
             AwError::NoSetup { .. } => ("AW0132", Usage),
             AwError::HookExists { .. } => ("AW0124", Usage),
             AwError::InvalidHookName { .. } => ("AW0109", Usage),
@@ -575,6 +579,10 @@ impl AwError {
                 "give its model hook a preset with aw-sdk's `#[aw::hook(setup(…))]`, or add it with `aw add` and set its config by hand"
                     .to_string()
             }
+            AwError::InvalidProgramStatus(_) => format!(
+                "turn aw's OSC 7501 reports on or off, or unset it to follow the manifest:\nexport {}=off",
+                aw_data::vars::AW_PROGRAM_STATUS
+            ),
             AwError::InvalidEndpoint(error) => {
                 format!("set it to a host and port or a URL, or unset it:\nexport {}=localhost:11434", error.var)
             }
@@ -1041,7 +1049,7 @@ fn manifest_help(error: &ManifestError) -> String {
             )
         }
         ManifestError::InvalidTerminal { .. } => format!(
-            "[aw.terminal] takes:\nosc = \"auto\"  # or \"on\" or \"off\"\ntitle = \"aw · {{state}}\"  # placeholders: {}",
+            "[aw.terminal] takes:\nosc = \"auto\"  # or \"on\" or \"off\"\ntitle = \"aw · {{state}}\"  # placeholders: {}\nprogram_status = \"on\"  # or \"off\"",
             aw_data::manifest::TITLE_PLACEHOLDERS
                 .iter()
                 .map(|name| format!("{{{name}}}"))
@@ -2767,6 +2775,12 @@ mod tests {
                 "AW0107",
                 Usage,
                 "oci://",
+            ),
+            (
+                AwError::InvalidProgramStatus(InvalidProgramStatus { value: "yes".into() }),
+                "AW0156",
+                Usage,
+                "AW_PROGRAM_STATUS=off",
             ),
             (
                 AwError::InvalidRegistryAuth {

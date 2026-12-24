@@ -42,7 +42,7 @@ use crate::ends::{StackEnds, TerminalDefaults};
 use crate::error::{EngineError, HookFailure, HookRef};
 use crate::held::Holding;
 use crate::sandbox::{HookCtx, Sandbox, Services};
-use crate::session::{Activity, SessionEvent};
+use crate::session::{Activity, AskReason, SessionEvent};
 use crate::wit::{self, Contract};
 
 pub(crate) use actor::HookHandle;
@@ -331,6 +331,11 @@ impl Graph {
                 activity,
                 caller: (kind == HookKind::Tools).then(|| Arc::clone(&caller)),
                 asker: (kind == HookKind::Prompt).then(|| asker(hook)).flatten(),
+                asks: if hook.joins(HookKind::Gate) {
+                    AskReason::Permission
+                } else {
+                    AskReason::Question
+                },
             };
             link_kind(&mut linker, kind, route).map_err(link_error)?;
         }
@@ -637,6 +642,9 @@ struct Route {
     /// Set on the `prompt` route of a hook whose questions the host
     /// labels: the name shown as the question's `source`.
     asker: Option<String>,
+    /// Why the importing hook's own questions ask the user, used on its
+    /// `prompt` route.
+    asks: AskReason,
 }
 
 /// The name the host shows as the `source` of `hook`'s questions, or none
@@ -732,15 +740,22 @@ impl Route {
     /// Defines `prompt.ask`. The host says who asks: the question of a hook
     /// that is neither a gate nor a prompt hook carries that hook's name
     /// as its `source`, whatever the hook wrote there ([`asker`]).
+    ///
+    /// The host also says why the user is asked: for a permission when the
+    /// question is a gate's, through however many prompt hooks it passes,
+    /// else to answer a question ([`AskReason`]).
     fn ask(&self, instance: &mut LinkerInstance<'_, HookCtx>) -> wasmtime::Result<()> {
-        let Some(asker) = self.asker.clone() else {
-            return self.forward(instance, "ask", |ends, (question,)| ends.ask(question));
-        };
         let route = self.clone();
         instance.func_wrap_concurrent("ask", move |accessor, (mut question,): (Question,)| {
             let route = route.clone();
-            question.source = Some(asker.clone());
+            if let Some(asker) = &route.asker {
+                question.source = Some(asker.clone());
+            }
             Box::pin(async move {
+                // The call being served now, before anything is awaited: a
+                // prompt hook passes on a question it was asked.
+                let passed_on = accessor.with(|mut store| store.data_mut().calls.current()?.ask_reason());
+                let reason = passed_on.unwrap_or(route.asks);
                 let _flight = match in_flight(accessor, &question) {
                     Ok(flight) => flight,
                     Err(refused) => return Ok((Err(refused),)),
@@ -748,10 +763,9 @@ impl Route {
                 let _call = route.calls.read().await;
                 let result = match &route.target() {
                     Target::End(ends) => Arc::clone(ends).ask(question).await,
-                    Target::Hook(target) => target
-                        .call::<(Question,), (Result<String, HookError>,)>(&route.interface, "ask", (question,))
+                    Target::Hook(target) => ask(target, &route.interface, question, reason)
                         .await
-                        .map_or_else(|failure| Err(failed(&failure)), |(result,)| result),
+                        .unwrap_or_else(|failure| Err(failed(&failure))),
                 };
                 Ok((result,))
             })
@@ -1095,6 +1109,31 @@ pub(crate) async fn notify(target: &HookHandle, event: Event) -> Result<Result<(
                 .map(|(result,)| result),
         },
     }
+}
+
+/// Calls `prompt.ask` of `interface` on `target` with `question`, marking
+/// the call with the `reason` the user is asked, which the key and line
+/// reads made during it report.
+async fn ask(
+    target: &HookHandle,
+    interface: &str,
+    question: Question,
+    reason: AskReason,
+) -> Result<Result<String, HookError>, HookFailure> {
+    let interface = target.named(interface);
+    target
+        .run(move |accessor, instance| {
+            Box::pin(async move {
+                let func: TypedFunc<(Question,), (Result<String, HookError>,)> =
+                    export(accessor, instance, &interface, "ask")?;
+                let staged = accessor.with(|store| func.start_call_concurrent(store, (question,)))?;
+                if let Some(group) = accessor.with(|mut store| store.data_mut().calls.group(staged.group())) {
+                    group.asks(reason);
+                }
+                Ok(func.finish_call_concurrent(accessor, staged).await?.0)
+            })
+        })
+        .await
 }
 
 /// Calls `complete` of `interface` on `target`, bridging the events out of

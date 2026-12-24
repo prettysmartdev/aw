@@ -55,8 +55,8 @@ mod usage;
 pub use add::{AddCommand, AddCommandBuilder, AddFrontend, Added};
 pub use aw_data::{HookKind, LogLevel, ProcessEnv, is_hidden};
 pub use aw_engine::{
-    Key, MAX_STDIO_LINE, NamedKey, StatusColor, StatusLine, StatusSpan, StdioError, StreamInfo, TerminalError,
-    TerminalStream,
+    AskReason, Key, MAX_STDIO_LINE, NamedKey, StatusColor, StatusLine, StatusSpan, StdioError, StreamInfo,
+    TerminalError, TerminalStream,
 };
 pub use cache::{CacheAction, CacheCommand, CacheCommandBuilder, CacheOutcome};
 pub use catalogue::{
@@ -86,7 +86,8 @@ pub use settings::{ComponentFlag, component_flags};
 pub use style::{ColorChoice, OutputStyle};
 pub use target::ManifestTarget;
 pub use terminal_state::{
-    Progress, StateMachine, TerminalReporter, TerminalSignal, TerminalState, TerminalSupport, TitleChange,
+    ProgramStatus, Progress, SessionEnd, StateMachine, TerminalReporter, TerminalSignal, TerminalState,
+    TerminalSupport, TitleChange,
 };
 pub use test::{TestCommand, TestCommandBuilder, TestOutcome};
 pub use trust::{TrustCommand, TrustCommandBuilder, TrustFrontend, TrustOutcome};

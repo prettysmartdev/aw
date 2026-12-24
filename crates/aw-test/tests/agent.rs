@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use aw_data::session;
-use aw_engine::{Activity, DeniedCapability, SessionEvent};
+use aw_engine::{Activity, AskReason, DeniedCapability, SessionEvent};
 use aw_test::hooks::{
     CheckRequest, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, ToolResult,
     ToolSpec,
@@ -180,7 +180,14 @@ fn the_session_reports_turns_questions_and_failures_as_activity() {
     use Activity::*;
     assert_eq!(
         run.activity,
-        [Reading, TurnStarted, Asking, Answered, TurnEnded, Reading]
+        [
+            Reading,
+            TurnStarted,
+            Asking(AskReason::Permission),
+            Answered,
+            TurnEnded,
+            Reading
+        ]
     );
 
     let fake = FakeAnthropic::start([Reply::error(401, "authentication_error", "invalid x-api-key")]);
@@ -193,6 +200,93 @@ fn the_session_reports_turns_questions_and_failures_as_activity() {
         failed.is_some_and(|failed| seen[..failed].contains(&TurnStarted)),
         "{seen:?}"
     );
+}
+
+/// The questions `run` asked the user, by why they were asked.
+fn asked(run: &Run) -> Vec<AskReason> {
+    run.activity
+        .iter()
+        .filter_map(|activity| match activity {
+            Activity::Asking(reason) => Some(*reason),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A tool, `probe`, that asks the user a question of its own.
+fn asking_tool() -> String {
+    hook(
+        "probe",
+        "tools",
+        "tools",
+        "config = { tool = \"probe\", result = \"done\", ask = \"true\" }",
+    )
+}
+
+/// The gate asks for a permission and the tool it allows asks a question,
+/// though both reach the user through the same prompt hooks, also when one
+/// of those only passes the question on.
+#[test]
+fn a_gates_question_is_a_permission_and_a_tools_hooks_is_a_question() {
+    let relay = hook("relay", "prompt", "output", "config = { pass = \"true\" }");
+    for middleware in ["", &relay] {
+        let home = TestHome::new();
+        let fake = FakeAnthropic::start([Reply::tool_use("probe", serde_json::json!({})), Reply::fixture("done")]);
+        let terminal = ScriptedTerminal::chat(["go"]).keys([Key::Char('y'), Key::Char('y')]);
+        let run = agent(&home, &fake, &format!("{}{middleware}", asking_tool()), &terminal);
+        run.outcome();
+        assert_eq!(
+            asked(&run),
+            [AskReason::Permission, AskReason::Question],
+            "{}",
+            terminal.screen()
+        );
+        assert!(fake.requests()[1].transcript().contains("asked: y"));
+    }
+}
+
+/// With a gate's question and a tools hook's open at once, one waiting for
+/// the other in the prompt hook, each is reported for what it is.
+#[test]
+fn questions_open_at_once_keep_their_reasons() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_uses([
+            ("probe", serde_json::json!({})),
+            ("read_file", serde_json::json!({"path": "notes.txt"})),
+        ]),
+        Reply::fixture("done"),
+    ]);
+    home.write("notes.txt", "buy milk\n");
+    let extra = format!(
+        "{}{}\n[[hook]]\nname = \"gate\"\nreplace = true\nkind = \"gate\"\npath = '{}'\nconfig = {{ allow = [\"probe\"] }}\n",
+        asking_tool(),
+        hook(
+            "driver",
+            "driver",
+            "driver",
+            "replace = true\nconfig = { parallel = 'true' }"
+        ),
+        component("aw-gate-ask").display()
+    );
+    let terminal = ScriptedTerminal::chat(["go"]).keys([Key::Char('y'), Key::Char('y')]);
+    let run = agent(&home, &fake, &extra, &terminal);
+    run.outcome();
+    let asked = asked(&run);
+    assert_eq!(asked.len(), 2, "{asked:?}: {}", terminal.screen());
+    assert!(asked.contains(&AskReason::Permission), "{asked:?}");
+    assert!(asked.contains(&AskReason::Question), "{asked:?}");
+}
+
+/// `/model` with no value picks from a list: a question.
+#[test]
+fn a_picker_is_a_question() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    let terminal = ScriptedTerminal::chat(["/model"]).keys([Key::Enter]);
+    let run = agent(&home, &fake, "", &terminal);
+    run.outcome();
+    assert_eq!(asked(&run), [AskReason::Question], "{}", terminal.screen());
 }
 
 #[test]

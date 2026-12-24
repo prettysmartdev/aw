@@ -43,6 +43,7 @@ Besides those the flags above name, aw reads:
 | `AW_HOME` | The aw home, where named manifests, sessions and the cache live. |
 | `AW_REGISTRY_AUTH` | Tokens for private registries, as `registry=token` pairs separated by commas. |
 | `AW_DEV_COMPONENTS` | A directory of default components built from source, used instead of the published ones. |
+| `AW_PROGRAM_STATUS` | Whether a chat reports its state to the terminal with OSC 7501: on or 1, off or 0; goes before the manifest's program_status. |
 | `NO_COLOR` | Set to anything to turn colour off, unless --color says otherwise. |
 | `CLICOLOR_FORCE` | Set to anything but 0 to use colour even when output is not a terminal. |
 | `XDG_CONFIG_HOME` | Where the aw home is, as $XDG_CONFIG_HOME/aw, when AW_HOME is not set. |
