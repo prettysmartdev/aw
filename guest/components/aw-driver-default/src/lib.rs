@@ -21,6 +21,11 @@
 //! error. The host, not the driver, reports a call `started` once the gates
 //! allow it and `finished` when it returns or is interrupted, timing it.
 //!
+//! Before it waits for its first message, the driver answers the tool calls
+//! an earlier run of the session left without a result
+//! ([`aw::driver::close_dangling_calls`]). It never runs them again, and
+//! never sends the last message again.
+//!
 //! `queued = "between-steps"` (the default) takes waiting user messages
 //! after tool results, before the next completion. `queued = "next-turn"`
 //! leaves them for later turns. Slash commands always wait for a later turn.
@@ -144,6 +149,7 @@ impl Loop {
     /// mode) a failed turn is shown and the session goes on; otherwise it
     /// ends the session.
     async fn turns(&self) -> Result<(), Failure> {
+        driver::close_dangling_calls()?;
         while let Some(message) = input::next().await? {
             // The driver instance lives for the session. Read its runtime
             // settings at the input boundary and keep them for the whole turn.

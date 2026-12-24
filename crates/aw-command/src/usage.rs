@@ -84,6 +84,12 @@ pub enum UsageError {
     /// The prompt given with `-p` is empty.
     #[error("the prompt given with -p/--prompt is empty")]
     EmptyPrompt,
+    /// The id given with `--resume` is too short to name a session.
+    #[error("`{given}` is too short for --resume: give at least 8 characters of the session's id, or `last`")]
+    SessionIdTooShort {
+        /// The id as given.
+        given: String,
+    },
     /// The command line is not text aw can read.
     #[error("the command line is not valid UTF-8")]
     NotUtf8,
@@ -95,6 +101,9 @@ pub enum UsageError {
 impl UsageError {
     /// The fix: the help to read.
     pub fn help(&self) -> String {
+        if let UsageError::SessionIdTooShort { .. } = self {
+            return "list the sessions and their ids:\naw ls --sessions".to_string();
+        }
         let command = match self {
             UsageError::UnknownFlag { command, .. } | UsageError::UnexpectedArgument { command, .. } => *command,
             _ => None,
@@ -229,6 +238,17 @@ mod tests {
             "-s/--stdio cannot be given with -p/--prompt"
         );
         assert!(check(&Invocation::bare().with_flag(FlagId::Stdio, FlagValue::On)).is_ok());
+    }
+
+    #[test]
+    fn a_session_id_too_short_names_the_list() {
+        let error = UsageError::SessionIdTooShort { given: "0193".into() };
+        let least = aw_data::session::MIN_ID_PREFIX;
+        assert!(
+            error.to_string().contains(&format!("at least {least} characters")),
+            "{error}"
+        );
+        assert!(error.help().contains("aw ls --sessions"));
     }
 
     #[test]

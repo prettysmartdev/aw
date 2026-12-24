@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use aw_data::{Lockfile, ProcessEnv, Reserved, ResolvedManifest, SettingType, Settings};
+use aw_data::{Defaults, Lockfile, ProcessEnv, Reserved, ResolvedManifest, SettingType, Settings};
 use aw_engine::{Builtin, Prepared};
 
-use crate::catalogue::{CommandCatalogue, CommandId, Invocation};
+use crate::catalogue::{CommandCatalogue, CommandId, FlagId, Invocation};
 use crate::error::AwError;
 use crate::target::ManifestTarget;
 use crate::usage::UsageError;
@@ -57,7 +57,12 @@ pub fn component_flags(invocation: &Invocation, env: &ProcessEnv) -> Result<Vec<
     if invocation.command != CommandId::Run {
         return Ok(Vec::new());
     }
-    let manifest = ManifestTarget::from_invocation(invocation, env).resolve(env)?;
+    let mut target = ManifestTarget::from_invocation(invocation, env);
+    if let Some(wanted) = invocation.text(FlagId::Resume) {
+        // A resumed session's manifest is its own.
+        (_, target) = crate::resume::find(wanted, &target, env, &Defaults::builtin(env))?;
+    }
+    let manifest = target.resolve(env)?;
     flags_of(&manifest)
 }
 

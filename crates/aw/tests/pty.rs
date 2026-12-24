@@ -2267,3 +2267,160 @@ fn a_key_typed_before_a_gate_question_is_shown_does_not_answer_it() {
         "{refused}"
     );
 }
+
+/// The id of the only session in the test's aw home.
+fn only_session(home: &TestHome) -> String {
+    let sessions: Vec<_> = std::fs::read_dir(home.aw_home().join("state/sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    sessions[0].clone()
+}
+
+#[test]
+fn a_session_killed_during_a_call_resumes_with_its_conversation() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("shell", serde_json::json!({"command": SLEEPER})),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, &shell_hook(60_000));
+    let mut aw = spawn_with(&home, &[], &SHELL_PATH);
+    expect(&mut aw, PROMPT);
+    aw.send("run it\r").unwrap();
+    answer(&mut aw, "Allow shell", "y");
+    expect(&mut aw, "  │ started");
+    sleeper(&home);
+
+    // While it runs, a second aw is refused.
+    let mut second = spawn_with(&home, &["--resume", "last"], &SHELL_PATH);
+    expect(&mut second, "error[AW0221]");
+    assert_eq!(exit_code(&mut second), 1);
+
+    aw.get_process_mut().kill(expectrl::Signal::SIGKILL).unwrap();
+    // The lock goes with the process.
+    let mut output = Vec::new();
+    let deadline = Instant::now() + EXIT_TIMEOUT;
+    while matches!(aw.get_process().status(), Ok(WaitStatus::StillAlive)) {
+        read_available(&mut aw, &mut output);
+        assert!(Instant::now() < deadline, "aw outlived SIGKILL");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let id = only_session(&home);
+    let mut aw = spawn_with(&home, &["--resume", "last"], &SHELL_PATH);
+    expect(&mut aw, &format!("resumed session {id}, 2 messages"));
+    expect(&mut aw, PROMPT);
+    // Nothing was sent or run again before the user said something.
+    assert_eq!(fake.requests().len(), 1);
+    aw.send("go on\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, &format!("session {id} (resumed)"));
+    assert_eq!(exit_code(&mut aw), 0);
+    assert_eq!(only_session(&home), id);
+
+    let sent = fake.requests()[1].transcript();
+    assert!(sent.contains("user: text \"run it\""), "{sent}");
+    assert!(
+        sent.ends_with(
+            "tool_result error \"not run: the session ended before this call finished\"\nuser: text \"go on\""
+        ),
+        "{sent}"
+    );
+}
+
+#[test]
+fn an_always_answer_survives_a_resume_with_a_warning() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("read_notes"),
+        Reply::fixture("summary"),
+        Reply::fixture("read_notes"),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    home.write("notes.txt", "buy milk\n");
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+    aw.send("what do my notes say?\r").unwrap();
+    answer(&mut aw, "Allow read_file?", "a");
+    expect(&mut aw, "press Enter to confirm");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "milk**.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let id = only_session(&home);
+    let mut aw = spawn(&home, &["--resume", &id[..23]]);
+    expect(&mut aw, &format!("resumed session {id}, 4 messages"));
+    expect(
+        &mut aw,
+        "warning: \"always\" approvals from this session still apply (gate)",
+    );
+    expect(&mut aw, PROMPT);
+    aw.send("read them again\r").unwrap();
+    // Not asked: the answer still holds.
+    let turn = match aw.expect("Done.") {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => fail(&mut aw, &format!("waiting for the answer: {error}")),
+    };
+    assert!(!turn.contains("Allow read_file?"), "{turn}");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "(resumed)");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn a_session_resumes_with_another_build_of_its_driver_and_says_so() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("hello"), Reply::fixture("done")]);
+    let components = home.root().join("components");
+    std::fs::create_dir(&components).unwrap();
+    for entry in std::fs::read_dir(aw_test::components_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "wasm") {
+            std::fs::copy(&path, components.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let vars = [("AW_DEV_COMPONENTS", components.to_str().unwrap())];
+    example(&home, &fake, "");
+    let mut aw = spawn_with(&home, &[], &vars);
+    expect(&mut aw, PROMPT);
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let driver = components.join("aw_driver_default.wasm");
+    let mut rebuilt = std::fs::read(&driver).unwrap();
+    rebuilt.extend_from_slice(b"\x00\x05\x04test");
+    std::fs::write(&driver, rebuilt).unwrap();
+    let id = only_session(&home);
+    // Said once: the record then holds the new one.
+    let mut aw = spawn_with(&home, &["--resume", &id], &vars);
+    expect(&mut aw, "the driver changed since this session last ran");
+    expect(&mut aw, PROMPT);
+    aw.send("thanks\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "(resumed)");
+    assert_eq!(exit_code(&mut aw), 0);
+    let mut aw = spawn_with(&home, &["--resume", &id], &vars);
+    let start = match aw.expect(PROMPT) {
+        Ok(found) => String::from_utf8_lossy(found.before()).into_owned(),
+        Err(error) => fail(&mut aw, &format!("waiting for the prompt: {error}")),
+    };
+    assert!(start.contains("resumed session"), "{start}");
+    assert!(!start.contains("driver changed"), "{start}");
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "(resumed)");
+    assert_eq!(exit_code(&mut aw), 0);
+}

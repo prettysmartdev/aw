@@ -66,6 +66,7 @@ async fn run_tool(call: ToolCall, req: &Request) -> aw::Result<(ToolResult, bool
 
 Rules the loop must keep:
 
+- Every tool call in the conversation needs a result. Calls that aw was killed during have none: call `aw::driver::close_dangling_calls()` once, before the session's first `aw::input::next()`, and never run them again.
 - For step-boundary reloads, await `aw::turn::step()` once all tool calls for the step have returned and you have appended their results. If you run calls concurrently, wait for all of them. When taking queued messages, append those before `step` as well. Then build the next request with a fresh tool list, as this loop does. The host returns `Unchanged` if another hook is still serving a call, `Reloaded` if the reload applied, and `Deferred` if it waits for the turn boundary. A driver that skips `step` gets reloads at the turn boundary.
 - Run the model's calls with `aw::driver::run_tool`, not `aw::tools::call`: it relays the call's live progress (a running command's output, its status and deadline) to the output stack, at most once per call every 100 ms, and notices Ctrl-C. `aw::tools::call` discards progress; use it for calls the user need not watch.
 - Never write progress into the conversation, and never call `aw::output::notify` with `ToolActivity::Progress` yourself around `run_tool`: the model sees only the result, exactly as it would without progress.

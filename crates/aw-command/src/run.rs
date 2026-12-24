@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use aw_data::session::same_path;
 use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{
     Boundary, EngineError, LockPolicy, ManifestAnswer, ManifestRefusal, ManifestRequest, Reconfigured, ReloadAnswer,
@@ -57,6 +58,8 @@ pub struct RunCommand {
     suggestion: Option<String>,
     /// Stdio mode (`aw -s`).
     stdio: bool,
+    /// The id of the session it carries on, instead of starting one.
+    resume: Option<String>,
 }
 
 /// Builds a [`RunCommand`].
@@ -70,6 +73,7 @@ pub struct RunCommandBuilder {
     interrupts: Interrupts,
     suggestion: Option<String>,
     stdio: bool,
+    resume: Option<String>,
 }
 
 /// How a run that completed ended.
@@ -96,6 +100,7 @@ impl RunCommand {
             interrupts: Interrupts::default(),
             suggestion: None,
             stdio: false,
+            resume: None,
         }
     }
 
@@ -195,7 +200,13 @@ impl RunCommand {
         if let Some(guard) = crate::trust::guard(&self.env, &self.manifest) {
             session = session.guard(guard);
         }
+        if let Some(id) = &self.resume {
+            session = session.resume(id);
+        }
         let session = session.build()?;
+        if let Some(resumed) = session.resumed() {
+            crate::resume::announce(session.id(), resumed, &self.manifest, &self.env, frontend);
+        }
         let boundary = session.reloads();
         let manifest_path = self.manifest.manifest_path().to_path_buf();
         if let Err(error) = check_watchable(&manifest_path) {
@@ -238,7 +249,11 @@ impl RunCommand {
             kind: StatusKind::Info,
             subject: None,
             text: "session".to_string(),
-            detail: Some(outcome.id.clone()),
+            detail: Some(if self.resume.is_some() {
+                format!("{} (resumed)", outcome.id)
+            } else {
+                outcome.id.clone()
+            }),
         });
         Ok(RunOutcome { session_id: outcome.id })
     }
@@ -296,8 +311,16 @@ impl RunCommandBuilder {
         self
     }
 
-    /// Checks the prompt, then finds and resolves the manifest.
-    pub fn build(self) -> Result<RunCommand, AwError> {
+    /// Carries on the session `resume` names, an id, the start of one or
+    /// `last`, instead of starting one. Its manifest is the one it runs.
+    pub fn resume(mut self, resume: Option<String>) -> Self {
+        self.resume = resume;
+        self
+    }
+
+    /// Checks the prompt, finds the session to resume, if any, then finds
+    /// and resolves the manifest.
+    pub fn build(mut self) -> Result<RunCommand, AwError> {
         if self.stdio && self.prompt.is_some() {
             return Err(UsageError::Conflicts {
                 a: "-s/--stdio".to_string(),
@@ -308,7 +331,21 @@ impl RunCommandBuilder {
         if self.prompt.as_ref().is_some_and(|prompt| prompt.trim().is_empty()) {
             return Err(UsageError::EmptyPrompt.into());
         }
-        let manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        let mut resume = None;
+        if let Some(wanted) = &self.resume {
+            let (session, target) = crate::resume::find(wanted, &self.target, &self.env, &self.defaults)?;
+            self.target = target;
+            resume = Some(session);
+        }
+        let mut manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        if let Some(session) = &resume
+            && !same_path(manifest.paths().state_dir(), &session.state_dir)
+        {
+            // The manifest keeps its state elsewhere now; the session stays
+            // where it is.
+            self.target.overrides.state_dir = Some(session.state_dir.clone());
+            manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        }
         Ok(RunCommand {
             env: self.env,
             target: self.target,
@@ -319,6 +356,7 @@ impl RunCommandBuilder {
             interrupts: self.interrupts,
             suggestion: self.suggestion,
             stdio: self.stdio,
+            resume: resume.map(|session| session.id),
         })
     }
 }

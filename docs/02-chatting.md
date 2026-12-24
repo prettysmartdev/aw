@@ -245,6 +245,29 @@ When you stop a turn, or it fails, the messages still queued come back into the 
 
 When the chat ends, aw prints the session's id in one dim line. The session's state and log are under that id in the aw home (see [The aw home](07-command-reference.md#the-aw-home)).
 
+## Resuming a session
+
+```sh
+aw --resume last          # the latest session of this manifest, started in this directory
+aw --resume 0193f3c2      # a session by its id, or the first 8 or more characters of it
+aw ls --sessions          # the sessions that can be resumed, the latest first
+```
+
+A resumed session goes on with its whole conversation and everything its hooks stored, under the same id. aw says so before the prompt:
+
+```
+resumed session 0193f3c2-6b1e-7c40-9a51-2f0d8c7e4b19, 14 messages
+```
+
+- `--resume last` takes the most recently used session of the manifest `aw` would run here (or of the one you name with `-m` or `aw run <name>`) that ran in this directory and has a message. When there is none, aw says so ([AW0409](08-error-reference.md#aw0409)); it never starts a new session instead.
+- `--resume <id>` works from any directory. The session brings its own manifest, so leave out `-m`; naming another manifest is an error ([AW0509](08-error-reference.md#aw0509)). The agent then works in the directory you are in now, `{cwd}` in the manifest's grants included, and aw says when that is not where the session last ran.
+- The manifest is read as it is now, and approved as for a new session. If its driver is no longer the one the session last ran with, aw says so and goes on.
+- What you answered with "always" still applies, and aw warns you of it, naming the gate that remembers; start a new session to be asked again.
+- Settings changed with a flag or in the chat are not kept: give the flags again.
+- If aw was killed during a turn, the conversation is there up to the last thing it recorded. The model is told that tool calls without a result were `not run: the session ended before this call finished`. aw neither runs them again nor sends your last message again. A call that was running may have done part of its work, so check before you ask for it again.
+
+One aw at a time runs a session: a second one is refused with [AW0221](08-error-reference.md#aw0221) and changes nothing. `--resume` also works with `-p`, piped input and `-s`. Sessions started by an aw from before `--resume` cannot be resumed.
+
 ## One prompt
 
 ```sh

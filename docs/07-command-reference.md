@@ -9,7 +9,7 @@ Run agents built from WebAssembly components.
 | [`aw init`](#aw-init) | Set up an agent by answering up to three questions, and save it as a named manifest. |
 | [`aw add`](#aw-add) | Add a component to a manifest as a hook, pinning its digest and granting the permissions you accept. |
 | [`aw check`](#aw-check) | Validate a manifest and its components, and show what each hook asks for and is granted. |
-| [`aw ls`](#aw-ls) | List the named manifests in the aw home. |
+| [`aw ls`](#aw-ls) | List the named manifests in the aw home, or the sessions that can be resumed. |
 | [`aw new`](#aw-new) | Create a hook crate with a test case, and print the manifest entry that runs its hook. |
 | [`aw test`](#aw-test) | Build a hook crate and run its test cases against scripted neighbours, comparing golden files. |
 | [`aw inspect`](#aw-inspect) | Show a component's hook kinds, imports, requested permissions and tools. |
@@ -71,11 +71,13 @@ aw run [NAME] [OPTIONS]
 |---|---|
 | `-p, --prompt <TEXT>` | Run this one prompt to completion, print the answer and exit. |
 | `-s, --stdio` | Run until stdin ends, speaking the hook's protocol (such as Open Responses) over stdin and stdout. |
+| `--resume <ID|last>` | Carry on an earlier session: its id, the first 8 or more characters of it, or `last` for the latest one here. |
 
 ```sh
 aw                               # chat with the agent of the manifest selected from this directory
 aw run work                      # chat with manifests/work.toml from the aw home
 aw run -p "summarise README.md"  # run one prompt and print the answer
+aw --resume last                 # carry on the latest session of this manifest and directory
 aw -s -m agent.toml              # serve the agent over stdin and stdout, to a program that speaks its hook's protocol
 ```
 
@@ -146,7 +148,7 @@ aw check -m agent.toml --json  # report on agent.toml as JSON
 
 ## `aw ls`
 
-List the named manifests in the aw home.
+List the named manifests in the aw home, or the sessions that can be resumed.
 
 ```
 aw ls [OPTIONS]
@@ -154,10 +156,12 @@ aw ls [OPTIONS]
 
 | Flag | Meaning |
 |---|---|
+| `--sessions` | List the sessions `aw --resume` can carry on, the latest first. |
 | `--json` | Print the result as JSON. |
 
 ```sh
-aw ls  # show each manifest's name and path
+aw ls             # show each manifest's name and path
+aw ls --sessions  # show each session's id, manifest, directory and last use
 ```
 
 ## `aw new`
@@ -336,7 +340,7 @@ When a hook that may start programs (a `process` grant) names a `file` in its co
 | config | `manifests/` | named manifests and their locks |
 | cache | `cache/` | compiled components, `compiled/<digest>-<engine>.cwasm`, shared by every manifest; safe to delete |
 | data | `data/` | data components keep across sessions |
-| state | `state/` | `sessions/<id>/`, each session: its conversation (`conversation.jsonl`, its blobs in `blobs/`), each hook's `aw:host/state` values (`hooks/<hook>/<key>`) and the `lock` the running aw holds; `logs/<manifest>/<id>.jsonl`, its log; `history/<manifest>-<hash>`, the chat's line history |
+| state | `state/` | `sessions/<id>/`, each session: its conversation (`conversation.jsonl`, its blobs in `blobs/`), each hook's `aw:host/state` values (`hooks/<hook>/<key>`), what it runs (`session.json`) and the `lock` the running aw holds; `logs/<manifest>/<id>.jsonl`, its log; `history/<manifest>-<hash>`, the chat's line history |
 
 Each of state, data and cache moves with its flag, then its `AW_*` variable; state and data also with `[aw.paths]` in the manifest. A manifest cannot move the cache, because aw runs the compiled code in it natively. The log file moves with `--log-file`, then `AW_LOG_FILE`, then `file` in the manifest's `[aw.log]`. Apart from its lock file, aw writes nothing next to a manifest.
 

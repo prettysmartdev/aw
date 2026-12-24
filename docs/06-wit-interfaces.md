@@ -196,6 +196,13 @@ Each session keeps its data under `sessions/<id>/` in the state directory, in fo
 
 - `blobs/<sha256>`: the bytes of each blob part, in a file named by their SHA-256 as 64 lowercase hex digits. A blob is written once, through a temporary file, and shared by every message that holds the same bytes.
 - `lock`: locked by the aw process that runs the session for as long as it runs.
+- `session.json`: what the session runs, so that `aw --resume` can carry it on. aw writes it when the session starts, and again when a resumed session has another driver or directory, through a temporary file and a rename:
+
+```json
+{"version":1,"id":"0193f3c2-6b1e-7c40-9a51-2f0d8c7e4b19","created":"2026-12-24T10:31:00.000Z","cwd":"/home/me/src/a","manifest":{"path":"/home/me/src/a/aw.toml","name":"aw","chosen":false},"driver":{"hook":"driver","digest":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}
+```
+
+`created` is when the session first started, in UTC, and `cwd` the directory aw last ran it in. `manifest` has the absolute path and the name of the manifest, and whether you chose it (`chosen`); it is `false` for one aw picked up itself, which needs your approval, also when the session is resumed. `driver` has the name of the driver hook that last ran the session and its component's SHA-256. A record with a `version` the reader does not know, or that is not a record at all, is an error ([AW0155](08-error-reference.md#aw0155)). A session without one was made by an aw from before `--resume` and cannot be resumed.
 
 `role` is `user`, `assistant` or `tool`. Each part has a `type` and the fields of that case of `aw:hooks/types.part`, named as in WIT: `text` (`text`), `tool-call` (`id`, `name`, `arguments` as JSON text), `tool-result` (`call-id`, `content`, `is-error`, `status`, and `ext` when not empty), `blob` (`mime`, and `sha256`, which names the file in `blobs/` holding its bytes), `thinking` (`text`, `signature`), `redacted-thinking` (`data`) and `custom` (`custom-type`, `data` as JSON text). A tool result's `content` is a list of parts of type `text`, `blob` or `custom`; `ext` is a list of `[key, value]` pairs.
 

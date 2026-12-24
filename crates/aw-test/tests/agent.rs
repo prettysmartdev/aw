@@ -8,10 +8,9 @@
 
 use aw_data::session;
 use aw_engine::{Activity, DeniedCapability, SessionEvent};
-#[cfg(unix)]
-use aw_test::hooks::ResultPart;
 use aw_test::hooks::{
-    CheckRequest, HookError, Message, ModelEvent, Part, Request, Role, StopReason, ToolCall, ToolSpec,
+    CheckRequest, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, ToolResult,
+    ToolSpec,
 };
 use aw_test::{
     FakeAnthropic, Harness, Key, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal, TestHome, Transcript,
@@ -718,6 +717,56 @@ fn driver_alone_runs_a_turn_through_its_neighbours() {
         .await;
         hook.run().await.unwrap().unwrap();
         snapshot!("harness_driver", hook.record());
+    });
+}
+
+#[test]
+fn driver_alone_closes_unfinished_calls_before_it_waits_and_replays_nothing() {
+    block(async {
+        let call = |id: &str| {
+            Part::ToolCall(ToolCall {
+                id: id.into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            })
+        };
+        let tool = ToolSpec {
+            name: "read_file".into(),
+            description: "Reads a file".into(),
+            input_schema: r#"{"type":"object"}"#.into(),
+            ext: vec![],
+        };
+        // As an aw killed while it ran the second call left it.
+        let conversation = vec![
+            Message {
+                role: Role::User,
+                parts: vec![Part::Text("read both".into())],
+            },
+            Message {
+                role: Role::Assistant,
+                parts: vec![call("toolu_1"), call("toolu_2")],
+            },
+            Message {
+                role: Role::Tool,
+                parts: vec![Part::ToolResult(ToolResult {
+                    call_id: "toolu_1".into(),
+                    content: vec![ResultPart::Text("buy milk".into())],
+                    is_error: false,
+                    status: None,
+                    ext: vec![],
+                })],
+            },
+        ];
+        let mut hook = start(
+            harness("aw-driver-default")
+                .with_conversation(conversation)
+                .with_input([] as [&str; 0])
+                .with_model(Transcript::from(Vec::<Vec<ModelEvent>>::new()))
+                .with_tool(tool, "never"),
+        )
+        .await;
+        hook.run().await.unwrap().unwrap();
+        snapshot!("harness_driver_resumed", hook.record());
     });
 }
 

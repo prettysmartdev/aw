@@ -49,7 +49,7 @@ impl ConversationStore {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn length(&self) -> usize {
+    pub(crate) fn length(&self) -> usize {
         self.lock().messages.len()
     }
 

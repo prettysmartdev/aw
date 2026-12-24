@@ -6,7 +6,8 @@ use std::sync::Arc;
 use aw_command::{
     AddFrontend, ApprovalRequest, Ask, AwError, CheckFrontend, CheckReport, Console, ConsoleSettings, Frontend,
     InitFrontend, InspectFrontend, Inspection, Key, LsFrontend, ManifestList, Notice, ProcessEnv, Question,
-    ReloadApproval, RunFrontend, Status, StatusKind, TerminalError, TerminalSignal, TrustFrontend, UpdateFrontend,
+    ReloadApproval, RunFrontend, SessionList, Status, StatusKind, TerminalError, TerminalSignal, TrustFrontend,
+    UpdateFrontend,
 };
 use futures::future::LocalBoxFuture;
 
@@ -145,6 +146,11 @@ impl<O: Write, E: Write> Ask for Terminal<O, E> {
 impl<O: Write, E: Write> LsFrontend for Terminal<O, E> {
     fn manifests(&mut self, list: &ManifestList) {
         let text = self.out_painter.manifests(list);
+        self.out(&text);
+    }
+
+    fn sessions(&mut self, list: &SessionList) {
+        let text = self.out_painter.sessions(list);
         self.out(&text);
     }
 }

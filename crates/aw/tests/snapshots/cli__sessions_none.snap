@@ -1,0 +1,8 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"ls\", \"--sessions\"]))"
+---
+exit: 0
+--- stdout
+--- stderr
+no sessions to resume; start one with `aw`

@@ -770,7 +770,7 @@ mod tests {
         let log = manifest.log();
         let services = Arc::new(Services {
             _lock: aw_data::session::SessionLock::acquire(&session_dir).unwrap(),
-            state: StateStore::new(session_dir.clone()),
+            state: StateStore::new(session_dir.clone()).unwrap(),
             conversation: ConversationStore::new(&session_dir, Vec::new()).unwrap(),
             status: StatusBoard::new(&manifest),
             log: LogSink::new(

@@ -220,6 +220,9 @@ aw asked whether to trust a manifest you did not choose with `-m` (the `aw.toml`
 ## AW0154
 The model calls a tool by its name, and the hooks of a tools stack are asked in order, so of two tools with one name only the first hook's would ever run: a hook added later could take the place of a tool you trust, or be hidden by one. aw therefore lists every tools hook's tools when a session starts and when a reload changes the hooks, and refuses to start, or to reload, when two hooks offer the same name, or one hook offers a name twice. Give one of the tools another name where its hook has a setting for that (an MCP server's name is the first part of its tools' names), or remove one of the hooks. A tools stack whose tools cannot be listed at that moment is not checked, with a warning. If a hook starts to offer another hook's tool name later, while the session runs, aw keeps the tool with the hook that had it, leaves the other out of the list with a warning, and refuses calls to that name if the new one would take them.
 
+## AW0155
+Each session keeps a record of what it runs, `session.json` in its directory, and `--resume` reads it. This one states a format version this aw does not know, so a newer aw wrote it, or it is not a record aw wrote at all. aw resumes nothing from a record it cannot read whole. Update aw to carry the session on, or start a new session. See [06-wit-interfaces.md](06-wit-interfaces.md) for the format.
+
 ## AW0160
 An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
 
@@ -512,6 +515,9 @@ The registry has no component with that name and tag, or no longer has the exact
 ## AW0408
 A `[[plugin]]` entry names a directory that does not exist: `path` relative to the manifest, or `name` in the `plugins` directory of your aw config. Create it or fix the entry.
 
+## AW0409
+`--resume <id>` found no session whose id is, or starts with, the one given, or the session was made by an aw from before `--resume`, which kept no record to resume it from. `--resume last` found no session of the manifest selected here that ran in this directory and has a message. aw does not start a new session instead. `aw ls --sessions` lists the sessions that can be resumed; `--resume <id>` works from any directory. A session kept in another state directory is found when you give the same `--state-dir`, or name the manifest that moves it with `-m`.
+
 ## Usage
 
 ## AW0500
@@ -537,6 +543,12 @@ A test case without `[[call]]` makes the default call of one kind, and the compo
 
 ## AW0507
 `--kind` picks which of a component's hook interfaces to use, and the component does not export the one given. `aw inspect` lists the kinds it exports; pick one of them, or leave `--kind` out when it exports one.
+
+## AW0508
+`--resume` takes a session's id or the start of one, at least 8 characters, and the start given is that of several sessions: ids begin with the time a session started, so sessions started within about a minute share it. The error lists them. Give more characters, or the whole id; `aw ls --sessions` shows which is which.
+
+## AW0509
+A resumed session runs the manifest it was started with, and the command line names another one with `-m` or `aw run <name>`. Leave the manifest out, or start a new session with the one you named.
 
 ## Interrupts
 

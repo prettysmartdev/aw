@@ -21,6 +21,7 @@ struct Chat {}
 #[aw::hook]
 impl aw::Driver for Chat {
     async fn run(&self) -> aw::Result<()> {
+        aw::driver::close_dangling_calls()?;
         while let Some(message) = aw::input::next().await? {
             aw::Conversation::append(&message)?;
             let messages = aw::Conversation::load().into_messages();
@@ -40,6 +41,7 @@ impl aw::Driver for Chat {
 - List tools with `req.tools = aw::tools::list().await?` before preparing each request. In particular, rebuild the tool list when `aw::turn::step().await?` returns `aw::turn::StepOutcome::Reloaded` so the model sees the tools available for its next completion.
 - Record every message with `aw::Conversation::append` and build each request from `aw::Conversation::load()`: the conversation is the session's one shared record, which other hooks read and compaction may replace between requests. Only the driver writes it without a grant.
 - Tell the output stack about the session with `aw::output::notify`: `Event::SessionStart`, `TurnStart` and `TurnEnd` around each turn, `Event::Tool` for each tool call, `Event::Error` for a failure that ended a turn, and `SessionEnd`, also when the session fails. A completion's own failure is already in the stream `aw::driver::render` showed; do not repeat it.
+- Call `aw::driver::close_dangling_calls()?` once, before the first `aw::input::next()`. A session may be resumed (`aw --resume`) after aw was killed during a turn; this answers each tool call left without a result with `not run: the session ended before this call finished`, which model providers require. Never run those calls again or resend the last message: wait for the user. It does nothing in a new session.
 - A `Completion` with `interrupted` set holds what arrived before the user pressed Ctrl-C, without tool calls.
 - Call `aw::input::next()` to start a turn. When it returns, run-time setting changes take effect and aw processes any manifest reload still queued.
 - To let eligible manifest reloads apply during a turn, call `aw::turn::step().await?` between tool steps. Wait for every tool call of the step to return, including concurrent calls, and append all the results before calling `step`. Request the next completion after it returns. Only batches affecting model, context, tools or gate hooks, with no `[aw]` changes or restart, may apply here. Drivers that omit `step` reload at the turn boundary.

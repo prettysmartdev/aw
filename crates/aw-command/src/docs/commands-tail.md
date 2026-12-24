@@ -42,7 +42,7 @@ When a hook that may start programs (a `process` grant) names a `file` in its co
 | config | `manifests/` | named manifests and their locks |
 | cache | `cache/` | compiled components, `compiled/<digest>-<engine>.cwasm`, shared by every manifest; safe to delete |
 | data | `data/` | data components keep across sessions |
-| state | `state/` | `sessions/<id>/`, each session: its conversation (`conversation.jsonl`, its blobs in `blobs/`), each hook's `aw:host/state` values (`hooks/<hook>/<key>`) and the `lock` the running aw holds; `logs/<manifest>/<id>.jsonl`, its log; `history/<manifest>-<hash>`, the chat's line history |
+| state | `state/` | `sessions/<id>/`, each session: its conversation (`conversation.jsonl`, its blobs in `blobs/`), each hook's `aw:host/state` values (`hooks/<hook>/<key>`), what it runs (`session.json`) and the `lock` the running aw holds; `logs/<manifest>/<id>.jsonl`, its log; `history/<manifest>-<hash>`, the chat's line history |
 
 Each of state, data and cache moves with its flag, then its `AW_*` variable; state and data also with `[aw.paths]` in the manifest. A manifest cannot move the cache, because aw runs the compiled code in it natively. The log file moves with `--log-file`, then `AW_LOG_FILE`, then `file` in the manifest's `[aw.log]`. Apart from its lock file, aw writes nothing next to a manifest.
 

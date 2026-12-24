@@ -211,6 +211,16 @@ pub enum EngineError {
         /// The session directory.
         dir: PathBuf,
     },
+    /// The session to resume does not exist, or has no record to resume it
+    /// from.
+    #[error("no session matches {id}")]
+    NoSession {
+        /// The session's id.
+        id: String,
+    },
+    /// The record of the session to resume cannot be used.
+    #[error(transparent)]
+    Record(aw_data::session::SessionRecordError),
     /// The driver hook trapped or broke a limit, ending the session.
     #[error(transparent)]
     HookFailed(HookFailure),
@@ -585,6 +595,24 @@ impl From<aw_data::session::ConversationError> for EngineError {
         match error {
             aw_data::session::ConversationError::Io { path, source, .. } => Self::Write { path, source },
             error => Self::Conversation(error),
+        }
+    }
+}
+
+impl From<aw_data::session::SessionRecordError> for EngineError {
+    fn from(error: aw_data::session::SessionRecordError) -> Self {
+        match error {
+            aw_data::session::SessionRecordError::Io { path, source } => Self::Read { path, source },
+            error => Self::Record(error),
+        }
+    }
+}
+
+impl From<aw_data::session::StateReadError> for EngineError {
+    fn from(error: aw_data::session::StateReadError) -> Self {
+        Self::Read {
+            path: error.path,
+            source: error.source,
         }
     }
 }

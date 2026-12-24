@@ -41,6 +41,7 @@ mod models;
 mod new;
 mod prepare;
 mod reload;
+mod resume;
 mod run;
 mod settings;
 mod style;
@@ -77,7 +78,7 @@ pub use inspect::{
     InspectedTool, Inspection,
 };
 pub use jsonl::{error_line, notice_line, status_line};
-pub use ls::{ListedManifest, LsCommand, LsCommandBuilder, LsFrontend, ManifestList};
+pub use ls::{ListedManifest, ListedSession, LsCommand, LsCommandBuilder, LsFrontend, ManifestList, SessionList};
 pub use new::{Created, NewCommand, NewCommandBuilder, SCAFFOLD_KINDS};
 pub use reload::{ApprovalLine, ApprovalRequest, ReloadApproval};
 pub use run::{RunCommand, RunCommandBuilder, RunFrontend, RunOutcome};
@@ -283,6 +284,7 @@ impl Command {
                     .target(target.clone())
                     .prompt(invocation.text(FlagId::Prompt).map(str::to_string))
                     .stdio(invocation.switch(FlagId::Stdio))
+                    .resume(invocation.text(FlagId::Resume).map(str::to_string))
                     .flags(invocation.settings.clone())
                     .interrupts(interrupts.clone());
                 match run.clone().build() {
@@ -320,7 +322,13 @@ impl Command {
                     .build()?,
             ),
             CommandId::Check => Command::Check(CheckCommand::builder(env).target(target).json(json).build()?),
-            CommandId::Ls => Command::Ls(LsCommand::builder(env).json(json).build()?),
+            CommandId::Ls => Command::Ls(
+                LsCommand::builder(env)
+                    .target(target)
+                    .sessions(invocation.switch(FlagId::Sessions))
+                    .json(json)
+                    .build()?,
+            ),
             CommandId::New => {
                 let kind = kind.ok_or(UsageError::MissingKind {
                     choices: &HookKind::NAMES,

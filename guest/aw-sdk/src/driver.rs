@@ -7,7 +7,10 @@ use std::mem;
 
 use futures::{FutureExt, pin_mut, select_biased};
 
-use crate::{Events, Message, ModelEvent, Part, Result, Role, StopReason, Thinking, ToolCall, Usage, output};
+use crate::{
+    Conversation, Events, Message, ModelEvent, Part, Result, Role, StopReason, Thinking, ToolCall, ToolResult, Usage,
+    output,
+};
 
 /// The agent loop. Exactly one driver runs per session; it calls the other
 /// hooks through [`crate::input`], [`crate::context`], [`crate::model`],
@@ -205,6 +208,69 @@ impl Assembler {
     }
 }
 
+/// What a tool call is answered with when its session ended before it did.
+const UNFINISHED: &str = "not run: the session ended before this call finished";
+
+/// Answers the tool calls at the end of the conversation that have no
+/// result, as an aw that was killed during a turn leaves them, each with the
+/// error `not run: the session ended before this call finished`. Model
+/// providers refuse a conversation in which a tool call has no result.
+///
+/// A driver calls it once, before it waits for its first input, so that a
+/// session resumed with `aw --resume` can go on. It runs no tool and sends
+/// nothing to the model; when every call has its result, as in a new
+/// session, it changes nothing.
+///
+/// ```no_run
+/// # async fn demo() -> aw::Result<()> {
+/// aw::driver::close_dangling_calls()?;
+/// while let Some(message) = aw::input::next().await? {
+///     aw::Conversation::append(&message)?;
+///     // …
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub fn close_dangling_calls() -> Result<()> {
+    let results = dangling(Conversation::load().messages());
+    if results.is_empty() {
+        return Ok(());
+    }
+    Conversation::append(&Message::tool_results(results))
+}
+
+/// A result for each call of the last assistant message that has none,
+/// when nothing but tool results follows that message.
+fn dangling(messages: &[Message]) -> Vec<ToolResult> {
+    let answers = messages
+        .iter()
+        .rev()
+        .take_while(|message| message.role == Role::Tool)
+        .count();
+    let (before, answers) = messages.split_at(messages.len() - answers);
+    let Some(asked) = before.last().filter(|message| message.role == Role::Assistant) else {
+        return Vec::new();
+    };
+    let answered: Vec<&str> = answers
+        .iter()
+        .flat_map(|message| &message.parts)
+        .filter_map(|part| match part {
+            Part::ToolResult(result) => Some(result.call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    asked
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::ToolCall(call) if !answered.contains(&call.id.as_str()) => {
+                Some(ToolResult::error(&call.id, UNFINISHED))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[doc(hidden)]
 pub mod export {
     use super::Driver;
@@ -262,6 +328,39 @@ mod tests {
         assert_eq!(completion.message.parts, vec![Part::Text("Partial".into())]);
         assert!(completion.calls.is_empty());
         assert!(completion.interrupted);
+    }
+
+    fn asked(ids: &[&str]) -> Message {
+        let calls = ids.iter().map(|id| Part::ToolCall(ToolCall::new(*id, "shell", "{}")));
+        Message::new(Role::Assistant, calls.collect::<Vec<_>>())
+    }
+
+    fn answered(ids: &[&str]) -> Message {
+        Message::tool_results(ids.iter().map(|id| ToolResult::ok(*id, "done")).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn calls_the_session_ended_before_are_dangling() {
+        let ids = |messages: &[Message]| -> Vec<String> {
+            dangling(messages).into_iter().map(|result| result.call_id).collect()
+        };
+        let user = Message::user("go");
+        assert_eq!(ids(&[user.clone(), asked(&["a", "b"])]), ["a", "b"]);
+        assert_eq!(ids(&[asked(&["a", "b", "c"]), answered(&["b"])]), ["a", "c"]);
+        assert_eq!(ids(&[asked(&["a", "b"]), answered(&["a"]), answered(&["b"])]), [""; 0]);
+        for settled in [
+            vec![],
+            vec![user.clone()],
+            vec![asked(&["a"]), answered(&["a"]), user.clone()],
+            vec![answered(&["a"])],
+            // Not at the end: a result could no longer follow its call.
+            vec![asked(&["a"]), user],
+        ] {
+            assert_eq!(dangling(&settled), [], "{settled:?}");
+        }
+        let result = dangling(&[asked(&["a"])]).remove(0);
+        assert!(result.is_error);
+        assert_eq!(result.text(), "not run: the session ended before this call finished");
     }
 
     #[test]

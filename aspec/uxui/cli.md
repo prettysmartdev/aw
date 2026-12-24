@@ -246,7 +246,20 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   ```
 - When Ctrl-C stops a turn, or the turn fails, the messages still queued come back into the input line as editable text: the next prompt starts with the text typed and not sent, then each queued message, oldest first, on lines of its own, then anything sent after the stop, the cursor at the end. From the stop on, the driver can no longer take them, and nothing more goes out until the user presses Enter, which sends the whole line as one message. Messages the driver already took are part of the conversation and do not come back. The restored text takes the place of any suggestion.
 - Ctrl-C on an empty prompt shows `Press Ctrl-C again to exit`; a second within two seconds exits. Ctrl-D exits.
-- On exit, one dim line with the session id, so the session can be found in the aw home.
+- On exit, one dim line with the session id, so the session can be found in the aw home and resumed: `session 0193f3c2-…`, and ` (resumed)` after it for a session that was.
+
+### Resuming
+- `--resume <id|last>`, on `aw` and `aw run`, carries on an earlier session, also with `-p`, piped input and `-s`. `<id>` is a session's id or a prefix of at least 8 characters that only it has. `last` is the most recently used session of the selected manifest that ran in the current directory and has a message.
+- aw never starts a new session when it cannot resume: no match is AW0409 (exit 4), several matches AW0508, which lists them, a manifest named that is not the session's AW0509, naming both, an unknown record version AW0155, and a session another aw runs AW0221.
+- Before the prompt, in this order, each line only when it applies but the first. All are dim but the warning:
+  ```
+  resumed session 0193f3c2-…, 14 messages
+  warning: "always" approvals from this session still apply (gate); start a new session to be asked again
+  the driver changed since this session last ran
+  this session last ran in ~/src/a and now runs in ~/src/b
+  ```
+  The warning names each hook that joins only `gate` and has stored state.
+- `aw ls --sessions` lists the sessions that can be resumed, the most recently used first: id, manifest, directory, when it was last used (UTC, to the minute), and `in use` when another aw runs it. `--json` gives `{"sessions": [{"id", "manifest", "directory", "last_used", "in_use"}]}`.
 
 ### Non-interactive runs
 - `aw run -p "…"` runs one prompt to completion and exits.
@@ -267,6 +280,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Named manifests live in `manifests/<name>.toml` with `<name>.lock` beside them. A project's `aw.toml` keeps its `aw.lock` beside it.
 - Manifest selection, first match wins: `-m, --manifest <path>` → `aw run <name>` → `$AW_MANIFEST` (path or name) → `./aw.toml` → `manifests/default.toml`.
 - Session state, logs, plugin data (`<data>/plugins/<name>`) and the cache live in the aw home. Each location can be moved with a flag (`--state-dir`, `--data-dir`, `--cache-dir`, `--log-file`), then an `AW_*` variable, then `[aw.paths]` in the manifest, except the cache: a manifest cannot move it (`[aw.paths] cache` is AW0102), because aw runs the compiled code in it natively.
+- Each session lives in `sessions/<id>/` in the state directory: its conversation, its hooks' state, its lock and its record `session.json`, which `--resume` and `aw ls --sessions` read (`docs/06-wit-interfaces.md`). The record names the manifest, so `--resume <id>` needs no selection; naming another manifest is an error.
 - A manifest aw picked up without being told to (`./aw.toml`, or a path in `$AW_MANIFEST`) is approved before anything of it is fetched, written or run. The first time, aw prints what it adds to the defaults and its text, and asks:
   ```
   ? aw has not run ./aw.toml before. It is not one you chose with -m, and it decides what the agent can do:

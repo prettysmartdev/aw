@@ -211,3 +211,39 @@ fn a_prompt_shows_each_tool_call_as_a_start_line_and_an_end_line() {
     assert!(lines.contains(&"probe fail = \"boom\": started"), "{stderr}");
     assert_eq!(lines[failed + 1].trim(), "boom", "{stderr}");
 }
+
+#[test]
+fn a_resumed_prompt_continues_the_conversation_with_the_sessions_own_manifest_and_flags() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("hello"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    run(&home).args(["-p", "hi"]).assert().success();
+    let session = std::fs::read_dir(home.aw_home().join("state/sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .next()
+        .unwrap();
+
+    // Elsewhere, where no manifest is found: `--model` is a flag of the
+    // session's manifest.
+    let there = home.root().join("there");
+    std::fs::create_dir(&there).unwrap();
+    run(&home)
+        .current_dir(&there)
+        .args([
+            "--resume",
+            &session[..13],
+            "--model",
+            "claude-haiku-5-5",
+            "-p",
+            "thanks",
+        ])
+        .assert()
+        .success()
+        .stdout("Done.\n");
+    let request = &fake.requests()[1];
+    assert_eq!(request.body["model"], "claude-haiku-5-5");
+    let sent = request.transcript();
+    assert!(sent.contains("user: text \"hi\"\nassistant: "), "{sent}");
+    assert!(sent.ends_with("user: text \"thanks\""), "{sent}");
+}

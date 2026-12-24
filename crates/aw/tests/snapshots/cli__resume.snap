@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"--resume\", &id]))"
+---
+exit: 0
+--- stdout
+--- stderr
+resumed session [SESSION], 0 messages
+session [SESSION] (resumed)

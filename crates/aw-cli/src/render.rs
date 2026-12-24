@@ -3,7 +3,8 @@
 use std::fmt::Write as _;
 
 use aw_command::{
-    ApprovalRequest, CheckReport, Inspection, LogLevel, ManifestList, OutputStyle, Question, Report, Status, StatusKind,
+    ApprovalRequest, CheckReport, Inspection, ListedSession, LogLevel, ManifestList, OutputStyle, Question, Report,
+    SessionList, Status, StatusKind,
 };
 
 /// A style from the palette in `cli.md`.
@@ -166,6 +167,11 @@ impl Painter {
     /// The named manifests.
     pub(crate) fn manifests(&self, list: &ManifestList) -> String {
         self.finish(&self.raw_manifests(list))
+    }
+
+    /// The sessions that can be resumed.
+    pub(crate) fn sessions(&self, list: &SessionList) -> String {
+        self.finish(&self.raw_sessions(list))
     }
 
     /// A component, as `aw inspect` shows it.
@@ -508,6 +514,34 @@ impl Painter {
                     self.paint(&format!("{:width$}", manifest.name), Paint::Name),
                     self.paint(&manifest.path, Paint::Dim)
                 )
+            })
+            .collect()
+    }
+
+    fn raw_sessions(&self, list: &SessionList) -> String {
+        let width = |text: fn(&ListedSession) -> &String| {
+            list.sessions
+                .iter()
+                .map(|session| text(session).chars().count())
+                .max()
+                .unwrap_or(0)
+        };
+        let (manifest, directory) = (width(|session| &session.manifest), width(|session| &session.directory));
+        list.sessions
+            .iter()
+            .map(|session| {
+                let mut line = format!(
+                    "{}  {:manifest$}  {}  {}",
+                    self.paint(&session.id, Paint::Name),
+                    session.manifest,
+                    self.paint(&format!("{:directory$}", session.directory), Paint::Dim),
+                    self.paint(&session.last_used_text(), Paint::Dim)
+                );
+                if session.in_use {
+                    line.push_str("  in use");
+                }
+                line.push('\n');
+                line
             })
             .collect()
     }

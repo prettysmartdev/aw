@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use aw_data::manifest::SourceRef;
-use aw_data::{DefaultHook, Defaults};
+use aw_data::session::{ConversationLog, Message, Part, Role, SessionLock, SessionRecord};
+use aw_data::{DefaultHook, Defaults, ProcessEnv};
 use aw_engine::{DeniedCapability, EngineError, SessionEvent};
 use aw_test::{MANIFEST_HEADER, ScriptedTerminal, TestHome, fixture, hook};
 
@@ -271,6 +272,7 @@ fn a_session_writes_only_inside_the_aw_home_and_the_lock() {
             !(file.starts_with("home/cache/compiled/") && file.ends_with(".cwasm")
                 || *file == &format!("home/state/sessions/{id}/hooks/driver/trace")
                 || *file == &format!("home/state/sessions/{id}/lock")
+                || *file == &format!("home/state/sessions/{id}/session.json")
                 || *file == &format!("home/state/logs/aw/{id}.jsonl")
                 || *file == "work/aw.toml"
                 || *file == "work/aw.lock")
@@ -603,4 +605,94 @@ fn an_sdk_input_hook_with_nothing_queued_waits_without_trapping() {
         assert_eq!(hook.take_waiting().await.unwrap().unwrap(), []);
         hook.stop().await;
     });
+}
+
+#[test]
+fn a_resumed_session_keeps_its_conversation_and_says_what_changed() {
+    let home = TestHome::new();
+    let text = manifest(&[
+        driver(""),
+        input(r#"["hi"]"#),
+        hook("model", "model", "model", "config = { reply = 'hello' }"),
+        hook("output", "output", "output", ""),
+    ]);
+    let resolved = home.resolve(&text);
+    let first = home.run(&resolved);
+    let id = first.outcome().id.clone();
+    assert_eq!(first.resumed, None);
+    let dir = resolved.paths().session_dir(&id);
+    let record = SessionRecord::load(&dir).unwrap().unwrap();
+    assert_eq!(record.id, id);
+    assert_eq!(record.cwd, home.env().cwd());
+    assert_eq!(record.manifest.path, resolved.manifest_path());
+    assert_eq!(record.driver.hook, "driver");
+    let bytes = std::fs::read(dir.join("session.json")).unwrap();
+    // The fixture driver keeps no conversation.
+    let said = |role, text: &str| Message {
+        role,
+        parts: vec![Part::Text { text: text.into() }],
+    };
+    let before = [said(Role::User, "hi"), said(Role::Assistant, "hello")];
+    ConversationLog::open(&dir).unwrap().0.append(&before).unwrap();
+
+    let again = home.resume(&resolved, &home.env(), &id);
+    assert_eq!(again.outcome().id, id);
+    let resumed = again.resumed.unwrap();
+    assert_eq!(resumed.messages, before.len());
+    assert_eq!((resumed.driver_changed, resumed.moved_from), (false, None));
+    let (_, after) = ConversationLog::open(&dir).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(
+        std::fs::read(dir.join("session.json")).unwrap(),
+        bytes,
+        "nothing changed"
+    );
+
+    // Another build of the driver, in another directory: said, and recorded.
+    let rebuilt = home.work_dir().join("driver.wasm");
+    let mut wasm = std::fs::read(fixture("driver")).unwrap();
+    wasm.extend_from_slice(b"\x00\x05\x04test");
+    std::fs::write(&rebuilt, wasm).unwrap();
+    let resolved =
+        home.resolve(&text.replace(&fixture("driver").display().to_string(), &rebuilt.display().to_string()));
+    let there = home.root().join("there");
+    std::fs::create_dir(&there).unwrap();
+    let env = ProcessEnv::new(&there).with_var("AW_HOME", home.aw_home().to_string_lossy());
+    std::fs::remove_file(resolved.lock_path()).unwrap();
+    let resumed = home.resume(&resolved, &env, &id).resumed.unwrap();
+    assert!(resumed.driver_changed);
+    assert_eq!(resumed.moved_from.as_deref(), Some(home.env().cwd()));
+    let moved = SessionRecord::load(&dir).unwrap().unwrap();
+    assert_ne!(moved.driver.digest, record.driver.digest);
+    assert_eq!((moved.created, moved.cwd), (record.created, there));
+}
+
+#[test]
+fn a_session_that_is_missing_or_in_use_is_not_resumed_and_nothing_is_written() {
+    let home = TestHome::new();
+    let resolved = home.resolve(&manifest(&[
+        driver(""),
+        input(r#"["hi"]"#),
+        hook("model", "model", "model", ""),
+        hook("output", "output", "output", ""),
+    ]));
+    let missing = home.resume(&resolved, &home.env(), "0193f3c2");
+    assert!(matches!(missing.result, Err(EngineError::NoSession { .. })));
+    assert!(!resolved.paths().session_dir("0193f3c2").exists());
+
+    let id = home.run(&resolved).outcome().id.clone();
+    let dir = resolved.paths().session_dir(&id);
+    let files = || {
+        let mut files = home.files();
+        files.sort();
+        files
+    };
+    let before = files();
+    let record = std::fs::read(dir.join("session.json")).unwrap();
+    let lock = SessionLock::acquire(&dir).unwrap();
+    let held = home.resume(&resolved, &home.env(), &id);
+    assert!(matches!(held.result, Err(EngineError::SessionInUse { .. })));
+    assert_eq!(files(), before);
+    assert_eq!(std::fs::read(dir.join("session.json")).unwrap(), record);
+    drop(lock);
 }

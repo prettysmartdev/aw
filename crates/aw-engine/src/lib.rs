@@ -69,5 +69,6 @@ pub use manifest::{AppliesAt, EditSummary, ManifestAnswer, ManifestCall, Manifes
 pub use runtime::Runtime;
 pub use sandbox::InstanceGuard;
 pub use session::{
-    Activity, Rejection, Reload, ReloadAnswer, Session, SessionBuilder, SessionEvent, SessionFrontend, SessionOutcome,
+    Activity, Rejection, Reload, ReloadAnswer, Resumed, Session, SessionBuilder, SessionEvent, SessionFrontend,
+    SessionOutcome,
 };
