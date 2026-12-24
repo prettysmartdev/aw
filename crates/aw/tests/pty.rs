@@ -2675,7 +2675,7 @@ fn an_always_answer_survives_a_resume_with_a_warning() {
     expect(&mut aw, &format!("resumed session {id}, 4 messages"));
     expect(
         &mut aw,
-        "warning: \"always\" approvals from this session still apply (gate)",
+        "warning: this session has saved \"always\" approvals (gate); a new session starts without them",
     );
     expect(&mut aw, PROMPT);
     aw.send("read them again\r").unwrap();

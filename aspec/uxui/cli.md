@@ -282,11 +282,11 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Before the prompt, in this order, each line only when it applies but the first. All are dim but the warning:
   ```
   resumed session 0193f3c2-…, 14 messages
-  warning: "always" approvals from this session still apply (gate); start a new session to be asked again
+  warning: this session has saved "always" approvals (gate); a new session starts without them
   the driver changed since this session last ran
   this session last ran in ~/src/a and now runs in ~/src/b
   ```
-  The warning names each hook that joins only `gate` and has stored state.
+  The warning names each hook that joins only `gate` and has stored state. It says what is stored, not what the gate will do with it: the default gate uses the answers only in approval mode `ask`.
 - `aw ls --sessions` lists the sessions that can be resumed, the most recently used first: id, manifest, directory, when it was last used (UTC, to the minute), and `in use` when another aw runs it. `--json` gives `{"sessions": [{"id", "manifest", "directory", "last_used", "in_use"}]}`.
 
 ### Non-interactive runs
@@ -335,6 +335,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Flags use `--kebab-case`; boolean flags have no value; every flag with an environment variable shows it.
 - `--message` and `-p` take free text: the argument after them is always their value, also `--help`, `-p`, `--` or `- fix the tests`. The value of any other flag cannot start with `-` unless it is written with `=`.
 - Flags a manifest's hooks declare (settings, such as `--model`) apply to `aw` and `aw run` only. `aw --help` and `aw run --help` list them after aw's own, under "From your manifest:", each with its doc, its choices and the hook that declares it; they come from the components' metadata (local files, the cache, or the published table for default components), so an uncached registry component adds none until it is fetched. A switch (`bool`) takes no value, or `--flag=false`. A flag's value is checked against its type before anything starts (AW0138), and a flag no hook declares is the unknown-flag usage error.
+- `--append-system` (the default context hook's setting `append_system`) adds text after the system prompt for one run. It comes after that hook's own prompt and the text of the context hooks below it. A context hook above it that adds text after the ones below, as `aw-skills` and `aw-openresponses` do, still comes later, so text that changes during a session stays at the end.
 - `aw --version` (`-V`) prints `aw <version>`; like every flag it comes from the catalogue.
 - A command line aw cannot read is AW0500 with one sentence naming what is wrong (an unknown command or flag, a missing value or argument, a value outside its choices, listing them) and a fix pointing at `aw --help` or the command's own help. The parser's own words are never shown.
 - `docs/07-command-reference.md` lists every environment variable aw reads, from the catalogue.
