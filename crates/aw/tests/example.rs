@@ -375,6 +375,29 @@ fn only_a_hook_with_the_opt_in_reaches_an_added_directory() {
 }
 
 #[test]
+fn flags_before_run_take_effect() {
+    let home = TestHome::new();
+    let path = home.root().canonicalize().unwrap().join("api/notes.txt");
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("write_file", json!({"path": path, "content": "buy bread\n"})),
+        Reply::fixture("done"),
+    ]);
+    let fs = r#"{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }"#;
+    let notes = example_with_fs(&home, &fake, fs);
+    // `--approval` is a flag of the manifest's gate.
+    let output = aw(&home)
+        .env("ANTHROPIC_API_KEY", "sk-test")
+        .args(["--add-dir", "../api", "--approval", "allow-all", "-p", "edit the notes"])
+        .arg("run")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let first = fake.requests()[0].transcript();
+    assert!(first.ends_with(r#"user: text "edit the notes""#), "{first}");
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "buy bread\n");
+}
+
+#[test]
 fn a_read_only_opt_in_refuses_every_write_to_an_added_directory() {
     let home = TestHome::new();
     let root = home.root().canonicalize().unwrap();

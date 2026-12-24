@@ -189,6 +189,8 @@ fn errors_render_with_code_pointer_and_fix() {
             vec!["run"],
         ),
         ("bad_flag", agent(), vec!["run", "--frobnicate"]),
+        ("run_flag_before_check", agent(), vec!["-p", "x", "check"]),
+        ("flag_on_both_sides", agent(), vec!["-p", "x", "run", "-p", "y"]),
         ("named_not_found", agent(), vec!["run", "work"]),
     ];
     for (name, text, args) in cases {
