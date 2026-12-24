@@ -411,6 +411,8 @@ pub(crate) fn assess(
                 changes,
                 diff: aw_data::visible_lines(&classification.diff),
                 question: "Trust this manifest?".to_string(),
+                // Answered by a whole line, which takes no confirmation.
+                confirm: String::new(),
             }
         }
         None => {
@@ -455,6 +457,8 @@ pub(crate) fn assess(
                 changes,
                 diff,
                 question: "Trust this manifest?".to_string(),
+                // Answered by a whole line, which takes no confirmation.
+                confirm: String::new(),
             }
         }
     };

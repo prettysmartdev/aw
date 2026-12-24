@@ -156,6 +156,48 @@ impl<O: Write, E: Write> InspectFrontend for Terminal<O, E> {
     }
 }
 
+impl<O: Write, E: Write> Terminal<O, E> {
+    /// Reads the answer to an approval whose question is on screen, the
+    /// cursor after it. `y` shows the request's confirmation on the
+    /// question's line and Enter then gives yes, so one key typed for the
+    /// chat cannot approve by itself. While the confirmation shows, another
+    /// `y` changes nothing and any other key returns to the question, where
+    /// nothing has been answered yet. At the question, any other key is no.
+    async fn read_approval(&mut self, console: &dyn Console, request: &ApprovalRequest) -> Result<bool, TerminalError> {
+        loop {
+            if !matches!(console.read_key().await?, Key::Char('y' | 'Y')) {
+                return Ok(false);
+            }
+            let confirm = self.err_painter.approval_confirm(request);
+            self.err(&confirm);
+            // Whatever ends the confirmation, the question takes its line
+            // back: for the answer, or to be asked again.
+            let key = loop {
+                match console.read_key().await {
+                    Ok(Key::Char('y' | 'Y')) => {}
+                    other => break other,
+                }
+            };
+            self.approval_question(request);
+            if matches!(key?, Key::Enter) {
+                return Ok(true);
+            }
+        }
+    }
+
+    /// Puts the question back on its line in place of the confirmation:
+    /// over it on a terminal, on a line of its own elsewhere.
+    fn approval_question(&mut self, request: &ApprovalRequest) {
+        let back = if self.err_painter.style().terminal {
+            "\r\x1b[2K"
+        } else {
+            "\n"
+        };
+        let question = self.err_painter.approval_question(request);
+        self.err(&format!("{back}{question}"));
+    }
+}
+
 impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
     fn approve<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Result<bool, TerminalError>> {
         Box::pin(async move {
@@ -181,12 +223,7 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
                 text.insert_str(0, "\r\x1b[2K");
             }
             self.err(&text);
-            // `y`, then Enter: one key typed for the chat cannot approve by
-            // itself.
-            let answer = match console.read_key().await {
-                Ok(Key::Char('y' | 'Y')) => console.read_key().await.map(|key| matches!(key, Key::Enter)),
-                other => other.map(|_| false),
-            };
+            let answer = self.read_approval(console.as_ref(), request).await;
             self.err(if matches!(answer, Ok(true)) { "yes\n" } else { "no\n" });
             if let Some(block) = &self.block {
                 block.hold(false);
@@ -265,5 +302,256 @@ impl<O: Write, E: Write> CheckFrontend for Terminal<O, E> {
     fn report(&mut self, report: &CheckReport) {
         let text = self.out_painter.check(report);
         self.out(&text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::io;
+    use std::sync::Mutex;
+
+    use aw_command::{ApprovalLine, ConsoleInfo, LineStart, OutputStyle, StatusLine, StreamInfo, TerminalStream};
+    use futures::future::BoxFuture;
+
+    use super::*;
+
+    /// A console whose keys are scripted. A key read past the script is an
+    /// error, so a test fails instead of waiting.
+    struct Keys(Mutex<VecDeque<Result<Key, TerminalError>>>);
+
+    impl Keys {
+        fn new(keys: impl IntoIterator<Item = Result<Key, TerminalError>>) -> Arc<Self> {
+            Arc::new(Self(Mutex::new(keys.into_iter().collect())))
+        }
+
+        fn left(&self) -> usize {
+            self.0.lock().map(|keys| keys.len()).unwrap_or_default()
+        }
+    }
+
+    impl Console for Keys {
+        fn info(&self) -> ConsoleInfo {
+            let stream = StreamInfo {
+                terminal: true,
+                color: false,
+                columns: Some(80),
+            };
+            ConsoleInfo {
+                output: stream,
+                status: stream,
+                unicode: true,
+                input_terminal: true,
+            }
+        }
+
+        fn read_line(&self, _: String, _: LineStart) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
+            let key = self.0.lock().ok().and_then(|mut keys| keys.pop_front());
+            Box::pin(
+                async move { key.unwrap_or_else(|| Err(TerminalError::Io("the script ran out of keys".to_string()))) },
+            )
+        }
+
+        fn read_input(&self) -> BoxFuture<'static, io::Result<String>> {
+            Box::pin(async { Ok(String::new()) })
+        }
+
+        fn write(&self, _: TerminalStream, _: &str) -> Result<(), TerminalError> {
+            Ok(())
+        }
+
+        fn status(&self, _: Status) {}
+
+        fn status_lines(&self, _: Vec<StatusLine>) {}
+    }
+
+    const TERMINAL: OutputStyle = OutputStyle {
+        color: false,
+        terminal: true,
+        unicode: true,
+    };
+    const COLOR: OutputStyle = OutputStyle {
+        color: true,
+        terminal: true,
+        unicode: true,
+    };
+    const ASCII: OutputStyle = OutputStyle {
+        color: false,
+        terminal: true,
+        unicode: false,
+    };
+    const PLAIN: OutputStyle = OutputStyle {
+        color: false,
+        terminal: false,
+        unicode: false,
+    };
+
+    const CONFIRM: &str = "yes: press Enter to apply, any other key to go back";
+
+    fn request() -> ApprovalRequest {
+        ApprovalRequest {
+            title: "The manifest changed. These changes widen what the agent can do:".to_string(),
+            changes: vec![ApprovalLine {
+                text: "fs: http evil.example:443 (new)".to_string(),
+                widening: true,
+            }],
+            diff: String::new(),
+            question: "Apply?".to_string(),
+            confirm: CONFIRM.to_string(),
+        }
+    }
+
+    /// Asks `request()` of a terminal styled `style` whose keys are `keys`:
+    /// the answer, what stderr got, and how many keys were not read.
+    fn approve(
+        style: OutputStyle,
+        keys: Vec<Result<Key, TerminalError>>,
+    ) -> (Result<bool, TerminalError>, String, usize) {
+        let console = Keys::new(keys);
+        let mut terminal = Terminal {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            out_painter: Painter::new(style),
+            err_painter: Painter::new(style),
+            env: ProcessEnv::default(),
+            verbose: false,
+            live: None,
+            block: None,
+            console: Some(Arc::clone(&console) as Arc<dyn Console>),
+            jsonl: false,
+        };
+        let answer = futures::executor::block_on(terminal.approve(&request()));
+        (
+            answer,
+            String::from_utf8_lossy(&terminal.stderr).into_owned(),
+            console.left(),
+        )
+    }
+
+    const Y: Result<Key, TerminalError> = Ok(Key::Char('y'));
+    const N: Result<Key, TerminalError> = Ok(Key::Char('n'));
+    const ENTER: Result<Key, TerminalError> = Ok(Key::Enter);
+
+    /// The question's line as a terminal without colour shows it.
+    const QUESTION: &str = "? Apply?  [y/N]  ";
+    /// Back to the start of the line, which is erased.
+    const BACK: &str = "\r\x1b[2K";
+
+    #[test]
+    fn y_then_enter_applies_and_shows_the_confirmation() {
+        let (answer, shown, left) = approve(TERMINAL, vec![Y, ENTER]);
+        assert_eq!(answer, Ok(true));
+        assert_eq!(left, 0);
+        let (_, asked) = shown.split_once("\n\n").unwrap();
+        assert_eq!(asked, format!("{QUESTION}{CONFIRM}{BACK}{QUESTION}yes\n"));
+    }
+
+    #[test]
+    fn capital_y_counts_as_y() {
+        let (answer, shown, _) = approve(TERMINAL, vec![Ok(Key::Char('Y')), ENTER]);
+        assert_eq!(answer, Ok(true));
+        assert!(shown.contains(CONFIRM), "{shown:?}");
+    }
+
+    #[test]
+    fn a_second_y_changes_nothing_and_enter_still_applies() {
+        let (answer, shown, left) = approve(TERMINAL, vec![Y, Y, Ok(Key::Char('Y')), ENTER]);
+        assert_eq!(answer, Ok(true));
+        assert_eq!(left, 0);
+        assert_eq!(
+            shown.matches(CONFIRM).count(),
+            1,
+            "the confirmation is shown once: {shown:?}"
+        );
+        assert!(shown.ends_with(&format!("{BACK}{QUESTION}yes\n")), "{shown:?}");
+    }
+
+    #[test]
+    fn another_key_after_y_returns_to_the_question_where_n_declines() {
+        let (answer, shown, left) = approve(TERMINAL, vec![Y, N, N]);
+        assert_eq!(answer, Ok(false));
+        assert_eq!(left, 0, "the key that goes back does not answer");
+        let (_, asked) = shown.split_once("\n\n").unwrap();
+        assert_eq!(asked, format!("{QUESTION}{CONFIRM}{BACK}{QUESTION}no\n"));
+    }
+
+    #[test]
+    fn the_question_can_be_confirmed_after_going_back() {
+        let (answer, shown, left) = approve(TERMINAL, vec![Y, Ok(Key::Escape), Y, ENTER]);
+        assert_eq!(answer, Ok(true));
+        assert_eq!(left, 0);
+        assert_eq!(shown.matches(CONFIRM).count(), 2, "{shown:?}");
+    }
+
+    #[test]
+    fn enter_alone_declines() {
+        let (answer, shown, left) = approve(TERMINAL, vec![ENTER, Y, ENTER]);
+        assert_eq!(answer, Ok(false));
+        assert_eq!(left, 2, "one key answers no");
+        assert!(!shown.contains(CONFIRM), "{shown:?}");
+        assert!(shown.ends_with(&format!("{QUESTION}no\n")), "{shown:?}");
+    }
+
+    #[test]
+    fn any_other_key_at_the_question_declines() {
+        for key in [Key::Char('n'), Key::Char('a'), Key::Escape, Key::Tab, Key::Up] {
+            let (answer, shown, _) = approve(TERMINAL, vec![Ok(key.clone())]);
+            assert_eq!(answer, Ok(false), "{key:?}");
+            assert!(shown.ends_with(&format!("{QUESTION}no\n")), "{key:?}: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_c_interrupts_at_the_question_and_after_y() {
+        let (answer, shown, _) = approve(TERMINAL, vec![Err(TerminalError::Interrupted)]);
+        assert_eq!(answer, Err(TerminalError::Interrupted));
+        assert!(shown.ends_with(&format!("{QUESTION}no\n")), "{shown:?}");
+
+        let (answer, shown, left) = approve(TERMINAL, vec![Y, Err(TerminalError::Interrupted), ENTER]);
+        assert_eq!(answer, Err(TerminalError::Interrupted));
+        assert_eq!(left, 1, "nothing is read after the interrupt");
+        assert!(
+            shown.ends_with(&format!("{QUESTION}{CONFIRM}{BACK}{QUESTION}no\n")),
+            "the confirmation does not stay: {shown:?}"
+        );
+    }
+
+    #[test]
+    fn the_confirmation_is_bold_with_colour() {
+        let (answer, shown, _) = approve(COLOR, vec![Y, ENTER]);
+        assert_eq!(answer, Ok(true));
+        let question = "\x1b[1;33m?\x1b[0m Apply?  \x1b[2m[y/N]\x1b[0m  ";
+        assert!(
+            shown.ends_with(&format!("{question}\x1b[1m{CONFIRM}\x1b[0m{BACK}{question}yes\n")),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn the_confirmation_is_the_same_text_without_unicode() {
+        let (answer, shown, _) = approve(ASCII, vec![Y, N, Y, ENTER]);
+        assert_eq!(answer, Ok(true));
+        assert!(shown.is_ascii() || shown.replace(BACK, "").is_ascii(), "{shown:?}");
+        assert!(
+            shown.ends_with(&format!(
+                "{QUESTION}{CONFIRM}{BACK}{QUESTION}{CONFIRM}{BACK}{QUESTION}yes\n"
+            )),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn without_cursor_movement_the_question_returns_on_a_new_line() {
+        let (answer, shown, _) = approve(PLAIN, vec![Y, N, Y, ENTER]);
+        assert_eq!(answer, Ok(true));
+        assert!(!shown.contains('\x1b'), "{shown:?}");
+        assert!(
+            shown.ends_with(&format!("{QUESTION}{CONFIRM}\n{QUESTION}{CONFIRM}\n{QUESTION}yes\n")),
+            "{shown:?}"
+        );
     }
 }
