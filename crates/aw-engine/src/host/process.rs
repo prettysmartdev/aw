@@ -688,6 +688,7 @@ mod tests {
                 host: dir.join("work"),
                 guest: "/work".into(),
                 mode: FsMode::ReadOnly,
+                added: false,
             }],
             default_cwd: Some(dir.join("work")),
             deadline: Duration::from_secs(1),
@@ -909,11 +910,13 @@ mod tests {
                 host: first.clone(),
                 guest: "/first".into(),
                 mode: FsMode::ReadOnly,
+                added: false,
             },
             Preopen {
                 host: dir.path().to_path_buf(),
                 guest: "/second".into(),
                 mode: FsMode::ReadWrite,
+                added: false,
             },
         ];
         let host = ProcessEnv::new("/where/aw/started");

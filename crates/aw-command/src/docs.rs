@@ -101,7 +101,7 @@ fn flag_table(flags: &[FlagSpec]) -> String {
     for flag in flags {
         let short = flag.short.map(|short| format!("-{short}, ")).unwrap_or_default();
         let value = match flag.kind {
-            FlagKind::Value { name, .. } => format!(" <{name}>"),
+            FlagKind::Value { name, .. } | FlagKind::Values { name } => format!(" <{name}>"),
             FlagKind::Switch | FlagKind::Count => String::new(),
         };
         let mut meaning = flag.help.to_string();

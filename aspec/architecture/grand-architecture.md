@@ -69,6 +69,7 @@ Values, file formats and resolution rules. No Wasmtime, no network, no terminal.
 - `ManifestLocator`: `-m` → name → `$AW_MANIFEST` → `./aw.toml` → `manifests/default.toml`; it marks a manifest the user did not choose (`./aw.toml`, a path in `$AW_MANIFEST`) as needing approval.
 - `TrustStore`: what the user approved of such a manifest (its text, lock, plugin digests and the digest of each `ReferencedFile`), kept in the state directory (`security.md` rule 26). Layer 2 decides when to ask.
 - `ReferencedFile`: a file a hook's config names that decides what the hook starts (`ResolvedManifest::referenced_files`), resolved to the host path as the hook's `fs` grants map it.
+- `AddedDirs`: the directories of `--add-dir`, checked and resolved once when the command line is read. `ResolvedManifest` puts them in the `Grants` of each hook whose entry names `{add-dir}`, after its other preopens and marked as added; `Grants` also keeps that the entry names it, a grant of its own that `classify` compares with or without a directory.
 - `rfc3339_millis`: the UTC timestamp format of log lines and JSON lines, so no layer needs a time crate.
 - `SourceRef` (`path`, `oci://`, `aw:<name>@<version>`; `oci://` plugins are a follow-up to #19), `OciReference`, registry credentials (`AW_REGISTRY_AUTH`) and digests.
 - `ComponentMetadata`: the metadata format version, aw version requirements, requested permissions, model `setup` presets (`ModelSetup`, which works out a preset's config, grants and endpoint) declared slash `commands` and `settings`, read from a component's custom sections.
@@ -107,7 +108,7 @@ What aw does, independent of how it is shown.
 - One type per command (`RunCommand`, `InitCommand`, `AddCommand`, `CheckCommand`, `InspectCommand`, `LsCommand`, `UpdateCommand`, `TrustCommand`, `CacheCommand`, `NewCommand`, `TestCommand`), built with everything it needs and run with its own frontend trait.
 - `AwError`: the error taxonomy. Each variant carries a stable code, an exit-code class, a message, an optional manifest span and a fix. Exit-code mapping is an exhaustive `match`.
 - First run: detecting that no manifest exists and driving setup through `InitFrontend`.
-- `ManifestTarget` finds and resolves the manifest a command works on; what a resolve takes besides the environment is one `ResolveInputs`. `CheckCommand`, `UpdateCommand` and `TrustCommand` have unset variables reported; every other command requires them.
+- `ManifestTarget` finds and resolves the manifest a command works on; what a resolve takes besides the environment is one `ResolveInputs`. It holds the `AddedDirs` of the run, so the start, every reload and every manifest edit resolve with the same ones. `CheckCommand`, `UpdateCommand` and `TrustCommand` have unset variables reported; every other command requires them.
 - `UsageError`: what is wrong with a command line, typed by the frontend's parser and worded here, with the choices a value takes checked from the catalogue.
 - `Command`: the parsed invocation, built into its command type and run through one dispatch, `Command::run_with_frontend`, with `HelpCommand` for help and version text.
 - Component flags (`component_flags`) and the settings a run starts with (flags applied, collisions reported), and the slash-command list a frontend completes from.

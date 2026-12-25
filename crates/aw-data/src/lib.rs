@@ -4,6 +4,7 @@
 //! they combine into a [`ResolvedManifest`] the engine can run. It has no
 //! Wasmtime, no network and no terminal.
 
+mod add_dirs;
 mod config;
 mod config_keys;
 mod defaults;
@@ -31,6 +32,7 @@ mod trust;
 pub mod vars;
 mod version;
 
+pub use add_dirs::AddedDirs;
 pub use config::{
     ConfigLocations, ConfigPath, ConfigRef, FormatProblem, PathSegment, ResolvedConfig, SecretFormat, Shape,
     UnsetVariable, UnsetVariables,

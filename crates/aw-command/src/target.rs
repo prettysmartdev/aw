@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use aw_data::{
-    AwHome, Defaults, Manifest, ManifestLocator, PathOverrides, ProcessEnv, ResolvedManifest, UnsetVariables,
+    AddedDirs, AwHome, Defaults, Manifest, ManifestLocator, PathOverrides, ProcessEnv, ResolvedManifest, UnsetVariables,
 };
 
 use crate::catalogue::{ArgId, FlagId, Invocation};
@@ -22,6 +22,11 @@ pub struct ManifestTarget {
     pub needs_approval: bool,
     /// Role directories moved by flags.
     pub overrides: PathOverrides,
+    /// `--add-dir`: the directories the user gives this run, for the hooks
+    /// whose entries opt in with `{add-dir}`. Part of the target, so every
+    /// manifest a session resolves (at the start, for a reload, for an edit,
+    /// to compare with what was approved) gets the same list.
+    pub add_dirs: AddedDirs,
 }
 
 /// What a target's manifest is resolved with, besides the environment.
@@ -63,9 +68,11 @@ impl ResolveInputs {
 }
 
 impl ManifestTarget {
-    pub(crate) fn from_invocation(invocation: &Invocation, env: &ProcessEnv) -> Self {
+    /// The manifest `invocation` selects. Fails when `--add-dir` names what
+    /// is not a directory.
+    pub(crate) fn from_invocation(invocation: &Invocation, env: &ProcessEnv) -> Result<Self, AwError> {
         let path = |flag| invocation.text(flag).map(|text| env.absolute(text));
-        Self {
+        Ok(Self {
             path: path(FlagId::Manifest),
             name: invocation.args.get(&ArgId::ManifestName).cloned(),
             needs_approval: false,
@@ -75,7 +82,8 @@ impl ManifestTarget {
                 cache_dir: path(FlagId::CacheDir),
                 log_file: path(FlagId::LogFile),
             },
-        }
+            add_dirs: AddedDirs::resolve(invocation.texts(FlagId::AddDir), env)?,
+        })
     }
 
     /// Finds, loads and resolves the manifest with the release's defaults.
@@ -103,6 +111,7 @@ impl ManifestTarget {
             .defaults(inputs.defaults)
             .unset_variables(inputs.unset)
             .overrides(self.overrides.clone())
+            .add_dirs(self.add_dirs.clone())
             .name(located.name)
             .needs_approval(located.needs_approval || self.needs_approval)
             .build()?)

@@ -28,7 +28,7 @@ path = "hooks/no_rm.wasm"
 
 The release's default hooks (below) supply the driver, input, context, gate, prompt and output.
 
-`aw init` writes a manifest like this one into the aw home by asking which model to use and whether the agent may edit files in the current directory; `aw init --global <name>` writes `manifests/<name>.toml`, which `aw run <name>` runs and `aw ls` lists. `aw add <component>` appends a hook for a file or a registry source, pins its digest and offers the permissions the component asks for.
+`aw init` writes a manifest like this one into the aw home by asking which model to use and whether the agent may edit files in the current directory, and in any you name with `--add-dir`; `aw init --global <name>` writes `manifests/<name>.toml`, which `aw run <name>` runs and `aw ls` lists. `aw add <component>` appends a hook for a file or a registry source, pins its digest and offers the permissions the component asks for.
 
 ### Manifests you didn't choose
 
@@ -320,9 +320,20 @@ An `fs` grant has these fields:
 
 | Field | Meaning |
 |---|---|
-| `host` | The directory to grant. `{cwd}` is the directory aw was started in and `{home}` your home directory ([AW0161](08-error-reference.md#aw0161) if aw cannot tell it); any other `{…}` is an error ([AW0160](08-error-reference.md#aw0160)). A relative path is relative to the manifest's directory. It must exist ([AW0404](08-error-reference.md#aw0404)). |
+| `host` | The directory to grant. `{cwd}` is the directory aw was started in, `{home}` your home directory ([AW0161](08-error-reference.md#aw0161) if aw cannot tell it), and `{add-dir}` every directory given with `--add-dir` (see below); any other `{…}` is an error ([AW0160](08-error-reference.md#aw0160)). A relative path is relative to the manifest's directory. It must exist ([AW0404](08-error-reference.md#aw0404)). |
 | `guest` | Optional. The absolute path the hook sees the directory at. Left out, the hook sees it at its host path with symbolic links resolved, the path `pwd` prints there, so the files a tool names are the ones the shell and the programs it starts name. A directory whose path is not UTF-8 or does not start with `/` (as on Windows) needs a `guest` ([AW0143](08-error-reference.md#aw0143)). Two grants of one hook may not share a guest path ([AW0144](08-error-reference.md#aw0144)). |
 | `mode` | `ro` (default) or `rw`. |
+
+A grant of `{add-dir}` lets the hook use the directories you give a run with [`--add-dir`](02-chatting.md#working-in-more-directories):
+
+```toml
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }] }
+```
+
+- `{add-dir}` is the whole `host`, without `guest`, once per hook ([AW0110](08-error-reference.md#aw0110)): the hook sees each directory at its own path.
+- `mode` holds for every one of them. Without the flag the grant gives nothing, and a hook without the grant gets nothing from the flag.
+- The directories come after the hook's other grants wherever the entry stands, so relative paths and programs still start in the first directory you granted. One the hook is granted already keeps the grant the manifest names, also when that is `ro`.
+- The grant is one of its own: gaining it, or going from `ro` to `rw`, is a [widening](#reloading) change even in a run without the flag, shown as `fs any directory given with --add-dir (read-write)`. `aw check` and the question about [trusting a manifest](#manifests-you-didnt-choose) show the same line. You approve the grant, not the directories, so another run with other directories does not ask again.
 
 A granted program runs natively, outside the sandbox, with your rights: grant only programs you would run yourself.
 
@@ -371,7 +382,7 @@ hooks.lint = { permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }, config 
 |---|---|
 | `path` or `name` | The plugin's directory: a path relative to the manifest, or a directory in `plugins/` of your aw config. Exactly one ([AW0171](08-error-reference.md#aw0171)); it must exist ([AW0408](08-error-reference.md#aw0408)). |
 | `permissions` | What the plugin's MCP servers may use: `http`, `schemes`, `env` and `process` only. A `process` entry starting with `./` is a program in the plugin ([AW0170](08-error-reference.md#aw0170) if it is not). |
-| `hooks.<name>` | `permissions` and `config` for an aw hook the plugin ships ([AW0172](08-error-reference.md#aw0172) if it ships none of that name). A plugin's hook gets these grants and no others, and loads only when it is named here: `hooks.lint = {}` loads one that needs nothing. A hook the plugin ships that you do not name is left out with a warning ([AW0322](08-error-reference.md#aw0322)), so a plugin listed for its skills never brings a gate, an input or any other hook you did not ask for. |
+| `hooks.<name>` | `permissions` (also `{add-dir}`, which a plugin cannot take for itself) and `config` for an aw hook the plugin ships ([AW0172](08-error-reference.md#aw0172) if it ships none of that name). A plugin's hook gets these grants and no others, and loads only when it is named here: `hooks.lint = {}` loads one that needs nothing. A hook the plugin ships that you do not name is left out with a warning ([AW0322](08-error-reference.md#aw0322)), so a plugin listed for its skills never brings a gate, an input or any other hook you did not ask for. |
 | `skills`, `mcp` | `false` leaves the plugin's skills or MCP servers out. |
 
 ### What a plugin becomes

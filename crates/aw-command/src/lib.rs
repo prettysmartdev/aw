@@ -245,11 +245,11 @@ impl FirstRunCommand {
         frontend: &mut F,
     ) -> Result<RunOutcome, AwError> {
         let initialised = self.init.run_with_frontend(frontend).await?;
-        let target = ManifestTarget {
-            path: Some(initialised.path),
-            ..ManifestTarget::default()
-        };
-        self.run.target(target).build()?.run_with_frontend(frontend).await
+        self.run
+            .set_up_at(initialised.path)
+            .build()?
+            .run_with_frontend(frontend)
+            .await
     }
 }
 
@@ -273,7 +273,7 @@ impl Command {
             return Ok(Command::Help(HelpCommand::version()));
         }
         usage::check(invocation)?;
-        let target = ManifestTarget::from_invocation(invocation, env);
+        let target = ManifestTarget::from_invocation(invocation, env)?;
         let json = invocation.switch(FlagId::Json);
         let arg = |id| invocation.arg(id).unwrap_or_default();
         let kind = invocation.text(FlagId::Kind).map(str::parse::<HookKind>).transpose();
@@ -453,6 +453,103 @@ mod tests {
 
         let explain = Command::Explain(ExplainCommand::builder("AW0120").build().unwrap());
         assert_eq!(explain.dev_status(), None, "commands without a manifest say nothing");
+    }
+
+    /// A working directory with `aw.toml` (`fs`, the grants of its one
+    /// hook), and `api` beside it.
+    fn project(fs: &str) -> (tempfile::TempDir, ProcessEnv) {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["work", "api"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let work = dir.path().join("work");
+        std::fs::write(
+            work.join("aw.toml"),
+            format!(
+                "[aw]\nmanifest = 1\ndefaults = false\n[[hook]]\nname = \"driver\"\nkind = \"driver\"\npath = \"x.wasm\"\npermissions.fs = [{fs}]\n"
+            ),
+        )
+        .unwrap();
+        let env = ProcessEnv::new(work).with_var("AW_HOME", dir.path().join("home").to_string_lossy());
+        (dir, env)
+    }
+
+    fn add_dir(invocation: Invocation, dirs: &[&str]) -> Invocation {
+        let dirs = dirs.iter().map(ToString::to_string).collect();
+        invocation.with_flag(FlagId::AddDir, FlagValue::Texts(dirs))
+    }
+
+    #[test]
+    fn add_dir_needs_a_hook_that_takes_it() {
+        let (_dir, env) = project(r#"{ host = "{cwd}", mode = "rw" }"#);
+        let build = |invocation: Invocation| Command::from_invocation(&invocation, &env, &Interrupts::default());
+        let text = |text: &str| FlagValue::Text(text.to_string());
+        for run in [
+            Invocation::bare(),
+            Invocation::new(CommandId::Run),
+            Invocation::bare().with_flag(FlagId::Prompt, text("hi")),
+            Invocation::bare().with_flag(FlagId::Message, text("hi")),
+            Invocation::bare().with_flag(FlagId::Stdio, FlagValue::On),
+        ] {
+            assert!(build(run.clone()).is_ok(), "without the flag it runs");
+            let error = build(add_dir(run, &["../api"])).unwrap_err();
+            assert_eq!(error.code(), "AW0162");
+            assert_eq!(error.exit_class().code(), 2);
+            assert_eq!(
+                error.to_string(),
+                format!("no hook of {} takes --add-dir", env.cwd().join("aw.toml").display())
+            );
+        }
+        // Told before anything else: the directory itself is wrong.
+        let error = build(add_dir(Invocation::bare(), &["../nope"])).unwrap_err();
+        assert_eq!((error.code(), error.exit_class().code()), ("AW0404", 4));
+        assert!(error.to_string().starts_with("--add-dir ../nope "), "{error}");
+        assert!(error.location().is_none());
+    }
+
+    #[test]
+    fn add_dir_gives_the_run_its_directories() {
+        let (dir, env) = project(r#"{ host = "{cwd}", mode = "ro" }, { host = "{add-dir}", mode = "rw" }"#);
+        let invocation = add_dir(Invocation::bare(), &["../api", ".", "../api"]);
+        let command = Command::from_invocation(&invocation, &env, &Interrupts::default()).unwrap();
+        let Command::Run(run) = command else {
+            panic!("not a run")
+        };
+        let root = dir.path().canonicalize().unwrap();
+        let fs: Vec<_> = run.manifest().hooks()[0]
+            .grants
+            .fs
+            .iter()
+            .map(|preopen| (preopen.host.clone(), preopen.mode.to_string()))
+            .collect();
+        assert_eq!(
+            fs,
+            [
+                (root.join("work"), "ro".to_string()),
+                (root.join("api"), "rw".to_string())
+            ],
+            "--add-dir . leaves a read-only {{cwd}} read-only"
+        );
+    }
+
+    #[test]
+    fn the_first_run_keeps_the_directories_for_the_manifest_it_sets_up() {
+        let (_dir, env) = project("");
+        std::fs::remove_file(env.cwd().join("aw.toml")).unwrap();
+        let invocation = add_dir(Invocation::bare(), &["../api"]);
+        let command = Command::from_invocation(&invocation, &env, &Interrupts::default()).unwrap();
+        let Command::FirstRun(first) = command else {
+            panic!("not a first run")
+        };
+        // What setup writes after a no to the question about files.
+        let path = env.cwd().join("set-up.toml");
+        std::fs::write(&path, "[aw]\nmanifest = 1\n").unwrap();
+        let error = first.run.set_up_at(path).build().unwrap_err();
+        assert_eq!(error.code(), "AW0162", "the flag is not forgotten");
+        // A wrong directory is told before the questions.
+        let invocation = add_dir(Invocation::bare(), &["../nope"]);
+        let error = Command::from_invocation(&invocation, &env, &Interrupts::default()).unwrap_err();
+        assert_eq!(error.code(), "AW0404");
     }
 
     #[test]

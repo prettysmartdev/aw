@@ -249,12 +249,12 @@ The commands that start hooks need the variable: `aw`, `aw run` and `aw test`, a
 permissions = { fs = [{ host = "{cwd}", guest = "/work" }] }
 ```
 
-The hook then reports paths under `/work`, which programs it starts do not see."#,
+The hook then reports paths under `/work`, which programs it starts do not see. A directory given with `--add-dir` is always seen at its own path; grant one like this in the manifest instead."#,
     },
     ErrorDoc {
         code: "AW0144",
         summary: "two granted directories at one guest path",
-        explanation: r#"Two fs grants of one hook would show their directories at the same path inside the sandbox, so one would hide the other. A grant without `guest` is seen at its host path, symbolic links resolved, so two grants of the same directory clash too. Remove one of the grants, or give one a different `guest` path."#,
+        explanation: r#"Two fs grants of one hook would show their directories at the same path inside the sandbox, so one would hide the other. A grant without `guest` is seen at its host path, symbolic links resolved, so two grants of the same directory clash too. Remove one of the grants, or give one a different `guest` path. A directory given with `--add-dir` that the hook is granted already is no error: it keeps the grant the manifest names. It is one only when another grant's `guest` is that directory's own path."#,
     },
     ErrorDoc {
         code: "AW0145",
@@ -333,7 +333,7 @@ headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "B
     ErrorDoc {
         code: "AW0160",
         summary: "an fs grant's path holds a placeholder aw does not know",
-        explanation: r#"An fs grant's `host` path may hold two placeholders: `{cwd}`, the directory aw was started in, and `{home}`, your home directory. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the two, or write the path out:
+        explanation: r#"An fs grant's `host` path may hold three placeholders: `{cwd}`, the directory aw was started in, `{home}`, your home directory, and `{add-dir}`, every directory given with `--add-dir`, which must be the whole path and takes no `guest`. Any other `{…}` is refused rather than read as part of a directory name, so a typo cannot grant a directory you did not mean. Use one of the three, or write the path out:
 
 ```toml
 permissions = { fs = [{ host = "{cwd}", mode = "ro" }, { host = "{home}/.agents/skills", mode = "ro" }] }
@@ -343,6 +343,17 @@ permissions = { fs = [{ host = "{cwd}", mode = "ro" }, { host = "{home}/.agents/
         code: "AW0161",
         summary: "an fs grant names `{home}` and there is no home directory",
         explanation: r#"An fs grant's `host` path uses `{home}`, and aw found no home directory for the user running it (`HOME` is unset). Write the directory out in full instead, or set `HOME`."#,
+    },
+    ErrorDoc {
+        code: "AW0162",
+        summary: "`--add-dir` was given, and no hook takes the directories",
+        explanation: r#"`--add-dir` names more directories for one run, and the manifest says which hooks get them and with what access: those with an fs grant of `{add-dir}`. No hook of this manifest has one, so the agent could not open the directories, and nothing ran. Add the grant to each hook that should have them, such as the file tools:
+
+```toml
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }] }
+```
+
+`mode = "ro"` lets the hook only read them. `aw init` writes this grant when you let the agent edit files; a manifest made by an older aw does not have it. aw 0.2 refuses a manifest that does, with AW0160. See [03-manifests.md](03-manifests.md)."#,
     },
     ErrorDoc {
         code: "AW0170",
@@ -766,7 +777,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0404",
         summary: "a granted directory does not exist",
-        explanation: r#"A directory granted with `permissions.fs` does not exist."#,
+        explanation: r#"A directory granted with `permissions.fs` does not exist, or is not a directory. When the message names `--add-dir`, it is a directory given with that flag: a relative path starts in the directory aw was started in. During a session it also means that a directory given with the flag was removed, or that its path now leads somewhere else; the agent runs on as before."#,
     },
     ErrorDoc {
         code: "AW0405",

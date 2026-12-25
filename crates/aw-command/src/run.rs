@@ -295,6 +295,17 @@ impl RunCommandBuilder {
         self
     }
 
+    /// Runs the manifest setup saved at `path`, with the directories given
+    /// with `--add-dir`.
+    pub(crate) fn set_up_at(mut self, path: std::path::PathBuf) -> Self {
+        self.target = ManifestTarget {
+            path: Some(path),
+            add_dirs: self.target.add_dirs,
+            ..ManifestTarget::default()
+        };
+        self
+    }
+
     /// Runs `prompt` to completion instead of chatting.
     pub fn prompt(mut self, prompt: Option<String>) -> Self {
         self.prompt = prompt;
@@ -355,7 +366,8 @@ impl RunCommandBuilder {
     }
 
     /// Checks the prompt, the message and `AW_PROGRAM_STATUS`, finds the session to resume, if
-    /// any, then finds and resolves the manifest.
+    /// any, then finds and resolves the manifest. `--add-dir` with a manifest in
+    /// which no hook takes the directories is an error.
     pub fn build(mut self) -> Result<RunCommand, AwError> {
         if self.stdio && self.prompt.is_some() {
             return Err(UsageError::Conflicts {
@@ -399,6 +411,13 @@ impl RunCommandBuilder {
             // where it is.
             self.target.overrides.state_dir = Some(session.state_dir.clone());
             manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        }
+        // The directories would reach nobody: say so rather than send the
+        // agent to places it cannot open.
+        if !self.target.add_dirs.is_empty() && !manifest.takes_added_dirs() {
+            return Err(AwError::AddDirNotTaken {
+                path: manifest.manifest_path().to_path_buf(),
+            });
         }
         Ok(RunCommand {
             env: self.env,

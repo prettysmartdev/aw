@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/example.rs
+expression: "transcript(&home, run(&home).args([\"-p\", \"hi\", \"--add-dir\", \"../api\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0162]: no hook of [TMP]/work/aw.toml takes --add-dir
+help: let a hook use the directories you name, for example the file tools:
+      permissions = { fs = [{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }] }

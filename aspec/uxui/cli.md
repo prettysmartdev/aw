@@ -46,7 +46,7 @@ Welcome to aw. Let's set up your first agent.
 ✓ Anthropic  12 models listed
 ? Model           › claude-fable-5-2 (recommended)
                     …
-? Let the agent read and edit files in the current directory? › Yes
+? Let the agent read and edit files in the current directory, and in any you name with --add-dir? › Yes
 ? Let the agent add hooks and change its own setup? › No
 
 ✓ Saved ~/.aw/manifests/default.toml
@@ -61,7 +61,9 @@ Welcome to aw. Let's set up your first agent.
 - A variable that moves a provider's endpoint, such as `OLLAMA_HOST`, `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`, is followed, and the hook is granted the moved host; an address aw cannot read is AW0130.
 - The result is a normal named manifest in the aw home; `aw init` runs the same flow on demand, and `aw init --global <name>` creates further named manifests. `aw add <model component>` asks the same provider and model questions for the component it adds, and offers the preset's grants for consent.
 - Without a terminal, first run does not prompt: it fails with exit code 2 and tells the user to run `aw init`.
-- `aw init` without a terminal takes the first provider and its recommended model, and grants no file access and leaves out the manifest tools: nobody answered the questions, so the default of deny applies.
+- `aw init` without a terminal takes the first provider and its recommended model, and grants no file access (neither `{cwd}` nor `{add-dir}`) and leaves out the manifest tools: nobody answered the questions, so the default of deny applies.
+- A yes to the question about files grants the file tools `{cwd}` and `{add-dir}`, both `rw`; a no leaves the file tools out. A question too long for the terminal has its answers on the lines below it.
+- `--add-dir` given to the first run is checked before the questions and holds for the agent they set up.
 - The last question adds `aw-tools-manifest` with `permissions = { manifest = true }`, written into the new manifest as its own entry (never a default hook), so the agent can add hooks and change its setup when asked; every widening change it makes is still approved at the terminal (`security.md` rule 23).
 - The first line read after the very first run's setup shows the suggestion `add a model and usage status line` (see Input below): a first message that asks the agent, through the manifest tools, to add `aw-status-usage`. It is shown once, in that session only; `aw init` and later runs never show it.
 
@@ -285,6 +287,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 ### Resuming
 - `--resume <id|last>`, on `aw` and `aw run`, carries on an earlier session, also with `-p`, piped input and `-s`. `<id>` is a session's id or a prefix of at least 8 characters that only it has. `last` is the most recently used session of the selected manifest that ran in the current directory and has a message.
 - aw never starts a new session when it cannot resume: no match is AW0409 (exit 4), several matches AW0508, which lists them, a manifest named that is not the session's AW0509, naming both, an unknown record version AW0155, and a session another aw runs AW0221.
+- Directories given with `--add-dir` are not kept in the session's record: the resumed run has those of its own command line.
 - Before the prompt, in this order, each line only when it applies but the first. All are dim but the warning:
   ```
   resumed session 0193f3c2-…, 14 messages
@@ -342,6 +345,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - `--message` and `-p` take free text: the argument after them is always their value, also `--help`, `-p`, `--` or `- fix the tests`. The value of any other flag cannot start with `-` unless it is written with `=`.
 - Flags a manifest's hooks declare (settings, such as `--model`) apply to `aw` and `aw run` only. `aw --help` and `aw run --help` list them after aw's own, under "From your manifest:", each with its doc, its choices and the hook that declares it; they come from the components' metadata (local files, the cache, or the published table for default components), so an uncached registry component adds none until it is fetched. A switch (`bool`) takes no value, or `--flag=false`. A flag's value is checked against its type before anything starts (AW0138), and a flag no hook declares is the unknown-flag usage error.
 - `--append-system` (the default context hook's setting `append_system`) adds text after the system prompt for one run. It comes after that hook's own prompt and the text of the context hooks below it. A context hook above it that adds text after the ones below, as `aw-skills` and `aw-openresponses` do, still comes later, so text that changes during a session stays at the end.
+- `--add-dir <DIR>`, on `aw` and `aw run`, gives the run another directory; it can be given more than once, and every value counts, in order. The hooks whose entry grants `{add-dir}` get the directories, with that grant's mode (`security.md` rule 2). A directory that does not exist is AW0404 (exit 4) and names the flag; a manifest in which no hook takes the flag is AW0162 (exit 2), with the line to add. `aw check`, and the questions of rules 23 and 26, show the grant as `fs any directory given with --add-dir (read-write)`, with the flag or without it.
 - `aw --version` (`-V`) prints `aw <version>`; like every flag it comes from the catalogue.
 - A command line aw cannot read is AW0500 with one sentence naming what is wrong (an unknown command or flag, a missing value or argument, a value outside its choices, listing them) and a fix pointing at `aw --help` or the command's own help. The parser's own words are never shown.
 - `docs/07-command-reference.md` lists every environment variable aw reads, from the catalogue.

@@ -213,6 +213,7 @@ mod tests {
                 },
                 config,
                 grants: vec![PermissionRequest::Http("api.openai.com:443".parse().unwrap())],
+                add_dirs: None,
             },
             sha256: Some(Digest::of(b"x")),
         };

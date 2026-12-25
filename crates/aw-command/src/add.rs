@@ -142,6 +142,7 @@ impl AddCommand {
                 source: source.clone(),
                 config: toml::Table::new(),
                 grants: Vec::new(),
+                add_dirs: None,
             },
         )?;
         let setup = match kinds.contains(&HookKind::Model) && !info.metadata.setup.is_empty() {
@@ -193,6 +194,7 @@ impl AddCommand {
             source,
             config,
             grants,
+            add_dirs: None,
         };
         let text = self.added(&manifest, &hook)?;
         aw_data::write_atomic(&self.manifest, text.as_bytes()).map_err(AwError::io("write", &self.manifest))?;

@@ -1489,6 +1489,112 @@ mod tests {
     }
 
     #[test]
+    fn added_directories_hold_for_every_reload_and_edit_of_the_session() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        std::fs::create_dir(home.root().join("more")).unwrap();
+        let more = home.root().canonicalize().unwrap().join("more");
+        let opted = "permissions = { fs = [{ host = \"{cwd}\" }, { host = \"{add-dir}\", mode = \"rw\" }] }";
+        let manifest = base().replace("name = \"tools\"", &format!("name = \"tools\"\n{opted}"));
+        home.write("aw.toml", &manifest);
+        let target = ManifestTarget {
+            add_dirs: aw_data::AddedDirs::resolve(["../more"], &home.env()).unwrap(),
+            ..ManifestTarget::default()
+        };
+        let has = |manifest: &ResolvedManifest, hook: &str| {
+            let grants = &manifest.hook(hook).unwrap().grants;
+            grants.fs.iter().any(|preopen| preopen.added && preopen.host == more)
+        };
+        block_on(async {
+            let mut reloader = reloader_of(&home, &runtime, true, target).await;
+            assert!(has(&reloader.running, "tools"));
+
+            // The file as it is, and then with a comment: no change that
+            // nobody made.
+            for text in [manifest.clone(), format!("# a comment\n{manifest}")] {
+                home.write("aw.toml", &text);
+                let mut shown = Shown::default();
+                let answer = reloader
+                    .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                    .await;
+                assert!(matches!(answer, ReloadAnswer::Unchanged), "{:?}", shown.errors);
+                assert_eq!(shown.reloads(), ["manifest reloaded: no changes"]);
+                assert_eq!(shown.asked, 0);
+                assert!(has(&reloader.running, "tools"));
+            }
+
+            // An edit of another entry is not a change of this one.
+            let apply = |edit: Edit| ManifestRequest {
+                hook: "editor".to_string(),
+                call: ManifestCall::Apply(vec![edit]),
+            };
+            let config = |value: &str| {
+                apply(Edit::SetConfig {
+                    hook: "tools".to_string(),
+                    key: "result".to_string(),
+                    value: format!("\"{value}\""),
+                })
+            };
+            let mut shown = Shown::default();
+            let answer = reloader.manifest(config("done"), &mut shown).await.unwrap();
+            let ManifestAnswer::Summary(summary) = answer else {
+                panic!("no summary")
+            };
+            assert_eq!(summary.changes, ["tools: config result set"]);
+            assert_eq!(shown.asked, 0);
+
+            // A hook may add the opt-in to another as it may any grant:
+            // asked about, and refused with a no.
+            let opt_in = || {
+                apply(Edit::SetPermissions {
+                    hook: "ui".to_string(),
+                    toml: "fs = [{ host = \"{add-dir}\" }]".to_string(),
+                })
+            };
+            let before = std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap();
+            let refused = reloader.manifest(opt_in(), &mut shown).await;
+            assert!(refused.is_err(), "{refused:?}");
+            assert_eq!(shown.asked, 1);
+            assert_eq!(
+                std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap(),
+                before
+            );
+            shown.approve = true;
+            let answer = reloader.manifest(opt_in(), &mut shown).await.unwrap();
+            let ManifestAnswer::Summary(summary) = answer else {
+                panic!("no summary")
+            };
+            assert_eq!(shown.asked, 2);
+            assert!(
+                summary
+                    .changes
+                    .contains(&"ui: fs any directory given with --add-dir (read-only) (new)".to_string()),
+                "{:?}",
+                summary.changes
+            );
+
+            let answer = reloader
+                .reload(ReloadTrigger::Manifest, Boundary::Turn, &mut shown)
+                .await;
+            let ReloadAnswer::Apply(reload) = answer else {
+                panic!("no reload: {:?}", shown.errors)
+            };
+            assert!(has(&reload.manifest, "tools"));
+            assert!(has(&reload.manifest, "ui"));
+            assert!(!has(&reload.manifest, "guard"));
+
+            // Gone while aw runs: the reload fails and the agent runs on.
+            std::fs::remove_dir(&more).unwrap();
+            let mut shown = Shown::default();
+            let answer = reloader
+                .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(shown.errors, ["AW0231"]);
+        });
+    }
+
+    #[test]
     fn a_step_that_finds_nothing_changed_keeps_the_running_kinds() {
         let home = TestHome::new();
         let runtime = Runtime::new().unwrap();

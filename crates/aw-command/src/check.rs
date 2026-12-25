@@ -1,12 +1,11 @@
 //! `aw check`: validate a manifest and its components without running them,
 //! and compare what each component asks for with what it is granted.
 
-use aw_data::manifest::FsMode;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aw_data::{
-    ConversationAccess, Defaults, Digest, HookOrigin, Lockfile, PermissionRequest, ProcessEnv, ResolvedHook,
-    ResolvedManifest, Setting, Settings,
+    ConversationAccess, Defaults, Digest, Grants, HookOrigin, Lockfile, PermissionRequest, Preopen, ProcessEnv,
+    ResolvedHook, ResolvedManifest, Setting, Settings,
 };
 use aw_engine::{LockPolicy, Runtime};
 use serde::Serialize;
@@ -350,11 +349,8 @@ fn references(hook: &ResolvedHook) -> Vec<String> {
 }
 
 fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
-    let fs = hook.grants.fs.iter().map(|preopen| {
-        let mode = match preopen.mode {
-            FsMode::ReadOnly => "read-only",
-            FsMode::ReadWrite => "read-write",
-        };
+    let dir = |preopen: &Preopen| {
+        let mode = preopen.mode.as_text();
         let host = display_path(&preopen.host, env);
         if preopen.host.to_str() == Some(preopen.guest.as_str()) {
             // Seen at its host path.
@@ -362,7 +358,13 @@ fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
         } else {
             format!("fs {} = {host} ({mode})", preopen.guest)
         }
-    });
+    };
+    // The opt-in to `--add-dir`, then the directories it stands for.
+    let of = |added: bool| hook.grants.fs.iter().filter(move |preopen| preopen.added == added);
+    let fs = of(false)
+        .map(dir)
+        .chain(hook.grants.add_dirs.map(Grants::add_dirs_text))
+        .chain(of(true).map(dir));
     let http = hook
         .grants
         .http
@@ -428,6 +430,43 @@ impl CheckCommandBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_opt_in_to_added_directories_is_shown_before_the_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::create_dir_all(root.join("api")).unwrap();
+        let env = ProcessEnv::new(root.join("work")).with_var("AW_HOME", root.join("home").to_string_lossy());
+        std::fs::write(
+            root.join("work/aw.toml"),
+            concat!(
+                "[aw]\nmanifest = 1\ndefaults = false\n",
+                "[[hook]]\nname = \"x\"\nkind = \"driver\"\npath = \"x.wasm\"\n",
+                "permissions = { fs = [{ host = \"{add-dir}\", mode = \"rw\" }, { host = \"{cwd}\" }], env = [\"LANG\"] }\n",
+            ),
+        )
+        .unwrap();
+        let lines = |dirs: &[&str]| {
+            let target = ManifestTarget {
+                add_dirs: aw_data::AddedDirs::resolve(dirs, &env).unwrap(),
+                ..ManifestTarget::default()
+            };
+            let manifest = target.resolve_with(&env, Defaults::new(Vec::new())).unwrap();
+            grants(&manifest.hooks()[0], &env)
+        };
+        const OPT_IN: &str = "fs any directory given with --add-dir (read-write)";
+        assert_eq!(lines(&[]), ["fs . (read-only)", OPT_IN, "env LANG"]);
+        assert_eq!(
+            lines(&["../api"]),
+            [
+                "fs . (read-only)".to_string(),
+                OPT_IN.to_string(),
+                format!("fs {} (read-write)", root.join("api").display()),
+                "env LANG".to_string()
+            ]
+        );
+    }
 
     #[test]
     fn every_reference_is_listed_by_its_full_path_without_its_value() {

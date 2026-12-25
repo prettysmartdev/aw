@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::add_dirs::{AddedDirs, guest_path};
 use crate::config::{ConfigPath, ResolvedConfig, UnsetVariables};
 use crate::defaults::{DefaultHook, Defaults};
 use crate::digest::Digest;
@@ -12,7 +13,7 @@ use crate::env::ProcessEnv;
 use crate::home::AwHome;
 use crate::layers::{Layer, LayerHook, UserLayer, merge};
 use crate::manifest::{
-    Alias, ConversationAccess, FsMode, HookConfig, HookEntry, HookKind, HttpGrant, LogSettings, Manifest,
+    ADD_DIR, Alias, ConversationAccess, FsMode, HookConfig, HookEntry, HookKind, HttpGrant, LogSettings, Manifest,
     ManifestError, NAMESPACE_SEPARATOR, PluginEntry, PluginSource, SettingOverride, SourceRef, StackName,
     TerminalSettings,
 };
@@ -216,6 +217,13 @@ fn referenced_host(written: &str, fs: &[Preopen]) -> Option<PathBuf> {
 }
 
 impl Grants {
+    /// The opt-in to the directories given with `--add-dir`, as it is
+    /// written wherever grants are shown: `fs any directory given with
+    /// --add-dir (read-write)`.
+    pub fn add_dirs_text(mode: FsMode) -> String {
+        format!("fs any directory given with --add-dir ({})", mode.as_text())
+    }
+
     /// The host file a hook with these grants reads as a `file` config
     /// value of `written`, when the hook may start programs and so the
     /// file's contents decide what runs outside the sandbox; see
@@ -248,8 +256,13 @@ pub enum HookOrigin {
 /// Capabilities granted to one hook.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grants {
-    /// Preopened directories.
+    /// Preopened directories, those given with `--add-dir` last.
     pub fs: Vec<Preopen>,
+    /// The access the hook has to every directory the user gives a run with
+    /// `--add-dir`, when its entry opts in with `{add-dir}`. A grant of its
+    /// own, also in a run that gives none; those given are in
+    /// [`fs`](Self::fs).
+    pub add_dirs: Option<FsMode>,
     /// HTTP destinations.
     pub http: Vec<HttpGrant>,
     /// URL schemes besides `https`, which every hook has: only `http`.
@@ -284,6 +297,9 @@ pub struct Preopen {
     pub guest: String,
     /// Read only or read-write.
     pub mode: FsMode,
+    /// Whether the hook has it only because the user gave it with
+    /// `--add-dir`: for this run, not by the manifest's own word.
+    pub added: bool,
 }
 
 /// Resource limits of one hook.
@@ -316,6 +332,7 @@ pub struct ResolvedManifestBuilder<'a> {
     driver_required: bool,
     needs_approval: bool,
     unset: UnsetVariables,
+    add_dirs: AddedDirs,
 }
 
 impl ResolvedManifest {
@@ -331,6 +348,7 @@ impl ResolvedManifest {
             driver_required: true,
             needs_approval: false,
             unset: UnsetVariables::default(),
+            add_dirs: AddedDirs::default(),
         }
     }
 
@@ -457,6 +475,11 @@ impl ResolvedManifest {
     /// The manifest's `[aw.aliases]`, in name order.
     pub fn aliases(&self) -> &[Alias] {
         &self.aliases
+    }
+
+    /// Whether any hook takes the directories given with `--add-dir`.
+    pub fn takes_added_dirs(&self) -> bool {
+        self.hooks.iter().any(|hook| hook.grants.add_dirs.is_some())
     }
 
     /// The manifest file's text, as read.
@@ -660,6 +683,13 @@ impl ResolvedManifestBuilder<'_> {
         self
     }
 
+    /// Gives `add_dirs`, what the user named with `--add-dir`, to the hooks
+    /// whose entries opt in with `{add-dir}`, and to no other.
+    pub fn add_dirs(mut self, add_dirs: AddedDirs) -> Self {
+        self.add_dirs = add_dirs;
+        self
+    }
+
     /// Accepts a manifest without a driver, for running single hooks, as
     /// the hook test harness does. More than one driver is still an error.
     pub fn without_driver(mut self) -> Self {
@@ -765,7 +795,12 @@ impl ResolvedManifestBuilder<'_> {
     fn grants(&self, entry: &HookEntry) -> Result<Grants, ManifestError> {
         let cwd = self.env.cwd().to_string_lossy();
         let mut fs: Vec<Preopen> = Vec::new();
+        let mut opt_in = None;
         for grant in &entry.permissions.fs {
+            if grant.host == ADD_DIR {
+                opt_in = Some(grant);
+                continue;
+            }
             let mut host = grant.host.replace("{cwd}", &cwd);
             if host.contains("{home}") {
                 let home = self.env.home_dir().ok_or_else(|| ManifestError::NoHomeForGrant {
@@ -788,7 +823,7 @@ impl ResolvedManifestBuilder<'_> {
             let host = host.canonicalize().map_err(|_| missing(host.clone()))?;
             let guest = match &grant.guest {
                 Some(guest) => guest.clone(),
-                None => same_path(&host).ok_or_else(|| ManifestError::GrantGuestPath {
+                None => guest_path(&host).ok_or_else(|| ManifestError::GrantGuestPath {
                     path: host.clone(),
                     hook: entry.name.clone(),
                     location: grant.location.clone(),
@@ -805,10 +840,40 @@ impl ResolvedManifestBuilder<'_> {
                 host,
                 guest,
                 mode: grant.mode,
+                added: false,
             });
+        }
+        if let Some(grant) = opt_in {
+            self.add_dirs.check()?;
+            // After every other grant, wherever the entry stands: relative
+            // paths and programs start in the first.
+            for host in self.add_dirs.iter() {
+                // The manifest's own grant of the directory keeps its mode
+                // and its guest path.
+                if fs.iter().any(|preopen| preopen.host == host) {
+                    continue;
+                }
+                let guest = guest_path(host).ok_or_else(|| ManifestError::AddedDirPath {
+                    path: host.to_path_buf(),
+                })?;
+                if fs.iter().any(|preopen| preopen.guest == guest) {
+                    return Err(ManifestError::DuplicateGuestPath {
+                        hook: entry.name.clone(),
+                        guest,
+                        location: grant.location.clone(),
+                    });
+                }
+                fs.push(Preopen {
+                    host: host.to_path_buf(),
+                    guest,
+                    mode: grant.mode,
+                    added: true,
+                });
+            }
         }
         Ok(Grants {
             fs,
+            add_dirs: opt_in.map(|grant| grant.mode),
             http: entry.permissions.http.clone(),
             schemes: entry.permissions.schemes.clone(),
             env: entry.permissions.env.clone(),
@@ -910,6 +975,7 @@ impl ResolvedManifestBuilder<'_> {
             guest: host.to_string_lossy().into_owned(),
             host: host.to_path_buf(),
             mode,
+            added: false,
         };
         let text = |path: &Path| toml::Value::String(path.to_string_lossy().into_owned());
         let mut hooks = Vec::new();
@@ -1186,12 +1252,6 @@ fn reads_env(value: &toml::Value) -> bool {
         toml::Value::Array(items) => items.iter().any(reads_env),
         _ => false,
     }
-}
-
-/// The guest path of a directory granted without one: its host path, which
-/// must be absolute in the `/` form WASI paths take, and UTF-8.
-fn same_path(host: &Path) -> Option<String> {
-    host.to_str().filter(|text| text.starts_with('/')).map(str::to_string)
 }
 
 fn from_default(default: &DefaultHook) -> ResolvedHook {
@@ -1719,9 +1779,239 @@ mod tests {
         }
     }
 
+    /// A working directory with `data` in it, and beside it `a` and `b`.
+    struct Dirs {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        f: Fixture,
+    }
+
+    impl Dirs {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            for name in ["work/data", "a", "b"] {
+                std::fs::create_dir_all(root.join(name)).unwrap();
+            }
+            let mut f = Fixture::new();
+            f.env = ProcessEnv::new(root.join("work")).with_var("AW_HOME", root.join("home").to_string_lossy());
+            f.home = AwHome::resolve(&f.env).unwrap();
+            Self { _dir: dir, root, f }
+        }
+
+        /// The driver, `hooks`, resolved with `--add-dir` for each of `dirs`.
+        fn resolve(&self, hooks: &str, dirs: &[&str]) -> Result<ResolvedManifest, ManifestError> {
+            let text = format!("[aw]\nmanifest = 1\n{}{hooks}", hook("driver", "driver"));
+            let manifest = Manifest::parse(SourceFile::new(self.f.dir.path().join("aw.toml"), text)).unwrap();
+            let dirs = AddedDirs::resolve(dirs, &self.f.env)?;
+            bind(
+                ResolvedManifest::builder(manifest, &self.f.env, &self.f.home)
+                    .defaults(Defaults::default())
+                    .add_dirs(dirs)
+                    .build()?,
+            )
+        }
+
+        /// The directories, modes and guest paths of a hook granted `fs`:
+        /// each host path relative to the root.
+        fn fs(&self, fs: &str, dirs: &[&str]) -> Vec<(String, FsMode)> {
+            let resolved = self.resolve(&fs_hook(fs), dirs).unwrap();
+            resolved
+                .hook("fs")
+                .unwrap()
+                .grants
+                .fs
+                .iter()
+                .map(|preopen| {
+                    let host = preopen.host.strip_prefix(&self.root).unwrap();
+                    (host.to_str().unwrap().to_string(), preopen.mode)
+                })
+                .collect()
+        }
+    }
+
+    fn fs_hook(fs: &str) -> String {
+        format!("{}permissions.fs = [{fs}]\n", hook("fs", "tools"))
+    }
+
+    #[test]
+    fn added_directories_are_granted_after_every_other_grant_at_their_own_paths() {
+        use FsMode::{ReadOnly, ReadWrite};
+        let dirs = Dirs::new();
+        let at = |host: &str, mode| (host.to_string(), mode);
+        // Written first, and still last: a flag never moves the directory
+        // that relative paths and programs start in.
+        let fs = r#"{ host = "{add-dir}", mode = "rw" }, { host = "{cwd}" }, { host = "{cwd}/data" }"#;
+        let own = [at("work", ReadOnly), at("work/data", ReadOnly)];
+        assert_eq!(dirs.fs(fs, &[]), own, "none is no error");
+        let with = |more: &[(String, FsMode)]| [&own[..], more].concat();
+        assert_eq!(dirs.fs(fs, &["../a"]), with(&[at("a", ReadWrite)]));
+        assert_eq!(
+            dirs.fs(fs, &["../b", "../a", "../b"]),
+            with(&[at("b", ReadWrite), at("a", ReadWrite)]),
+            "each once, in the order given"
+        );
+        assert_eq!(
+            dirs.fs(r#"{ host = "{add-dir}" }"#, &["../a", "../b"]),
+            [at("a", ReadOnly), at("b", ReadOnly)],
+            "the entry's mode holds for every one, and `ro` is the default"
+        );
+
+        let resolved = dirs.resolve(&fs_hook(fs), &["../a"]).unwrap();
+        let grants = &resolved.hook("fs").unwrap().grants;
+        assert_eq!(grants.add_dirs, Some(ReadWrite));
+        assert_eq!(
+            grants.fs[2],
+            Preopen {
+                host: dirs.root.join("a"),
+                guest: dirs.root.join("a").to_str().unwrap().to_string(),
+                mode: ReadWrite,
+                added: true
+            }
+        );
+        assert!(!grants.fs[0].added && !grants.fs[1].added);
+        assert!(resolved.takes_added_dirs());
+    }
+
+    #[test]
+    fn a_hook_without_the_entry_gets_nothing_from_the_flag() {
+        let dirs = Dirs::new();
+        let hooks = format!(
+            "{}{}",
+            fs_hook(r#"{ host = "{cwd}", mode = "rw" }"#),
+            hook("other", "tools")
+        );
+        let resolved = dirs.resolve(&hooks, &["../a"]).unwrap();
+        assert!(!resolved.takes_added_dirs());
+        for (with, without) in resolved.hooks().iter().zip(dirs.resolve(&hooks, &[]).unwrap().hooks()) {
+            assert_eq!(with.grants, without.grants, "{}", with.name);
+        }
+        // Not when another hook of the manifest has it, either.
+        let hooks = format!(
+            "{hooks}{}permissions.fs = [{{ host = \"{{add-dir}}\" }}]\n",
+            hook("reader", "tools")
+        );
+        let resolved = dirs.resolve(&hooks, &["../a"]).unwrap();
+        assert!(resolved.takes_added_dirs());
+        assert_eq!(resolved.hook("fs").unwrap().grants.fs.len(), 1);
+        assert!(resolved.hook("other").unwrap().grants.fs.is_empty());
+        assert_eq!(resolved.hook("reader").unwrap().grants.fs.len(), 1);
+    }
+
+    #[test]
+    fn a_directory_the_hook_already_has_keeps_the_grant_the_manifest_names() {
+        use FsMode::{ReadOnly, ReadWrite};
+        let dirs = Dirs::new();
+        for (cwd, mode) in [("ro", ReadOnly), ("rw", ReadWrite)] {
+            for opt_in in ["ro", "rw"] {
+                // Also when the hook sees it at another path.
+                for guest in ["", r#", guest = "/work""#] {
+                    let fs = format!(
+                        r#"{{ host = "{{add-dir}}", mode = "{opt_in}" }}, {{ host = "{{cwd}}", mode = "{cwd}"{guest} }}"#
+                    );
+                    assert_eq!(
+                        dirs.fs(&fs, &[".", "../work", "data/.."]),
+                        [("work".to_string(), mode)],
+                        "{fs}"
+                    );
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dirs.root.join("work"), dirs.root.join("link")).unwrap();
+            let fs = r#"{ host = "{cwd}" }, { host = "{add-dir}", mode = "rw" }"#;
+            assert_eq!(dirs.fs(fs, &["../link"]), [("work".to_string(), ReadOnly)]);
+        }
+    }
+
+    #[test]
+    fn an_added_directory_never_takes_the_guest_path_of_another() {
+        let dirs = Dirs::new();
+        let a = dirs.root.join("a");
+        let fs = fs_hook(&format!(
+            r#"{{ host = "{{cwd}}", guest = "{}" }}, {{ host = "{{add-dir}}", mode = "rw" }}"#,
+            a.display()
+        ));
+        dirs.resolve(&fs, &["../b"]).unwrap();
+        assert!(matches!(
+            dirs.resolve(&fs, &["../a"]),
+            Err(ManifestError::DuplicateGuestPath { guest, .. }) if guest == a.to_str().unwrap()
+        ));
+    }
+
+    #[test]
+    fn an_added_directory_that_is_gone_is_an_error_naming_the_flag() {
+        let dirs = Dirs::new();
+        let fs = fs_hook(r#"{ host = "{add-dir}" }"#);
+        for missing in ["../nope", "../work/aw.toml", ""] {
+            let error = dirs.resolve(&fs, &["../a", missing]).unwrap_err();
+            assert!(matches!(&error, ManifestError::AddedDirMissing { .. }), "{error:?}");
+        }
+        // Removed after the list was made, as for a reload.
+        let given = AddedDirs::resolve(["../a"], &dirs.f.env).unwrap();
+        std::fs::remove_dir(dirs.root.join("a")).unwrap();
+        let manifest = Manifest::parse(SourceFile::new(
+            dirs.f.dir.path().join("aw.toml"),
+            format!("[aw]\nmanifest = 1\n{fs}"),
+        ))
+        .unwrap();
+        let error = ResolvedManifest::builder(manifest, &dirs.f.env, &dirs.f.home)
+            .add_dirs(given)
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "--add-dir {} is not a directory that exists",
+                dirs.root.join("a").display()
+            )
+        );
+    }
+
+    #[test]
+    fn only_a_plugins_manifest_entry_opts_in_never_the_plugin() {
+        let dirs = Dirs::new();
+        write_plugin(
+            &dirs.f,
+            "p",
+            r#", "extensions": {"dev.prettysmart.aw": {"hooks": [{"name": "lint", "kind": "tools", "path": "lint.wasm", "permissions": {"fs": [{"host": "{add-dir}", "mode": "rw"}]}}]}}"#,
+        );
+        let plugin = "[[plugin]]\npath = \"plugins/p\"\npermissions = { process = [\"npx\"] }\n";
+        let resolved = dirs
+            .resolve(&format!("{plugin}hooks = {{ lint = {{}} }}\n"), &["../a"])
+            .unwrap();
+        assert!(resolved.hook("p:lint").is_some(), "{:?}", resolved.warnings());
+        assert!(!resolved.takes_added_dirs(), "what the plugin declares grants nothing");
+        assert!(
+            resolved.hooks().iter().all(|hook| hook
+                .grants
+                .fs
+                .iter()
+                .all(|preopen| preopen.host != dirs.root.join("a"))),
+            "none of its parts gets the directory"
+        );
+        let resolved = dirs
+            .resolve(
+                &format!(
+                    "{plugin}hooks = {{ lint = {{ permissions = {{ fs = [{{ host = \"{{add-dir}}\" }}] }} }} }}\n"
+                ),
+                &["../a"],
+            )
+            .unwrap();
+        let grants = &resolved.hook("p:lint").unwrap().grants;
+        assert_eq!(
+            grants.add_dirs,
+            Some(FsMode::ReadOnly),
+            "the user's mode, not the plugin's"
+        );
+        assert_eq!(grants.fs[0].host, dirs.root.join("a"));
+        assert_eq!(grants.fs[0].mode, FsMode::ReadOnly);
+    }
+
     #[test]
     fn only_utf8_absolute_paths_can_be_guest_paths() {
-        assert_eq!(same_path(Path::new("/home/me/proj")).as_deref(), Some("/home/me/proj"));
+        assert_eq!(guest_path(Path::new("/home/me/proj")).as_deref(), Some("/home/me/proj"));
         let error = |path: &Path| {
             ManifestError::GrantGuestPath {
                 path: path.to_path_buf(),
@@ -1731,13 +2021,13 @@ mod tests {
             .to_string()
         };
         let windows = Path::new("C:\\Users\\me");
-        assert_eq!(same_path(windows), None);
+        assert_eq!(guest_path(windows), None);
         assert!(error(windows).contains("does not start with `/`"), "{}", error(windows));
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
             let path = Path::new(std::ffi::OsStr::from_bytes(b"/home/\xff"));
-            assert_eq!(same_path(path), None);
+            assert_eq!(guest_path(path), None);
             assert!(error(path).contains("not UTF-8"), "{}", error(path));
         }
     }

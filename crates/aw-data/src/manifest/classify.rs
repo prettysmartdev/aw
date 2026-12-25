@@ -490,26 +490,45 @@ fn reads(reference: &ConfigRef) -> String {
 /// Grants gained (widening) and lost (narrowing) from `was` to `now`.
 fn grants(out: &mut Changes, hook: &str, was: &crate::Grants, now: &crate::Grants) {
     let name = Some(hook);
-    for preopen in &now.fs {
-        if !was.fs.iter().any(|old| covers(old, preopen)) {
-            let wider = was.fs.iter().any(|old| covers(preopen, old));
-            let text = if wider {
-                format!("fs {} {} (wider)", preopen.host.display(), mode(preopen.mode))
-            } else {
-                format!("fs {} {} (new)", preopen.host.display(), mode(preopen.mode))
-            };
-            out.push(name, Class::Widening, text);
+    let gained = |out: &mut Changes, added: bool| {
+        for preopen in now.fs.iter().filter(|preopen| preopen.added == added) {
+            if !was.fs.iter().any(|old| covers(old, preopen)) {
+                let mut known = was.fs.iter().filter(|old| added || !old.added);
+                let wider = known.any(|old| covers(preopen, old));
+                let note = if wider { "wider" } else { "new" };
+                let text = format!("fs {} {} ({note})", preopen.host.display(), preopen.mode.as_text());
+                out.push(name, Class::Widening, text);
+            }
         }
-    }
-    for preopen in &was.fs {
-        if !now.fs.iter().any(|new| covers(new, preopen)) {
-            out.push(
-                name,
-                Class::Narrowing,
-                format!("fs {} {} (removed)", preopen.host.display(), mode(preopen.mode)),
-            );
+    };
+    let lost = |out: &mut Changes, added: bool| {
+        for preopen in was.fs.iter().filter(|preopen| preopen.added == added) {
+            if !now.fs.iter().any(|new| covers(new, preopen)) {
+                let text = format!("fs {} {} (removed)", preopen.host.display(), preopen.mode.as_text());
+                out.push(name, Class::Narrowing, text);
+            }
         }
+    };
+    gained(out, false);
+    // The opt-in to `--add-dir` is a grant of its own, so gaining it widens
+    // also in a run that gives no directory; those given come after it.
+    let opt_in = crate::Grants::add_dirs_text;
+    match (was.add_dirs, now.add_dirs) {
+        (None, Some(mode)) => out.push(name, Class::Widening, format!("{} (new)", opt_in(mode))),
+        (Some(FsMode::ReadOnly), Some(mode @ FsMode::ReadWrite)) => {
+            out.push(name, Class::Widening, format!("{} (wider)", opt_in(mode)));
+        }
+        _ => {}
     }
+    gained(out, true);
+    lost(out, false);
+    match (was.add_dirs, now.add_dirs) {
+        (Some(mode), None) | (Some(mode @ FsMode::ReadWrite), Some(FsMode::ReadOnly)) => {
+            out.push(name, Class::Narrowing, format!("{} (removed)", opt_in(mode)));
+        }
+        _ => {}
+    }
+    lost(out, true);
     let list = |items: &[String]| items.iter().cloned().collect::<BTreeSet<_>>();
     let http = |grants: &crate::Grants| {
         grants
@@ -582,16 +601,14 @@ fn set(out: &mut Changes, hook: &str, what: &str, was: &BTreeSet<String>, now: &
 }
 
 /// Whether `wide` gives at least what `narrow` gives: the same directory or
-/// one above it, with at least its access.
+/// one above it, with at least its access. A directory the user gave with
+/// `--add-dir` never gives what the manifest grants itself: it is theirs for
+/// one run, and writing the same directory into the manifest gives it to
+/// every later one.
 fn covers(wide: &Preopen, narrow: &Preopen) -> bool {
-    narrow.host.starts_with(&wide.host) && (wide.mode == FsMode::ReadWrite || narrow.mode == FsMode::ReadOnly)
-}
-
-fn mode(mode: FsMode) -> &'static str {
-    match mode {
-        FsMode::ReadOnly => "read-only",
-        FsMode::ReadWrite => "read-write",
-    }
+    narrow.host.starts_with(&wide.host)
+        && (wide.mode == FsMode::ReadWrite || narrow.mode == FsMode::ReadOnly)
+        && (narrow.added || !wide.added)
 }
 
 /// Limits raised (widening) and lowered (narrowing). For a new hook, only
@@ -1342,6 +1359,117 @@ path = "second.wasm"
         let lost = classify(&granted, &plain);
         assert_eq!(lost.class, Class::Narrowing);
         assert_eq!(lost.changes[0].to_string(), "llm: suggest (removed)");
+    }
+
+    /// `BASE` with its `fs` hook granted `fs`, resolved with `--add-dir` for
+    /// each of `dirs`, names in the fixture's directory.
+    fn with_dirs(fixture: &Fixture, fs: &str, dirs: &[&str]) -> ResolvedManifest {
+        let body = edit(
+            r#"[{ host = "{cwd}", guest = "/work", mode = "rw" }]"#,
+            &format!("[{fs}]"),
+        );
+        let manifest = Manifest::parse(SourceFile::new(
+            fixture.dir.path().join("aw.toml"),
+            format!("[aw]\nmanifest = 1\n{body}"),
+        ))
+        .unwrap();
+        let mut resolved = ResolvedManifest::builder(manifest, &fixture.env, &fixture.home)
+            .defaults(defaults())
+            .without_driver()
+            .add_dirs(crate::AddedDirs::resolve(dirs, &fixture.env).unwrap())
+            .build()
+            .unwrap();
+        let kinds = fixture
+            .resolve("", BASE)
+            .hooks()
+            .iter()
+            .map(|hook| (hook.name.clone(), hook.kinds.clone()))
+            .collect();
+        resolved.bind_kinds(&kinds).unwrap();
+        resolved
+    }
+
+    #[test]
+    fn the_opt_in_to_added_directories_is_a_grant_of_its_own() {
+        const CWD: &str = r#"{ host = "{cwd}", mode = "ro" }"#;
+        let ro = &format!(r#"{CWD}, {{ host = "{{add-dir}}", mode = "ro" }}"#);
+        let rw = &format!(r#"{CWD}, {{ host = "{{add-dir}}", mode = "rw" }}"#);
+        let f = Fixture::new();
+        let more = tempfile::tempdir().unwrap();
+        let more = more.path().canonicalize().unwrap();
+        let more = more.to_str().unwrap();
+        let reload = |was: &str, now: &str, dirs: &[&str]| {
+            let classification = classify(&with_dirs(&f, was, dirs), &with_dirs(&f, now, dirs));
+            let lines: Vec<String> = classification.changes.iter().map(Change::to_string).collect();
+            (classification.class, lines)
+        };
+        let any = |mode: &str, note: &str| format!("fs: fs any directory given with --add-dir ({mode}) ({note})");
+        let one = |mode: &str, note: &str| format!("fs: fs {more} {mode} ({note})");
+        for (was, now, class, mode, note) in [
+            (CWD, ro.as_str(), Class::Widening, "read-only", "new"),
+            (CWD, rw, Class::Widening, "read-write", "new"),
+            (ro, rw, Class::Widening, "read-write", "wider"),
+            (ro, CWD, Class::Narrowing, "read-only", "removed"),
+            (rw, CWD, Class::Narrowing, "read-write", "removed"),
+            (rw, ro, Class::Narrowing, "read-write", "removed"),
+        ] {
+            assert_eq!(
+                reload(was, now, &[]),
+                (class, vec![any(mode, note)]),
+                "also with no directory given"
+            );
+            assert_eq!(
+                reload(was, now, &[more]),
+                (class, vec![any(mode, note), one(mode, note)]),
+                "then the directories"
+            );
+        }
+        for same in [CWD, ro, rw] {
+            for dirs in [&[][..], &[more]] {
+                assert_eq!(
+                    reload(same, same, dirs),
+                    (Class::Neutral, vec![]),
+                    "the same list, no change"
+                );
+            }
+        }
+        // A new hook that has it is asked about, too.
+        let extra = format!(
+            "{BASE}[[hook]]\nname = \"new\"\nkind = \"tools\"\npath = \"new.wasm\"\npermissions.fs = [{{ host = \"{{add-dir}}\" }}]\n"
+        );
+        let classification = classify(&f.resolve("", BASE), &f.resolve("", &extra));
+        assert_eq!(classification.class, Class::Widening);
+        // So is new code for a hook whose only grant it is.
+        let changed = extra.replace("new.wasm", "newer.wasm");
+        let classification = classify(&f.resolve("", &extra), &f.resolve("", &changed));
+        assert_eq!(classification.class, Class::Widening);
+    }
+
+    #[test]
+    fn a_directory_given_for_one_run_does_not_cover_a_grant_for_every_run() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.dir.path().join("more/sub")).unwrap();
+        let more = f.dir.path().canonicalize().unwrap().join("more");
+        let opted = r#"{ host = "{add-dir}", mode = "rw" }"#;
+        let before = with_dirs(&f, opted, &["more"]);
+        for dir in [more.clone(), more.join("sub")] {
+            let written = format!(r#"{{ host = "{}", mode = "ro" }}, {opted}"#, dir.display());
+            let after = with_dirs(&f, &written, &["more"]);
+            let gained = classify(&before, &after);
+            assert_eq!(gained.class, Class::Widening);
+            assert_eq!(
+                gained.changes[0].to_string(),
+                format!("fs: fs {} read-only (new)", dir.display())
+            );
+            let lost = classify(&after, &before);
+            assert!(
+                lost.changes
+                    .iter()
+                    .any(|change| change.class == Class::Narrowing && change.text.ends_with("(removed)")),
+                "{:?}",
+                lost.changes
+            );
+        }
     }
 
     #[test]

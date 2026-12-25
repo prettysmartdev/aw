@@ -885,6 +885,116 @@ mod tests {
     }
 
     #[test]
+    fn the_opt_in_to_added_directories_is_asked_about_and_the_directories_are_not_recorded() {
+        let manifest = |fs: &str| {
+            format!(
+                concat!(
+                    "[aw]\nmanifest = 1\ndefaults = false\n",
+                    "[[hook]]\nname = \"driver\"\nkind = \"driver\"\npath = \"x.wasm\"\n",
+                    "[[hook]]\nname = \"fs\"\nkind = \"tools\"\npath = \"x.wasm\"\n",
+                    "permissions.fs = [{}]\n",
+                ),
+                fs
+            )
+        };
+        const CWD: &str = r#"{ host = "{cwd}", mode = "rw" }"#;
+        let opted = |mode: &str| manifest(&format!(r#"{CWD}, {{ host = "{{add-dir}}", mode = "{mode}" }}"#));
+        let project = Project::new(&opted("rw"));
+        let more = project.dir.path().canonicalize().unwrap().join("more");
+        std::fs::create_dir(&more).unwrap();
+        let given = |dirs: &[&str]| ManifestTarget {
+            add_dirs: aw_data::AddedDirs::resolve(dirs, &project.env).unwrap(),
+            ..ManifestTarget::default()
+        };
+        // What `aw` does with the target it was started with.
+        let start = |dirs: &[&str], frontend: &mut Asked| {
+            let target = given(dirs);
+            ensure(
+                &project.env,
+                &target,
+                &Defaults::new(Vec::new()),
+                &project.resolve(&target),
+                true,
+                frontend,
+            )
+        };
+        let any = "fs: fs any directory given with --add-dir (read-write) (new)".to_string();
+        let one = format!("fs: fs {} read-write (new)", more.display());
+
+        // The first time: named whether or not the flag was given, then the
+        // directories.
+        for (dirs, expected) in [(&[][..], vec![any.clone()]), (&["../more"], vec![any.clone(), one])] {
+            let mut asked = Asked::answering(Some(false));
+            start(dirs, &mut asked).unwrap_err();
+            let request = asked.requests.last().unwrap();
+            let lines: Vec<String> = request
+                .changes
+                .iter()
+                .filter(|line| line.widening && (line.text.contains("--add-dir") || line.text.contains("more")))
+                .map(|line| line.text.clone())
+                .collect();
+            assert_eq!(lines, expected);
+        }
+        // `aw trust` asks with the same line.
+        let mut asked = Asked::answering(Some(true));
+        project
+            .trust(ManifestTarget::default())
+            .build()
+            .unwrap()
+            .run_with_frontend(&mut asked)
+            .unwrap();
+        assert!(asked.lines().contains(&any.as_str()), "{:?}", asked.lines());
+
+        // As when the hooks have loaded: the record says what each joins.
+        let loaded = || {
+            let mut record = project.record().unwrap();
+            record.kinds = Some(
+                [("driver", "driver"), ("fs", "tools")]
+                    .map(|(hook, kind)| (hook.to_string(), vec![kind.to_string()]))
+                    .into(),
+            );
+            let home = AwHome::resolve(&project.env).unwrap();
+            TrustStore::new(&home)
+                .approve(&project.work().join("aw.toml"), &record)
+                .unwrap();
+        };
+
+        // Approved without one, it starts with any without a question, and
+        // the record names none.
+        start(&["../more"], &mut Asked::default()).unwrap();
+        start(&["../more", "."], &mut Asked::default()).unwrap();
+        let text = format!("{:?}", project.record().unwrap());
+        assert!(!text.contains(more.to_str().unwrap()), "{text}");
+        loaded();
+
+        // Writing the directory into the manifest is a grant for every run,
+        // also asked about in a run that has it from the flag.
+        project.write(
+            "aw.toml",
+            &manifest(&format!(
+                r#"{CWD}, {{ host = "{}", mode = "rw" }}, {{ host = "{{add-dir}}", mode = "rw" }}"#,
+                more.display()
+            )),
+        );
+        let mut asked = Asked::answering(Some(false));
+        assert_eq!(start(&["../more"], &mut asked).unwrap_err().code(), "AW0153");
+
+        // Narrowed without a question, widened again only with one.
+        project.write("aw.toml", &opted("ro"));
+        let mut asked = Asked::default();
+        let started = start(&["../more"], &mut asked);
+        assert!(started.is_ok(), "{:?}", asked.lines());
+        loaded();
+        project.write("aw.toml", &opted("rw"));
+        let mut asked = Asked::answering(Some(false));
+        assert_eq!(start(&[], &mut asked).unwrap_err().code(), "AW0153");
+        assert_eq!(
+            asked.lines(),
+            ["fs: fs any directory given with --add-dir (read-write) (wider)"]
+        );
+    }
+
+    #[test]
     fn the_first_question_lists_the_servers_of_the_file_a_hook_names() {
         let project = Project::new(MCP);
         project.write(".mcp.json", SERVERS);

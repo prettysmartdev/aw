@@ -258,7 +258,7 @@ impl InitCommand {
         };
         let model = pick_model(frontend, &offer.preset, models)?;
         let files = frontend.ask(&Question::yes_no(
-            "Let the agent read and edit files in the current directory",
+            "Let the agent read and edit files in the current directory, and in any you name with --add-dir",
             true,
         ))? == 0;
         let manifest = frontend.ask(&Question::yes_no(
@@ -282,6 +282,7 @@ impl InitCommand {
             source: choices.offer.written.clone(),
             config: preset.config(&choices.model, &self.env)?,
             grants: preset.grants(&self.env)?,
+            add_dirs: None,
         }];
         if choices.files {
             hooks.push(NewHook {
@@ -295,6 +296,7 @@ impl InitCommand {
                     guest: None,
                     mode: FsMode::ReadWrite,
                 }],
+                add_dirs: Some(FsMode::ReadWrite),
             });
         }
         if choices.manifest {
@@ -304,6 +306,7 @@ impl InitCommand {
                 source: self.components.starter(STARTER_MANIFEST),
                 config: toml::Table::new(),
                 grants: vec![PermissionRequest::Manifest],
+                add_dirs: None,
             });
         }
         Ok(hooks.iter().fold(NEW_MANIFEST_HEADER.to_string(), |mut text, hook| {
@@ -618,7 +621,7 @@ mod tests {
             asked,
             [
                 "Model",
-                "Let the agent read and edit files in the current directory",
+                "Let the agent read and edit files in the current directory, and in any you name with --add-dir",
                 "Let the agent add hooks and change its own setup"
             ],
             "one provider is not asked about"
@@ -663,7 +666,9 @@ mod tests {
             "{text}"
         );
         assert!(text.contains(r#"permissions = { http = ["api.anthropic.com:443"] }"#));
-        assert!(text.contains(r#"permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }"#));
+        assert!(text.contains(
+            r#"permissions = { fs = [{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }] }"#
+        ));
         assert!(text.contains(r#"source = "aw:model-anthropic@0.2""#), "{text}");
         assert!(text.contains(r#"source = "aw:tools-fs@0.2""#), "{text}");
         assert!(
@@ -681,6 +686,7 @@ mod tests {
             })
             .unwrap();
         assert!(!without.contains("fs"));
+        assert!(!without.contains("add-dir"));
         assert!(!without.contains("tools-manifest"));
     }
 

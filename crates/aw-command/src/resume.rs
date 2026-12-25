@@ -70,6 +70,8 @@ pub(crate) fn find(
         name,
         needs_approval: !(recorded.chosen && trusted),
         overrides: target.overrides.clone(),
+        // Given now, or not at all: the record keeps none.
+        add_dirs: target.add_dirs.clone(),
     };
     Ok((session, target))
 }
@@ -408,6 +410,32 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(command.manifest().paths().state_dir(), moved);
+    }
+
+    #[test]
+    fn a_resumed_session_has_only_the_directories_given_now() {
+        let place = Place::new();
+        let opted = format!("{MANIFEST}permissions.fs = [{{ host = \"{{add-dir}}\", mode = \"rw\" }}]\n");
+        std::fs::write(place.root.join("here/aw.toml"), opted).unwrap();
+        place.session(&place.state(), A, "here/aw.toml", false);
+        let given = ManifestTarget {
+            add_dirs: aw_data::AddedDirs::resolve(["../there"], &place.env).unwrap(),
+            ..ManifestTarget::default()
+        };
+        for wanted in [A, LAST] {
+            let hosts = |target: &ManifestTarget| -> Vec<PathBuf> {
+                let command = RunCommand::builder(place.env.clone())
+                    .defaults(Defaults::new(Vec::new()))
+                    .target(target.clone())
+                    .resume(Some(wanted.into()))
+                    .build()
+                    .unwrap();
+                let grants = &command.manifest().hooks()[0].grants;
+                grants.fs.iter().map(|preopen| preopen.host.clone()).collect()
+            };
+            assert_eq!(hosts(&given), [place.root.join("there")], "{wanted}");
+            assert!(hosts(&ManifestTarget::default()).is_empty(), "{wanted}");
+        }
     }
 
     #[test]
