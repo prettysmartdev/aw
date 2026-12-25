@@ -951,10 +951,7 @@ fn a_plugin_added_by_a_reload_is_watched() {
             expect_seen(&mut aw, PROMPT, &mut seen);
             let seen = String::from_utf8_lossy(&seen);
             if seen.contains("error[AW0231]") {
-                assert!(
-                    seen.contains("plugin `devtools` changed since it was pinned"),
-                    "{seen}"
-                );
+                assert!(seen.contains("plugin `devtools` changed since it was pinned"), "{seen}");
                 break 'edits;
             }
             assert!(Instant::now() < deadline, "the watcher queued no reload: {seen}");
