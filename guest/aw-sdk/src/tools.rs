@@ -268,10 +268,12 @@ mod tests {
     #[crate::tools]
     impl Greeter {
         /// Greets someone.
+        #[effect(pure)]
         async fn greet(&self, args: Name) -> Result<String, Infallible> {
             Ok(format!("{}, {}!", self.greeting, args.name))
         }
 
+        #[effect(idempotent)]
         /// Reports a greeting as it runs.
         async fn report(&self, args: Name, progress: crate::Progress) -> Result<String, Infallible> {
             progress.status(&args.name);
@@ -279,6 +281,7 @@ mod tests {
         }
 
         /// Reports progress without arguments.
+        #[effect(once)]
         fn ping(&self, progress: Progress) -> Result<String, Infallible> {
             progress.done(1.0);
             Ok("pong".into())

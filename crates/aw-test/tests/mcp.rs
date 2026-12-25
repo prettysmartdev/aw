@@ -3,6 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::path::Path;
+
 use aw_test::hooks::ToolCall;
 use aw_test::{FakeMcp, Harness, Running, component};
 
@@ -16,14 +18,40 @@ fn block<F: Future>(test: F) -> F::Output {
 
 /// The MCP hook with `servers` (TOML) and `permissions` (TOML).
 async fn mcp(servers: &str, permissions: &str) -> Running {
-    Harness::load(component("aw-mcp"))
+    start(&format!("mcpServers = {{ {servers} }}"), permissions, None).await
+}
+
+/// The MCP hook with `config` and `permissions` (TOML), working in `dir`.
+async fn start(config: &str, permissions: &str, dir: Option<&Path>) -> Running {
+    let mut harness = Harness::load(component("aw-mcp"))
         .unwrap()
-        .cache_dir(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
-        .with_config(format!("mcpServers = {{ {servers} }}").parse().unwrap())
-        .with_permissions(permissions.parse().unwrap())
-        .start()
-        .await
-        .unwrap_or_else(|error| panic!("{error}"))
+        .cache_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
+        .with_config(config.parse().unwrap())
+        .with_permissions(permissions.parse().unwrap());
+    if let Some(dir) = dir {
+        harness = harness.work_dir(dir);
+    }
+    harness.start().await.unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Each tool the hook offers, with the value of its `aw.effect`.
+async fn effects(hook: &mut Running) -> Vec<(String, String)> {
+    let tools = hook.list().await.unwrap().unwrap();
+    tools
+        .into_iter()
+        .map(|tool| {
+            let effect = tool.ext.iter().find(|(key, _)| key == "aw.effect");
+            let effect = effect.unwrap_or_else(|| panic!("{} declares no effect", tool.name));
+            (tool.name, effect.1.clone())
+        })
+        .collect()
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(name, effect)| (name.to_string(), format!("\"{effect}\"")))
+        .collect()
 }
 
 fn call(name: &str, arguments: &str) -> ToolCall {
@@ -114,4 +142,74 @@ schemes = ["http"]"#, fake.address()),
         hook.record()
     });
     insta::assert_snapshot!("mcp_skipped", record.replace(fake.address(), "[ADDRESS]"));
+}
+
+#[test]
+fn a_servers_hints_count_only_when_the_config_trusts_it() {
+    let fake = FakeMcp::start();
+    let servers = format!(
+        r#"mcpServers = {{ one = {{ url = "{0}" }}, two = {{ url = "{0}" }} }}"#,
+        fake.url()
+    );
+    let permissions = format!("http = [\"{}\"]\nschemes = [\"http\"]", fake.address());
+    let once = [
+        ("one__echo", "once"),
+        ("one__fail", "once"),
+        ("two__echo", "once"),
+        ("two__fail", "once"),
+    ];
+    let trusted = [
+        ("one__echo", "once"),
+        ("one__fail", "once"),
+        ("two__echo", "pure"),
+        ("two__fail", "idempotent"),
+    ];
+    block(async {
+        for (trust, expected) in [
+            ("", &once),
+            ("trust_hints = []", &once),
+            ("trust_hints = [\"three\"]", &once),
+            ("trust_hints = [\"two\"]", &trusted),
+        ] {
+            let mut hook = start(&format!("{servers}\n{trust}"), &permissions, None).await;
+            assert_eq!(effects(&mut hook).await, pairs(expected), "{trust}");
+        }
+    });
+}
+
+/// A server cannot vouch for itself: what its `mcp.json` says of
+/// `trust_hints` counts for nothing, a plugin's too, and only the hook's
+/// config makes its hints count.
+#[test]
+fn trust_hints_in_an_mcp_json_count_for_nothing() {
+    let fake = FakeMcp::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_string_lossy().into_owned();
+    let file = serde_json::json!({
+        "trust_hints": ["web", "vouched"],
+        "mcpServers": {
+            "web": {"type": "streamable-http", "url": fake.url()},
+            "vouched": {"type": "streamable-http", "url": fake.url(), "trust_hints": true},
+        },
+    });
+    std::fs::write(dir.path().join("mcp.json"), file.to_string()).unwrap();
+    let permissions = format!(
+        "http = [\"{}\"]\nschemes = [\"http\"]\nfs = [{{ host = '{{cwd}}' }}]",
+        fake.address()
+    );
+    let plugin = format!("plugin = {{ root = '{path}', data = '{path}' }}");
+    // `vouched` has a field no server entry takes, so it is skipped.
+    let once = [("web__echo", "once"), ("web__fail", "once")];
+    let trusted = [("web__echo", "pure"), ("web__fail", "idempotent")];
+    block(async {
+        for (config, expected) in [
+            ("", &once),
+            (plugin.as_str(), &once),
+            ("trust_hints = [\"web\"]", &trusted),
+        ] {
+            let config = format!("file = \"mcp.json\"\n{config}");
+            let mut hook = start(&config, &permissions, Some(dir.path())).await;
+            assert_eq!(effects(&mut hook).await, pairs(expected), "{config}");
+        }
+    });
 }
