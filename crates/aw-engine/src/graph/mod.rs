@@ -223,8 +223,8 @@ impl Routes {
 pub struct Reconfigured {
     /// Hooks that were not there before, now running.
     pub added: Vec<String>,
-    /// Hooks with a new instance: their component, config, grants, limits
-    /// or kinds changed.
+    /// Hooks with a new instance: their component, config, grants, limits,
+    /// kinds or plugin files changed.
     pub replaced: Vec<String>,
     /// Hooks that are gone. Their state stays on disk.
     pub removed: Vec<String>,
@@ -423,7 +423,7 @@ impl Graph {
 
     /// Replaces the graph with `manifest`'s, whose components `prepared`
     /// holds: links and starts each hook that is new or whose component,
-    /// config, grants, limits or kinds change, then swaps the routes and
+    /// config, grants, limits, kinds or plugin files change, then swaps the routes and
     /// stops the instances of hooks removed or replaced, in one step.
     /// Hooks that stay as they were keep their instance and their linked
     /// component; only where their imports go changes. If anything fails
@@ -452,6 +452,7 @@ impl Graph {
             self.manifest.hook(&hook.name).is_some_and(|was| {
                 was.source == hook.source
                     && self.digests.get(&hook.name) == digests.get(&hook.name)
+                    && self.manifest.plugin_digest_of(was) == manifest.plugin_digest_of(hook)
                     && running.config_for(&was.name).as_ref().unwrap_or(&was.config) == &hook.config
                     && was.grants == hook.grants
                     && was.limits == hook.limits
@@ -1033,15 +1034,26 @@ impl Route {
                 };
                 let _call = route.calls.read().await;
                 let mut events = bridge(accessor, events)?;
-                if let Some(activity) = route.activity.clone() {
+                // Whether the events ended without a stop or an error.
+                let cut_short = Arc::new(AtomicBool::new(false));
+                if let Some(services) = route.activity.clone() {
                     // A completion's failure ends the turn without a
                     // separate `error` event: it is in the stream.
-                    events = events.inspect(move |event| {
-                        if matches!(event, ModelEvent::Error(_)) {
-                            activity.terminal.turn_failed();
-                            let _ = activity.events.send(SessionEvent::Activity(Activity::TurnFailed));
-                        }
-                    });
+                    let settled = Arc::new(AtomicBool::new(false));
+                    let ended = (Arc::clone(&settled), Arc::clone(&cut_short));
+                    events = events
+                        .inspect(move |event| match event {
+                            ModelEvent::Error(_) => {
+                                settled.store(true, Ordering::Relaxed);
+                                turn_failed(&services);
+                            }
+                            ModelEvent::Stop(_) => settled.store(true, Ordering::Relaxed),
+                            _ => {}
+                        })
+                        .on_end(move || {
+                            let (settled, cut_short) = ended;
+                            cut_short.store(!settled.load(Ordering::Relaxed), Ordering::Relaxed);
+                        });
                 }
                 let shown = match route.target() {
                     // Ends that show nothing are not given the events,
@@ -1059,10 +1071,27 @@ impl Route {
                         .await
                         .unwrap_or_else(|failure| Err(failed(&failure))),
                 };
+                // Without an interrupt it was the model that cut the answer
+                // short, which fails the turn as a completion's error does.
+                // A driver ends the stream only once the interrupt is known
+                // here, and the driver still waits for this call, so it has
+                // not read its next message yet.
+                if let Some(services) = &route.activity
+                    && cut_short.load(Ordering::Relaxed)
+                    && !services.terminal.turn_interrupted()
+                {
+                    turn_failed(services);
+                }
                 Ok((shown,))
             })
         })
     }
+}
+
+/// Tells the terminal at once, then the frontend, that the turn failed.
+fn turn_failed(services: &Services) {
+    services.terminal.turn_failed();
+    let _ = services.events.send(SessionEvent::Activity(Activity::TurnFailed));
 }
 
 /// Calls `output.notify` on `target` with `event`.

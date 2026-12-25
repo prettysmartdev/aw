@@ -82,6 +82,22 @@ pub struct ResolvedPlugin {
     pub location: Location,
 }
 
+impl ResolvedPlugin {
+    /// Whether its files are still those of [`digest`](Self::digest). Reads
+    /// all of them; files that cannot be read are not.
+    pub fn is_unchanged(&self) -> bool {
+        crate::plugin::tree_digest(&self.root).is_ok_and(|digest| digest == self.digest)
+    }
+
+    /// That its files are not those it was pinned with.
+    pub fn changed(&self) -> ManifestError {
+        ManifestError::PluginChanged {
+            plugin: self.name.clone(),
+            location: self.location.clone(),
+        }
+    }
+}
+
 impl PartialEq for ResolvedPlugin {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name && self.root == other.root && self.data == other.data && self.digest == other.digest
@@ -633,22 +649,26 @@ impl ResolvedManifest {
             .collect()
     }
 
-    /// Checks each plugin's files against the tree digest `lock` pins
-    /// (AW0325) when `verify`, and pins the digest of each plugin as it is
-    /// otherwise. Drops pins of plugins no longer loaded. Creates the
-    /// plugins' data directories first.
+    /// Checks each plugin's files, as they were read, against the tree
+    /// digest `lock` pins (AW0325). A plugin `lock` does not pin yet passes.
+    /// Writes nothing, so it may run before the user approves anything.
+    pub fn verify_plugins(&self, lock: &crate::Lockfile) -> Result<(), ManifestError> {
+        let changed = self.plugins.iter().find(|plugin| {
+            lock.plugin_pin(&plugin.name, &plugin.source)
+                .is_some_and(|pinned| *pinned != plugin.digest)
+        });
+        changed.map_or(Ok(()), |plugin| Err(plugin.changed()))
+    }
+
+    /// Checks the plugins with [`verify_plugins`](Self::verify_plugins) when
+    /// `verify`, then pins the digest of each plugin as it is. Drops pins of
+    /// plugins no longer loaded. Creates the plugins' data directories first.
     pub fn check_plugins(&self, lock: &mut crate::Lockfile, verify: bool) -> Result<(), ManifestError> {
         self.create_plugin_data()?;
+        if verify {
+            self.verify_plugins(lock)?;
+        }
         for plugin in &self.plugins {
-            if verify
-                && let Some(pinned) = lock.plugin_pin(&plugin.name, &plugin.source)
-                && *pinned != plugin.digest
-            {
-                return Err(ManifestError::PluginChanged {
-                    plugin: plugin.name.clone(),
-                    location: plugin.location.clone(),
-                });
-            }
             lock.set_plugin(&plugin.name, &plugin.source, plugin.digest);
         }
         lock.retain_plugins(self.plugins.iter().map(|plugin| plugin.name.as_str()));
@@ -668,6 +688,18 @@ impl ResolvedManifest {
     /// lock pins, once [`pin`](Self::pin) has read the lock.
     pub fn digest_of(&self, hook: &ResolvedHook) -> Option<Digest> {
         hook.sha256.or_else(|| self.pins.get(&hook.name).copied())
+    }
+
+    /// The digest of the files of the plugin `hook` is a part of, when it
+    /// can read files or start programs, and so use them. When it changes,
+    /// the hook needs a new instance, as when its bytes change.
+    pub fn plugin_digest_of(&self, hook: &ResolvedHook) -> Option<Digest> {
+        if hook.grants.fs.is_empty() && hook.grants.process.is_empty() {
+            return None;
+        }
+        let (name, _) = hook.name.split_once(NAMESPACE_SEPARATOR)?;
+        let plugin = self.plugins.iter().find(|plugin| plugin.name == name)?;
+        Some(plugin.digest)
     }
 
     /// Runs each hook with the config `settings` gives it: its own, with
@@ -2477,6 +2509,15 @@ mod tests {
         );
         std::fs::write(root.join("README.md"), "changed").unwrap();
         let changed = f.resolve(&text, Defaults::default()).unwrap();
+        assert!(!resolved.plugins()[0].is_unchanged());
+        assert!(changed.plugins()[0].is_unchanged());
+        std::fs::remove_dir_all(&changed.plugins()[0].data).unwrap();
+        assert!(matches!(
+            changed.verify_plugins(&lock),
+            Err(ManifestError::PluginChanged { .. })
+        ));
+        resolved.verify_plugins(&lock).unwrap();
+        assert!(!changed.plugins()[0].data.exists(), "checking the pins writes nothing");
         assert!(matches!(
             changed.check_plugins(&mut lock.clone(), true),
             Err(ManifestError::PluginChanged { .. })

@@ -420,6 +420,13 @@ pub enum FailureReason {
         /// Why, as the guard says it.
         why: String,
     },
+    /// The session's [`InstanceGuard`](crate::InstanceGuard) refused a new
+    /// instance of a plugin's hook, because the plugin no longer matches
+    /// its pin: nothing of it ran.
+    Unpinned {
+        /// Why, as the guard says it.
+        why: String,
+    },
 }
 
 /// What is wrong with a tool name that is offered twice.
@@ -435,7 +442,7 @@ fn duplicate_tool(tool: &str, first: &HookRef, second: &HookRef) -> String {
 fn start_reason(reason: &FailureReason) -> String {
     match reason {
         FailureReason::Trap { detail } => format!("trapped: {detail}"),
-        FailureReason::Refused { why } => why.clone(),
+        FailureReason::Refused { why } | FailureReason::Unpinned { why } => why.clone(),
         reason => reason.to_string(),
     }
 }
@@ -456,7 +463,9 @@ impl fmt::Display for FailureReason {
                 write!(f, "held more than {limit} handles at once")
             }
             FailureReason::Trap { .. } => f.write_str("trapped"),
-            FailureReason::Refused { why } => write!(f, "was not started: {why}"),
+            FailureReason::Refused { why } | FailureReason::Unpinned { why } => {
+                write!(f, "was not started: {why}")
+            }
         }
     }
 }

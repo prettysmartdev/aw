@@ -231,7 +231,12 @@ struct Shut {
 }
 
 impl aw_engine::InstanceGuard for Shut {
-    fn admit(&self, hook: &str, _grants: &aw_data::Grants, config: &[(String, String)]) -> Result<(), String> {
+    fn admit(
+        &self,
+        hook: &str,
+        _grants: &aw_data::Grants,
+        config: &[(String, String)],
+    ) -> Result<(), aw_engine::FailureReason> {
         let tone = config
             .iter()
             .find(|(key, _)| key == "tone")
@@ -241,7 +246,9 @@ impl aw_engine::InstanceGuard for Shut {
             .unwrap()
             .push(format!("{hook} tone={}", tone.unwrap_or_default()));
         if hook == "tone" && self.shut.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err("the guard is shut".to_string());
+            return Err(aw_engine::FailureReason::Refused {
+                why: "the guard is shut".to_string(),
+            });
         }
         Ok(())
     }

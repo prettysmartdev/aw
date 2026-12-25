@@ -646,6 +646,7 @@ impl AwError {
                             .to_string()
                     }
                     FailureReason::Refused { .. } => format!("{REVIEW_FILE}\nthen change the setting again"),
+                    FailureReason::Unpinned { .. } => format!("{PIN_AGAIN}\nthen change the setting again"),
                     _ => "raise the hook's limits, or change the setting back:\n/set".to_string(),
                 },
                 Rejection::Command { hook, .. } => {
@@ -940,6 +941,7 @@ fn engine_code(error: &EngineError) -> (&'static str, ExitClass) {
             FailureReason::TransferLimit { .. } => ("AW0242", Runtime),
             FailureReason::HandleLimit { .. } => ("AW0243", Runtime),
             FailureReason::Refused { .. } => ("AW0238", Runtime),
+            FailureReason::Unpinned { .. } => ("AW0231", Runtime),
         },
         EngineError::DuplicateTool { .. } => ("AW0154", Usage),
         EngineError::NoDriver => ("AW0112", Usage),
@@ -1142,9 +1144,7 @@ fn manifest_help(error: &ManifestError) -> String {
             "fix plugin.json to match Agent Plugins 1.0.0, or remove the `[[plugin]]` entry".to_string()
         }
         ManifestError::PluginIgnored { .. } => "nothing to do: aw loads the plugin's other parts".to_string(),
-        ManifestError::PluginChanged { .. } => {
-            "if you changed the plugin, or trust the change, pin it again with `aw update`".to_string()
-        }
+        ManifestError::PluginChanged { .. } => PIN_AGAIN.to_string(),
         ManifestError::PluginMissing { .. } => {
             "create the directory, or fix `path` or `name` in the `[[plugin]]` entry".to_string()
         }
@@ -1196,6 +1196,9 @@ const LIST_SESSIONS: &str = "list the sessions that can be resumed:\naw ls --ses
 /// The fix for a hook that was not started because a file its config
 /// names is not as the user approved it (`security.md` rule 26).
 const REVIEW_FILE: &str = "read the file, then approve it as it is now (or put it back as it was):\n/reload";
+
+/// The fix for a plugin whose files are not those it was pinned with.
+const PIN_AGAIN: &str = "if you changed the plugin, or trust the change, pin it again with `aw update`";
 
 fn engine_hook(error: &EngineError) -> Option<&aw_engine::HookRef> {
     match error {
@@ -1345,6 +1348,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
             }
             FailureReason::Trap { .. } => "this is a bug in the component; run with -v to see the trap".to_string(),
             FailureReason::Refused { .. } => REVIEW_FILE.to_string(),
+            FailureReason::Unpinned { .. } => PIN_AGAIN.to_string(),
         },
         EngineError::DuplicateTool { .. } => {
             "give one of the tools another name, if its hook has a setting for it, or remove one of the hooks; a tools stack offers each name once"
@@ -1366,6 +1370,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
                 "fix what keeps the hook from starting, then save the manifest again; run with -v to see why".to_string()
             }
             FailureReason::Refused { .. } => REVIEW_FILE.to_string(),
+            FailureReason::Unpinned { .. } => PIN_AGAIN.to_string(),
             _ => "raise the hook's limits in the manifest, then save it again".to_string(),
         },
     };
@@ -2090,6 +2095,14 @@ mod tests {
                 "AW0238",
                 Runtime,
                 "/reload",
+            ),
+            (
+                failure(FailureReason::Unpinned {
+                    why: "plugin `p` changed since it was pinned in the lock file".into(),
+                }),
+                "AW0231",
+                Runtime,
+                "aw update",
             ),
             (
                 e(EngineError::DuplicateTool {

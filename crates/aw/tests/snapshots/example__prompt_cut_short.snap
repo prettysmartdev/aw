@@ -1,0 +1,23 @@
+---
+source: crates/aw/tests/example.rs
+expression: "transcript(&home, run(&home).args([\"-p\", \"hi\"]))"
+---
+exit: 1
+--- stdout
+--- stderr
+  model  compiling
+  model  compiled  [TIME]
+  driver  compiling
+  driver  compiled  [TIME]
+  input  compiling
+  input  compiled  [TIME]
+  context  compiling
+  context  compiled  [TIME]
+  gate  compiling
+  gate  compiled  [TIME]
+  ui  compiling
+  ui  compiled  [TIME]
+Ready  6 compiled  [TIME]
+aw.lock  pinned 1 component
+error[AW0204]: driver `driver` failed: the model's answer ended early
+help: check the hooks the driver calls, or the session log

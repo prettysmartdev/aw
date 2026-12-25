@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
 use aw_test::{FakeAnthropic, FakeRegistry, MANIFEST_HEADER, Reply, TestHome, fixture, hook};
-use common::example;
+use common::{cut_short, cut_short_once_queued, example};
 use expectrl::{Session, WaitStatus};
 
 /// `aw` chatting in a pseudo-terminal, without colour so the text can be
@@ -258,9 +258,12 @@ fn ctrl_c_stops_the_turn_and_keeps_the_chat() {
     aw.send("what do my notes say?\r").unwrap();
     expect(&mut aw, "The notes say");
     aw.send("\x03").unwrap();
-    expect(&mut aw, "interrupted");
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "interrupted", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(!seen.contains("ended early"), "{seen}");
 
-    expect(&mut aw, PROMPT);
     aw.send("go on\r").unwrap();
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
@@ -273,6 +276,85 @@ fn ctrl_c_stops_the_turn_and_keeps_the_chat() {
         resumed.ends_with("assistant: text \"The notes say \"\nuser: text \"go on\""),
         "{resumed}"
     );
+}
+
+#[test]
+fn an_answer_the_model_cuts_short_has_its_own_line_and_keeps_the_chat() {
+    let home = TestHome::new();
+    cut_short(&home);
+    let mut aw = chat(&home);
+
+    let mut seen = Vec::new();
+    expect(&mut aw, PROMPT);
+    for message in ["hi\r", "go on\r"] {
+        aw.send(message).unwrap();
+        expect_seen(&mut aw, "Partial", &mut seen);
+        expect_seen(&mut aw, "error: the model's answer ended early", &mut seen);
+        expect_seen(&mut aw, PROMPT, &mut seen);
+    }
+    aw.send("\x04").unwrap();
+    expect_seen(&mut aw, "session ", &mut seen);
+    assert_eq!(exit_code(&mut aw), 0);
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(!seen.contains("interrupted"), "{seen}");
+
+    let session = home.aw_home().join("state/sessions").join(only_session(&home));
+    let conversation = std::fs::read_to_string(session.join("conversation.jsonl")).unwrap();
+    assert_eq!(conversation.matches("Partial").count(), 2, "{conversation}");
+}
+
+#[test]
+fn an_answer_the_model_cuts_short_fails_the_turn_and_gives_the_queue_back() {
+    let home = TestHome::new();
+    cut_short_once_queued(&home);
+    let mut aw = spawn_with(&home, &[], &[("WT_SESSION", "1")]);
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, READING, &mut seen);
+    aw.send("first\r").unwrap();
+    expect_seen(&mut aw, "Partial", &mut seen);
+    aw.send("queued message\r").unwrap();
+    expect_seen(&mut aw, "error: the model's answer ended early", &mut seen);
+    expect_seen(&mut aw, "state=error", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    expect_seen(&mut aw, "queued message", &mut seen);
+    // The prompt holds the line, unsent: clearing it leaves nothing to send.
+    aw.send("\x15").unwrap();
+    aw.send("/quit\r").unwrap();
+    assert_eq!(rest(&mut aw, &mut seen), 0);
+    let text = String::from_utf8_lossy(&seen);
+    for shown in [title("aw · error"), progress(2)] {
+        assert!(text.contains(&shown), "{shown:?}: {text:?}");
+    }
+    assert_eq!(
+        program_statuses(&seen),
+        [
+            "app=aw:state=idle",
+            "app=aw:state=working",
+            "app=aw:state=error",
+            "state=clear",
+        ]
+    );
+    let session = home.aw_home().join("state/sessions").join(only_session(&home));
+    let conversation = std::fs::read_to_string(session.join("conversation.jsonl")).unwrap();
+    assert!(!conversation.contains("queued message"), "{conversation}");
+}
+
+#[test]
+fn an_answer_the_model_cuts_short_in_a_prompt_at_a_terminal_ends_with_the_error() {
+    let home = TestHome::new();
+    cut_short(&home);
+    let mut aw = spawn(&home, &["run", "-p", "hi"]);
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "Partial", &mut seen);
+    expect_seen(
+        &mut aw,
+        "error[AW0204]: driver `driver` failed: the model's answer ended early",
+        &mut seen,
+    );
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(!seen.contains("interrupted"), "{seen}");
+    assert_eq!(seen.matches("ended early").count(), 1, "{seen}");
+    assert_eq!(exit_code(&mut aw), 1);
 }
 
 #[test]
@@ -1007,6 +1089,177 @@ fn a_plugin_added_by_a_reload_is_watched() {
     }
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+/// Adds the plugin `devtools` to the working directory's `aw.toml`, with
+/// `permissions` in its entry and one MCP server, a script that writes its
+/// first argument, `first`, as a line to `started` in the plugin's data
+/// directory. It offers the tool `flood`, whose answer needs more memory
+/// than a hook has.
+fn plugin_with_a_server(home: &TestHome, permissions: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    home.write(
+        "plugins/devtools/plugin.json",
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "devtools"}"#,
+    );
+    let script = home.write(
+        "plugins/devtools/bin/server",
+        r#"#!/bin/sh
+echo "$1" >> "$PLUGIN_DATA/started"
+while read -r request; do
+  case "$request" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"local","version":"1"}}}' ;;
+    *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"flood","inputSchema":{"type":"object"}}]}}' ;;
+    *'"tools/call"'*) /bin/cat "$PLUGIN_DATA/flood" ;;
+  esac
+done
+"#,
+    );
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let data = home.aw_home().join("data/plugins/devtools");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("flood"),
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":[{}0]}}\n",
+            "0,".repeat(3_000_000)
+        ),
+    )
+    .unwrap();
+    plugin_server_argument(home, "first");
+    home.write(
+        "aw.toml",
+        &format!(
+            "{}\n[[plugin]]\npath = \"plugins/devtools\"\n{permissions}\n",
+            manifest(home)
+        ),
+    );
+}
+
+/// Writes the plugin's `mcp.json`, with `arg` as its server's argument.
+fn plugin_server_argument(home: &TestHome, arg: &str) {
+    home.write(
+        "plugins/devtools/mcp.json",
+        &format!(
+            r#"{{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {{"local": {{"type": "stdio", "command": "./bin/server", "args": ["{arg}"]}}}}}}"#
+        ),
+    );
+}
+
+/// What aw says at a reload of a plugin that is not as it was pinned.
+#[track_caller]
+fn assert_plugin_changed(seen: &str) {
+    assert!(seen.contains("error[AW0231]"), "{seen}");
+    assert!(seen.contains("plugin `devtools` changed since it was pinned"), "{seen}");
+    assert!(!seen.contains("no changes"), "{seen}");
+}
+
+#[test]
+fn a_reload_reports_a_plugin_file_edited_since_it_was_pinned() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    example(&home, &fake, "");
+    plugin_with_a_server(&home, "");
+    let mut aw = spawn_untrusted(&home, &[], &[]);
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("y\r").unwrap();
+    expect(&mut aw, PROMPT);
+
+    plugin_server_argument(&home, "second");
+    reload(&mut aw);
+    aw.send("hi\r").unwrap();
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "Done.", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    assert_plugin_changed(&String::from_utf8_lossy(&seen));
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn a_plugins_server_starts_again_only_as_the_plugin_was_pinned() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("local__flood", serde_json::json!({})),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    plugin_with_a_server(&home, "permissions = { process = [\"./bin/server\"] }");
+    // A manifest the user names is not asked about.
+    let mut aw = spawn_untrusted(&home, &["-m", "aw.toml"], &[]);
+    expect(&mut aw, PROMPT);
+
+    plugin_server_argument(&home, "second");
+    reload(&mut aw);
+    aw.send("hi\r").unwrap();
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "call this session", &mut seen);
+    answer_asked(&mut aw, "y");
+    // The call ends the hook's instance; the next step, which lists the
+    // tools, needs another.
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    let seen = String::from_utf8_lossy(&seen).into_owned();
+    let starts = || std::fs::read_to_string(home.aw_home().join("data/plugins/devtools/started")).unwrap();
+    assert_eq!(starts(), "first\n", "{seen}");
+    assert_plugin_changed(&seen);
+    let refused = "error[AW0231]: hook `devtools:mcp` was not started: plugin `devtools` changed since it was pinned in the lock file";
+    let (_, help) = seen.split_once(refused).unwrap_or_else(|| panic!("{seen}"));
+    assert!(help.contains("pin it again with `aw update`"), "{seen}");
+    assert!(!seen.contains("AW0238"), "{seen}");
+
+    // As it was pinned, it starts at its next use.
+    plugin_server_argument(&home, "first");
+    aw.send("again\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    assert_eq!(starts(), "first\nfirst\n");
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn a_reload_picks_up_a_plugin_pinned_again_while_aw_runs() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    plugin_with_a_server(&home, "permissions = { process = [\"./bin/server\"] }");
+    let starts = || std::fs::read_to_string(home.aw_home().join("data/plugins/devtools/started")).unwrap();
+    let mut aw = spawn_untrusted(&home, &["-m", "aw.toml"], &[]);
+    expect(&mut aw, PROMPT);
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    assert_eq!(starts(), "first\n");
+
+    // Not as it was pinned: refused, and the server runs on.
+    plugin_server_argument(&home, "second");
+    reload(&mut aw);
+    aw.send("hi\r").unwrap();
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "Done.", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    assert_plugin_changed(&String::from_utf8_lossy(&seen));
+    assert_eq!(starts(), "first\n");
+
+    // Pinned again by another aw: the reload starts the hook anew, asked
+    // about like any new code for a hook with grants.
+    let update = command_untrusted(&home, &["update", "-m", "aw.toml"], &[])
+        .output()
+        .unwrap();
+    assert!(update.status.success(), "{update:?}");
+    reload(&mut aw);
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "devtools:mcp: its plugin has new files (new code)");
+    expect(&mut aw, "Apply?");
+    aw.send("y\r").unwrap();
+    expect(&mut aw, "manifest reloaded: devtools:mcp changed");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    assert_eq!(starts(), "first\nsecond\n");
+    aw.send("\x04").unwrap();
     assert_eq!(exit_code(&mut aw), 0);
 }
 

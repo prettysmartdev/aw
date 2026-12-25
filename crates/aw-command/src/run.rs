@@ -22,7 +22,7 @@ use crate::reload::{ReloadApproval, Reloader, check_watchable, watch};
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 use crate::terminal_state::{SessionEnd, SharedStates, TerminalSignal, TerminalStates};
-use crate::trust::{ApprovedAs, TrustFrontend};
+use crate::trust::{ApprovedAs, LoadedPlugins, TrustFrontend};
 use crate::usage::UsageError;
 
 /// What `aw run` shows while an agent runs, and how it asks the user to
@@ -226,13 +226,12 @@ impl RunCommand {
             terminal.start_with(message);
         }
         let turns = terminal.turns();
+        let approved_as = ApprovedAs::of(&self.manifest);
+        let plugins = LoadedPlugins::of(&self.manifest);
         let mut session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
             .settings(settings)
-            .terminal(Arc::new(terminal));
-        let approved_as = ApprovedAs::of(&self.manifest);
-        if let Some(guard) = crate::trust::guard(&self.env, &self.manifest, &approved_as) {
-            session = session.guard(guard);
-        }
+            .terminal(Arc::new(terminal))
+            .guard(crate::trust::guard(&self.env, &self.manifest, &approved_as, &plugins));
         if let Some(id) = &self.resume {
             session = session.resume(id);
         }
@@ -254,6 +253,7 @@ impl RunCommand {
             .chat(can_approve)
             .fork(self.fork)
             .approved_as(approved_as)
+            .plugins(plugins)
             .boundary(Arc::clone(&boundary))
             .reporting(Rc::clone(&states), turns.clone())
             .build();

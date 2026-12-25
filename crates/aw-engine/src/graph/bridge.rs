@@ -56,6 +56,19 @@ impl<T: Send + 'static> Bridged<T> {
         Self(self.0.inspect(inspect).boxed())
     }
 
+    /// The same items, with `ended` called when a reader reaches their end;
+    /// never when the stream is dropped before it.
+    pub(crate) fn on_end(self, ended: impl FnOnce() + Send + 'static) -> Self {
+        let mut ended = Some(ended);
+        let end = stream::poll_fn(move |_| {
+            if let Some(ended) = ended.take() {
+                ended();
+            }
+            Poll::Ready(None)
+        });
+        Self(self.0.chain(end).boxed())
+    }
+
     /// Waits for every item.
     #[cfg(test)]
     pub(crate) async fn collect(self) -> Vec<T> {

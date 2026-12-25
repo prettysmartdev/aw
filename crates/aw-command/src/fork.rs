@@ -281,7 +281,7 @@ mod tests {
     use aw_test::{TestHome, fixture};
 
     use super::*;
-    use crate::reload::tests::{Shown, applies, base, block_on, reloader_of};
+    use crate::reload::tests::{Shown, applies, base, block_on, guard_of, reloader_of};
 
     async fn forking<'r>(home: &TestHome, runtime: &'r Runtime, target: ManifestTarget) -> Reloader<'r> {
         let mut reloader = reloader_of(home, runtime, true, target).await;
@@ -708,7 +708,7 @@ mod tests {
         block_on(async {
             home.write(".mcp.json", r#"{"mcpServers": {"memory": {"command": "npx"}}}"#);
             let mut reloader = project(&home, &runtime, &text).await;
-            let guard = crate::trust::guard(&reloader.env, &reloader.running, &reloader.approved_as).unwrap();
+            let guard = guard_of(&reloader);
             let grants = reloader.running.hook("tools").unwrap().grants.clone();
             let config = [("file".to_string(), ".mcp.json".to_string())];
             let mut shown = Shown::default();

@@ -64,12 +64,19 @@ pub struct Completion {
     /// message then holds what arrived, with no tool calls, since they must
     /// not run.
     pub interrupted: bool,
+    /// Whether it was the model that cut the completion short: its events
+    /// ended without a [`ModelEvent::Stop`], and the user did not interrupt
+    /// the turn. [`interrupted`](Completion::interrupted) is then set too. A
+    /// driver ends the turn as failed, without showing the failure: the
+    /// output stack saw the stream end.
+    pub ended_early: bool,
 }
 
 /// Shows `events` with the output stack while assembling the message they
 /// make, and stops early, keeping what arrived, when the user interrupts
 /// the turn. Events that end without a [`ModelEvent::Stop`] were cut short,
-/// and make the same [interrupted](Completion::interrupted) completion.
+/// and make the same [interrupted](Completion::interrupted) completion, with
+/// [`ended_early`](Completion::ended_early) set.
 ///
 /// The output stack sees every event, the completion's error included, so a
 /// driver does not show a failed completion again. Fails with the
@@ -187,6 +194,7 @@ impl Assembler {
             stop: self.stop,
             usage: self.usage,
             interrupted: false,
+            ended_early: false,
         }
     }
 
@@ -196,7 +204,9 @@ impl Assembler {
         if self.stop.is_some() {
             self.finish()
         } else {
-            self.interrupted()
+            let mut completion = self.interrupted();
+            completion.ended_early = true;
+            completion
         }
     }
 
@@ -337,7 +347,7 @@ mod tests {
         assert_eq!(completion.calls, vec![call()]);
         assert_eq!(completion.stop, Some(StopReason::ToolUse));
         assert_eq!(completion.usage, Some(Usage::new(3, 4)));
-        assert!(!completion.interrupted);
+        assert!(!completion.interrupted && !completion.ended_early);
     }
 
     #[test]
@@ -348,7 +358,15 @@ mod tests {
         let completion = message.interrupted();
         assert_eq!(completion.message.parts, vec![Part::Text("Partial".into())]);
         assert!(completion.calls.is_empty());
-        assert!(completion.interrupted);
+        assert!(completion.interrupted && !completion.ended_early);
+    }
+
+    #[test]
+    fn an_interrupt_before_the_events_end_is_the_users() {
+        let (sender, _shown) = Events::channel();
+        let events = Events::new([ModelEvent::TextDelta("Partial".into())]);
+        let completion = futures::executor::block_on(assemble(events, sender, std::future::ready(()))).unwrap();
+        assert!(completion.interrupted && !completion.ended_early);
     }
 
     /// What [`assemble`] makes of `events`, and the events it passed on.
@@ -398,7 +416,7 @@ mod tests {
         assert_eq!(completion.message.parts, [Part::Text("Let me look.".into())]);
         assert_eq!(completion.stop, None);
         assert_eq!(completion.usage, Some(Usage::new(3, 4)));
-        assert!(completion.interrupted);
+        assert!(completion.interrupted && completion.ended_early);
         // The output stack sees the same stream, which has no stop either.
         assert_eq!(shown, events);
     }

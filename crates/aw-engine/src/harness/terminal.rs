@@ -46,6 +46,8 @@ struct State {
     live: Vec<(String, Vec<String>)>,
     /// How many times the user pressed Ctrl-C.
     interrupts: u64,
+    /// How many of them came before the last line read.
+    interrupts_before: u64,
 }
 
 impl ScriptedTerminal {
@@ -245,6 +247,7 @@ impl Terminal for ScriptedTerminal {
 
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.interrupts_before = state.interrupts;
         let suggested = state.pending.take();
         // A queued line is returned without reading: the suggestion made
         // for this read is dropped, not shown.
@@ -373,6 +376,11 @@ impl Terminal for ScriptedTerminal {
                 notified.await;
             }
         })
+    }
+
+    fn turn_interrupted(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.interrupts > state.interrupts_before
     }
 
     fn read_data_line(&self) -> BoxFuture<'static, Result<Option<String>, StdioError>> {
