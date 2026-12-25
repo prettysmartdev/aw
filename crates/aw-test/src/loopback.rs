@@ -112,6 +112,8 @@ fn read_fixture(api: &str, name: &str) -> String {
 /// One request a fake received.
 #[derive(Clone, Debug)]
 pub struct Request {
+    /// The method, e.g. `POST`.
+    pub method: String,
     /// The request path, e.g. `/v1/messages`.
     pub path: String,
     /// The headers, names lowercased.
@@ -261,7 +263,8 @@ pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request>
 pub(crate) fn read_request_and_bytes(reader: &mut BufReader<TcpStream>) -> Option<(Request, Vec<u8>)> {
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
-    let path = line.split_whitespace().nth(1)?.to_string();
+    let mut words = line.split_whitespace().map(str::to_string);
+    let (method, path) = (words.next()?, words.next()?);
     let mut headers = Vec::new();
     loop {
         line.clear();
@@ -281,6 +284,7 @@ pub(crate) fn read_request_and_bytes(reader: &mut BufReader<TcpStream>) -> Optio
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
     let request = Request {
+        method,
         path,
         headers,
         body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),

@@ -11,14 +11,15 @@ Before each call the component asks the service whether the call may run, and af
 - **Restarting a killed run.** Started again with the same prompt, the run goes through its finished calls without repeating them, and carries on at the first one that was not stored.
 - **A record** of what an agent asked, was told and did.
 - **Repeating a run** without a model, from what is stored.
+- **[Carrying a conversation on](03-manifests.md#carrying-a-conversation-on)** in a new run, on any machine, when the service also gives out the history.
 
 The service decides and the component obeys: it never compares inputs or judges for itself whether a call is safe to repeat.
 
 ## Requests
 
-Version 1 has two requests, each a `POST` with a JSON body. The hook's `url` comes before the path, so `https://journal.example/aw` gives `https://journal.example/aw/v1/calls/begin`. With a `token` in the hook's config, every request carries `Authorization: Bearer <token>`. The token is also what tells the service which run is asking: aw sends no other name for it. Redirects are not followed.
+Version 1 has three requests: two about calls, each a `POST` with a JSON body, and a `GET` for the history, which only a hook with `history = true` sends. The hook's `url` comes before the path, so `https://journal.example/aw` gives `https://journal.example/aw/v1/calls/begin`. With a `token` in the hook's config, every request carries `Authorization: Bearer <token>`. The token is also what tells the service which run is asking: aw sends no other name for it. Redirects are not followed.
 
-In both bodies `kind` is `"model"` or `"tool"`, and `key` names the call within its run. Take the two together: a key belongs to its kind.
+In the bodies of the two `POST`s `kind` is `"model"` or `"tool"`, and `key` names the call within its run. Take the two together: a key belongs to its kind.
 
 ### `POST /v1/calls/begin`
 
@@ -96,6 +97,38 @@ Images and other binary content, in an input or an output, are `{"type": "blob",
 
 Give `output` back exactly as it came. aw reads it strictly: an output with an event, part or field it does not know, or a model output without a `stop`, fails the call rather than being used in part.
 
+### `GET /v1/history`
+
+Asks for the conversation before this run. It has no body; the token says which run is asking. The answer is any `2xx` status with the messages, oldest first:
+
+```json
+{"messages": [
+  {"role": "user", "parts": [{"type": "text", "text": "what do my notes say?"}]},
+  {"role": "assistant", "parts": [
+    {"type": "text", "text": "Let me look."},
+    {"type": "tool-call", "id": "toolu_01", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}]},
+  {"role": "tool", "parts": [
+    {"type": "tool-result", "call-id": "toolu_01", "content": [{"type": "text", "text": "buy milk"}], "is-error": false}]},
+  {"role": "assistant", "parts": [{"type": "text", "text": "They say to buy milk."}]}]}
+```
+
+A message is written as in the `messages` of a model call: as in [`conversation.jsonl`](06-wit-interfaces.md#session-files), but with the bytes of a blob in it. A `tool-result` may have its `status`, which the model is not told. `{"messages": []}` says that nothing came before.
+
+aw reads the answer strictly: a message, part or field it does not know, also beside `messages`, refuses the whole history. Any other status refuses it too, with an `error` as [for a call](#refusing-a-call). The request is not sent again, and without its history the turn fails before the model is asked:
+
+```text
+the journal at https://journal.example/aw did not give the history: it answered HTTP 409: …
+the history the journal at https://journal.example/aw gave cannot be read by this aw: unknown variant `video`, …
+```
+
+What a service has to get right:
+
+- **The history of a run is the conversation before that run**, and never has the run's own messages: aw adds those itself, in every request.
+- **It stays the same while the run lasts, and when the run is started again.** The messages are part of the `input` of each model call, so with another history a rerun asks for something else. aw asks again when a killed run is restarted, and when the hook is started anew within a session. Fix the history when it is first asked for, also if the run before it goes on afterwards.
+- **An unfinished end is fine.** When the last assistant message has tool calls without results, aw adds failed ones to its requests, as `aw --resume` does. Anywhere else each tool call needs its result, or the model's provider may refuse the conversation.
+
+Which run has which history is up to the service: the protocol says nothing about how runs belong together.
+
 ## Keys
 
 Keys are the same each time the same run is started.
@@ -103,7 +136,7 @@ Keys are the same each time the same run is started.
 - A model call is `model/<n>`: its position in the session, from 1. A position is used up once its answer is stored or replayed. When a model call fails or is cut short, the next one has the same key, and may have another input.
 - A tool call has the `id` the model gave it, which a replayed answer repeats. When an id comes again in a session, the second call is `<id>#2`, the third `<id>#3`, and so on.
 
-Since model calls count from 1 in every session, two runs need two tokens.
+Since model calls count from 1 in every session, two runs need two tokens. That goes for a run that carries a conversation on as well: it is a new run, whose first model call is `model/1`.
 
 ## The hash of an input
 
@@ -168,7 +201,7 @@ The example answers `401` without a token, `400` for a body it cannot read or a 
 
 ## What makes a run repeatable
 
-- **The same prompt and the same token.**
+- **The same prompt and the same token.** With `history`, also the same history.
 - **The same tools and model hooks.** The stored calls stand for what those hooks did.
 - **The workspace as the run left it.** The journal replays results, not their effects: a replayed `write_file` writes nothing. On the machine where the run was killed the files are still there. Whoever restarts a run elsewhere brings back the files that match the stored calls.
 
@@ -177,6 +210,13 @@ The system prompt and the date may differ. An answer that was not stored is aske
 ## The example service
 
 [`examples/journal-service.rs`](../examples/journal-service.rs) is a complete service in one file. It uses the standard library, `serde`, `serde_json` and `sha2`, and makes every decision on this page. aw's own tests kill agents and start them again with it. It keeps each run in a file named after the hash of its token, and writes every record to disk before it answers, so killing the service loses nothing it has acknowledged.
+
+Its rule for the history is in the token. A token that ends in `.` and a number above 1 names a run that carries on the run before it: `trip.2` carries on `trip.1`, and `trip.3` both, since the model calls of `trip.2` have its history in them. Any other token starts a new conversation, with an empty history. This is a choice of the example, not of the protocol. The history is what the last model call of the run before was asked, its stored answer, and the stored results of the tools that answer called. It is kept with the new run when that first asks, so it no longer changes. A few things follow:
+
+- Every run of a conversation needs `history = true`. One without it starts over, and so do those after it.
+- Let a run end before you start the next. If it was cut off, the next one carries on from what was stored.
+- A run whose predecessor has no model call is answered `409`, since a number too high is more likely a mistake than a new conversation.
+- The example does not tell the agent's own model calls from those another hook makes, such as the summary of `aw-context-compact`. If the last call of a run is one of these, the next run carries on from that.
 
 It is an example, not a product: any token starts a run, nothing is ever deleted, and it speaks plain `http`, so keep it on this machine. Before other people can reach a service, it has to know which tokens it gave out.
 

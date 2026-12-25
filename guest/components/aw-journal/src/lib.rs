@@ -3,7 +3,9 @@
 //! `tools` stacks that asks the service before each call and gives it the
 //! result after. A run that was killed can start again with the same prompt:
 //! it goes through the finished part without repeating it, and carries on at
-//! the first call that was not stored.
+//! the first call that was not stored. With `history` it is also middleware
+//! of the `context` stack, which starts each request with an earlier
+//! conversation the service has.
 //!
 //! ```toml
 //! [[hook]]
@@ -13,19 +15,20 @@
 //! permissions = { http = ["127.0.0.1:7071"], schemes = ["http"] }
 //! ```
 //!
-//! It records the calls that reach it, so it asks to stand first in both
-//! stacks. The service sees everything the model sees.
+//! It records the calls that reach it, so it asks to stand first in the
+//! `model` and `tools` stacks. The service sees everything the model sees.
 //!
 //! # The protocol, version 1
 //!
 //! `docs/10-journal-protocol.md` explains it to people who write a service,
 //! and `examples/journal-service.rs` is one.
 //!
-//! JSON over HTTP. Every request is a `POST` with `content-type:
-//! application/json` and, when `token` is set, `Authorization: Bearer
-//! <token>`, which also tells the service which run this is. A redirect is
-//! not followed. In every body, `kind` is `"model"` or `"tool"` and `key`
-//! names the call; the two together identify it in its run.
+//! JSON over HTTP. Every request has, when `token` is set, the header
+//! `Authorization: Bearer <token>`, which also tells the service which run
+//! this is. A redirect is not followed. The requests about calls are a
+//! `POST` with `content-type: application/json`; in their bodies, `kind` is
+//! `"model"` or `"tool"` and `key` names the call, and the two together
+//! identify it in its run.
 //!
 //! ## `POST {url}/v1/calls/begin`: may this call run?
 //!
@@ -142,6 +145,46 @@
 //! output with an event, part or field this version does not know, or
 //! a model output without a `stop`, is refused, never read in part.
 //!
+//! ## `GET {url}/v1/history`: what was said before this run?
+//!
+//! Sent only with `history = true`, without a body. The answer is any `2xx`
+//! status with the messages, oldest first:
+//!
+//! ```json
+//! {"messages": [{"role": "user", "parts": [{"type": "text", "text": "what do my notes say?"}]},
+//!               {"role": "assistant", "parts": [{"type": "text", "text": "Buy milk."}]}]}
+//! ```
+//!
+//! A message is written as in the `input` of a model call. A `tool-result`
+//! may have its `status` too. The list may be empty. It is read strictly:
+//! anything this version does not know, in a message or beside `messages`,
+//! refuses the whole history. A refusal may say why, as for `begin`. The
+//! request is sent once and never retried; when it fails, so does the turn,
+//! before the model is asked.
+//!
+//! # History
+//!
+//! Each request to the model starts with the messages the service gave,
+//! before this session's own. They are part of the request only: the
+//! session's conversation is not changed, and needs no grant.
+//!
+//! - They are put in after the context hooks below have prepared the
+//!   request, so the first message of the session follows the last of the
+//!   history wherever this hook stands. Only a hook that replaces the
+//!   messages has to stand below, as `aw-context-compact`, which puts in
+//!   those of this session: from above, it would replace the history as
+//!   well. The component does not ask to stand first in this stack, since
+//!   aw's default context hook, which only adds to the system prompt,
+//!   always stands above the manifest's hooks.
+//! - They are asked for before the first request and kept by this instance
+//!   of the hook. A new instance, as after a reload, and a run that is
+//!   started again ask anew. So the service gives the same history as long
+//!   as the run lasts: the conversation before the run, without the calls
+//!   of the run itself. The model calls record it in their `input`, so a
+//!   history that changed makes a rerun differ.
+//! - A tool call at the end of the history without a result gets the failed
+//!   result that `aw --resume` gives it.
+//!
 //! # Keys
 //!
 //! They are the same each time the same run is started.
@@ -170,6 +213,7 @@
 //!   must stop. A failure around a model call ends that completion with an
 //!   error, which ends the turn.
 
+mod history;
 mod keys;
 mod service;
 mod wire;
@@ -209,6 +253,11 @@ struct Config {
     #[serde(default = "both")]
     #[config(default = ["model", "tools"])]
     record: BTreeSet<Record>,
+    /// Whether each request to the model starts with the messages the
+    /// service has from before this run, ahead of this session's own.
+    #[serde(default)]
+    #[config(default = false)]
+    history: bool,
     /// How long the service has to answer a request, in milliseconds,
     /// retries included.
     #[serde(default = "default_timeout_ms")]
@@ -239,6 +288,9 @@ fn default_timeout_ms() -> u64 {
 struct Journal {
     service: Rc<Service>,
     record: BTreeSet<Record>,
+    history: bool,
+    /// The messages from before this run, once the service gave them.
+    earlier: Rc<RefCell<Option<Rc<[Message]>>>>,
     positions: Positions,
     /// The effect of each tool the hooks below listed last.
     effects: Rc<RefCell<BTreeMap<String, Effect>>>,
@@ -256,10 +308,27 @@ impl TryFrom<Config> for Journal {
         Ok(Self {
             service: Rc::new(Service::new(&config.url, config.token, config.timeout_ms)?),
             record: config.record,
+            history: config.history,
+            earlier: Rc::default(),
             positions: Positions::default(),
             effects: Rc::default(),
             lost: Rc::default(),
         })
+    }
+}
+
+// Not `outermost`: aw's default context hook stands above, and may.
+#[aw::hook]
+impl Context for Journal {
+    async fn prepare(&self, req: Request, next: &Next<Self>) -> aw::Result<Request> {
+        if !self.history {
+            return next.prepare(req).await;
+        }
+        // Asked for first, so that without it the hooks below do nothing.
+        let earlier = self.earlier().await?;
+        let mut req = next.prepare(req).await?;
+        req.messages.splice(0..0, earlier.iter().cloned());
+        Ok(req)
     }
 }
 
@@ -319,6 +388,21 @@ impl Journal {
             )));
         }
         Ok(())
+    }
+
+    /// The messages from before this run, closed. They are asked for once.
+    async fn earlier(&self) -> aw::Result<Rc<[Message]>> {
+        self.check_kept()?;
+        if let Some(earlier) = &*self.earlier.borrow() {
+            return Ok(earlier.clone());
+        }
+        let answer = self.service.history().await.map_err(Error::Backend)?;
+        let mut messages =
+            wire::read_history(&answer).map_err(|reason| Error::Backend(self.service.unreadable_history(&reason)))?;
+        history::close(&mut messages);
+        let earlier: Rc<[Message]> = messages.into();
+        *self.earlier.borrow_mut() = Some(earlier.clone());
+        Ok(earlier)
     }
 
     fn note_effects(&self, tools: &[ToolSpec]) {
@@ -547,6 +631,7 @@ mod tests {
             url: "http://127.0.0.1:1".into(),
             token: None,
             record: BTreeSet::new(),
+            history: false,
             timeout_ms: 1,
         };
         assert_eq!(

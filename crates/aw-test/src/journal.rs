@@ -48,6 +48,11 @@ impl JournalAnswer {
         Self::Status(204, String::new())
     }
 
+    /// `history`: these messages.
+    pub fn history(messages: Value) -> Self {
+        Self::Status(200, json!({ "messages": messages }).to_string())
+    }
+
     /// This status, with `error` as the reason.
     pub fn refused(status: u16, error: &str) -> Self {
         Self::Status(status, json!({"error": error}).to_string())
@@ -62,20 +67,20 @@ impl JournalAnswer {
 /// One request a [`FakeJournal`] received.
 #[derive(Clone, Debug)]
 pub struct JournalRequest {
-    /// `begin` or `end`.
+    /// `begin`, `end` or `history`.
     pub function: String,
     /// The `authorization` header.
     pub authorization: Option<String>,
-    /// The body.
+    /// The body, null for `history`.
     pub body: Value,
     /// When it came.
     pub at: Instant,
 }
 
 impl JournalRequest {
-    /// `begin model/1`: the function and the key.
+    /// `begin model/1`: the function and the key, or `history`.
     pub fn line(&self) -> String {
-        format!("{} {}", self.function, self.key())
+        format!("{} {}", self.function, self.key()).trim_end().to_string()
     }
 
     /// The key of the call.
@@ -90,11 +95,13 @@ struct Service {
     script: Mutex<Arc<Script>>,
     requests: Mutex<Vec<JournalRequest>>,
     outputs: Mutex<HashMap<String, Value>>,
+    history: Mutex<Value>,
 }
 
 /// A journal service on loopback. By itself it stores each output `end`
 /// gives it, answers a `begin` it has an output for with that output, and
-/// every other with `run`. A `begin` whose `input_sha256` is not the hash of
+/// every other with `run`. The history is empty until
+/// [`FakeJournal::set_history`]. A `begin` whose `input_sha256` is not the hash of
 /// its `input` is refused with `400`.
 ///
 /// ```no_run
@@ -119,6 +126,7 @@ impl FakeJournal {
             script: Mutex::new(Arc::new(|_: &JournalRequest| None)),
             requests: Mutex::default(),
             outputs: Mutex::default(),
+            history: Mutex::new(json!([])),
         });
         let shared = Arc::clone(&service);
         serve(listener, move |stream| shared.serve(stream));
@@ -140,6 +148,11 @@ impl FakeJournal {
     /// The output stored for the call `key`.
     pub fn output(&self, key: &str) -> Option<Value> {
         self.service.outputs.lock().unwrap().get(key).cloned()
+    }
+
+    /// Has the service give `messages` as the history.
+    pub fn set_history(&self, messages: Value) {
+        *self.service.history.lock().unwrap() = messages;
     }
 
     /// `127.0.0.1:<port>`.
@@ -170,7 +183,10 @@ impl Service {
             return;
         };
         let request = JournalRequest {
-            function: received.path.trim_start_matches("/v1/calls/").to_string(),
+            function: match (received.method.as_str(), received.path.as_str()) {
+                ("GET", "/v1/history") => "history".to_string(),
+                (_, path) => path.trim_start_matches("/v1/calls/").to_string(),
+            },
             authorization: received.header("authorization").map(str::to_string),
             body: received.body,
             at: Instant::now(),
@@ -208,6 +224,7 @@ impl Service {
                 outputs.insert(request.key().to_string(), request.body["output"].clone());
                 JournalAnswer::stored()
             }
+            "history" => JournalAnswer::history(self.history.lock().unwrap().clone()),
             _ => JournalAnswer::refused(404, "no such function"),
         }
     }

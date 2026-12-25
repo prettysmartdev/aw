@@ -2,6 +2,8 @@
 //! shapes of `conversation.jsonl`, with blobs inline. Writing gives the same
 //! bytes for the same value; reading refuses anything it does not know.
 
+use std::borrow::Cow;
+
 use aw::{Effect, ModelEvent, Request, ToolResult};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -52,13 +54,21 @@ struct ModelInput<'a> {
     meta: &'a [(String, String)],
 }
 
-#[derive(Serialize)]
+/// The answer to a request for the history.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History<'a> {
+    messages: Vec<Message<'a>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Message<'a> {
     role: Role,
     parts: Vec<Part<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Role {
     User,
@@ -76,15 +86,22 @@ struct Spec<'a> {
     ext: &'a [(String, String)],
 }
 
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 enum Part<'a> {
-    Text { text: &'a str },
+    Text {
+        text: Cow<'a, str>,
+    },
     ToolCall(Call),
     ToolResult(Told),
     Blob(Blob),
-    Thinking { text: &'a str, signature: Option<&'a str> },
-    RedactedThinking { data: &'a str },
+    Thinking {
+        text: Cow<'a, str>,
+        signature: Option<Cow<'a, str>>,
+    },
+    RedactedThinking {
+        data: Cow<'a, str>,
+    },
     Custom(Custom),
 }
 
@@ -96,15 +113,17 @@ struct Call {
     arguments: String,
 }
 
-/// A `tool-result` in a model call: what the model is told, so without the
-/// `status`, which is for the user and says `replayed` in a rerun.
-#[derive(Serialize)]
-#[serde(rename_all = "kebab-case")]
+/// A `tool-result` in a message: what the model is told, so written without
+/// the `status`, which is for the user and says `replayed` in a rerun.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Told {
     call_id: String,
     content: Vec<ResultPart>,
     is_error: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing)]
+    status: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ext: Vec<(String, String)>,
 }
 
@@ -114,7 +133,20 @@ impl From<Outcome> for Told {
             call_id: outcome.call_id,
             content: outcome.content,
             is_error: outcome.is_error,
+            status: outcome.status,
             ext: outcome.ext,
+        }
+    }
+}
+
+impl From<Told> for Outcome {
+    fn from(told: Told) -> Self {
+        Self {
+            call_id: told.call_id,
+            content: told.content,
+            is_error: told.is_error,
+            status: told.status,
+            ext: told.ext,
         }
     }
 }
@@ -287,6 +319,42 @@ pub(crate) fn end_model(key: &str, events: &[ModelEvent]) -> Result<Vec<u8>, Str
 /// The tool result a stored `output` is.
 pub(crate) fn read_result(output: &str) -> Result<ToolResult, String> {
     let stored: Outcome = serde_json::from_str(output).map_err(|error| error.to_string())?;
+    Ok(result(stored))
+}
+
+/// The messages the `body` of an answer has, oldest first.
+pub(crate) fn read_history(body: &[u8]) -> Result<Vec<aw::Message>, String> {
+    let History { messages } = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    Ok(messages
+        .into_iter()
+        .map(|message| {
+            let role = match message.role {
+                Role::User => aw::Role::User,
+                Role::Assistant => aw::Role::Assistant,
+                Role::Tool => aw::Role::Tool,
+            };
+            aw::Message::new(role, message.parts.into_iter().map(read_part).collect())
+        })
+        .collect())
+}
+
+fn read_part(part: Part<'_>) -> aw::Part {
+    match part {
+        Part::Text { text } => aw::Part::Text(text.into_owned()),
+        Part::ToolCall(call) => aw::Part::ToolCall(aw::ToolCall::new(call.id, call.name, call.arguments)),
+        Part::ToolResult(told) => aw::Part::ToolResult(result(told.into())),
+        Part::Blob(blob) => aw::Part::Blob(aw::Blob::new(blob.mime, blob.data)),
+        Part::Thinking { text, signature } => {
+            let mut thinking = aw::Thinking::new(text);
+            thinking.signature = signature.map(Cow::into_owned);
+            aw::Part::Thinking(thinking)
+        }
+        Part::RedactedThinking { data } => aw::Part::RedactedThinking(data.into_owned()),
+        Part::Custom(custom) => aw::Part::Custom(aw::Custom::new(custom.kind, custom.data)),
+    }
+}
+
+fn result(stored: Outcome) -> ToolResult {
     let parts = stored
         .content
         .into_iter()
@@ -300,7 +368,7 @@ pub(crate) fn read_result(output: &str) -> Result<ToolResult, String> {
     result.is_error = stored.is_error;
     result.status = stored.status;
     result.ext = stored.ext;
-    Ok(result)
+    result
 }
 
 /// The model's events a stored `output` is.
@@ -351,15 +419,15 @@ fn message(message: &aw::Message) -> Result<Message<'_>, String> {
 
 fn part(part: &aw::Part) -> Result<Part<'_>, String> {
     Ok(match part {
-        aw::Part::Text(text) => Part::Text { text },
+        aw::Part::Text(text) => Part::Text { text: text.into() },
         aw::Part::ToolCall(asked) => Part::ToolCall(call(asked)),
         aw::Part::ToolResult(result) => Part::ToolResult(outcome(result)?.into()),
         aw::Part::Blob(data) => Part::Blob(blob(data)),
         aw::Part::Thinking(thinking) => Part::Thinking {
-            text: &thinking.text,
-            signature: thinking.signature.as_deref(),
+            text: Cow::from(&thinking.text),
+            signature: thinking.signature.as_deref().map(Cow::from),
         },
-        aw::Part::RedactedThinking(data) => Part::RedactedThinking { data },
+        aw::Part::RedactedThinking(data) => Part::RedactedThinking { data: data.into() },
         aw::Part::Custom(data) => Part::Custom(custom(data)),
         _ => return Err(NOT_KNOWN.to_string()),
     })
@@ -633,6 +701,52 @@ mod tests {
         .with_status("exit 0")
         .with_ext("k", "2");
         assert_eq!(read_result(&output(end_tool("c", &rich))), Ok(rich));
+    }
+
+    /// A history of every kind of part.
+    const HISTORY: &str = concat!(
+        r#"{"messages":[{"role":"user","parts":[{"type":"text","text":"hi"},{"type":"blob","mime":"image/png","data":"AQID"}]},"#,
+        r#"{"role":"assistant","parts":[{"type":"thinking","text":"hm","signature":"sig"},{"type":"thinking","text":"so","signature":null},{"type":"redacted-thinking","data":"enc"},{"type":"tool-call","id":"c1","name":"t","arguments":"{\"a\":1}"}]},"#,
+        r#"{"role":"tool","parts":[{"type":"tool-result","call-id":"c1","content":[{"type":"text","text":"ok"},{"type":"blob","mime":"a/b","data":"/w=="}],"is-error":true,"ext":[["x.y","true"]]}]},"#,
+        r#"{"role":"user","parts":[{"type":"custom","custom-type":"c.d","data":"{}"}]}]}"#,
+    );
+
+    #[test]
+    fn a_history_is_read_as_the_messages_of_a_model_call_are_written() {
+        let messages = read_history(HISTORY.as_bytes()).unwrap();
+        assert_eq!(messages.len(), 4);
+        let body = text(begin_model("model/1", &Request::new(messages.clone())));
+        let written = &HISTORY[1..HISTORY.len() - 1];
+        assert!(body.contains(written), "{body}");
+        // `conversation.jsonl` and the output of a tool call have a status.
+        let with_status = HISTORY.replace(r#""is-error":true"#, r#""is-error":true,"status":"exit 1""#);
+        let with_status = read_history(with_status.as_bytes()).unwrap();
+        assert_eq!(text(begin_model("model/1", &Request::new(with_status))), body);
+        assert_eq!(read_history(br#"{"messages":[]}"#), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_history_with_anything_unknown_is_refused_whole() {
+        for (from, to, reason) in [
+            (
+                r#""type":"text","text":"hi""#,
+                r#""type":"video","text":"hi""#,
+                "unknown variant `video`",
+            ),
+            (r#""text":"hi""#, r#""text":"hi","lang":"en""#, "unknown field `lang`"),
+            (r#""data":"enc""#, r#""data":"enc","n":1"#, "unknown field `n`"),
+            (r#""name":"t""#, r#""name":"t","n":1"#, "unknown field `n`"),
+            (r#""call-id":"c1""#, r#""call-id":"c1","n":1"#, "unknown field `n`"),
+            (r#""data":"AQID""#, r#""sha256":"00""#, "unknown field `sha256`"),
+            (r#"{"role":"user""#, r#"{"at":1,"role":"user""#, "unknown field `at`"),
+            (r#""role":"user""#, r#""role":"system""#, "unknown variant `system`"),
+            (r#"{"messages""#, r#"{"next":"2","messages""#, "unknown field `next`"),
+            (r#"{"messages""#, r#"{"message""#, "unknown field `message`"),
+        ] {
+            assert!(HISTORY.contains(from), "{from}");
+            let error = read_history(HISTORY.replacen(from, to, 1).as_bytes()).unwrap_err();
+            assert!(error.contains(reason), "{to}: {error}");
+        }
     }
 
     #[test]

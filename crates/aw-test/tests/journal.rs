@@ -9,7 +9,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use aw_test::hooks::{HookError, ModelEvent, Request, ResultPart, StopReason, ToolCall, ToolResult, ToolSpec, Usage};
+use aw_test::hooks::{
+    HookError, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, ToolResult, ToolSpec, Usage,
+};
 use aw_test::{
     FakeAnthropic, FakeJournal, Harness, JournalAnswer, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal,
     TestHome, Transcript, component, hook,
@@ -89,15 +91,18 @@ async fn call_error(hook: &mut Running, id: &str) -> String {
     }
 }
 
-async fn complete(hook: &mut Running) -> Vec<ModelEvent> {
-    let request = Request {
+fn request(messages: Vec<Message>) -> Request {
+    Request {
         system: vec!["Be brief.".into()],
-        messages: Vec::new(),
+        messages,
         tools: Vec::new(),
         params: Vec::new(),
         meta: Vec::new(),
-    };
-    hook.complete(request).await.unwrap()
+    }
+}
+
+async fn complete(hook: &mut Running) -> Vec<ModelEvent> {
+    hook.complete(request(Vec::new())).await.unwrap()
 }
 
 /// The message of the `backend` error a completion consists of.
@@ -672,6 +677,232 @@ fn a_config_that_cannot_work_is_refused() {
     }
 }
 
+// ---- the history, the hook alone
+
+fn said(role: Role, text: &str) -> Message {
+    Message {
+        role,
+        parts: vec![Part::Text(text.into())],
+    }
+}
+
+/// What the hook makes of a request with the message `now`.
+async fn prepare(hook: &mut Running) -> Result<Request, HookError> {
+    hook.prepare(request(vec![said(Role::User, "now")])).await.unwrap()
+}
+
+/// The message of the `backend` error a request fails with.
+async fn prepare_error(hook: &mut Running) -> String {
+    match prepare(hook).await.unwrap_err() {
+        HookError::Backend(message) => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The history most tests use: a question and its answer.
+fn earlier() -> Value {
+    json!([
+        {"role": "user", "parts": [{"type": "text", "text": "before"}]},
+        {"role": "assistant", "parts": [{"type": "text", "text": "Yes."}]},
+    ])
+}
+
+#[test]
+fn without_history_a_request_passes_as_it_is() {
+    let journal = FakeJournal::start();
+    journal.set_history(earlier());
+    block(async {
+        for config in ["", "history = false"] {
+            let mut hook = start(&journal, config, Vec::new()).await;
+            let prepared = prepare(&mut hook).await.unwrap();
+            assert_eq!(prepared, request(vec![said(Role::User, "now")]));
+        }
+    });
+    assert_eq!(journal.lines(), Vec::<String>::new());
+}
+
+#[test]
+fn the_history_comes_first_and_is_asked_for_once() {
+    let journal = FakeJournal::start();
+    journal.set_history(earlier());
+    block(async {
+        let mut hook = start(&journal, "history = true", vec![vec![stop()]]).await;
+        let expected = request(vec![
+            said(Role::User, "before"),
+            said(Role::Assistant, "Yes."),
+            said(Role::User, "now"),
+        ]);
+        for _ in 0..2 {
+            assert_eq!(prepare(&mut hook).await.unwrap(), expected);
+            // What the service would say by now does not matter.
+            journal.set_history(json!([]));
+        }
+        assert_eq!(hook.conversation(), [], "the conversation is left alone");
+        let record = hook.record();
+        assert!(!record.contains(TOKEN), "{record}");
+    });
+    assert_eq!(journal.lines(), ["history"]);
+    let asked = &journal.requests()[0];
+    assert_eq!(asked.authorization, Some(format!("Bearer {TOKEN}")));
+    assert_eq!(asked.body, Value::Null);
+}
+
+#[test]
+fn the_history_of_the_protocol_page_is_read() {
+    let page = include_str!("../../../docs/10-journal-protocol.md");
+    let at = page.find("```json\n{\"messages\"").unwrap() + "```json\n".len();
+    let answer = page[at..].split("```").next().unwrap().to_string();
+    let count = serde_json::from_str::<Value>(&answer).unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .len();
+    let journal = FakeJournal::start();
+    journal.script(move |_| Some(JournalAnswer::Status(200, answer.clone())));
+    block(async {
+        let mut hook = start(&journal, "history = true", Vec::new()).await;
+        assert_eq!(prepare(&mut hook).await.unwrap().messages.len(), count + 1);
+    });
+}
+
+#[test]
+fn an_empty_history_adds_nothing() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = start(&journal, "history = true", Vec::new()).await;
+        let prepared = prepare(&mut hook).await.unwrap();
+        assert_eq!(prepared, request(vec![said(Role::User, "now")]));
+    });
+    assert_eq!(journal.lines(), ["history"]);
+}
+
+#[test]
+fn unfinished_tool_calls_at_the_end_of_the_history_are_closed() {
+    let journal = FakeJournal::start();
+    let call = |id: &str| json!({"type": "tool-call", "id": id, "name": "read", "arguments": "{}"});
+    journal.set_history(json!([
+        {"role": "user", "parts": [{"type": "text", "text": "before"}]},
+        {"role": "assistant", "parts": [call("a"), call("b")]},
+        {"role": "tool", "parts": [{"type": "tool-result", "call-id": "a", "content": [], "is-error": false}]},
+    ]));
+    block(async {
+        let mut hook = start(&journal, "history = true", Vec::new()).await;
+        let messages = prepare(&mut hook).await.unwrap().messages;
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[3].role, Role::Tool);
+        let [Part::ToolResult(result)] = messages[3].parts.as_slice() else {
+            panic!("{messages:?}");
+        };
+        assert_eq!((result.call_id.as_str(), result.is_error), ("b", true));
+        assert_eq!(text(result), "not run: the session ended before this call finished");
+        assert_eq!(messages[4], said(Role::User, "now"));
+    });
+}
+
+#[test]
+fn a_history_that_is_not_given_fails_the_request() {
+    let refusals = [
+        (
+            JournalAnswer::refused(401, "no run has this token"),
+            "it answered HTTP 401: no run has this token",
+        ),
+        (
+            JournalAnswer::Status(500, "<html>oops</html>".into()),
+            "it answered HTTP 500",
+        ),
+        (
+            JournalAnswer::history(json!([])).after(Duration::from_secs(5)),
+            "it did not answer within 1500 ms",
+        ),
+        (
+            JournalAnswer::refused(403, &format!("{TOKEN} has expired")),
+            "it answered HTTP 403: <redacted> has expired",
+        ),
+    ];
+    for (answer, reason) in refusals {
+        let journal = FakeJournal::start();
+        journal.script(move |_| Some(answer.clone()));
+        block(async {
+            let mut hook = start(&journal, "history = true\ntimeout_ms = 1500", Vec::new()).await;
+            assert_eq!(
+                prepare_error(&mut hook).await,
+                format!("the journal at {} did not give the history: {reason}", journal.url())
+            );
+            let record = hook.record();
+            assert!(!record.contains("> context.prepare"), "{record}");
+            assert!(!record.contains(TOKEN), "{record}");
+            // The next request asks again.
+            journal.script(|_| None);
+            assert!(prepare(&mut hook).await.is_ok());
+        });
+        assert_eq!(journal.lines(), ["history", "history"]);
+    }
+}
+
+#[test]
+fn a_history_that_cannot_be_read_is_refused_whole() {
+    let message = |part: Value| json!([earlier()[0], {"role": "user", "parts": [part]}]);
+    for (answer, reason) in [
+        (
+            JournalAnswer::Status(200, "ok".into()),
+            "expected value at line 1 column 1",
+        ),
+        (
+            JournalAnswer::Status(200, "{}".into()),
+            "missing field `messages` at line 1 column 2",
+        ),
+        (
+            JournalAnswer::history(message(json!({"type": "video", "data": ""}))),
+            "unknown variant `video`, expected one of `text`, `tool-call`, `tool-result`, `blob`, `thinking`, `redacted-thinking`, `custom` at line 1 column 106",
+        ),
+        (
+            JournalAnswer::history(message(json!({"type": "blob", "mime": "image/png", "sha256": "00"}))),
+            "unknown field `sha256`, expected `mime` or `data` at line 1 column 130",
+        ),
+    ] {
+        let journal = FakeJournal::start();
+        journal.script(move |_| Some(answer.clone()));
+        block(async {
+            let mut hook = start(&journal, "history = true", Vec::new()).await;
+            assert_eq!(
+                prepare_error(&mut hook).await,
+                format!(
+                    "the history the journal at {} gave cannot be read by this aw: {reason}",
+                    journal.url()
+                )
+            );
+        });
+    }
+}
+
+#[test]
+fn a_service_that_is_not_there_gives_no_history() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    block(async {
+        let mut hook = harness(&address, "history = true", Vec::new()).start().await.unwrap();
+        assert_eq!(
+            prepare_error(&mut hook).await,
+            format!(
+                "the journal at http://{address} did not give the history: \
+                 could not connect: the connection was refused"
+            )
+        );
+    });
+}
+
+#[test]
+fn a_lost_journal_is_not_asked_for_the_history() {
+    let journal = FakeJournal::start();
+    journal.script(|request| (request.key() == "c1").then(|| JournalAnswer::refused(409, "another call")));
+    block(async {
+        let mut hook = start(&journal, "history = true", Vec::new()).await;
+        call_error(&mut hook, "c1").await;
+        assert_eq!(prepare_error(&mut hook).await, lost(&journal));
+    });
+    assert_eq!(journal.lines(), ["begin c1"]);
+}
+
 // ---- in sessions
 
 /// The journal in both stacks, listed first.
@@ -687,6 +918,19 @@ fn journal_hook(journal: &FakeJournal, config: &str) -> String {
 /// aw's default hooks with the journal, the Anthropic model, a shell and a
 /// gate that allows every call.
 fn agent(home: &TestHome, journal: &FakeJournal, fake: &FakeAnthropic, terminal: &ScriptedTerminal) -> Run {
+    agent_with(home, journal, fake, terminal, "", "")
+}
+
+/// [`agent`] with `config` added to the journal's, and the entries `extra`
+/// at the end of the manifest.
+fn agent_with(
+    home: &TestHome,
+    journal: &FakeJournal,
+    fake: &FakeAnthropic,
+    terminal: &ScriptedTerminal,
+    config: &str,
+    extra: &str,
+) -> Run {
     let model = format!(
         r#"
 [[hook]]
@@ -709,8 +953,8 @@ permissions = {{ process = ["sh"], fs = [{{ host = "{{cwd}}", mode = "rw" }}] }}
     );
     let gate = hook("allow", "gate", "gate", "config = { decision = \"allow\" }");
     let manifest = format!(
-        "[aw]\nmanifest = 1\nremove = [\"gate\"]\n{}{model}{gate}",
-        journal_hook(journal, "")
+        "[aw]\nmanifest = 1\nremove = [\"gate\"]\n{}{model}{gate}{extra}",
+        journal_hook(journal, config)
     );
     let mut env = home
         .env()
@@ -771,6 +1015,100 @@ fn a_second_run_goes_through_the_first_without_the_model_or_the_tools() {
         journal.lines()[begun.len()..],
         ["begin model/1", "begin toolu_09", "begin model/2"]
     );
+}
+
+/// The conversation a fake model was asked with, without the system prompt.
+fn conversation(request: &aw_test::Request) -> Vec<String> {
+    let transcript = request.transcript();
+    let lines = transcript
+        .lines()
+        .skip_while(|line| !line.starts_with("user: ") && !line.starts_with("assistant: "));
+    lines.map(str::to_string).collect()
+}
+
+/// aw's default context hook stands above the journal here, as it does in
+/// every manifest that keeps it.
+#[test]
+fn every_request_of_a_session_starts_with_the_history() {
+    let journal = FakeJournal::start();
+    journal.set_history(earlier());
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done")]);
+    let terminal = ScriptedTerminal::chat(["one", "two"]).color(false);
+    agent_with(&home, &journal, &fake, &terminal, ", history = true", "").outcome();
+
+    let requests = fake.requests();
+    let before = [
+        "user: text \"before\"",
+        "assistant: text \"Yes.\"",
+        "user: text \"one\"",
+    ];
+    assert_eq!(conversation(&requests[0]), before);
+    let after = ["assistant: text \"Done.\"", "user: text \"two\""];
+    assert_eq!(conversation(&requests[1]), [&before[..], &after[..]].concat());
+
+    // The model calls are numbered from 1, and have the history in them.
+    assert_eq!(
+        journal.lines(),
+        [
+            "history",
+            "begin model/1",
+            "end model/1",
+            "begin model/2",
+            "end model/2"
+        ]
+    );
+    let messages = journal.requests()[1].body["input"]["messages"].clone();
+    let mut expected = earlier();
+    let now = json!({"role": "user", "parts": [{"type": "text", "text": "one"}]});
+    expected.as_array_mut().unwrap().push(now);
+    assert_eq!(messages, expected);
+}
+
+#[test]
+fn a_session_without_its_history_ends_before_the_model_is_asked() {
+    let journal = FakeJournal::start();
+    journal.script(|_| Some(JournalAnswer::refused(500, "the disk is full")));
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    let terminal = ScriptedTerminal::chat(["go"]).one_shot();
+    let run = agent_with(&home, &journal, &fake, &terminal, ", history = true", "");
+    let error = run.result.unwrap_err().to_string();
+    let expected = format!(
+        "the journal at {} did not give the history: it answered HTTP 500: the disk is full",
+        journal.url()
+    );
+    assert!(error.contains(&expected), "{error}");
+    assert!(fake.requests().is_empty());
+    assert_eq!(journal.lines(), ["history"]);
+}
+
+/// Compaction replaces the messages of its session, so the history has to
+/// be put in after it.
+#[test]
+fn a_compacted_session_keeps_its_history() {
+    let journal = FakeJournal::start();
+    journal.set_history(earlier());
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("done"),
+        // The summary of the first turn.
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let compact = format!(
+        "\n[[hook]]\nname = \"compact\"\nkind = \"context\"\npath = '{}'\nconfig = {{ threshold = 1, keep_turns = 1 }}\npermissions = {{ conversation = \"write\" }}\n",
+        component("aw-context-compact").display()
+    );
+    let terminal = ScriptedTerminal::chat(["one", "two"]).color(false);
+    agent_with(&home, &journal, &fake, &terminal, ", history = true", &compact).outcome();
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(!requests[1].transcript().contains("before"), "summarised");
+    let last = conversation(&requests[2]);
+    assert_eq!(last[..2], ["user: text \"before\"", "assistant: text \"Yes.\""]);
+    assert!(last[2].contains("Summary of the earlier conversation"), "{last:?}");
+    assert_eq!(last[3..], ["user: text \"two\""]);
 }
 
 #[test]
