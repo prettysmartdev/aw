@@ -341,6 +341,22 @@ mod tests {
     }
 
     #[test]
+    fn declared_keys_are_the_ones_serde_reads() {
+        #[derive(Debug, Deserialize, crate::Config, crate::Settings)]
+        #[serde(deny_unknown_fields, rename_all = "kebab-case")]
+        struct Loop {
+            /// The most steps of one turn.
+            #[setting(flag)]
+            max_steps: u32,
+        }
+        let declared = crate::__private::config_json::<Loop>();
+        assert!(declared.contains(r#""key":"max-steps""#), "{declared}");
+        let config = decode::<Loop>(entries(&[("max-steps", "3")])).unwrap();
+        assert_eq!(config.max_steps, 3);
+        assert!(decode::<Loop>(entries(&[("max_steps", "3")])).is_err());
+    }
+
+    #[test]
     fn hooks_without_config_are_unit_structs() {
         #[derive(Deserialize)]
         struct Plain;

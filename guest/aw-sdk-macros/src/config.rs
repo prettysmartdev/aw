@@ -9,7 +9,7 @@ use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Error, Expr, Fields, Ident, LitStr, Token, Type};
 
 use crate::permissions::quote_json;
-use crate::settings::{default, doc_line, last_segment, serde_key, strings};
+use crate::settings::{default, doc_line, field_key, last_segment, strings};
 
 /// What `#[config(…)]` says about one field.
 #[derive(Default)]
@@ -185,14 +185,7 @@ fn config_key(
     let name = ident.to_string();
     let key = match marks.key.take() {
         Some(key) => key,
-        None => match serde_key(field)? {
-            Some(key) => key,
-            None => rename(
-                rename_all.unwrap_or("snake_case"),
-                name.strip_prefix("r#").unwrap_or(&name),
-                false,
-            )?,
-        },
+        None => field_key(field, rename_all)?,
     };
     let doc = marks.doc.take().unwrap_or_else(|| doc_line(&field.attrs));
     if doc.trim().is_empty() {
@@ -414,7 +407,7 @@ fn enum_type(values: &[String], span: proc_macro2::Span) -> syn::Result<TokenStr
 
 /// Serde's field and variant rename rules differ (snake_case is already
 /// the field spelling, PascalCase is already the variant spelling).
-fn rename(rule: &str, name: &str, variant: bool) -> syn::Result<String> {
+pub(crate) fn rename(rule: &str, name: &str, variant: bool) -> syn::Result<String> {
     let snake = || {
         let mut out = String::new();
         for (i, c) in name.chars().enumerate() {
