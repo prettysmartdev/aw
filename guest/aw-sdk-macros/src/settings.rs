@@ -3,10 +3,12 @@
 //! commands can set.
 
 use proc_macro2::{Span, TokenStream as TokenStream2};
+use syn::meta::ParseNestedMeta;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Error, Expr, Fields, GenericArgument, Ident, Lit, LitStr, PathArguments, Token, Type};
 
+use crate::config::rename;
 use crate::metadata::section;
 use crate::permissions::quote_json;
 
@@ -172,24 +174,71 @@ pub(crate) fn doc_line(attrs: &[syn::Attribute]) -> String {
 }
 
 /// The key serde reads the field from: `#[serde(rename = "…")]`, else its
-/// name.
-pub(crate) fn serde_key(field: &syn::Field) -> syn::Result<Option<String>> {
+/// name under `rename_all`, its struct's rule. Every derive names keys with
+/// it, so a setting always names a key the config declares.
+pub(crate) fn field_key(field: &syn::Field, rename_all: Option<&str>) -> syn::Result<String> {
+    if let Some(key) = serde_rename(field)? {
+        return Ok(key);
+    }
+    let ident = field.ident.as_ref().map(Ident::to_string).unwrap_or_default();
+    rename(
+        rename_all.unwrap_or("snake_case"),
+        ident.strip_prefix("r#").unwrap_or(&ident),
+        false,
+    )
+}
+
+/// The field's `#[serde(rename = "…")]`.
+fn serde_rename(field: &syn::Field) -> syn::Result<Option<String>> {
     let mut key = None;
     for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("rename") {
                 key = Some(meta.value()?.parse::<LitStr>()?.value());
-            } else if meta.input.peek(Token![=]) {
-                meta.value()?.parse::<Expr>()?;
-            } else if meta.input.peek(syn::token::Paren) {
-                let content;
-                syn::parenthesized!(content in meta.input);
-                content.parse::<TokenStream2>()?;
+            } else {
+                skip_value(&meta)?;
             }
             Ok(())
         })?;
     }
     Ok(key)
+}
+
+/// The struct's `#[serde(rename_all = "…")]`, as serde applies it when it
+/// reads the config.
+fn serde_rename_all(attrs: &[syn::Attribute]) -> syn::Result<Option<String>> {
+    let mut rule = None;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("rename_all") {
+                return skip_value(&meta);
+            }
+            if meta.input.peek(Token![=]) {
+                rule = Some(meta.value()?.parse::<LitStr>()?.value());
+                return Ok(());
+            }
+            meta.parse_nested_meta(|side| {
+                let value = side.value()?.parse::<LitStr>()?.value();
+                if side.path.is_ident("deserialize") {
+                    rule = Some(value);
+                }
+                Ok(())
+            })
+        })?;
+    }
+    Ok(rule)
+}
+
+/// Reads past the value of a `#[serde(…)]` item, if it has one.
+fn skip_value(meta: &ParseNestedMeta) -> syn::Result<()> {
+    if meta.input.peek(Token![=]) {
+        meta.value()?.parse::<Expr>()?;
+    } else if meta.input.peek(syn::token::Paren) {
+        let content;
+        syn::parenthesized!(content in meta.input);
+        content.parse::<TokenStream2>()?;
+    }
+    Ok(())
 }
 
 fn is_name(name: &str, joiners: &[char]) -> bool {
@@ -200,7 +249,7 @@ fn is_name(name: &str, joiners: &[char]) -> bool {
 }
 
 /// One marked field as a setting declaration.
-fn setting(field: &syn::Field, marks: Marks, span: Span) -> syn::Result<String> {
+fn setting(field: &syn::Field, rename_all: Option<&str>, marks: Marks, span: Span) -> syn::Result<String> {
     let ident = field
         .ident
         .as_ref()
@@ -211,10 +260,9 @@ fn setting(field: &syn::Field, marks: Marks, span: Span) -> syn::Result<String> 
             "a `Secret` cannot be a setting: secrets come from the manifest's config only, never from a flag or a command",
         ));
     }
-    let name = ident.to_string();
     let key = match marks.key {
         Some(key) => key,
-        None => serde_key(field)?.unwrap_or_else(|| name.strip_prefix("r#").unwrap_or(&name).to_string()),
+        None => field_key(field, rename_all)?,
     };
     let doc = marks.doc.unwrap_or_else(|| doc_line(&field.attrs));
     if doc.is_empty() {
@@ -308,6 +356,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let Fields::Named(fields) = &data.fields else {
         return Err(Error::new(input.ident.span(), "settings are named fields"));
     };
+    let rename_all = serde_rename_all(&input.attrs)?;
     let mut settings = Vec::new();
     for field in &fields.named {
         for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("setting")) {
@@ -315,7 +364,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 syn::Meta::Path(_) => Marks::default(),
                 _ => attr.parse_args::<Marks>()?,
             };
-            settings.push(setting(field, marks, attr.span())?);
+            settings.push(setting(field, rename_all.as_deref(), marks, attr.span())?);
         }
     }
     if settings.is_empty() {
@@ -365,6 +414,73 @@ mod tests {
             out,
             r#"{"aw":1,"settings":[{"key":"model","doc":"The model to use.","type":"string","flag":true,"runtime":true,"command":"model","values":"models"},{"key":"reasoning_effort","doc":"How hard it thinks.","type":{"enum":["low","high"]},"default":"low","flag":"effort","runtime":true,"command":true},{"key":"max_tokens","doc":"Most tokens.","type":"int","default":1024}]}"#
         );
+    }
+
+    /// The keys the derive called `expand` declares, in order.
+    fn keys(expand: fn(&DeriveInput) -> syn::Result<TokenStream2>, input: &DeriveInput) -> Vec<String> {
+        let tokens = expand(input).expect("test input expands").to_string();
+        tokens
+            .replace("\\\"", "\"")
+            .split(r#"{"key":""#)
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn settings_and_config_name_keys_alike() {
+        let cases = [
+            (quote! {}, ["max_steps", "match", "own-name"]),
+            (
+                quote! { #[serde(rename_all = "kebab-case")] },
+                ["max-steps", "match", "own-name"],
+            ),
+            (
+                quote! { #[serde(rename_all = "SCREAMING_SNAKE_CASE")] },
+                ["MAX_STEPS", "MATCH", "own-name"],
+            ),
+        ];
+        for (rule, expected) in cases {
+            let input: DeriveInput = syn::parse2(quote! {
+                #[serde(deny_unknown_fields)]
+                #rule
+                struct Loop {
+                    /// Steps.
+                    #[setting(flag)]
+                    max_steps: u32,
+                    /// Match.
+                    #[setting(flag)]
+                    r#match: String,
+                    /// Named by its field.
+                    #[setting(flag)]
+                    #[serde(rename = "own-name")]
+                    other: String,
+                }
+            })
+            .expect("test input parses");
+            assert_eq!(keys(crate::config::expand, &input), expected);
+            assert_eq!(keys(expand, &input), expected);
+        }
+    }
+
+    #[test]
+    fn only_the_name_serde_reads_counts() {
+        for (rule, key) in [
+            (
+                quote! { rename_all(serialize = "camelCase", deserialize = "kebab-case") },
+                "max-steps",
+            ),
+            (quote! { rename_all(serialize = "camelCase") }, "max_steps"),
+        ] {
+            let input: DeriveInput = syn::parse2(quote! {
+                #[serde(#rule, deny_unknown_fields)]
+                struct Loop { /// Steps.
+                #[setting(flag)] max_steps: u32 }
+            })
+            .expect("test input parses");
+            assert_eq!(keys(expand, &input), [key]);
+        }
     }
 
     #[test]

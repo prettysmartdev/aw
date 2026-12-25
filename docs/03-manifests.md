@@ -221,7 +221,7 @@ In a manifest aw asks about before it runs (`./aw.toml`, or a path in `$AW_MANIF
 
 ### `config`
 
-Each key becomes one `wasi:config` value. Strings are passed as they are; other values (numbers, booleans, arrays, tables) are passed as JSON.
+Each key becomes one `wasi:config` value. Strings are passed as they are; other values (numbers, booleans, arrays, tables) are passed as JSON. A key that takes any value therefore cannot tell a string from the JSON it spells: a component built with `aw-sdk` reads `"true"` as `true` and `"123"` as a number. To keep such a string a string, write its JSON, quotes included: `'"true"'`. This is only so for the keys of `config` itself: inside an array or table every value keeps its type.
 
 A component built with `aw-sdk` declares the config keys it reads, and all of aw's components do. `aw inspect <component>` lists them under `config`, with what each takes, its default, where it takes secrets, an example for a structured key, and what it does. aw checks a hook's `config` against them, at every depth, before the hook starts: at start, at a reload and before a manifest edit is written.
 

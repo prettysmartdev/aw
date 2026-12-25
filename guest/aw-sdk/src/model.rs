@@ -90,3 +90,55 @@ pub mod export {
         Ok(models.into_iter().map(Into::into).collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use futures::executor::block_on;
+
+    use super::Model;
+    use crate::{Error, Events, ModelInfo, Next, Request, Result};
+
+    #[derive(serde::Deserialize)]
+    struct Presets;
+
+    #[crate::hook(setup(id = "a", label = "A", model = "model", models = ["m1", "m2"]))]
+    impl Model for Presets {
+        async fn complete(&self, _req: Request) -> Result<Events> {
+            Ok(Events::new([]))
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Plain;
+
+    #[crate::hook]
+    impl Model for Plain {
+        async fn complete(&self, _req: Request) -> Result<Events> {
+            Ok(Events::new([]))
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Own;
+
+    #[crate::hook(setup(id = "a", label = "A", model = "model", models = ["m1"]))]
+    impl Model for Own {
+        async fn complete(&self, _req: Request) -> Result<Events> {
+            Ok(Events::new([]))
+        }
+
+        async fn models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(vec![ModelInfo::new("own")])
+        }
+    }
+
+    #[test]
+    fn an_end_without_models_lists_its_presets() {
+        assert_eq!(
+            block_on(Presets.models(&Next::new())),
+            Ok(vec![ModelInfo::new("m1"), ModelInfo::new("m2")])
+        );
+        assert_eq!(block_on(Plain.models(&Next::new())), Err(Error::Unsupported));
+        assert_eq!(block_on(Own.models(&Next::new())), Ok(vec![ModelInfo::new("own")]));
+    }
+}

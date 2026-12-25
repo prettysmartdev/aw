@@ -284,6 +284,11 @@ mod tests {
             Ok("pong".into())
         }
 
+        /// Matches.
+        fn r#match(&self) -> Result<String, Infallible> {
+            Ok("matched".into())
+        }
+
         /// Fails on purpose.
         fn fail(&self) -> Result<String, String> {
             Err("no luck".into())
@@ -364,6 +369,7 @@ mod tests {
     #[test]
     fn methods_are_tools() {
         assert_eq!(run("greet", r#"{"name":"Ada"}"#), ToolResult::ok("1", "Hello, Ada!"));
+        assert_eq!(run("match", "{}"), ToolResult::ok("1", "matched"));
         assert_eq!(run("fail", "{}"), ToolResult::error("1", "no luck"));
         let result = run("greet", r#"{"nom":"Ada"}"#);
         assert!(result.is_error);

@@ -705,33 +705,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn hooks_get_next_and_an_export() {
-        let out = expand(
-            expand_hook,
-            quote! {
-                impl aw::Gate for Mine {
-                    async fn check(&self, request: CheckRequest) -> aw::Result<Decision> { todo!() }
-                }
-            },
-        );
-        assert!(out.contains("_next : & :: aw :: Next < Self >"), "{out}");
-        assert!(out.contains(":: aw :: __export ! (Gate , Mine)"), "{out}");
-    }
-
-    #[test]
-    fn middleware_keeps_its_next() {
-        let out = expand(
-            expand_hook,
-            quote! {
-                impl Context for Mine {
-                    async fn prepare(&self, req: Request, next: &Next<Self>) -> aw::Result<Request> { todo!() }
-                }
-            },
-        );
-        assert!(!out.contains("_next"), "{out}");
-    }
-
     fn expand_with(
         f: fn(ItemImpl, &Args) -> syn::Result<TokenStream2>,
         args: TokenStream2,
@@ -742,87 +715,6 @@ mod tests {
             Ok(tokens) => tokens.to_string(),
             Err(error) => format!("error: {error}"),
         }
-    }
-
-    #[test]
-    fn model_middleware_passes_models_on() {
-        let out = expand(
-            expand_hook,
-            quote! {
-                impl Model for Retry {
-                    async fn complete(&self, req: Request, next: &Next<Self>) -> aw::Result<Events> { todo!() }
-                }
-            },
-        );
-        assert!(
-            out.contains("async fn models (& self , next : & :: aw :: Next < Self >)"),
-            "{out}"
-        );
-        assert!(out.contains("next . models () . await"), "{out}");
-    }
-
-    #[test]
-    fn input_middleware_passes_waiting_messages_on() {
-        let out = expand(
-            expand_hook,
-            quote! {
-                impl Input for Rewrite {
-                    async fn next(&self, next: &Next<Self>) -> aw::Result<Option<Message>> { todo!() }
-                }
-            },
-        );
-        assert!(out.contains("next . take_waiting () . await"), "{out}");
-        assert!(out.contains("next . waiting () . await"), "{out}");
-        let end = expand(
-            expand_hook,
-            quote! { impl Input for End { async fn next(&self) -> aw::Result<Option<Message>> { todo!() } } },
-        );
-        assert!(!end.contains("fn take_waiting"), "{end}");
-        assert!(!end.contains("fn waiting"), "{end}");
-        let own = expand(
-            expand_hook,
-            quote! {
-                impl Input for Rewrite {
-                    async fn next(&self, next: &Next<Self>) -> aw::Result<Option<Message>> { todo!() }
-                    async fn take_waiting(&self, next: &Next<Self>) -> aw::Result<Vec<Message>> { todo!() }
-                }
-            },
-        );
-        assert_eq!(own.matches("fn take_waiting").count(), 1, "{own}");
-        assert!(own.contains("next . waiting () . await"), "{own}");
-    }
-
-    #[test]
-    fn model_ends_list_their_presets() {
-        let out = expand_with(
-            expand_hook,
-            quote! { setup(id = "a", label = "A", model = "model", models = ["m1", "m2"]) },
-            quote! {
-                impl Model for End {
-                    async fn complete(&self, req: Request) -> aw::Result<Events> { todo!() }
-                }
-            },
-        );
-        assert!(
-            out.contains(r#":: aw :: ModelInfo :: new ("m1") , :: aw :: ModelInfo :: new ("m2")"#),
-            "{out}"
-        );
-        let without = expand(
-            expand_hook,
-            quote! { impl Model for End { async fn complete(&self, req: Request) -> aw::Result<Events> { todo!() } } },
-        );
-        assert!(!without.contains("fn models"), "{without}");
-        let own = expand_with(
-            expand_hook,
-            quote! { setup(id = "a", label = "A", model = "model", models = ["m1"]) },
-            quote! {
-                impl Model for End {
-                    async fn complete(&self, req: Request) -> aw::Result<Events> { todo!() }
-                    async fn models(&self) -> aw::Result<Vec<ModelInfo>> { todo!() }
-                }
-            },
-        );
-        assert!(!own.contains("ModelInfo :: new"), "{own}");
     }
 
     #[test]
@@ -851,53 +743,11 @@ mod tests {
     }
 
     #[test]
-    fn drivers_have_no_next() {
-        let out = expand(
-            expand_hook,
-            quote! { impl Driver for Loop { async fn run(&self) -> aw::Result<()> { todo!() } } },
-        );
-        assert!(!out.contains("_next"), "{out}");
-    }
-
-    #[test]
     fn hook_rejects_other_traits() {
         let out = expand(expand_hook, quote! { impl Display for Mine {} });
         assert!(out.starts_with("error: #[aw::hook] needs a hook trait"), "{out}");
         let out = expand(expand_hook, quote! { impl Mine {} });
         assert!(out.starts_with("error: #[aw::hook] goes on an implementation"), "{out}");
-    }
-
-    #[test]
-    fn tools_come_from_methods() {
-        let out = expand(
-            expand_tools,
-            quote! {
-                impl Files {
-                    /// Reads a file.
-                    ///
-                    /// Relative to the root.
-                    async fn read_file(&self, args: ReadArgs) -> Result<String, Error> { todo!() }
-                    /// Says hello.
-                    fn hello(&self) -> Result<String, Infallible> { todo!() }
-                }
-            },
-        );
-        assert!(
-            out.contains(
-                r#":: aw :: ToolSpec :: new :: < ReadArgs > ("read_file" , "Reads a file.\n\nRelative to the root.")"#
-            ),
-            "{out}"
-        );
-        assert!(
-            out.contains(r#":: aw :: ToolSpec :: without_args ("hello" , "Says hello.")"#),
-            "{out}"
-        );
-        assert!(out.contains("self . read_file (args) . await"), "{out}");
-        assert!(out.contains("self . hello ()"), "{out}");
-        assert!(!out.contains("self . hello () . await"), "{out}");
-        assert!(out.contains("_ => next . call (call) . await"), "{out}");
-        assert!(out.contains("tools . extend (next . list () . await ?)"), "{out}");
-        assert!(out.contains(":: aw :: __export ! (Tools , Files)"), "{out}");
     }
 
     #[test]
@@ -939,32 +789,6 @@ mod tests {
     }
 
     #[test]
-    fn commands_come_from_methods() {
-        let out = expand_commands_of(quote! {
-            impl Compact {
-                /// Compacts the conversation now.
-                ///
-                /// Keeps the last turns.
-                async fn compact(&self, args: &str) -> aw::Result<Outcome> { todo!() }
-                #[command(name = "dream-on", summary = "Dreams.", args = "<topic>")]
-                fn dream(&self) -> aw::Result<Outcome> { todo!() }
-            }
-        });
-        assert!(
-            out.contains(r#":: aw :: commands :: CommandSpec :: new ("compact" , "Compacts the conversation now.")"#),
-            "{out}"
-        );
-        assert!(
-            out.contains(r#"CommandSpec :: new ("dream-on" , "Dreams.") . args_hint ("<topic>")"#),
-            "{out}"
-        );
-        assert!(out.contains(r#""compact" => self . compact (args) . await"#), "{out}");
-        assert!(out.contains(r#""dream-on" => self . dream ()"#), "{out}");
-        assert!(!out.contains("# [command"), "{out}");
-        assert!(out.contains(":: aw :: __export ! (Commands , Compact)"), "{out}");
-    }
-
-    #[test]
     fn commands_explain_their_rules() {
         let cases = [
             (
@@ -998,15 +822,5 @@ mod tests {
             let out = expand_commands_of(input);
             assert!(out.contains(message), "{out}");
         }
-    }
-
-    #[test]
-    fn raw_identifiers_lose_their_prefix() {
-        let out = expand(
-            expand_tools,
-            quote! { impl Files { /// Matches.
-            fn r#match(&self) -> Result<String, E> {} } },
-        );
-        assert!(out.contains(r#"without_args ("match""#), "{out}");
     }
 }

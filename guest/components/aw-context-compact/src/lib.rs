@@ -180,9 +180,14 @@ fn cut(messages: &[Message], keep: usize) -> usize {
     }
 }
 
-/// The size of `req` in tokens, estimated at four characters each.
+/// The size of `req` in tokens, estimated at four characters each. Tool
+/// results count whole, since the model is sent all of them.
 fn tokens(req: &Request) -> usize {
-    let messages: usize = req.messages.iter().map(|message| transcript(message).len()).sum();
+    let messages: usize = req
+        .messages
+        .iter()
+        .map(|message| transcript(message, usize::MAX).len())
+        .sum();
     let system: usize = req.system.iter().map(String::len).sum();
     let tools: usize = req
         .tools
@@ -200,7 +205,7 @@ async fn summarise(previous: Option<&str>, messages: &[Message]) -> aw::Result<S
     }
     text.push_str("The conversation:\n\n");
     for message in messages {
-        text.push_str(&transcript(message));
+        text.push_str(&transcript(message, MAX_RESULT));
         text.push('\n');
     }
     let mut req = Request::new(vec![Message::user(text)]);
@@ -214,8 +219,9 @@ async fn summarise(previous: Option<&str>, messages: &[Message]) -> aw::Result<S
     Ok(summary.trim().to_string())
 }
 
-/// `message` as plain text for the summariser.
-fn transcript(message: &Message) -> String {
+/// `message` as plain text, with at most `max_result` characters of each
+/// tool result.
+fn transcript(message: &Message, max_result: usize) -> String {
     let role = match message.role {
         Role::User => "User",
         Role::Assistant => "Assistant",
@@ -230,7 +236,7 @@ fn transcript(message: &Message) -> String {
             Part::ToolCall(call) => Some(format!("{role} called {}({})", call.name, call.arguments)),
             Part::ToolResult(result) => {
                 let text = result.text();
-                let mut content: String = text.chars().take(MAX_RESULT).collect();
+                let mut content: String = text.chars().take(max_result).collect();
                 if content.len() < text.len() {
                     content.push_str(" […]");
                 }
@@ -302,7 +308,21 @@ mod tests {
     #[test]
     fn long_tool_results_are_shortened_for_the_summariser() {
         let message = Message::tool_results([ToolResult::ok("1", "a".repeat(MAX_RESULT * 2))]);
-        let text = transcript(&message);
+        let text = transcript(&message, MAX_RESULT);
         assert!(text.ends_with(" […]") && text.len() < MAX_RESULT + 50);
+    }
+
+    #[test]
+    fn long_tool_results_count_whole_towards_the_threshold() {
+        let read = 100_000;
+        let results = |count: usize| {
+            let messages = (0..count).map(|_| Message::tool_results([ToolResult::ok("1", "a".repeat(read))]));
+            tokens(&Request::new(messages.collect()))
+        };
+        // Past the default threshold with five results of the size
+        // `read_file` returns, and not with one.
+        assert!((read / 4..default_threshold()).contains(&results(1)), "{}", results(1));
+        assert!(results(5) >= 5 * read / 4, "{}", results(5));
+        assert!(results(5) > default_threshold());
     }
 }
