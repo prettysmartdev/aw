@@ -21,7 +21,7 @@
 | `kind` | Optional: the hook joins every kind its component exports (`driver`, `input`, `context`, `model`, `tools`, `gate`, `prompt`, `output`) as one instance. A kind, or a list such as `["output", "prompt"]`, narrows it to those. |
 | `source` | A registry component: `aw:<name>@<version>`, `oci://<registry>/<repository>:<tag>` or `…@sha256:<digest>`. |
 | `path` | Instead of `source`, a component file. |
-| `sha256` | A digest the component must match; wins over the lock file. |
+| `sha256` | A digest the component must match, as well as its pin in the lock file. After changing it, run `aw update` to pin the component again. |
 | `stack` | A named stack within the kind; default `main`. Drivers have no stacks. |
 | `uses` | Named stacks this hook's calls of other kinds go to: `uses = { model = "cheap" }`. |
 | `config` | Values passed to the component through `wasi:config`, checked at every depth against the keys the component declares (`aw inspect`). `{ env = "NAME" }`, or `{ env = "NAME", format = "Bearer {}" }`, reads a variable when aw starts, only where the component takes a secret. |
