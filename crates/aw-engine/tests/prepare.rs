@@ -48,6 +48,21 @@ fn the_first_load_pins_every_component_and_compiles_it_once() {
 
 #[cfg(unix)]
 #[test]
+fn compiled_code_is_the_users_alone_whatever_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TestHome::new();
+    let manifest = driver_only(&home, "");
+    prepare(&manifest, &mut Lockfile::default(), LockPolicy::Verify).unwrap();
+    let compiled = manifest.paths().compiled_dir();
+    let file = std::fs::read_dir(&compiled).unwrap().next().unwrap().unwrap().path();
+    // Not what the umask makes of a new file: one that leaves files writable
+    // by the group (002) would keep the next start from loading it.
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
 fn compiled_code_others_could_have_written_is_not_loaded() {
     use std::os::unix::fs::PermissionsExt;
     let home = TestHome::new();

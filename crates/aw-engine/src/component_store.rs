@@ -452,7 +452,8 @@ impl ComponentStore {
             hook: HookRef::of(hook),
             source,
         })?;
-        aw_data::write_atomic(&cached, &serialized).map_err(|source| EngineError::Write {
+        // Private whatever the umask, or the next start would not load it.
+        aw_data::write_atomic_private(&cached, &serialized).map_err(|source| EngineError::Write {
             path: cached.clone(),
             source,
         })?;
