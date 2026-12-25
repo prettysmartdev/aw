@@ -61,7 +61,10 @@
 //! - `input` of a model call is the `request` of `aw:hooks/types` with its
 //!   WIT names. `system` stands apart from `messages`, so a service can
 //!   compare the conversation and let the system prompt differ. A message
-//!   is written as in `conversation.jsonl`, blobs aside (below).
+//!   is written as in `conversation.jsonl`, blobs aside (below), and
+//!   without the `status` of a `tool-result`: that is text for the user,
+//!   which the model never sees, and that of a replayed result says
+//!   `replayed`, so a rerun would never have the input of the first run.
 //!   `input-schema` and the values of `params`, `meta` and `ext` are strings,
 //!   as in WIT, also where they hold JSON.
 //! - `input_sha256` is the SHA-256, in lowercase hex, of the bytes of the
@@ -70,9 +73,8 @@
 //!   what the model wrote inside `arguments`), and fields in the order shown
 //!   here. A service that parses the body and writes `input` again may get
 //!   other bytes: it hashes the bytes it received. An equal hash is an equal
-//!   input, but the hash of a model call also changes with the system prompt
-//!   and with the `status` of a replayed tool result in `messages`, so a
-//!   service that allows for those compares the parsed values.
+//!   input, but the hash of a model call also changes with the system
+//!   prompt, so a service that allows for that compares the parsed values.
 //!
 //! The answer is any `2xx` status with one of these; other fields are
 //! ignored:

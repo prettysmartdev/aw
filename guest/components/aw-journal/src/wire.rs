@@ -81,7 +81,7 @@ struct Spec<'a> {
 enum Part<'a> {
     Text { text: &'a str },
     ToolCall(Call),
-    ToolResult(Outcome),
+    ToolResult(Told),
     Blob(Blob),
     Thinking { text: &'a str, signature: Option<&'a str> },
     RedactedThinking { data: &'a str },
@@ -96,7 +96,30 @@ struct Call {
     arguments: String,
 }
 
-/// A `tool-result`.
+/// A `tool-result` in a model call: what the model is told, so without the
+/// `status`, which is for the user and says `replayed` in a rerun.
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+struct Told {
+    call_id: String,
+    content: Vec<ResultPart>,
+    is_error: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ext: Vec<(String, String)>,
+}
+
+impl From<Outcome> for Told {
+    fn from(outcome: Outcome) -> Self {
+        Self {
+            call_id: outcome.call_id,
+            content: outcome.content,
+            is_error: outcome.is_error,
+            ext: outcome.ext,
+        }
+    }
+}
+
+/// A `tool-result`, as the output of a tool call.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Outcome {
@@ -330,7 +353,7 @@ fn part(part: &aw::Part) -> Result<Part<'_>, String> {
     Ok(match part {
         aw::Part::Text(text) => Part::Text { text },
         aw::Part::ToolCall(asked) => Part::ToolCall(call(asked)),
-        aw::Part::ToolResult(result) => Part::ToolResult(outcome(result)?),
+        aw::Part::ToolResult(result) => Part::ToolResult(outcome(result)?.into()),
         aw::Part::Blob(data) => Part::Blob(blob(data)),
         aw::Part::Thinking(thinking) => Part::Thinking {
             text: &thinking.text,
@@ -497,6 +520,8 @@ mod tests {
         )
         .with_status("exit 0")
         .with_ext("x.y", "true");
+        let mut replayed = result.clone();
+        replayed.status = Some("exit 0, replayed".into());
         let req = Request::new(vec![
             SdkMessage::user("hi"),
             SdkMessage::new(
@@ -525,7 +550,7 @@ mod tests {
             r#"{"kind":"model","key":"model/1","name":null,"effect":null,"input":{"system":["Be brief."],"messages":["#,
             r#"{"role":"user","parts":[{"type":"text","text":"hi"}]},"#,
             r#"{"role":"assistant","parts":[{"type":"thinking","text":"hm","signature":"sig"},{"type":"redacted-thinking","data":"enc"},{"type":"tool-call","id":"c1","name":"t","arguments":"{\"a\":1}"}]},"#,
-            r#"{"role":"tool","parts":[{"type":"tool-result","call-id":"c1","content":[{"type":"text","text":"ok"},{"type":"blob","mime":"image/png","data":"AQID"},{"type":"custom","custom-type":"a.b","data":"7"}],"is-error":false,"status":"exit 0","ext":[["x.y","true"]]}]},"#,
+            r#"{"role":"tool","parts":[{"type":"tool-result","call-id":"c1","content":[{"type":"text","text":"ok"},{"type":"blob","mime":"image/png","data":"AQID"},{"type":"custom","custom-type":"a.b","data":"7"}],"is-error":false,"ext":[["x.y","true"]]}]},"#,
             r#"{"role":"user","parts":[{"type":"blob","mime":"image/gif","data":"/w=="},{"type":"custom","custom-type":"c.d","data":"{}"}]}],"#,
             r#""tools":[{"name":"t","description":"Does it.","input-schema":"{\"type\":\"object\",\"properties\":{}}","ext":[["aw.effect","\"pure\""]]},{"name":"u","description":"Undoes it.","input-schema":"{\"type\":\"object\",\"properties\":{}}"}],"#,
             r#""params":[["max-tokens","5"]],"meta":[["aw.purpose","\"title\""]]}}"#,
@@ -533,6 +558,9 @@ mod tests {
         let body = text(begin_model("model/1", &req));
         assert_eq!(without_hash(&body), expected);
         assert_eq!(text(begin_model("model/1", &req)), body);
+        let mut rerun = req.clone();
+        rerun.messages[2] = SdkMessage::tool_results([replayed]);
+        assert_eq!(text(begin_model("model/1", &rerun)), body, "a status changes nothing");
         let named = text(begin_model("model/1", &req.with_param("model", "m-1")));
         assert!(named.contains(r#""name":"m-1""#), "{named}");
     }

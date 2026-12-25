@@ -91,8 +91,8 @@ type Victim = Arc<Mutex<Option<Child>>>;
 struct Switchboard {
     /// The request to kill at, and which process.
     cut: Mutex<Option<(String, When, Victim)>>,
-    /// Every request that came, as `begin model/1`.
-    lines: Mutex<Vec<String>>,
+    /// Every request that came, as `begin model/1`, and its body.
+    requests: Mutex<Vec<(String, Value)>>,
 }
 
 /// The way from `aw` to the service: a proxy on loopback.
@@ -122,16 +122,26 @@ impl Wire {
     }
 
     fn lines(&self) -> Vec<String> {
-        self.board.lines.lock().unwrap().clone()
+        let requests = self.board.requests.lock().unwrap();
+        requests.iter().map(|(line, _)| line.clone()).collect()
+    }
+
+    /// The line of each `begin` so far, with its `input_sha256`.
+    fn hashes(&self) -> Vec<String> {
+        let requests = self.board.requests.lock().unwrap();
+        let begins = requests.iter().filter(|(line, _)| line.starts_with("begin "));
+        begins
+            .map(|(line, body)| format!("{line} {}", body["input_sha256"]))
+            .collect()
     }
 }
 
 impl Switchboard {
     fn pass(&self, mut stream: TcpStream, target: &str) {
-        let Some((line, request)) = read_request(&stream) else {
+        let Some((line, body, request)) = read_request(&stream) else {
             return;
         };
-        self.lines.lock().unwrap().push(line.clone());
+        self.requests.lock().unwrap().push((line.clone(), body));
         let cut = self.cut.lock().unwrap().take_if(|(at, ..)| *at == line);
         if let Some((_, When::Before, victim)) = &cut {
             return kill(victim);
@@ -147,8 +157,8 @@ impl Switchboard {
     }
 }
 
-/// One request: what it is, as `begin model/1`, and its bytes.
-fn read_request(stream: &TcpStream) -> Option<(String, Vec<u8>)> {
+/// One request: what it is, as `begin model/1`, its body and all its bytes.
+fn read_request(stream: &TcpStream) -> Option<(String, Value, Vec<u8>)> {
     stream.set_read_timeout(Some(REQUEST_TIMEOUT)).ok()?;
     let mut reader = BufReader::new(stream);
     let (mut bytes, mut length) = (Vec::new(), 0);
@@ -167,11 +177,10 @@ fn read_request(stream: &TcpStream) -> Option<(String, Vec<u8>)> {
     let function = head.split(' ').nth(1)?.trim_start_matches("/v1/calls/").to_string();
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
-    let key = serde_json::from_slice::<Value>(&body).ok()?["key"]
-        .as_str()?
-        .to_string();
-    bytes.extend(body);
-    Some((format!("{function} {key}"), bytes))
+    bytes.extend(&body);
+    let body: Value = serde_json::from_slice(&body).ok()?;
+    let line = format!("{function} {}", body["key"].as_str()?);
+    Some((line, body, bytes))
 }
 
 fn exchange(target: &str, request: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -443,6 +452,23 @@ fn a_replayed_failure_shows_its_status_and_that_it_was_replayed() {
     assert!(ended.stderr.contains("failed (exit 3, replayed, "), "{}", ended.stderr);
     assert_eq!(agent.file("ledger"), "one\n");
     assert_eq!(agent.fake.requests().len(), 2);
+}
+
+/// A replayed result says so to the user only: each call of the rerun has
+/// the input it had, also after a result with a status of its own.
+#[test]
+fn a_rerun_asks_with_the_same_inputs() {
+    let agent = Agent::new([
+        shell("echo one >> ledger"),
+        shell("echo two >> ledger; exit 3"),
+        Reply::fixture("done"),
+    ]);
+    agent.finished();
+    let first = agent.wire.hashes();
+    assert_eq!(first.len(), 5);
+    let ended = agent.finished();
+    assert!(ended.stderr.contains("(exit 3, replayed, "), "{}", ended.stderr);
+    assert_eq!(agent.wire.hashes()[first.len()..], first);
 }
 
 // ---- killed during a call

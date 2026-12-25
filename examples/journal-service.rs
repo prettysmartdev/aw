@@ -105,7 +105,7 @@ impl Run {
             (Kind::Model, None) => Ok(Answer::Run),
             (Kind::Model, Some(output)) => {
                 let (stored, new) = (json(&call.begin.input), json(&asked.input));
-                if conversation(&stored) != conversation(&new) {
+                if stored["messages"] != new["messages"] {
                     return Err(differs(asked, "conversation"));
                 }
                 // The system prompt may hold a date, or a file the run
@@ -202,20 +202,6 @@ impl Run {
 
 fn json(raw: &RawValue) -> Value {
     serde_json::from_str(raw.get()).unwrap_or_default()
-}
-
-/// The messages of a model call, with the tool calls and results in them. A
-/// result's `status` is left out: that of a replayed one says `replayed`.
-fn conversation(input: &Value) -> Value {
-    let mut messages = input["messages"].clone();
-    for message in messages.as_array_mut().into_iter().flatten() {
-        for part in message["parts"].as_array_mut().into_iter().flatten() {
-            if part["type"] == "tool-result" {
-                part["status"].take();
-            }
-        }
-    }
-    messages
 }
 
 fn differs(asked: &Begin, what: &str) -> Refusal {
@@ -420,12 +406,12 @@ mod tests {
     }
 
     /// A request whose conversation has a tool call and its result.
-    fn request(system: &str, path: &str, status: &str) -> Value {
+    fn request(system: &str, path: &str) -> Value {
         json!({"system": [system], "messages": [
             {"role": "user", "parts": [{"type": "text", "text": "go"}]},
             {"role": "assistant", "parts": [{"type": "tool-call", "id": "c", "name": "read", "arguments": path}]},
             {"role": "tool", "parts": [
-                {"type": "tool-result", "call-id": "c", "content": [], "is-error": false, "status": status}
+                {"type": "tool-result", "call-id": "c", "content": [], "is-error": false}
             ]},
         ], "tools": [], "params": [], "meta": []})
     }
@@ -467,22 +453,15 @@ mod tests {
     fn a_model_call_is_compared_by_its_conversation() {
         let directory = tempfile::tempdir().unwrap();
         let service = service(&directory);
-        let recorded = request("Be brief.", "a.txt", "exit 0");
+        let recorded = request("Be brief.", "a.txt");
         assert_eq!(service.model("model/1", &recorded), run());
         service.end("model", "model/1", "[]").unwrap();
-        for same in [
-            recorded,
-            request("Be kind.", "a.txt", "exit 0"),
-            request("Be brief.", "a.txt", "exit 0, replayed"),
-        ] {
+        for same in [recorded, request("Be kind.", "a.txt")] {
             assert_eq!(service.model("model/1", &same), replay("[]"));
         }
         let differs = refused("conversation of call model/1");
-        assert_eq!(
-            service.model("model/1", &request("Be brief.", "b.txt", "exit 0")),
-            differs
-        );
-        let mut shorter = request("Be brief.", "a.txt", "exit 0");
+        assert_eq!(service.model("model/1", &request("Be brief.", "b.txt")), differs);
+        let mut shorter = request("Be brief.", "a.txt");
         shorter["messages"].as_array_mut().unwrap().pop();
         assert_eq!(service.model("model/1", &shorter), differs);
     }
@@ -491,7 +470,7 @@ mod tests {
     fn a_model_call_that_was_cut_off_runs_again_with_any_input() {
         let directory = tempfile::tempdir().unwrap();
         let service = service(&directory);
-        let (first, second) = (request("", "a.txt", ""), request("", "b.txt", ""));
+        let (first, second) = (request("", "a.txt"), request("", "b.txt"));
         assert_eq!(service.model("model/1", &first), run());
         assert_eq!(service.model("model/1", &second), run());
         service.end("model", "model/1", "[]").unwrap();

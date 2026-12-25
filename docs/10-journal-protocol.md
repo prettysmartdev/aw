@@ -44,7 +44,7 @@ Every field is always there.
 |---|---|
 | `name` | The tool's name. For a model call, the request's `model` parameter, or `null` without one, as with aw's own hooks: there the model is a setting of the model hook, and the stored `usage` event names it. |
 | `effect` | The [effect](05-writing-hooks.md#saying-whether-a-call-can-be-repeated) the tool declares: `"pure"`, `"idempotent"` or `"once"`. A tool that declares none is `"once"`. `null` for a model call. |
-| `input` | For a tool call, its `id`, `name` and `arguments`: the JSON the model wrote, or a string with the text when that is not valid JSON. For a model call, the whole request, with the names of [`aw:hooks/types`](06-wit-interfaces.md). `input-schema` and the values in `params`, `meta` and `ext` are strings, also where they hold JSON. |
+| `input` | For a tool call, its `id`, `name` and `arguments`: the JSON the model wrote, or a string with the text when that is not valid JSON. For a model call, the whole request, with the names of [`aw:hooks/types`](06-wit-interfaces.md). `input-schema` and the values in `params`, `meta` and `ext` are strings, also where they hold JSON. A `tool-result` in `messages` has no `status`: that is text for the user which the model never sees, and that of a replayed result says `replayed`, so with it a rerun would never have the input of the first run. The `output` of a tool call keeps its `status`. |
 | `input_sha256` | The [hash of `input`](#the-hash-of-an-input). |
 
 The answer is any `2xx` status with one of these bodies. Other fields are ignored.
@@ -115,7 +115,7 @@ To check it, hash the bytes you received. A JSON library that parses `input` and
 printf '%s' '{"id":"toolu_01","name":"read_file","arguments":{"path":"notes.txt"}}' | sha256sum
 ```
 
-An equal hash means an equal input. A different one does not mean that a rerun asks for something else: the hash of a model call also changes with the system prompt, and with the `status` of an earlier tool result in the conversation, which says `replayed` in a rerun. To allow for those, [compare the parts](#comparing-a-rerun).
+An equal hash means an equal input. A different one does not mean that a rerun asks for something else: the hash of a model call also changes with the system prompt, the tools and the parameters. To allow for those, [compare the parts](#comparing-a-rerun).
 
 ## Order
 
@@ -151,7 +151,7 @@ A call that began and has no output was under way when the run ended. Whether it
 A rerun reaches the same calls only if it asks for the same things. A service that replays without looking would answer a new question with an old answer, so compare before you replay:
 
 - **For a tool call**, the `name` and the `arguments`, also when the first one has no output.
-- **For a model call**, `input.messages`: the conversation, with the tool calls and results in it. Leave out the `status` of each `tool-result`. It is a note for the user that the model never sees, and after a replay it says `replayed`.
+- **For a model call**, `input.messages`: the conversation, with the tool calls and results in it.
 - **Allow the rest of a model call to differ**: `system`, `tools`, `params` and `meta`. A system prompt can hold the date, or come from a file that the run itself has edited since. The stored answer still belongs to the conversation; log the difference and replay it.
 
 ### Refusing a call
