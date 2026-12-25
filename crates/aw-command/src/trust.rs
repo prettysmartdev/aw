@@ -27,7 +27,7 @@ use aw_data::{Approved, AwHome, Defaults, Digest, HookKind, Lockfile, ProcessEnv
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Status, StatusKind};
 use crate::reload::{ApprovalLine, ApprovalRequest};
-use crate::target::ManifestTarget;
+use crate::target::{ManifestTarget, ResolveInputs};
 
 /// How a command asks whether to trust a manifest.
 pub trait TrustFrontend: Frontend {
@@ -323,8 +323,12 @@ pub(crate) fn assess(
         return Ok(Standing::Approved { update: None });
     }
 
+    // Only compared, never run, so it needs none of the variables it reads.
     let resolve = |text: &str, lock: Option<&str>| {
-        let mut before = target.resolve_text(env, defaults.clone(), text.to_string()).ok()?;
+        let inputs = ResolveInputs::new(defaults.clone())
+            .text(text.to_string())
+            .report_unset();
+        let mut before = target.resolve_from(env, inputs).ok()?;
         let lock = match lock {
             Some(lock) => Lockfile::parse_text(&manifest.lock_path(), lock).ok()?,
             None => Lockfile::default(),
@@ -671,9 +675,11 @@ impl TrustCommandBuilder {
         self
     }
 
-    /// Finds and resolves the manifest.
+    /// Finds and resolves the manifest. A variable it reads need not be set.
     pub fn build(self) -> Result<TrustCommand, AwError> {
-        let manifest = self.target.resolve_with(&self.env, self.defaults.clone())?;
+        let manifest = self
+            .target
+            .resolve_from(&self.env, ResolveInputs::new(self.defaults.clone()).report_unset())?;
         Ok(TrustCommand {
             env: self.env,
             target: self.target,
@@ -823,6 +829,59 @@ mod tests {
             files.sort();
             files
         }
+    }
+
+    #[test]
+    fn an_unset_variable_is_shown_and_does_not_hide_what_changed() {
+        let gate = |config: &str| {
+            format!(
+                concat!(
+                    "[aw]\nmanifest = 1\ndefaults = false\n",
+                    "[[hook]]\nname = \"driver\"\nkind = \"driver\"\npath = \"x.wasm\"\n",
+                    "[[hook]]\nname = \"gate\"\nkind = \"gate\"\npath = \"x.wasm\"\n",
+                    "config.policy = {}\n",
+                ),
+                config
+            )
+        };
+        let project = Project::new(&gate("{ limit = 1, key = { env = \"UNSET\" } }"));
+        let trust = |frontend: &mut Asked| {
+            project
+                .trust(ManifestTarget::default())
+                .build()
+                .unwrap()
+                .run_with_frontend(frontend)
+        };
+        let mut asked = Asked::answering(Some(true));
+        assert_eq!(trust(&mut asked).unwrap(), TrustOutcome::Approved);
+        assert!(
+            asked.lines().contains(&"gate: config policy.key reads $UNSET (new)"),
+            "{:?}",
+            asked.lines()
+        );
+        assert_eq!(
+            trust(&mut Asked::default()).unwrap(),
+            TrustOutcome::AlreadyApproved,
+            "nothing is asked again"
+        );
+
+        // The gate's policy changed beside the reference: that is asked about.
+        project.write("aw.toml", &gate("{ limit = 2, key = { env = \"UNSET\" } }"));
+        let mut asked = Asked::answering(Some(false));
+        assert_eq!(trust(&mut asked).unwrap_err().code(), "AW0153");
+        let lines = asked.lines();
+        assert!(lines.contains(&"gate: config policy changed"), "{lines:?}");
+        assert!(!lines.concat().contains("$UNSET"), "it was approved: {lines:?}");
+        // The question is the one asked with the variable set.
+        let env = project.env.clone().with_var("UNSET", "s3cret");
+        let mut with_key = Asked::answering(Some(false));
+        TrustCommand::builder(env)
+            .defaults(Defaults::new(Vec::new()))
+            .build()
+            .unwrap()
+            .run_with_frontend(&mut with_key)
+            .unwrap_err();
+        assert_eq!(with_key.lines(), lines);
     }
 
     #[test]

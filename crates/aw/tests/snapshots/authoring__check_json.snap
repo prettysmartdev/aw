@@ -39,6 +39,7 @@ exit: 0
       "settings": [],
       "references": []
     }
-  ]
+  ],
+  "unset": []
 }
 --- stderr

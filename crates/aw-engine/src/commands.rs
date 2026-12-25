@@ -229,10 +229,14 @@ impl TurnBoundary {
             let Some(handle) = lock(&self.handles).get(&hook).cloned() else {
                 continue;
             };
-            let config: WasiConfig = config
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect();
+            let config: WasiConfig = match config.values() {
+                Ok(config) => config,
+                Err(unset) => {
+                    let why = unset.missing(&hook).to_string();
+                    failed.push((handle.hook().clone(), FailureReason::Refused { why }));
+                    continue;
+                }
+            };
             if driver == Some(hook.as_str()) {
                 driver_config = Some(config);
                 continue;
@@ -1051,6 +1055,44 @@ mod tests {
         assert!(boundary.is_pending(), "the re-creation still waits");
         assert_eq!(lock(&boundary.pending).len(), 1);
         session.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_config_with_an_unset_variable_never_reaches_a_hook() {
+        let table: toml::Table = [(
+            "key".to_string(),
+            toml::Value::Table([("env".to_string(), "UNSET".into())].into_iter().collect()),
+        )]
+        .into_iter()
+        .collect();
+        let config = aw_data::manifest::HookConfig {
+            table,
+            location: aw_data::SourceFile::new("aw.toml", "x").location(0..1),
+            locations: aw_data::ConfigLocations::default(),
+        };
+        let config = ResolvedConfig::resolve(
+            &config,
+            "driver",
+            &aw_data::ProcessEnv::new("/"),
+            aw_data::UnsetVariables::Reported,
+        )
+        .unwrap();
+        let boundary = TurnBoundary::default();
+        let hook = HookRef {
+            name: "driver".to_string(),
+            location: None,
+        };
+        let (handle, _inbox) = HookHandle::new(hook, crate::wit::Contract::Current);
+        boundary.attach(BTreeMap::from([("driver".to_string(), handle)]));
+        boundary.recreate("driver", config);
+        let (failed, driver_config) = boundary.apply(Some("driver")).await;
+        assert_eq!(driver_config, None);
+        assert_eq!(
+            failed[0].1,
+            FailureReason::Refused {
+                why: "hook `driver` reads its config from UNSET, which is not set".into()
+            }
+        );
     }
 
     #[tokio::test]

@@ -169,8 +169,8 @@ pub(crate) struct Sandbox {
 }
 
 impl Sandbox {
-    /// Captures the hook's grants. Fails if a granted directory cannot be
-    /// opened.
+    /// Captures the hook's grants and config. Fails if a granted directory
+    /// cannot be opened, or a variable its config reads is not set.
     pub(crate) fn new(hook: &ResolvedHook, env: &ProcessEnv) -> Result<Self, EngineError> {
         let sandbox = Self {
             hook: HookRef::of(hook),
@@ -182,10 +182,8 @@ impl Sandbox {
                 .filter_map(|name| Some((name.clone(), env.var(name)?.to_string())))
                 .collect(),
             config: hook
-                .config
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect(),
+                .config_values()
+                .map_err(|error| EngineError::Manifest(Box::new(error)))?,
             limits: hook.limits,
             process: ProcessPolicy::new(hook, env),
             writes_conversation: hook.writes_conversation(),

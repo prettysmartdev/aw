@@ -96,7 +96,9 @@ An fs grant needs a non-empty `host`. `guest` is optional: left out, the hook se
     ErrorDoc {
         code: "AW0114",
         summary: "a config secret names an unset variable",
-        explanation: r#"A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. The error points at the reference, at any depth of the config. Set it before running aw. The value is passed only to that hook."#,
+        explanation: r#"A config value reads a secret with `{ env = "NAME" }`, but `NAME` is not set. The error points at the reference, at any depth of the config. Set it before running aw. The value is passed only to that hook.
+
+The commands that start hooks need the variable: `aw`, `aw run` and `aw test`, and a reload or a manifest edit while an agent runs. `aw check`, `aw update` and `aw trust` do not: they start no hook, so they work without it, and `aw check` warns about each variable that is not set. A variable set to an empty value counts as not set."#,
     },
     ErrorDoc {
         code: "AW0115",

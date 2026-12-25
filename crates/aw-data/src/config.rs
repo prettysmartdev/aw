@@ -18,11 +18,30 @@ use crate::env::ProcessEnv;
 use crate::manifest::{HookConfig, ManifestError, validate_env_name};
 use crate::source::{Location, SourceFile};
 
-/// A hook's config, ready for `wasi:config`.
+/// What resolving does with a secret reference to an environment variable
+/// that is not set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnsetVariables {
+    /// It is an error ([`ManifestError::MissingSecret`]): the config is for
+    /// a session, which needs every value.
+    #[default]
+    Required,
+    /// It is kept as unset and listed ([`ResolvedConfig::unset`]), for a
+    /// command that starts no hook. The reference is still checked like any
+    /// other. No session can be built from such a config.
+    Reported,
+}
+
+/// A hook's config, for `wasi:config`.
 ///
 /// String values pass through as they are; numbers, booleans, arrays and
 /// tables are encoded as JSON. Values that contain a secret never appear in
 /// `Debug` output.
+///
+/// A config resolved with [`UnsetVariables::Reported`] may hold a key with
+/// no value, because a variable it reads is not set. [`values`](Self::values),
+/// the one way to all the values, then fails, so what a component gets is
+/// always complete.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ResolvedConfig {
     entries: BTreeMap<String, Entry>,
@@ -30,7 +49,7 @@ pub struct ResolvedConfig {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Entry {
-    value: String,
+    value: Value,
     /// What the manifest wrote, for checking it against the component's
     /// declaration. It holds no secret value.
     shape: Shape,
@@ -39,14 +58,65 @@ struct Entry {
     refs: Vec<ConfigRef>,
 }
 
+/// What a key resolved to.
+#[derive(Clone, PartialEq, Eq)]
+enum Value {
+    /// The string the component gets.
+    Set(String),
+    /// Nothing: at least one reference in it names an unset variable.
+    Unset {
+        /// The value as JSON with each unset reference as it is written:
+        /// only for telling two unset values apart, never for a component.
+        written: String,
+        /// The unset references, in the order they are written.
+        unset: Vec<UnsetVariable>,
+    },
+}
+
+impl Value {
+    fn unset(&self) -> &[UnsetVariable] {
+        match self {
+            Value::Set(_) => &[],
+            Value::Unset { unset, .. } => unset,
+        }
+    }
+}
+
+/// A secret reference whose variable is not set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsetVariable {
+    /// Where the reference is in the config, and the variable it reads.
+    pub reference: ConfigRef,
+    /// Where it is written, else the `config` field.
+    pub location: Location,
+}
+
+impl UnsetVariable {
+    /// The error a command that needs the value stops with, for `hook`.
+    pub fn missing(&self, hook: &str) -> ManifestError {
+        ManifestError::MissingSecret {
+            hook: hook.to_string(),
+            var: self.reference.var.clone(),
+            path: self.reference.path.clone(),
+            location: Box::new(self.location.clone()),
+        }
+    }
+}
+
 impl ResolvedConfig {
-    /// Resolves `config` for `hook`, reading secrets from `env`.
+    /// Resolves `config` for `hook`, reading secrets from `env` and
+    /// treating unset variables as `unset` says.
     ///
     /// For each reference, in path order: the variable's name and the
     /// `format` are checked before the variable is read, then the variable
     /// is read and put into `format`. The component gets only the final
     /// string.
-    pub fn resolve(config: &HookConfig, hook: &str, env: &ProcessEnv) -> Result<Self, ManifestError> {
+    pub fn resolve(
+        config: &HookConfig,
+        hook: &str,
+        env: &ProcessEnv,
+        unset: UnsetVariables,
+    ) -> Result<Self, ManifestError> {
         let mut entries = BTreeMap::new();
         for (key, value) in &config.table {
             let at = ConfigPath::key(key);
@@ -54,13 +124,23 @@ impl ResolvedConfig {
                 config,
                 hook,
                 env,
+                treat: unset,
                 refs: Vec::new(),
+                unset: Vec::new(),
             };
             let shape = Shape::of(value);
             let json = resolver.value(value, &at)?;
-            let value = match json {
+            let text = match json {
                 Json::String(text) => text,
                 other => other.to_string(),
+            };
+            let value = if resolver.unset.is_empty() {
+                Value::Set(text)
+            } else {
+                Value::Unset {
+                    written: text,
+                    unset: resolver.unset,
+                }
             };
             let mut refs = resolver.refs;
             refs.sort();
@@ -77,9 +157,39 @@ impl ResolvedConfig {
         Ok(Self { entries })
     }
 
-    /// The value of `key`.
+    /// The value of `key`; none when the config does not have it, and when
+    /// it reads a variable that is not set. [`contains`](Self::contains)
+    /// tells the two apart.
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.entries.get(key).map(|entry| entry.value.as_str())
+        match &self.entries.get(key)?.value {
+            Value::Set(value) => Some(value),
+            Value::Unset { .. } => None,
+        }
+    }
+
+    /// Whether the config has `key`, with or without a value.
+    pub fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    /// Whether `key` is the same here and in `other`: not there, the same
+    /// value, or unset and written the same.
+    pub fn same_value(&self, other: &Self, key: &str) -> bool {
+        match (self.entries.get(key), other.entries.get(key)) {
+            (None, None) => true,
+            (Some(a), Some(b)) => match (&a.value, &b.value) {
+                (Value::Set(a), Value::Set(b)) => a == b,
+                (Value::Unset { written: a, .. }, Value::Unset { written: b, .. }) => a == b,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The references to variables that are not set, in key order; always
+    /// empty for a config resolved with [`UnsetVariables::Required`].
+    pub fn unset(&self) -> impl Iterator<Item = &UnsetVariable> {
+        self.entries.values().flat_map(|entry| entry.value.unset())
     }
 
     /// Whether `key`'s value holds a secret.
@@ -94,7 +204,7 @@ impl ResolvedConfig {
         self.entries.insert(
             key.to_string(),
             Entry {
-                value: crate::settings::encode(&value),
+                value: Value::Set(crate::settings::encode(&value)),
                 shape: Shape::of_json(&value),
                 secret: false,
                 refs: Vec::new(),
@@ -107,11 +217,21 @@ impl ResolvedConfig {
         self.entries.values().flat_map(|entry| entry.refs.iter())
     }
 
-    /// Every key and value, in key order.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+    /// Every key, in order.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
+    /// Every key and value, in key order, as a component gets them, or the
+    /// first reference to a variable that is not set.
+    pub fn values(&self) -> Result<Vec<(String, String)>, &UnsetVariable> {
         self.entries
             .iter()
-            .map(|(key, entry)| (key.as_str(), entry.value.as_str()))
+            .filter_map(|(key, entry)| match &entry.value {
+                Value::Set(value) => Some(Ok((key.clone(), value.clone()))),
+                Value::Unset { unset, .. } => unset.first().map(Err),
+            })
+            .collect()
     }
 
     /// Every key and the shape of the value written for it, in key order.
@@ -124,10 +244,10 @@ impl fmt::Debug for ResolvedConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map()
             .entries(self.entries.iter().map(|(key, entry)| {
-                let shown = if entry.secret || entry.shape.holds_format() {
-                    "<secret>"
-                } else {
-                    entry.value.as_str()
+                let shown = match &entry.value {
+                    Value::Unset { .. } => "<unset>",
+                    Value::Set(_) if entry.secret || entry.shape.holds_format() => "<secret>",
+                    Value::Set(value) => value.as_str(),
                 };
                 (key, shown)
             }))
@@ -140,7 +260,9 @@ struct Resolver<'a> {
     config: &'a HookConfig,
     hook: &'a str,
     env: &'a ProcessEnv,
+    treat: UnsetVariables,
     refs: Vec<ConfigRef>,
+    unset: Vec<UnsetVariable>,
 }
 
 impl Resolver<'_> {
@@ -160,7 +282,7 @@ impl Resolver<'_> {
             ),
             toml::Value::Table(table) => {
                 if let Some((var, format)) = reference(table) {
-                    return self.secret(var, format, at).map(Json::String);
+                    return self.secret(var, format, at);
                 }
                 // An attempted formatted reference cannot turn its format
                 // into another environment read while waiting for the schema.
@@ -193,8 +315,9 @@ impl Resolver<'_> {
     }
 
     /// The final string of the reference at `at`: the name and the format
-    /// are checked before the variable is read.
-    fn secret(&mut self, var: &str, format: Option<&str>, at: &ConfigPath) -> Result<String, ManifestError> {
+    /// are checked before the variable is read. A reference that is kept as
+    /// unset stays the table it is written as.
+    fn secret(&mut self, var: &str, format: Option<&str>, at: &ConfigPath) -> Result<Json, ManifestError> {
         let locations = &self.config.locations;
         if validate_env_name(var).is_err() {
             return Err(ManifestError::InvalidConfig {
@@ -206,7 +329,7 @@ impl Resolver<'_> {
                 location: Some(Box::new(locations.value_or(&at.child("env"), &self.config.location))),
             });
         }
-        let format =
+        let parsed =
             format
                 .map(SecretFormat::parse)
                 .transpose()
@@ -216,20 +339,28 @@ impl Resolver<'_> {
                     problem,
                     location: Some(Box::new(locations.value_or(&at.child("format"), &self.config.location))),
                 })?;
-        let value = self.env.var(var).ok_or_else(|| ManifestError::MissingSecret {
-            hook: self.hook.to_string(),
-            var: var.to_string(),
-            path: at.clone(),
-            location: Box::new(locations.value_or(at, &self.config.location)),
-        })?;
-        self.refs.push(ConfigRef {
+        let reference = ConfigRef {
             path: at.clone(),
             var: var.to_string(),
-        });
-        Ok(match format {
+        };
+        self.refs.push(reference.clone());
+        let Some(value) = self.env.var(var) else {
+            let unset = UnsetVariable {
+                reference,
+                location: locations.value_or(at, &self.config.location),
+            };
+            return match self.treat {
+                UnsetVariables::Required => Err(unset.missing(self.hook)),
+                UnsetVariables::Reported => {
+                    self.unset.push(unset);
+                    Ok(serde_json::json!({ "env": var, "format": format }))
+                }
+            };
+        };
+        Ok(Json::String(match parsed {
             Some(format) => format.apply(value),
             None => value.to_string(),
-        })
+        }))
     }
 }
 
@@ -792,7 +923,11 @@ mod tests {
     }
 
     fn resolve(text: &str, env: &ProcessEnv) -> Result<ResolvedConfig, ManifestError> {
-        ResolvedConfig::resolve(&config(text), "h", env)
+        ResolvedConfig::resolve(&config(text), "h", env, UnsetVariables::Required)
+    }
+
+    fn reported(text: &str, env: &ProcessEnv) -> Result<ResolvedConfig, ManifestError> {
+        ResolvedConfig::resolve(&config(text), "h", env, UnsetVariables::Reported)
     }
 
     #[test]
@@ -912,6 +1047,7 @@ mod tests {
             &config("headers = { x = { env = \"MISSING_KEY\" } }"),
             "model",
             &ProcessEnv::new("/"),
+            UnsetVariables::Required,
         )
         .unwrap_err();
         match error {
@@ -921,6 +1057,104 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn reported_lists_every_unset_reference_at_any_depth() {
+        let env = ProcessEnv::new("/").with_var("SET", "s3cret").with_var("EMPTY", "");
+        let text = concat!(
+            "api_key = { env = \"KEY\" }\n",
+            "empty = { env = \"EMPTY\" }\n",
+            "headers = { \"a.b\" = { Authorization = { env = \"TOKEN\", format = \"Bearer {}\" } }, set = { env = \"SET\" } }\n",
+            "list = [\"x\", { env = \"SET\" }, { inner = { env = \"KEY\" } }]\n",
+            "model = \"m\"\n",
+            "ok = { env = \"SET\" }\n",
+        );
+        let resolved = reported(text, &env).unwrap();
+        let unset: Vec<String> = resolved
+            .unset()
+            .map(|unset| format!("{}={}", unset.reference.path, unset.reference.var))
+            .collect();
+        assert_eq!(
+            unset,
+            [
+                "api_key=KEY",
+                "empty=EMPTY",
+                "headers.\"a.b\".Authorization=TOKEN",
+                "list[2].inner=KEY",
+            ]
+        );
+        // Set or not, every reference is listed as one.
+        assert_eq!(resolved.references().count(), 7);
+        // An unset key is there, but it has no value, not an empty one.
+        for key in ["api_key", "empty", "headers", "list"] {
+            assert!(resolved.contains(key) && resolved.is_secret(key), "{key}");
+            assert_eq!(resolved.get(key), None, "{key}");
+        }
+        assert_eq!(resolved.get("ok"), Some("s3cret"));
+        assert_eq!(resolved.get("model"), Some("m"));
+        assert!(!resolved.contains("other"));
+        // What a component gets cannot be read at all.
+        assert_eq!(resolved.values().unwrap_err().reference.var, "KEY");
+        let debug = format!("{resolved:?}");
+        assert!(debug.contains("\"api_key\": \"<unset>\""), "{debug}");
+        assert!(!debug.contains("s3cret") && !debug.contains("Bearer"), "{debug}");
+    }
+
+    #[test]
+    fn reported_resolves_like_required_when_every_variable_is_set() {
+        let env = ProcessEnv::new("/").with_var("A", "a");
+        let text = "z = { env = \"A\", format = \"Bearer {}\" }\nlist = [\"x\", { env = \"A\" }]\nn = 1";
+        let resolved = reported(text, &env).unwrap();
+        assert_eq!(resolved, resolve(text, &env).unwrap());
+        assert_eq!(resolved.unset().count(), 0);
+        assert_eq!(
+            resolved.values().unwrap(),
+            [("list", r#"["x","a"]"#), ("n", "1"), ("z", "Bearer a")]
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+        );
+    }
+
+    #[test]
+    fn reported_still_refuses_malformed_references() {
+        let env = ProcessEnv::new("/");
+        // Each comes after an unset reference, which does not hide it.
+        for (text, format) in [
+            ("a = { env = \"UNSET\" }\nt = { env = \"NOT A NAME\" }", false),
+            ("a = { env = \"UNSET\" }\nt = { env = \"UNSET\", format = 1 }", false),
+            (
+                "a = { env = \"UNSET\" }\nt = { env = \"UNSET\", format = \"Bearer\" }",
+                true,
+            ),
+            (
+                "a = [{ env = \"UNSET\" }, { env = \"UNSET\", format = \"{} {}\" }]",
+                true,
+            ),
+        ] {
+            let error = reported(text, &env).unwrap_err();
+            match error {
+                ManifestError::InvalidConfig { .. } => assert!(!format, "{text}"),
+                ManifestError::InvalidSecretFormat { .. } => assert!(format, "{text}"),
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn unset_values_are_the_same_only_when_written_the_same() {
+        let env = ProcessEnv::new("/").with_var("SET", "s");
+        let same = |a: &str, b: &str| reported(a, &env).unwrap().same_value(&reported(b, &env).unwrap(), "t");
+        let base = "t = { rules = 1, key = { env = \"UNSET\" } }";
+        assert!(same(base, base));
+        assert!(!same(base, "t = { rules = 2, key = { env = \"UNSET\" } }"));
+        assert!(!same(base, "t = { rules = 1, key = { env = \"OTHER\" } }"));
+        assert!(!same(
+            base,
+            "t = { rules = 1, key = { env = \"UNSET\", format = \"Bearer {}\" } }"
+        ));
+        assert!(!same(base, "t = { rules = 1, key = { env = \"SET\" } }"));
+        assert!(!same(base, "other = 1"));
+        assert!(same("t = 1", "t = 1") && !same("t = 1", "t = 2") && same("a = 1", "a = 2"));
     }
 
     #[test]

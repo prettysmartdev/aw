@@ -1,0 +1,19 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, &mut agent(&[\"update\"]))"
+---
+exit: 0
+--- stdout
+--- stderr
+  oci://[REGISTRY]/hooks/model:1.0  fetching
+  oci://[REGISTRY]/hooks/model:1.0  fetched  [SIZE]  [TIME]
+  driver  compiling
+  driver  compiled  [TIME]
+  input  compiling
+  input  compiled  [TIME]
+  oci://[REGISTRY]/hooks/model:1.0  compiling
+  oci://[REGISTRY]/hooks/model:1.0  compiled  [TIME]
+  output  compiling
+  output  compiled  [TIME]
+Ready  1 fetched, 4 compiled  [TIME]
+agent.lock  updated 4 pins

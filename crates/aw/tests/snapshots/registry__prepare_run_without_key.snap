@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, &mut agent(&[\"run\", \"-p\", \"hello\"]))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0114]: hook `model` reads its config from MODEL_KEY, which is not set
+ --> agent.toml:21:20
+help: set it before running aw:
+      export MODEL_KEY=…

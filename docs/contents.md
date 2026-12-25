@@ -10,7 +10,7 @@ Start with [Getting started](00-getting-started.md). The guides then follow in o
 
 ## Build agents
 
-4. [Manifests](03-manifests.md): add, replace and stack hooks; default hooks and their settings; layers, Agent Plugins and the lock file.
+4. [Manifests](03-manifests.md): add, replace and stack hooks; default hooks and their settings; layers, Agent Plugins, the lock file and preparing a container image.
 5. [Capabilities and limits](04-capabilities-and-limits.md): what a hook gets without grants, every grant, limits and fetching.
 
 ## Write hooks

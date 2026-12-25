@@ -238,6 +238,8 @@ impl Core {
         prepared: &Prepared,
         mut settings: Settings,
     ) -> Result<Reconfigured, EngineError> {
+        new.require_variables()
+            .map_err(|error| EngineError::Manifest(Box::new(error)))?;
         let running = self.services.registry.active_settings();
         settings.keep_runtime(&running);
         let mut manifest = new;
@@ -591,8 +593,12 @@ impl SessionBuilder<'_> {
 
     /// Creates the session's state and log, or opens those of the session
     /// it resumes, links its hooks and writes its record
-    /// ([`session::SessionRecord`]).
+    /// ([`session::SessionRecord`]). A manifest whose hooks read a variable
+    /// that is not set is refused first, with nothing written.
     pub fn build(self) -> Result<Session, EngineError> {
+        self.manifest
+            .require_variables()
+            .map_err(|error| EngineError::Manifest(Box::new(error)))?;
         let settings = match self.settings {
             Some(settings) => settings,
             None => Settings::build(

@@ -428,19 +428,13 @@ fn changed(
         instance = true;
         out.push(name, Class::Widening, reads(reference));
     }
-    let keys: BTreeSet<&str> = was
-        .config
-        .iter()
-        .chain(hook.config.iter())
-        .map(|(key, _)| key)
-        .collect();
+    let keys: BTreeSet<&str> = was.config.keys().chain(hook.config.keys()).collect();
     for key in keys {
-        let (from, to) = (was.config.get(key), hook.config.get(key));
         // Equal resolved values can still differ in what they read, as when
         // a literal becomes a secret of the same value.
         let under = |reference: &&&ConfigRef| reference.path.top() == key;
         let secret_moved = !refs.iter().filter(under).eq(refs_was.iter().filter(under));
-        if from == to && !secret_moved {
+        if was.config.same_value(&hook.config, key) && !secret_moved {
             continue;
         }
         instance = true;
@@ -453,9 +447,9 @@ fn changed(
         } else {
             Class::Neutral
         };
-        let text = match (from, to) {
-            (None, Some(_)) => format!("config {key} set"),
-            (Some(_), None) => format!("config {key} removed"),
+        let text = match (was.config.contains(key), hook.config.contains(key)) {
+            (false, true) => format!("config {key} set"),
+            (true, false) => format!("config {key} removed"),
             _ => format!("config {key} changed"),
         };
         out.push(name, class, text);

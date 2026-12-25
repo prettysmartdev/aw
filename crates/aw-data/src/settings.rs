@@ -990,12 +990,12 @@ impl Settings {
         }
         let base = self.base.get(&setting.hook);
         if let Some(base) = base
-            && let Some(text) = base.get(&setting.decl.key)
+            && base.contains(&setting.decl.key)
         {
-            let text = if base.is_secret(&setting.decl.key) {
-                "<secret>".to_string()
-            } else {
-                text.to_string()
+            // A secret's value is not shown, set or not.
+            let text = match base.get(&setting.decl.key) {
+                Some(text) if !base.is_secret(&setting.decl.key) => text.to_string(),
+                _ => "<secret>".to_string(),
             };
             return Some(CurrentValue {
                 text,
@@ -1019,7 +1019,7 @@ impl Settings {
             let value = setting.runtime_value.as_ref().or(setting.flag_value.as_ref());
             match value {
                 Some(value) => config.set(key, value.clone()),
-                None if config.get(key).is_none() => {
+                None if !config.contains(key) => {
                     if let Some(default) = &setting.decl.default {
                         config.set(key, default.clone());
                     }
@@ -1627,9 +1627,9 @@ mod tests {
             assert_eq!(after.source, before.source);
             assert_eq!(after.uses, before.uses);
             assert_eq!(after.name, before.name);
-            for (key, value) in after.config.iter() {
-                assert!(["model", "effort"].contains(&key), "{key}");
-                assert!(!is_reference(value), "{value}");
+            for (key, value) in after.config.values().unwrap() {
+                assert!(["model", "effort"].contains(&key.as_str()), "{key}");
+                assert!(!is_reference(&value), "{value}");
             }
         }
     }

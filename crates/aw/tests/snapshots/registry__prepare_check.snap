@@ -1,0 +1,14 @@
+---
+source: crates/aw/tests/registry.rs
+expression: "transcript(&home, &mut agent(&[\"check\"]))"
+---
+exit: 0
+--- stdout
+driver  driver  sha256:[DIGEST]
+input   input   sha256:[DIGEST]
+model   model   sha256:[DIGEST]
+                config reply reads $MODEL_KEY
+output  output  sha256:[DIGEST]
+--- stderr
+warning: hook `model` reads MODEL_KEY, which is not set; `aw run` needs it
+agent.toml  is valid: 4 hooks

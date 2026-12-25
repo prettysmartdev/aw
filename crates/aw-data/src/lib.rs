@@ -33,6 +33,7 @@ mod version;
 
 pub use config::{
     ConfigLocations, ConfigPath, ConfigRef, FormatProblem, PathSegment, ResolvedConfig, SecretFormat, Shape,
+    UnsetVariable, UnsetVariables,
 };
 pub use config_keys::{
     ConfigKeyDecl, ConfigProblem, ConfigType, MalformedReason, SECRET_FIX, check_config, check_value,
@@ -61,7 +62,7 @@ pub use oci::{
 pub use paths::{PathOverrides, RolePaths};
 pub use resolve::{
     DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ReferencedFile, ResolvedHook,
-    ResolvedManifest, ResolvedManifestBuilder, ResolvedPlugin, merged_names,
+    ResolvedManifest, ResolvedManifestBuilder, ResolvedPlugin, UnsetReference, merged_names,
 };
 pub use settings::{
     CurrentValue, Reserved, Setting, SettingDecl, SettingError, SettingLayer, SettingType, SettingValues, Settings,

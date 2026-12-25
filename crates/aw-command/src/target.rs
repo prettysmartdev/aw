@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use aw_data::{AwHome, Defaults, Manifest, ManifestLocator, PathOverrides, ProcessEnv, ResolvedManifest};
+use aw_data::{
+    AwHome, Defaults, Manifest, ManifestLocator, PathOverrides, ProcessEnv, ResolvedManifest, UnsetVariables,
+};
 
 use crate::catalogue::{ArgId, FlagId, Invocation};
 use crate::error::AwError;
@@ -20,6 +22,44 @@ pub struct ManifestTarget {
     pub needs_approval: bool,
     /// Role directories moved by flags.
     pub overrides: PathOverrides,
+}
+
+/// What a target's manifest is resolved with, besides the environment.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolveInputs {
+    /// The default hooks below the manifest.
+    pub(crate) defaults: Defaults,
+    /// Text to resolve in place of the manifest file's: what the file would
+    /// load as if it held it.
+    pub(crate) text: Option<String>,
+    /// How references to unset variables are treated. Only a command that
+    /// starts no hook may have them reported.
+    pub(crate) unset: UnsetVariables,
+}
+
+impl ResolveInputs {
+    /// The manifest file as it is, over `defaults`, every variable it reads
+    /// required.
+    pub(crate) fn new(defaults: Defaults) -> Self {
+        Self {
+            defaults,
+            text: None,
+            unset: UnsetVariables::Required,
+        }
+    }
+
+    /// Resolves `text` as the manifest file's contents.
+    pub(crate) fn text(mut self, text: String) -> Self {
+        self.text = Some(text);
+        self
+    }
+
+    /// Keeps references to unset variables as unset, for a command that
+    /// starts no hook: `aw check`, `aw update` and `aw trust`.
+    pub(crate) fn report_unset(mut self) -> Self {
+        self.unset = UnsetVariables::Reported;
+        self
+    }
 }
 
 impl ManifestTarget {
@@ -45,37 +85,23 @@ impl ManifestTarget {
 
     /// Finds, loads and resolves the manifest with `defaults`.
     pub fn resolve_with(&self, env: &ProcessEnv, defaults: Defaults) -> Result<ResolvedManifest, AwError> {
-        self.resolve_from(env, defaults, None)
+        self.resolve_from(env, ResolveInputs::new(defaults))
     }
 
-    /// Finds the manifest and resolves `text` as its contents, with
-    /// `defaults`: what the file would load as if it held `text`.
-    pub(crate) fn resolve_text(
-        &self,
-        env: &ProcessEnv,
-        defaults: Defaults,
-        text: String,
-    ) -> Result<ResolvedManifest, AwError> {
-        self.resolve_from(env, defaults, Some(text))
-    }
-
-    fn resolve_from(
-        &self,
-        env: &ProcessEnv,
-        defaults: Defaults,
-        text: Option<String>,
-    ) -> Result<ResolvedManifest, AwError> {
+    /// Finds, loads and resolves the manifest as `inputs` say.
+    pub(crate) fn resolve_from(&self, env: &ProcessEnv, inputs: ResolveInputs) -> Result<ResolvedManifest, AwError> {
         let home = AwHome::resolve(env)?;
         let located = ManifestLocator::new()
             .path(self.path.clone())
             .name(self.name.clone())
             .locate(env, &home)?;
-        let manifest = match text {
+        let manifest = match inputs.text {
             Some(text) => Manifest::parse(aw_data::SourceFile::new(&located.path, text))?,
             None => Manifest::load(&located.path)?,
         };
         Ok(ResolvedManifest::builder(manifest, env, &home)
-            .defaults(defaults)
+            .defaults(inputs.defaults)
+            .unset_variables(inputs.unset)
             .overrides(self.overrides.clone())
             .name(located.name)
             .needs_approval(located.needs_approval || self.needs_approval)

@@ -12,7 +12,7 @@ mod common;
 use std::path::Path;
 
 use aw_test::{FakeWeb, MANIFEST_HEADER, Page, TestHome, component, hook};
-use common::{aw, transcript};
+use common::{aw, aw_untrusted, transcript};
 
 /// The secret every test gives its manifest's variables; it must never
 /// appear in anything aw shows, logs or writes.
@@ -516,4 +516,94 @@ fn config_section(text: &str) -> String {
         .find("\n  imports\n")
         .map_or(text.len(), |end| start + end);
     text[start + 1..end].to_string()
+}
+
+#[test]
+fn check_warns_about_each_unset_variable_and_still_passes() {
+    let home = TestHome::new();
+    let fetch = entry(
+        "fetch",
+        "tools",
+        "aw-tools-fetch",
+        r#"config = { headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {}" }, "X-Key" = { env = "GH_TOKEN" } }, "uploads.example.com" = { "X-Key" = { env = "UPLOAD_KEY" } }, "set.example.com" = { "X-Key" = { env = "SET_KEY" } } } }"#,
+    );
+    home.write("aw.toml", &agent(&fetch));
+    let check = |args: &[&str]| {
+        let mut command = aw_untrusted(&home);
+        command.arg("check").args(args).env("SET_KEY", SECRET);
+        command
+    };
+    let expected = serde_json::json!([
+        {"hook": "fetch", "var": "GH_TOKEN", "path": "headers.\"api.github.com\".Authorization"},
+        {"hook": "fetch", "var": "GH_TOKEN", "path": "headers.\"api.github.com\".X-Key"},
+        {"hook": "fetch", "var": "UPLOAD_KEY", "path": "headers.\"uploads.example.com\".X-Key"},
+    ]);
+    // Both when it only reads an unapproved manifest and when it checks the
+    // components; a variable read twice by a hook is one warning.
+    for args in [&[][..], &["-m", "aw.toml"]] {
+        let text = transcript(&home, &mut check(args));
+        assert!(text.starts_with("exit: 0\n"), "{text}");
+        assert!(!text.contains(SECRET), "{text}");
+        let warnings: Vec<&str> = text.lines().filter(|line| line.contains("which is not set")).collect();
+        assert_eq!(
+            warnings,
+            [
+                "warning: hook `fetch` reads GH_TOKEN, which is not set; `aw run` needs it",
+                "warning: hook `fetch` reads UPLOAD_KEY, which is not set; `aw run` needs it",
+            ],
+            "{text}"
+        );
+        assert!(
+            text.contains("config headers.\"api.github.com\".Authorization reads $GH_TOKEN"),
+            "{text}"
+        );
+
+        let output = check(&[args, &["--json"]].concat()).output().unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("not set"));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["unset"], expected);
+    }
+
+    // A reference that is wrong for its component is an error, set or not.
+    let wrong = entry(
+        "fetch",
+        "tools",
+        "aw-tools-fetch",
+        r#"config = { user_agent = { env = "GH_TOKEN" } }"#,
+    );
+    home.write("aw.toml", &agent(&wrong));
+    let text = transcript(&home, &mut check(&["-m", "aw.toml"]));
+    assert!(
+        text.starts_with("exit: 2\n") && text.contains("error[AW0150]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn trust_and_update_need_no_variable_and_say_nothing_about_one() {
+    let home = TestHome::new();
+    let fetch = entry(
+        "fetch",
+        "tools",
+        "aw-tools-fetch",
+        r#"config = { headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN" } } } }"#,
+    );
+    home.write("aw.toml", &agent(&fetch));
+    for args in [&["trust", "--yes"][..], &["update"], &["trust"]] {
+        let text = transcript(&home, aw_untrusted(&home).args(args));
+        assert!(text.starts_with("exit: 0\n"), "{text}");
+        assert!(!text.contains("GH_TOKEN") && !text.contains("warning"), "{text}");
+    }
+    // Approved without the key, it runs with it and is not asked about.
+    let text = transcript(&home, aw_untrusted(&home).arg("run"));
+    assert!(
+        text.starts_with("exit: 2\n") && text.contains("error[AW0114]"),
+        "{text}"
+    );
+    aw_untrusted(&home)
+        .arg("run")
+        .env("GH_TOKEN", SECRET)
+        .assert()
+        .success();
 }

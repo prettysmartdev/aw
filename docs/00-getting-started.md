@@ -50,7 +50,7 @@ aw check
 ## Next steps
 
 - [Concepts](01-concepts.md) explains hooks, stacks, grants and sessions.
-- [Manifests](03-manifests.md) shows how to add, replace and stack hooks.
+- [Manifests](03-manifests.md) shows how to add, replace and stack hooks, and how to [prepare a container image](03-manifests.md#preparing-a-container-image).
 - [Writing hooks](05-writing-hooks.md) builds a component of your own.
 - [Command reference](07-command-reference.md) lists every command and flag.
 
