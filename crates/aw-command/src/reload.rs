@@ -1725,8 +1725,13 @@ pub(crate) mod tests {
             write_plugin(&home, "second");
             pin_again(&reloader);
             assert_eq!(admit_plugin(&*guard), plugin_changed());
-            assert!(matches!(reload(&mut reloader).await, ReloadAnswer::Unchanged));
+            assert!(applies(&reload(&mut reloader).await));
+            let mut done = Shown::default();
+            reloader.reloaded(Ok(Reconfigured::default()), &mut done);
+            assert_eq!(done.reloads(), ["manifest reloaded: devtools:mcp changed"]);
             assert_eq!(admit_plugin(&*guard), Ok(()));
+            // Once: as it runs now, nothing changes.
+            assert!(matches!(reload(&mut reloader).await, ReloadAnswer::Unchanged));
 
             // A reload the session could not take leaves the earlier pin.
             write_plugin(&home, "third");
@@ -1741,6 +1746,53 @@ pub(crate) mod tests {
             reloader.reloaded(Err(failed), &mut Shown::default());
             assert_eq!(admit_plugin(&*guard), plugin_changed());
             assert!(shown.errors.is_empty(), "{:?}", shown.errors);
+        });
+    }
+
+    #[test]
+    fn a_plugin_pinned_again_is_new_code_the_user_approves() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        write_plugin(&home, "first");
+        let path = home.write(
+            "aw.toml",
+            &format!("{}\n[[plugin]]\npath = \"plugins/devtools\"\n", base()),
+        );
+        block_on(async {
+            let defaults = Defaults::local(&aw_test::components_dir());
+            let mut reloader = reloader_with(&home, &runtime, true, chosen(path), defaults).await;
+            write_plugin(&home, "second");
+            pin_again(&reloader);
+            let mut shown = Shown::default();
+            let answer = reloader
+                .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            let lines: Vec<&str> = shown.requests[0]
+                .changes
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect();
+            assert_eq!(lines, ["devtools:mcp: its plugin has new files (new code)"]);
+            assert_eq!(shown.info(), ["manifest reload declined; the agent runs as before"]);
+
+            // Without a chat nobody can be asked.
+            reloader.chat = false;
+            let answer = reloader.reload(ReloadTrigger::Signal, Boundary::Turn, &mut shown).await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(shown.errors, ["AW0230"]);
+
+            // Changed since it was pinned again: that comes first.
+            write_plugin(&home, "third");
+            reloader.chat = true;
+            let answer = reloader
+                .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(
+                (shown.asked, shown.errors.as_slice()),
+                (1, &["AW0230".to_string(), "AW0231".to_string()][..])
+            );
         });
     }
 

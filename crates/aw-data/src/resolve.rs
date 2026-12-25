@@ -690,6 +690,18 @@ impl ResolvedManifest {
         hook.sha256.or_else(|| self.pins.get(&hook.name).copied())
     }
 
+    /// The digest of the files of the plugin `hook` is a part of, when it
+    /// can read files or start programs, and so use them. When it changes,
+    /// the hook needs a new instance, as when its bytes change.
+    pub fn plugin_digest_of(&self, hook: &ResolvedHook) -> Option<Digest> {
+        if hook.grants.fs.is_empty() && hook.grants.process.is_empty() {
+            return None;
+        }
+        let (name, _) = hook.name.split_once(NAMESPACE_SEPARATOR)?;
+        let plugin = self.plugins.iter().find(|plugin| plugin.name == name)?;
+        Some(plugin.digest)
+    }
+
     /// Runs each hook with the config `settings` gives it: its own, with
     /// declared defaults and flags applied. Only config changes: grants,
     /// limits, kinds, stacks and sources stay as they are.

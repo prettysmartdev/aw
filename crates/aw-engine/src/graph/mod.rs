@@ -223,8 +223,8 @@ impl Routes {
 pub struct Reconfigured {
     /// Hooks that were not there before, now running.
     pub added: Vec<String>,
-    /// Hooks with a new instance: their component, config, grants, limits
-    /// or kinds changed.
+    /// Hooks with a new instance: their component, config, grants, limits,
+    /// kinds or plugin files changed.
     pub replaced: Vec<String>,
     /// Hooks that are gone. Their state stays on disk.
     pub removed: Vec<String>,
@@ -423,7 +423,7 @@ impl Graph {
 
     /// Replaces the graph with `manifest`'s, whose components `prepared`
     /// holds: links and starts each hook that is new or whose component,
-    /// config, grants, limits or kinds change, then swaps the routes and
+    /// config, grants, limits, kinds or plugin files change, then swaps the routes and
     /// stops the instances of hooks removed or replaced, in one step.
     /// Hooks that stay as they were keep their instance and their linked
     /// component; only where their imports go changes. If anything fails
@@ -452,6 +452,7 @@ impl Graph {
             self.manifest.hook(&hook.name).is_some_and(|was| {
                 was.source == hook.source
                     && self.digests.get(&hook.name) == digests.get(&hook.name)
+                    && self.manifest.plugin_digest_of(was) == manifest.plugin_digest_of(hook)
                     && running.config_for(&was.name).as_ref().unwrap_or(&was.config) == &hook.config
                     && was.grants == hook.grants
                     && was.limits == hook.limits

@@ -1139,6 +1139,49 @@ fn a_plugins_server_starts_again_only_as_the_plugin_was_pinned() {
 }
 
 #[test]
+fn a_reload_picks_up_a_plugin_pinned_again_while_aw_runs() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    plugin_with_a_server(&home, "permissions = { process = [\"./bin/server\"] }");
+    let starts = || std::fs::read_to_string(home.aw_home().join("data/plugins/devtools/started")).unwrap();
+    let mut aw = spawn_untrusted(&home, &["-m", "aw.toml"], &[]);
+    expect(&mut aw, PROMPT);
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    assert_eq!(starts(), "first\n");
+
+    // Not as it was pinned: refused, and the server runs on.
+    plugin_server_argument(&home, "second");
+    reload(&mut aw);
+    aw.send("hi\r").unwrap();
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "Done.", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    assert_plugin_changed(&String::from_utf8_lossy(&seen));
+    assert_eq!(starts(), "first\n");
+
+    // Pinned again by another aw: the reload starts the hook anew, asked
+    // about like any new code for a hook with grants.
+    let update = command_untrusted(&home, &["update", "-m", "aw.toml"], &[])
+        .output()
+        .unwrap();
+    assert!(update.status.success(), "{update:?}");
+    reload(&mut aw);
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "devtools:mcp: its plugin has new files (new code)");
+    expect(&mut aw, "Apply?");
+    aw.send("y\r").unwrap();
+    expect(&mut aw, "manifest reloaded: devtools:mcp changed");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    assert_eq!(starts(), "first\nsecond\n");
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
 fn an_edit_on_disk_reloads_without_being_asked_for() {
     let home = TestHome::new();
     let fake = FakeAnthropic::start([]);
