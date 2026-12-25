@@ -51,6 +51,7 @@ impl aw::Model for Short {
 
 ## Kind-specific guidance
 
+- A middleware that must see every call of the stack asks to stand first in it with `#[aw::hook(outermost)]` on its `impl`. It moves nothing: `aw check` warns when a manifest puts another hook above it.
 - Providers: `aw::http` sends requests over `wasi:http`; `response.into_body().events()` reads Server-Sent Events. `aw_provider_anthropic::complete` (crate `aw-provider-anthropic`) maps a request to the Anthropic Messages API and `aw_provider_openai::complete` (crate `aw-provider-openai`) to any OpenAI-compatible Chat Completions API (OpenAI, Ollama, vLLM); see [references/provider.md](references/provider.md).
 - Stream as you receive: build `Events` from an `aw::EventSender` instead of collecting the whole reply.
 - Always end with exactly one `ModelEvent::Stop`. Map the provider's stop reasons to `EndTurn`, `ToolUse`, `MaxTokens` and `Refusal`, and any other to `StopReason::Other(name)`.

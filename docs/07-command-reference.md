@@ -312,6 +312,14 @@ Colour follows `--color`, then `NO_COLOR` (disables), then `CLICOLOR_FORCE` (ena
 
 `aw inspect` runs a component that joins the `tools` stack, without config or grants, to list its tools. When that fails, for example because the component needs config, aw warns with the cause and shows the rest; `--json` then gives `null` for `tools`, and `[]` for a component that offers none.
 
+`aw check` warns about a hook whose component asks to stand first in a stack (`outermost` in its [metadata](06-wit-interfaces.md#metadata)) when other hooks stand above it there, since it does not see the calls those make or answer themselves. The manifest is still valid and the exit code 0. The warning ends with what to do, usually to move the hook's `[[hook]]` entry above the ones named:
+
+```
+warning: hook `journal` asks to stand first in the `model` stack, but `retry` stands above it, so it does not see the calls `retry` makes or answers itself; move its `[[hook]]` entry above `retry`
+```
+
+`aw inspect` shows such a request as `outermost`.
+
 ### JSON of `aw check` and `aw inspect`
 
 Some fields of `aw check --json` and `aw inspect --json` hold text written for people. Beside each is a field for programs. The text fields will be removed in a later release, so read these instead:

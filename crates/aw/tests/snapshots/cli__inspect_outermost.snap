@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "inspect(&[]).lines().skip(1).take(6).collect::<Vec<_>>().join(\"\\n\")"
+---
+  sha256     [DIGEST]
+  size       [SIZE] bytes
+  world      aw:hooks@0.2.0
+  hooks      model (middleware), tools (middleware)
+  requests   nothing
+  outermost  model, tools

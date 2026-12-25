@@ -20,6 +20,7 @@ pub mod manifest;
 mod metadata;
 mod oci;
 mod paths;
+mod placement;
 pub mod plugin;
 mod published;
 mod resolve;
@@ -67,6 +68,7 @@ pub use oci::{
     AW_NAMESPACE, AW_REGISTRY, Credential, InvalidReference, OciReference, REGISTRY_AUTH_VAR, Reference, RegistryAuth,
 };
 pub use paths::{PathOverrides, RolePaths};
+pub use placement::Misplaced;
 pub use resolve::{
     DEFAULT_CALL_TIMEOUT_MS, DEFAULT_MEMORY_MB, Grants, HookOrigin, Limits, Preopen, ReferencedFile, ResolvedHook,
     ResolvedManifest, ResolvedManifestBuilder, ResolvedPlugin, UnsetReference, merged_names,

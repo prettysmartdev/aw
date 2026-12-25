@@ -69,6 +69,82 @@ fn check_shows_hooks_and_grants_without_writing_the_lock() {
     assert!(!home.work_dir().join("aw.lock").exists());
 }
 
+/// The hook `watch`, whose component asks to stand first in the `model` and
+/// `tools` stacks, with `extra` TOML lines and no `kind` unless they give one.
+fn watch(extra: &str) -> String {
+    format!(
+        "\n[[hook]]\nname = \"watch\"\npath = '{}'\n{extra}\n",
+        fixture("outermost").display()
+    )
+}
+
+#[test]
+fn check_warns_about_a_hook_that_asks_to_stand_first_and_does_not() {
+    let home = TestHome::new();
+    let others = [
+        hook("model", "model", "model", ""),
+        hook("second", "model", "model", ""),
+        hook("tools", "tools", "tools", ""),
+    ]
+    .concat();
+    let ends = manifest(&[
+        hook("driver", "driver", "driver", ""),
+        hook("input", "input", "input", ""),
+        hook("output", "output", "output", ""),
+    ]);
+    home.write("aw.toml", &format!("{ends}{others}{}", watch("")));
+    let cache = aw_test::shared_cache_dir();
+    let check = |args: &[&str]| {
+        let mut command = aw(&home);
+        command.arg("check").args(args).env("AW_CACHE_DIR", &cache);
+        command.output().unwrap()
+    };
+    let warnings = |output: &std::process::Output| {
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| line.starts_with("warning:"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        "warning: hook `watch` asks to stand first in the `model` stack, but `model` and `second` stand above it, so it does not see the calls they make or answer themselves; move its `[[hook]]` entry above `model`",
+        "warning: hook `watch` asks to stand first in the `tools` stack, but `tools` stands above it, so it does not see the calls `tools` makes or answers itself; move its `[[hook]]` entry above `tools`",
+    ];
+    assert_eq!(warnings(&check(&[])), expected);
+    let json = check(&["--json"]);
+    assert_eq!(warnings(&json), expected, "on stderr, beside the report");
+    serde_json::from_slice::<serde_json::Value>(&json.stdout).unwrap();
+
+    // On top, narrowed to a kind it is alone in, or in a stack of its own.
+    let narrowed = format!("{ends}{others}{}", watch("kind = \"tools\""));
+    for quiet in [
+        format!("{ends}{}{others}", watch("")),
+        narrowed.replace(&hook("tools", "tools", "tools", ""), ""),
+        format!("{ends}{others}{}", watch("stack = \"side\"")),
+    ] {
+        home.write("aw.toml", &quiet);
+        assert_eq!(warnings(&check(&[])), Vec::<String>::new(), "{quiet}");
+    }
+}
+
+#[test]
+fn inspect_shows_the_stacks_a_component_asks_to_stand_first_in() {
+    let home = TestHome::new();
+    let component = fixture("outermost");
+    let inspect = |args: &[&str]| {
+        let output = aw(&home).arg("inspect").arg(&component).args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    snapshot!(
+        "inspect_outermost",
+        inspect(&[]).lines().skip(1).take(6).collect::<Vec<_>>().join("\n")
+    );
+    let report: serde_json::Value = serde_json::from_str(&inspect(&["--json"])).unwrap();
+    assert_eq!(report["outermost"], serde_json::json!(["model", "tools"]));
+}
+
 #[test]
 fn a_changed_component_fails_until_update_pins_it() {
     let home = TestHome::new();

@@ -368,6 +368,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-outermost"
+version = "0.2.0"
+dependencies = [
+ "aw-sdk",
+ "serde",
+]
+
+[[package]]
 name = "fixture-output"
 version = "0.2.0"
 dependencies = [

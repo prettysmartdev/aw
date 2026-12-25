@@ -89,6 +89,12 @@ Welcome to aw. Let's set up your first agent.
   warning: hook `anthropic` reads ANTHROPIC_API_KEY, which is not set; `aw run` needs it
   ```
   `aw check --json` prints no such warning and lists every reference instead, as `"unset": [{"hook", "var", "path"}]`, empty when there is none. `aw update` and `aw trust` say nothing about them; the question `aw trust` asks shows every variable the manifest reads, set or not.
+- `aw check` warns once for each hook and stack when the hook's component asks to stand first in the stack (`outermost` in its metadata, `aspec/architecture/wit.md`) and other hooks of the same stack stand above it. The warning names them, from the top, and says what to do; it also goes to stderr with `--json`, and the command still exits 0:
+  ```
+  warning: hook `journal` asks to stand first in the `model` stack, but `retry` stands above it, so it does not see the calls `retry` makes or answers itself; move its `[[hook]]` entry above `retry`
+  ```
+  A named stack is written `model/cheap`. Moving an entry does not move a default hook, a plugin's hook or one with `replace = true`, which keep the place of a layer below the manifest's entries; for these the fix is ``name it in `[aw] remove` and add its component as a new `[[hook]]` entry above `retry` ``. Of two hooks of one stack that both ask, the lower one gets the warning. A manifest that is not approved gets none, since its components are not loaded.
+- `aw inspect` shows the kinds a component asks to stand first in as a line `outermost  model, tools`, left out when there are none; `--json` gives them as the list `outermost`.
 - A JSON report gives programs fields, never text to parse: a path is absolute, a digest whole, a permission an object `{"kind", …}` with the same shape in `aw check` and `aw inspect`, a value aw does not know `null`. The fields of both that hold display text (`docs/07-command-reference.md` lists them, each with the field that replaces it) stay as they are until a later release removes them.
 - `aw inspect` runs a tools component without config or grants to list its tools. When that fails it warns with the cause, shows the rest and exits 0; `--json` gives `"tools": null` then, and `[]` for a component that offers none:
   ```

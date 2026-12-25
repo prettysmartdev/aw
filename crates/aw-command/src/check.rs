@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aw_data::{
-    ConversationAccess, Defaults, Digest, Grants, HookOrigin, Lockfile, PermissionRequest, Preopen, ProcessEnv,
-    ResolvedHook, ResolvedManifest, Setting, Settings,
+    ConversationAccess, Defaults, Digest, Grants, HookOrigin, Lockfile, Misplaced, PermissionRequest, Preopen,
+    ProcessEnv, ResolvedHook, ResolvedManifest, Setting, Settings,
 };
 use aw_engine::{LockPolicy, Runtime};
 use serde::Serialize;
@@ -197,6 +197,9 @@ impl CheckCommand {
         let unset = self.unset(frontend);
         // Two hooks claiming one flag or command fail the check here.
         let settings = settings_of(&self.manifest, &prepared, &BTreeMap::new())?;
+        for misplaced in self.manifest.misplaced(|name| prepared.metadata(name)) {
+            frontend.notice(Notice::Warning(misplaced_text(&misplaced)));
+        }
         let hooks = self
             .manifest
             .hooks()
@@ -359,6 +362,38 @@ impl CheckCommand {
     }
 }
 
+/// The warning about a hook that asks to stand on top of its stack and does
+/// not: what it misses, and what to do.
+fn misplaced_text(misplaced: &Misplaced) -> String {
+    let Misplaced {
+        hook,
+        kind,
+        stack,
+        top,
+        others,
+        movable,
+    } = misplaced;
+    let stack = match stack.as_str() {
+        "main" => kind.to_string(),
+        stack => format!("{kind}/{stack}"),
+    };
+    let above = match others.as_slice() {
+        [] => format!("`{top}` stands above it, so it does not see the calls `{top}` makes or answers itself"),
+        [between @ .., last] => {
+            let first: String = between.iter().map(|name| format!(", `{name}`")).collect();
+            format!(
+                "`{top}`{first} and `{last}` stand above it, so it does not see the calls they make or answer themselves"
+            )
+        }
+    };
+    let fix = if *movable {
+        format!("move its `[[hook]]` entry above `{top}`")
+    } else {
+        format!("name it in `[aw] remove` and add its component as a new `[[hook]]` entry above `{top}`")
+    };
+    format!("hook `{hook}` asks to stand first in the `{stack}` stack, but {above}; {fix}")
+}
+
 /// `key = value (where from)  --flag  /command`, a secret's value hidden.
 fn setting_line(settings: &Settings, setting: &Setting) -> String {
     let value = settings.current(setting).map_or_else(
@@ -482,6 +517,32 @@ impl CheckCommandBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_misplaced_hook_is_told_what_it_misses_and_where_to_go() {
+        let text = |stack: &str, others: &[&str], movable| {
+            misplaced_text(&Misplaced {
+                hook: "journal".into(),
+                kind: aw_data::HookKind::Model,
+                stack: stack.parse().unwrap(),
+                top: "retry".into(),
+                others: others.iter().map(ToString::to_string).collect(),
+                movable,
+            })
+        };
+        assert_eq!(
+            text("main", &[], true),
+            "hook `journal` asks to stand first in the `model` stack, but `retry` stands above it, so it does not see the calls `retry` makes or answers itself; move its `[[hook]]` entry above `retry`"
+        );
+        assert_eq!(
+            text("cheap", &["cache"], true),
+            "hook `journal` asks to stand first in the `model/cheap` stack, but `retry` and `cache` stand above it, so it does not see the calls they make or answer themselves; move its `[[hook]]` entry above `retry`"
+        );
+        assert_eq!(
+            text("main", &["cache", "router"], false),
+            "hook `journal` asks to stand first in the `model` stack, but `retry`, `cache` and `router` stand above it, so it does not see the calls they make or answer themselves; name it in `[aw] remove` and add its component as a new `[[hook]]` entry above `retry`"
+        );
+    }
 
     #[test]
     fn the_opt_in_to_added_directories_is_shown_before_the_directories() {

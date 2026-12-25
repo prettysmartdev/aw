@@ -171,6 +171,26 @@ impl Gate for NoDelete {
 }
 ```
 
+A middleware sees only the calls that reach it: not those a hook above it answers itself, and only what a hook above it makes of the others. One that must see every call of its stack, such as a recorder, asks to stand first with `outermost`:
+
+```rust
+use aw::prelude::*;
+
+/// Logs every completion the agent asks for.
+#[derive(serde::Deserialize)]
+struct Watch;
+
+#[aw::hook(outermost)]
+impl Model for Watch {
+    async fn complete(&self, req: Request, next: &Next<Self>) -> aw::Result<Events> {
+        aw::log!(info, "a completion of {} messages", req.messages.len());
+        Ok(next.complete(req).await)
+    }
+}
+```
+
+`outermost` counts for the kind of its `impl` block, so a component of several kinds writes it on each block it means. It is a request only: aw never moves a hook, and `aw check` [warns](07-command-reference.md#output) when a manifest puts another hook above it. `#[aw::tools]` does not take it; a tools middleware implements `Tools` with `#[aw::hook(outermost)]`.
+
 ## Tools
 
 `#[aw::tools]` on an impl block turns each method into a tool. The doc comment is the tool's description and the argument type's JSON Schema (from `schemars`) is its input schema; field doc comments describe the fields. A method returns `Result<T, E>` where both display as text: `Ok` is the result the model sees, `Err` a failed result it can recover from. Calls to tools the hook does not have go down the stack.
