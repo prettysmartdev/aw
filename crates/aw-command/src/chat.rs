@@ -221,7 +221,8 @@ pub trait Console: Send + Sync {
     /// Reads the next line of stdin, without its line ending, in stdio
     /// mode; `None` at the end of input. Reads are served one at a time,
     /// and a line longer than [`aw_engine::MAX_STDIO_LINE`] or not UTF-8
-    /// is skipped with [`StdioError::Invalid`].
+    /// is skipped with [`StdioError::InputTooLong`] or
+    /// [`StdioError::InputNotUtf8`].
     fn read_data_line(&self) -> BoxFuture<'static, Result<Option<String>, StdioError>> {
         Box::pin(async { Err(StdioError::Unavailable) })
     }

@@ -29,11 +29,10 @@ fn main() -> ExitCode {
         Err(error) => return ExitCode::from(aw_cli::startup_failed(&env, error)),
     };
     let interrupts = Interrupts::default();
+    #[cfg(unix)]
+    watch_signals(&runtime, &interrupts);
+    #[cfg(not(unix))]
     runtime.spawn(watch_ctrl_c(interrupts.clone()));
-    #[cfg(unix)]
-    runtime.spawn(watch_hang_up(interrupts.clone()));
-    #[cfg(unix)]
-    runtime.spawn(watch_terminate(interrupts.clone()));
     let code = runtime.block_on(aw_cli::run(std::env::args_os().collect(), env, interrupts));
     // A line editor or key read may still wait on the terminal.
     runtime.shutdown_background();
@@ -41,35 +40,38 @@ fn main() -> ExitCode {
 }
 
 /// Feeds every Ctrl-C to `interrupts`, until the signal cannot be watched.
+#[cfg(not(unix))]
 async fn watch_ctrl_c(interrupts: Interrupts) {
     while tokio::signal::ctrl_c().await.is_ok() {
         interrupts.press();
     }
 }
 
-/// Feeds every `SIGTERM` to `interrupts`: a stdio session (`aw -s`) ends
-/// cleanly, as at the end of its input; any other run ends as on Ctrl-C,
-/// with the terminal put back.
+/// Feeds every Ctrl-C (`SIGINT`) and `SIGTERM` to `interrupts`, and every
+/// `SIGHUP`, which reloads a running agent's manifest at its next turn. On
+/// `SIGTERM` a stdio session (`aw -s`) ends cleanly, as at the end of its
+/// input; any other run ends as on Ctrl-C, with the terminal put back.
+///
+/// The signals are watched once this returns, before the command starts, so
+/// one that comes early never ends aw without that.
 #[cfg(unix)]
-async fn watch_terminate(interrupts: Interrupts) {
+fn watch_signals(runtime: &tokio::runtime::Runtime, interrupts: &Interrupts) {
     use tokio::signal::unix::{SignalKind, signal};
-    let Ok(mut terms) = signal(SignalKind::terminate()) else {
-        return;
-    };
-    while terms.recv().await.is_some() {
-        interrupts.terminate();
-    }
-}
-
-/// Feeds every `SIGHUP` to `interrupts`, which reloads a running agent's
-/// manifest at its next turn, until the signal cannot be watched.
-#[cfg(unix)]
-async fn watch_hang_up(interrupts: Interrupts) {
-    use tokio::signal::unix::{SignalKind, signal};
-    let Ok(mut hang_ups) = signal(SignalKind::hangup()) else {
-        return;
-    };
-    while hang_ups.recv().await.is_some() {
-        interrupts.hang_up();
+    type Tell = fn(&Interrupts);
+    let _in_runtime = runtime.enter();
+    let watched: [(SignalKind, Tell); 3] = [
+        (SignalKind::interrupt(), Interrupts::press),
+        (SignalKind::terminate(), Interrupts::terminate),
+        (SignalKind::hangup(), Interrupts::hang_up),
+    ];
+    for (kind, tell) in watched {
+        // One that cannot be watched keeps its default effect.
+        let Ok(mut signals) = signal(kind) else { continue };
+        let interrupts = interrupts.clone();
+        runtime.spawn(async move {
+            while signals.recv().await.is_some() {
+                tell(&interrupts);
+            }
+        });
     }
 }

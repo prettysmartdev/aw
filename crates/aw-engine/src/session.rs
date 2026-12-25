@@ -46,7 +46,6 @@ pub enum SessionEvent {
 /// the output stack and hooks' reads of the terminal. Hooks cannot report
 /// it themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Activity {
     /// The driver started a turn (`turn-start`).
     TurnStarted,
@@ -76,7 +75,6 @@ pub enum AskReason {
 
 /// Why a slash command, or the change it asked for, did not happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Rejection {
     /// A setting's name or value was refused; nothing changed.
     Setting(SettingError),
@@ -321,12 +319,6 @@ impl Session {
         }
     }
 
-    /// Where changed settings wait for the next turn boundary. Re-creating
-    /// a hook there with new config keeps its state and the conversation.
-    pub fn boundary(&self) -> Arc<TurnBoundary> {
-        Arc::clone(&self.core.services.registry.boundary)
-    }
-
     /// The session's settings, with every value set so far.
     pub fn settings(&self) -> Settings {
         self.core.services.registry.settings()
@@ -348,7 +340,7 @@ impl Session {
     /// [`TurnBoundary::reload`]; the session asks its frontend for the
     /// manifest when a boundary comes.
     pub fn reloads(&self) -> Arc<TurnBoundary> {
-        self.boundary()
+        Arc::clone(&self.core.services.registry.boundary)
     }
 
     /// Replaces the session's hooks with those of `new`, whose components

@@ -2,14 +2,21 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::pin::pin;
+use std::time::Duration;
+
 use aw_data::{Digest, Lockfile, ResolvedManifest};
-use aw_engine::{ComponentStore, EngineError, LockPolicy, PinnedBy, Prepared, Runtime};
+use aw_engine::{ComponentStore, EngineError, FetchObserver, LockPolicy, PinnedBy, Prepared, Runtime};
 use aw_test::{MANIFEST_HEADER, TestHome, fixture, hook};
+use futures::future::{Either, select};
 
 fn prepare(manifest: &ResolvedManifest, lock: &mut Lockfile, policy: LockPolicy) -> Result<Prepared, EngineError> {
     let runtime = Runtime::new().unwrap();
     let store = ComponentStore::new(&runtime, manifest.paths());
-    futures::executor::block_on(store.prepare(&mut manifest.clone(), lock, policy, &mut ()))
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(store.prepare(&mut manifest.clone(), lock, policy, &mut ()))
 }
 
 fn driver_only(home: &TestHome, extra: &str) -> ResolvedManifest {
@@ -48,6 +55,21 @@ fn the_first_load_pins_every_component_and_compiles_it_once() {
 
 #[cfg(unix)]
 #[test]
+fn compiled_code_is_the_users_alone_whatever_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TestHome::new();
+    let manifest = driver_only(&home, "");
+    prepare(&manifest, &mut Lockfile::default(), LockPolicy::Verify).unwrap();
+    let compiled = manifest.paths().compiled_dir();
+    let file = std::fs::read_dir(&compiled).unwrap().next().unwrap().unwrap().path();
+    // Not what the umask makes of a new file: one that leaves files writable
+    // by the group (002) would keep the next start from loading it.
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
 fn compiled_code_others_could_have_written_is_not_loaded() {
     use std::os::unix::fs::PermissionsExt;
     let home = TestHome::new();
@@ -78,6 +100,48 @@ fn compiled_code_others_could_have_written_is_not_loaded() {
     std::os::unix::fs::symlink(&moved, &compiled).unwrap();
     let result = prepare(&manifest, &mut lock, LockPolicy::Verify);
     assert!(matches!(result, Err(EngineError::Write { .. })));
+}
+
+/// Says when a component starts to compile.
+struct Compiling(Option<futures::channel::oneshot::Sender<()>>);
+
+impl FetchObserver for Compiling {
+    fn fetching(&mut self, _: &str) {}
+    fn received(&mut self, _: &str, _: u64, _: Option<u64>) {}
+    fn retrying(&mut self, _: &str, _: u32, _: u32) {}
+    fn fetched(&mut self, _: &str, _: Option<u64>, _: Duration) {}
+    fn compiling(&mut self, _: &str) {
+        if let Some(started) = self.0.take() {
+            started.send(()).unwrap();
+        }
+    }
+    fn compiled(&mut self, _: &str, _: Duration) {}
+}
+
+/// aw waits for its command and for an interrupt on one task, so preparing
+/// must let that task go on while a component compiles.
+#[tokio::test]
+async fn an_interrupt_that_comes_while_a_component_compiles_is_seen_at_once() {
+    let home = TestHome::new();
+    let mut manifest = driver_only(&home, "");
+    let runtime = Runtime::new().unwrap();
+    let store = ComponentStore::new(&runtime, manifest.paths());
+    let (started, interrupt) = futures::channel::oneshot::channel();
+    let mut observer = Compiling(Some(started));
+    let mut lock = Lockfile::default();
+    let compiled = manifest.paths().compiled_dir();
+    {
+        let work = pin!(store.prepare(&mut manifest, &mut lock, LockPolicy::Verify, &mut observer));
+        assert!(
+            matches!(select(work, interrupt).await, Either::Right(_)),
+            "the component compiled before the interrupt was seen"
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(&compiled).unwrap().count(),
+        0,
+        "nothing is left behind"
+    );
 }
 
 #[test]

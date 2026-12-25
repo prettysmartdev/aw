@@ -16,7 +16,6 @@ use crate::source::SourceFile;
 
 /// One change to a manifest file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Edit {
     /// Adds a whole `[[hook]]` table, written as TOML with or without its
     /// `[[hook]]` header, at `position` among the file's hooks (last when

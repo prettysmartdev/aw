@@ -156,7 +156,6 @@ impl StateMachine {
             },
             Activity::Asking(reason) => return self.asking(reason),
             Activity::Answered => return self.answered(),
-            _ => return None,
         };
         self.before = None;
         self.set(next)

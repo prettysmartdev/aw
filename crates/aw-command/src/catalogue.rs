@@ -366,7 +366,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
         CommandSpec {
             id: CommandId::Init,
             name: "init",
-            about: "Set up an agent by answering up to three questions, and save it as a named manifest.",
+            about: "Set up an agent by answering up to four questions, and save it as a named manifest.",
             args: &[],
             flags: &[
                 value(

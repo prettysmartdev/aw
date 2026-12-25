@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use aw_data::manifest::{Classification, Edit, ManifestHistory, ManifestLock, classify, edit};
-use aw_data::{Digest, HookOrigin, Lockfile, ResolvedManifest, SourceFile};
+use aw_data::{Digest, FileAction, HookOrigin, Lockfile, ResolvedManifest, SourceFile};
 use aw_engine::{
     AppliesAt, EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest, ReloadTrigger,
 };
@@ -145,7 +145,7 @@ impl Reloader<'_> {
         let path = self.path();
         let text = std::fs::read_to_string(&path).map_err(|source| {
             Refused::Failed(AwError::Io {
-                action: "read",
+                action: FileAction::Read,
                 path: path.clone(),
                 source,
             })
@@ -210,7 +210,7 @@ impl Reloader<'_> {
         let path = self.path();
         let mut text = std::fs::read_to_string(&path).map_err(|source| {
             Refused::Failed(AwError::Io {
-                action: "read",
+                action: FileAction::Read,
                 path: path.clone(),
                 source,
             })
@@ -340,7 +340,7 @@ impl Reloader<'_> {
         let _lock = ManifestLock::try_acquire(&path)
             .map_err(|source| {
                 Refused::Failed(AwError::Io {
-                    action: "lock",
+                    action: FileAction::Lock,
                     path: path.clone(),
                     source,
                 })
@@ -351,7 +351,7 @@ impl Reloader<'_> {
         let history = ManifestHistory::new(self.running.paths().state_dir(), &path);
         let history_failed = |source| {
             Refused::Failed(AwError::Io {
-                action: "write",
+                action: FileAction::Write,
                 path: history.dir().to_path_buf(),
                 source,
             })
@@ -429,14 +429,14 @@ impl Reloader<'_> {
             None => Some(history.save(&base, &text).map_err(history_failed)?),
             Some(_) => None,
         };
-        let written = aw_data::write_atomic(&path, text.as_bytes())
-            .map_err(AwError::io("write", &path))
+        let written = aw_data::rewrite_atomic(&path, text.as_bytes())
+            .map_err(AwError::io(FileAction::Write, &path))
             .and_then(|()| match lock_changed {
                 true => lock.save(&lock_path).map_err(AwError::from),
                 false => Ok(()),
             });
         if let Err(error) = written {
-            let _ = aw_data::write_atomic(&path, base.as_bytes());
+            let _ = aw_data::rewrite_atomic(&path, base.as_bytes());
             if let Some(number) = backup {
                 let _ = history.remove(number);
             }
@@ -513,13 +513,13 @@ mod tests {
     use std::sync::Arc;
 
     use aw_data::{Defaults, ProcessEnv};
-    use aw_engine::{Runtime, TurnBoundary};
+    use aw_engine::Runtime;
     use futures::future::LocalBoxFuture;
 
     use super::*;
     use crate::chat::{Console, ConsoleSettings};
     use crate::frontend::{Frontend, Status};
-    use crate::reload::{ApprovalRequest, HostWrites, ReloadApproval};
+    use crate::reload::{ApprovalRequest, ReloadApproval};
     use crate::target::ManifestTarget;
 
     /// Records what the user would see and whether they were asked.
@@ -612,17 +612,10 @@ mod tests {
             };
             let defaults = Defaults::new(Vec::new());
             let running = target.resolve_with(&self.env, defaults.clone()).unwrap();
-            Reloader::new(
-                &self.runtime,
-                self.env.clone(),
-                target,
-                defaults,
-                Default::default(),
-                true,
-                running,
-                Arc::new(TurnBoundary::default()),
-                Arc::new(HostWrites::default()),
-            )
+            Reloader::builder(&self.runtime, self.env.clone(), target, running)
+                .defaults(defaults)
+                .chat(true)
+                .build()
         }
 
         fn text(&self) -> String {

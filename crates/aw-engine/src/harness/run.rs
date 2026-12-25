@@ -13,7 +13,8 @@ use crate::{
     Runtime, Session, SessionEvent, StatusLine,
 };
 use aw_data::{
-    AwHome, Defaults, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest, SourceFile, StackName,
+    AwHome, Defaults, FileAction, HookKind, Lockfile, Manifest, PathOverrides, ProcessEnv, ResolvedManifest,
+    SourceFile, StackName,
 };
 use serde::Serialize;
 use tempfile::TempDir;
@@ -207,7 +208,7 @@ impl Harness {
     /// Loads, links and starts the hook.
     pub async fn start(self) -> Result<Running, HarnessError> {
         self.check_kind()?;
-        let temp = tempfile::tempdir().map_err(HarnessError::io("create", std::env::temp_dir()))?;
+        let temp = tempfile::tempdir().map_err(HarnessError::io(FileAction::Create, std::env::temp_dir()))?;
         let work_dir = match &self.work_dir {
             Some(dir) => dir.clone(),
             None => create_dir(temp.path().join("work"))?,
@@ -272,7 +273,7 @@ impl Harness {
 }
 
 fn create_dir(dir: PathBuf) -> Result<PathBuf, HarnessError> {
-    std::fs::create_dir_all(&dir).map_err(HarnessError::io("create", &dir))?;
+    std::fs::create_dir_all(&dir).map_err(HarnessError::io(FileAction::Create, &dir))?;
     Ok(dir)
 }
 
@@ -329,7 +330,7 @@ impl LiveModel {
         if manifest.hooks.is_empty() {
             return Err(HarnessError::NoModel { path });
         }
-        let temp = tempfile::tempdir().map_err(HarnessError::io("create", std::env::temp_dir()))?;
+        let temp = tempfile::tempdir().map_err(HarnessError::io(FileAction::Create, std::env::temp_dir()))?;
         let home = AwHome::resolve(env)?;
         let mut resolved = ResolvedManifest::builder(manifest, env, &home)
             .defaults(Defaults::default())

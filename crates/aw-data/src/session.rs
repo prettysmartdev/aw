@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Digest;
+use crate::{Digest, FileAction};
 
 pub use record::{
     MIN_ID_PREFIX, RECORD_FILE, RECORD_VERSION, RecordedDriver, RecordedManifest, SessionLookupError, SessionRecord,
@@ -198,8 +198,8 @@ pub enum ConversationError {
     /// A file of the log could not be read or written.
     #[error("could not {action} {}", path.display())]
     Io {
-        /// What aw was doing: `read`, `write`.
-        action: &'static str,
+        /// What aw was doing: reading or writing.
+        action: FileAction,
         /// The file or directory.
         path: PathBuf,
         /// The I/O error.
@@ -287,7 +287,7 @@ impl ConversationLog {
         let bytes = match std::fs::read(&log.file) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((log, Vec::new())),
-            Err(source) => return Err(log.io("read", &log.file, source)),
+            Err(source) => return Err(log.io(FileAction::Read, &log.file, source)),
         };
         let mut messages = log.parse(&bytes)?;
         for message in &mut messages {
@@ -406,7 +406,7 @@ impl ConversationLog {
             }
             Ok(())
         })();
-        result.map_err(|source| self.io("write", &file, source))?;
+        result.map_err(|source| self.io(FileAction::Write, &file, source))?;
         self.len += out.len() as u64;
         self.needs_newline = false;
         self.dirty = false;
@@ -439,7 +439,7 @@ impl ConversationLog {
         })();
         if let Err(source) = result {
             let _ = std::fs::remove_file(&temp);
-            return Err(self.io("write", &self.file, source));
+            return Err(self.io(FileAction::Write, &self.file, source));
         }
         self.len = out.len() as u64;
         self.needs_newline = false;
@@ -449,7 +449,8 @@ impl ConversationLog {
 
     /// `message` as one line of the log.
     fn line(&self, message: &Message) -> Result<Vec<u8>, ConversationError> {
-        let mut line = serde_json::to_vec(message).map_err(|error| self.io("write", &self.file, error.into()))?;
+        let mut line =
+            serde_json::to_vec(message).map_err(|error| self.io(FileAction::Write, &self.file, error.into()))?;
         line.push(b'\n');
         Ok(line)
     }
@@ -462,11 +463,12 @@ impl ConversationLog {
             if path.exists() {
                 continue;
             }
-            crate::write_atomic_private(&path, &blob.data).map_err(|source| self.io("write", &path, source))?;
+            crate::write_atomic_private(&path, &blob.data)
+                .map_err(|source| self.io(FileAction::Write, &path, source))?;
             stored = true;
         }
         if stored {
-            sync_dir(&self.blobs).map_err(|source| self.io("write", &self.blobs, source))?;
+            sync_dir(&self.blobs).map_err(|source| self.io(FileAction::Write, &self.blobs, source))?;
         }
         Ok(())
     }
@@ -482,7 +484,7 @@ impl ConversationLog {
                     path,
                 });
             }
-            Err(source) => return Err(self.io("read", &path, source)),
+            Err(source) => return Err(self.io(FileAction::Read, &path, source)),
         };
         if Digest::of(&data) != blob.sha256 {
             return Err(ConversationError::BlobMismatch { path });
@@ -495,7 +497,7 @@ impl ConversationLog {
         self.blobs.join(hash.to_string())
     }
 
-    fn io(&self, action: &'static str, path: &Path, source: io::Error) -> ConversationError {
+    fn io(&self, action: FileAction, path: &Path, source: io::Error) -> ConversationError {
         ConversationError::Io {
             action,
             path: path.to_path_buf(),

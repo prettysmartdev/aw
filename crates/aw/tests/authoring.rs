@@ -66,6 +66,34 @@ fn an_added_fetch_tool_shows_its_pattern_grant() {
     assert!(check.contains("http *:443 (pattern)"), "{check}");
 }
 
+#[cfg(unix)]
+#[test]
+fn adding_to_a_linked_manifest_writes_the_files_the_links_lead_to() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = TestHome::new();
+    let kept = home.work_dir().join("kept");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("aw.toml"), agent()).unwrap();
+    std::fs::write(kept.join("aw.lock"), "version = 1\n").unwrap();
+    for name in ["aw.toml", "aw.lock"] {
+        std::fs::set_permissions(kept.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(kept.join(name), home.work_dir().join(name)).unwrap();
+    }
+    let fs = component("aw-tools-fs");
+    aw(&home).args(["add", fs.to_str().unwrap(), "-y"]).assert().success();
+    for name in ["aw.toml", "aw.lock"] {
+        assert_eq!(
+            std::fs::read_link(home.work_dir().join(name)).unwrap(),
+            kept.join(name),
+            "still a link"
+        );
+        let text = std::fs::read_to_string(kept.join(name)).unwrap();
+        assert!(text.contains("aw-tools-fs"), "{name}: {text}");
+        let mode = kept.join(name).metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
+}
+
 #[test]
 fn add_pins_the_component_and_grants_only_what_is_accepted() {
     let home = TestHome::new();
@@ -96,6 +124,21 @@ fn add_pins_the_component_and_grants_only_what_is_accepted() {
         "add_wrong_kind",
         transcript(&home, aw(&home).args(["add", fs, "--kind", "gate", "--name", "x"]))
     );
+}
+
+#[test]
+fn add_with_an_invalid_lock_leaves_the_manifest_as_it_was() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    home.write("aw.lock", "not a lock");
+    let fs = component("aw-tools-fs");
+    let output = aw(&home).args(["add", fs.to_str().unwrap()]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("error[AW0308]: lock file is invalid"), "{stderr}");
+    let read = |name: &str| std::fs::read_to_string(home.work_dir().join(name)).unwrap();
+    assert_eq!(read("aw.toml"), agent(), "no entry is added without its pin");
+    assert_eq!(read("aw.lock"), "not a lock");
 }
 
 #[test]

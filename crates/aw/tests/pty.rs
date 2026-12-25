@@ -885,6 +885,54 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
 }
 
 #[test]
+fn a_plugin_added_by_a_reload_is_watched() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    home.write(
+        "plugins/devtools/plugin.json",
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "devtools"}"#,
+    );
+    let servers = home.write(
+        "plugins/devtools/mcp.json",
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"local": {"type": "stdio", "command": "nothing"}}}"#,
+    );
+    home.write(
+        "plugins/devtools/skills/deploy/SKILL.md",
+        "---\nname: deploy\ndescription: Deploys.\n---\nDeploy carefully.\n",
+    );
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+
+    home.write(
+        "aw.toml",
+        &format!("{}\n[[plugin]]\npath = \"plugins/devtools\"\n", manifest(&home)),
+    );
+    let_the_watcher_see();
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "Apply?");
+    aw.send("y\r").unwrap();
+    expect(&mut aw, "manifest reloaded: devtools:skills added");
+    expect(&mut aw, "devtools:mcp added");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+
+    // Its files were not watched when the chat started. Without its
+    // servers it is not the plugin that was pinned.
+    let_the_watcher_see();
+    std::fs::remove_file(servers).unwrap();
+    let_the_watcher_see();
+    aw.send("again\r").unwrap();
+    expect(&mut aw, "error[AW0231]");
+    expect(&mut aw, "plugin `devtools` changed since it was pinned");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
 fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent() {
     let home = TestHome::new();
     // A gate that allows every tool call, which a reload never consults.
@@ -1814,6 +1862,48 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     assert_eq!(exit_code(&mut aw), 0);
 }
 
+#[test]
+fn edits_to_a_linked_manifest_change_the_file_it_leads_to() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, &manifest_tools());
+    let running = manifest(&home);
+    let link = home.work_dir().join("aw.toml");
+    let kept = home.work_dir().join("kept.toml");
+    std::fs::rename(&link, &kept).unwrap();
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&kept, &link).unwrap();
+    let assert_kept = |text: &str| {
+        assert_eq!(std::fs::read_link(&link).unwrap(), kept, "still a link");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
+        assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    };
+    fake.push([
+        Reply::tool_use("manifest_remove_hook", serde_json::json!({"hook": "fs"})),
+        Reply::fixture("done"),
+    ]);
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+    aw.send("you do not need files\r").unwrap();
+    expect(&mut aw, "manifest reloaded: fs removed");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    let edited = manifest(&home);
+    assert!(!edited.contains(FS_GRANT));
+    assert_kept(&edited);
+
+    aw.send("/manifest undo\r").unwrap();
+    expect(&mut aw, "Apply?");
+    aw.send("y\r").unwrap();
+    expect(&mut aw, "undid the last manifest edit (widening change)");
+    expect(&mut aw, PROMPT);
+    assert_kept(&running);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
 /// Waits for every one of `texts`, in any order: aw writes hooks' text and
 /// draws the prompt from one task and tells the terminal its state from
 /// another, so their order is not fixed.
@@ -2521,6 +2611,54 @@ fn a_project_manifest_is_shown_and_asked_about_before_it_first_runs() {
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
+}
+
+/// Ctrl-C and SIGTERM end aw at the trust question at once, without Enter:
+/// as any interrupt (exit 130), with nothing run or remembered.
+#[test]
+fn an_interrupt_at_the_trust_question_ends_aw() {
+    let home = TestHome::new();
+    mcp_project(&home);
+    for args in [&[][..], &["trust"], &["update"]] {
+        for terminate in [false, true] {
+            let mut aw = spawn_untrusted(&home, args, &[]);
+            expect(&mut aw, "Trust this manifest?");
+            expect(&mut aw, "[y/N]");
+            if terminate {
+                aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+            } else {
+                aw.send("\x03").unwrap();
+            }
+            // The shell's prompt starts on a line of its own.
+            expect(&mut aw, "\r\n");
+            assert_eq!(exit_code(&mut aw), 130, "aw {args:?}, SIGTERM: {terminate}");
+            assert_cooked(&aw);
+        }
+    }
+    assert!(!home.work_dir().join("aw.lock").exists());
+    let mut aw = spawn_untrusted(&home, &["trust"], &[]);
+    expect(&mut aw, "aw has not run");
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("n\r").unwrap();
+    assert_eq!(exit_code(&mut aw), 2);
+}
+
+#[test]
+fn an_interrupt_at_a_setup_picker_ends_aw_and_restores_the_terminal() {
+    for terminate in [false, true] {
+        let home = TestHome::new();
+        let mut aw = spawn_untrusted(&home, &["init"], &[]);
+        expect(&mut aw, "Model provider");
+        expect(&mut aw, "OpenAI");
+        if terminate {
+            aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+        } else {
+            aw.send("\x03").unwrap();
+        }
+        assert_eq!(exit_code(&mut aw), 130, "SIGTERM: {terminate}");
+        assert_cooked(&aw);
+        assert!(!home.aw_home().join("manifests").exists(), "nothing was saved");
+    }
 }
 
 /// A small agent of fixtures with a hook that starts programs and names a

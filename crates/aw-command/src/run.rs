@@ -18,7 +18,7 @@ use crate::chat::{
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
-use crate::reload::{HostWrites, ReloadApproval, Reloader, check_watchable, watch};
+use crate::reload::{ReloadApproval, Reloader, check_watchable, watch};
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 use crate::terminal_state::{SessionEnd, SharedStates, TerminalSignal, TerminalStates};
@@ -146,7 +146,8 @@ impl RunCommand {
             &self.manifest,
             !self.stdio,
             frontend,
-        )?;
+        )
+        .await?;
         let runtime = Runtime::new()?;
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;
@@ -233,35 +234,32 @@ impl RunCommand {
             crate::resume::announce(session.id(), resumed, &self.manifest, &self.env, frontend);
         }
         let boundary = session.reloads();
-        let manifest_path = self.manifest.manifest_path().to_path_buf();
-        if let Err(error) = check_watchable(&manifest_path) {
+        if let Err(error) = check_watchable(self.manifest.manifest_path()) {
             frontend.notice(Notice::Warning(format!(
                 "{error}: {} ({})",
                 error.help().unwrap_or_default(),
                 error.code()
             )));
         }
-        let mut files = vec![manifest_path, self.manifest.lock_path()];
-        files.extend(self.manifest.plugin_files());
-        let writes = Arc::new(HostWrites::default());
+        let reloader = Reloader::builder(&runtime, self.env.clone(), self.target, self.manifest.clone())
+            .defaults(self.defaults)
+            .flags(self.flags)
+            .chat(can_approve)
+            .boundary(Arc::clone(&boundary))
+            .reporting(Rc::clone(&states), turns.clone())
+            .build();
+        let watcher = watch(
+            Arc::clone(&reloader.watched),
+            Arc::clone(&boundary),
+            Arc::clone(&reloader.writes),
+        );
         let mut events = Events {
             frontend,
-            turns: turns.clone(),
-            states: Rc::clone(&states),
-            reloader: Reloader::new(
-                &runtime,
-                self.env.clone(),
-                self.target,
-                self.defaults,
-                self.flags,
-                can_approve,
-                self.manifest.clone(),
-                Arc::clone(&boundary),
-                Arc::clone(&writes),
-            )
-            .reporting(states, turns),
+            turns,
+            states,
+            reloader,
         };
-        let triggers = futures::future::join(watch(files, Arc::clone(&boundary), writes), signals(hang_ups, boundary));
+        let triggers = futures::future::join(watcher, signals(hang_ups, boundary));
         let run = session.run_with_frontend(&mut events);
         let outcome = match futures::future::select(std::pin::pin!(run), std::pin::pin!(triggers)).await {
             Either::Left((outcome, _)) => outcome,

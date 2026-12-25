@@ -188,7 +188,21 @@ impl OciClient {
         if offset > 0 && Some(offset) == size {
             return Ok(());
         }
-        let mut blob = self.registry.blob(reference, digest, offset).await?;
+        let mut blob = match self.registry.blob(reference, digest, offset).await {
+            // Nothing follows the bytes already here: they are the whole
+            // component, which an earlier run did not put in place, or not
+            // that component at all.
+            Err(Attempt::Fatal(FetchFailure::Status { status }))
+                if offset > 0 && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE.as_u16() =>
+            {
+                let bytes = std::fs::read(&partial).map_err(Attempt::write(&partial))?;
+                if Digest::of(&bytes) == *digest {
+                    return Ok(());
+                }
+                self.registry.blob(reference, digest, 0).await?
+            }
+            answer => answer?,
+        };
         let total = size.or(blob.size);
         let mut options = tokio::fs::OpenOptions::new();
         if blob.resumed {

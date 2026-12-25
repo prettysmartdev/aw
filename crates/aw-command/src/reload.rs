@@ -18,11 +18,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aw_data::manifest::ManifestHistory;
 use aw_data::manifest::{Class, Classification, HookDelta, classify};
-use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
+use aw_data::{Defaults, FileAction, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{
     Boundary, LockPolicy, Reconfigured, Reload, ReloadAnswer, ReloadTrigger, Runtime, TerminalError, TurnBoundary,
 };
@@ -119,6 +119,8 @@ pub(crate) struct Reloader<'r> {
     /// What aw itself last wrote to the manifest and its lock, which the
     /// watcher does not take for a change.
     pub(crate) writes: Arc<HostWrites>,
+    /// The files the watcher looks at: those of the running manifest.
+    pub(crate) watched: Arc<WatchedFiles>,
     /// Edits made through `aw:host/manifest` since the running manifest
     /// was loaded, written and approved, waiting to apply.
     pub(crate) staged: Option<Staged>,
@@ -177,12 +179,39 @@ impl HostWrites {
     }
 
     /// Whether `contents` are what aw last wrote.
-    fn wrote(&self, contents: &[Option<Vec<u8>>]) -> bool {
+    fn wrote(&self, contents: &[Option<&[u8]>]) -> bool {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-            .is_some_and(|written| written == contents)
+            .is_some_and(|written| written.iter().map(Option::as_deref).eq(contents.iter().copied()))
+    }
+}
+
+/// The files whose changes reload the session, shared by the watcher and
+/// the [`Reloader`], which replaces them when another manifest runs.
+#[derive(Debug)]
+pub(crate) struct WatchedFiles(std::sync::Mutex<Vec<PathBuf>>);
+
+impl WatchedFiles {
+    fn of(manifest: &ResolvedManifest) -> Self {
+        Self(std::sync::Mutex::new(Self::list(manifest)))
+    }
+
+    /// `manifest`'s file, its lock, then its plugins' files.
+    fn list(manifest: &ResolvedManifest) -> Vec<PathBuf> {
+        let mut files = vec![manifest.manifest_path().to_path_buf(), manifest.lock_path()];
+        files.extend(manifest.plugin_files());
+        files
+    }
+
+    /// Watches the files of `manifest` from the watcher's next look on.
+    fn replace(&self, manifest: &ResolvedManifest) {
+        *self.lock() = Self::list(manifest);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<PathBuf>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -230,43 +259,85 @@ pub(crate) enum Staging {
     Ready(Box<Reload>, Classification),
 }
 
-impl<'r> Reloader<'r> {
-    #[allow(clippy::too_many_arguments, reason = "the parts of a run a reload needs")]
-    pub(crate) fn new(
-        runtime: &'r Runtime,
-        env: ProcessEnv,
-        target: ManifestTarget,
-        defaults: Defaults,
-        flags: BTreeMap<String, String>,
-        chat: bool,
-        running: ResolvedManifest,
-        boundary: Arc<TurnBoundary>,
-        writes: Arc<HostWrites>,
-    ) -> Self {
-        Self {
-            runtime,
-            env,
-            target,
-            defaults,
-            flags,
-            chat,
-            running,
-            boundary,
-            writes,
-            staged: None,
-            applying: None,
-            pending: None,
-            deferred: None,
-            terminal: SharedStates::default(),
-            turns: None,
-        }
+/// Builds a [`Reloader`].
+pub(crate) struct ReloaderBuilder<'r> {
+    reloader: Reloader<'r>,
+}
+
+impl<'r> ReloaderBuilder<'r> {
+    /// Resolves the manifest with `defaults` instead of the release's
+    /// default hooks.
+    pub(crate) fn defaults(mut self, defaults: Defaults) -> Self {
+        self.reloader.defaults = defaults;
+        self
+    }
+
+    /// Sets the hooks' settings with `flags`, as the run was started.
+    pub(crate) fn flags(mut self, flags: BTreeMap<String, String>) -> Self {
+        self.reloader.flags = flags;
+        self
+    }
+
+    /// Whether a person chats at the terminal and can approve.
+    pub(crate) fn chat(mut self, chat: bool) -> Self {
+        self.reloader.chat = chat;
+        self
+    }
+
+    /// Queues reloads on the session's `boundary`.
+    pub(crate) fn boundary(mut self, boundary: Arc<TurnBoundary>) -> Self {
+        self.reloader.boundary = boundary;
+        self
     }
 
     /// Reports to `states` while aw asks the user to approve a change.
     pub(crate) fn reporting(mut self, states: SharedStates, turns: ChatTurns) -> Self {
-        self.turns = Some(turns);
-        self.terminal = states;
+        self.reloader.terminal = states;
+        self.reloader.turns = Some(turns);
         self
+    }
+
+    pub(crate) fn build(self) -> Reloader<'r> {
+        self.reloader
+    }
+}
+
+impl<'r> Reloader<'r> {
+    /// Starts building the reloader of a session that runs `running`, as
+    /// `target` selects it in `env`.
+    pub(crate) fn builder(
+        runtime: &'r Runtime,
+        env: ProcessEnv,
+        target: ManifestTarget,
+        running: ResolvedManifest,
+    ) -> ReloaderBuilder<'r> {
+        ReloaderBuilder {
+            reloader: Self {
+                runtime,
+                defaults: Defaults::builtin(&env),
+                env,
+                target,
+                flags: BTreeMap::new(),
+                chat: false,
+                boundary: Arc::new(TurnBoundary::default()),
+                writes: Arc::new(HostWrites::default()),
+                watched: Arc::new(WatchedFiles::of(&running)),
+                running,
+                staged: None,
+                applying: None,
+                pending: None,
+                deferred: None,
+                terminal: SharedStates::default(),
+                turns: None,
+            },
+        }
+    }
+
+    /// From now on the session runs `manifest`: the next reload is
+    /// classified against it, and its files are the ones watched.
+    fn now_runs(&mut self, manifest: ResolvedManifest) {
+        self.watched.replace(&manifest);
+        self.running = manifest;
     }
 
     /// What runs once `manifest`, which [`stage`](Self::stage) found
@@ -369,7 +440,8 @@ impl<'r> Reloader<'r> {
             .await
         {
             Ok(Staging::Unchanged(manifest)) => {
-                self.running = self.unchanged(*manifest);
+                let manifest = self.unchanged(*manifest);
+                self.now_runs(manifest);
                 frontend.status(reloaded("no changes", trigger));
                 self.applying = None;
                 Ok(ReloadAnswer::Unchanged)
@@ -606,7 +678,7 @@ impl<'r> Reloader<'r> {
                     self.terminal
                         .borrow_mut()
                         .reconfigure(manifest.terminal(), manifest.label(), frontend);
-                    self.running = manifest;
+                    self.now_runs(manifest);
                     // What the user allowed while it ran is not asked
                     // about again at the next start.
                     crate::trust::remember(&self.env, &self.running);
@@ -643,13 +715,15 @@ impl<'r> Reloader<'r> {
             });
             return;
         }
-        let restored = aw_data::write_atomic(&path, text.as_bytes())
-            .map_err(AwError::io("write", &path))
+        let restored = aw_data::rewrite_atomic(&path, text.as_bytes())
+            .map_err(AwError::io(FileAction::Write, &path))
             .and_then(|()| match lock {
-                Some(bytes) => aw_data::write_atomic(&lock_path, bytes).map_err(AwError::io("write", &lock_path)),
+                Some(bytes) => {
+                    aw_data::rewrite_atomic(&lock_path, bytes).map_err(AwError::io(FileAction::Write, &lock_path))
+                }
                 None => match std::fs::remove_file(&lock_path) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        Err(AwError::io("remove", &lock_path)(error))
+                        Err(AwError::io(FileAction::Remove, &lock_path)(error))
                     }
                     _ => Ok(()),
                 },
@@ -691,7 +765,6 @@ fn trigger_text(trigger: ReloadTrigger) -> &'static str {
         ReloadTrigger::Command => "/reload",
         ReloadTrigger::Signal => "SIGHUP",
         ReloadTrigger::Manifest => "hook edit",
-        _ => "reload",
     }
 }
 
@@ -762,38 +835,87 @@ fn summary(classification: &Classification) -> String {
         .join(", ")
 }
 
-/// How often the watcher looks at the manifest and its lock.
+/// How often the watcher looks at the files.
 const POLL: Duration = Duration::from_millis(200);
 
-/// Watches `files` and queues a reload on `boundary` each time one changes
-/// and then stays the same for one poll, so a save in several writes makes
-/// one reload. Never returns.
+/// A file as the watcher last read it.
+#[derive(Debug, Clone)]
+struct Seen {
+    path: PathBuf,
+    /// Its size and modification time; none when they cannot be read.
+    stamp: Option<(u64, SystemTime)>,
+    /// None when it is not there or cannot be read.
+    contents: Option<Arc<[u8]>>,
+}
+
+impl Seen {
+    /// The file at `path` now, read only if its size or modification time
+    /// is not that of `last`.
+    fn now(path: PathBuf, last: Option<&Self>) -> Self {
+        // Before the contents, so a write in between is seen at the next
+        // look.
+        let stamp = std::fs::metadata(&path)
+            .and_then(|metadata| Ok((metadata.len(), metadata.modified()?)))
+            .ok();
+        let contents = match last {
+            Some(last) if stamp.is_some() && last.stamp == stamp && last.contents.is_some() => last.contents.clone(),
+            _ => std::fs::read(&path).ok().map(Arc::from),
+        };
+        Self { path, stamp, contents }
+    }
+}
+
+fn contents(files: &[Seen]) -> Vec<Option<&[u8]>> {
+    files.iter().map(|file| file.contents.as_deref()).collect()
+}
+
+/// Watches the files of `watched` and queues a reload on `boundary` each
+/// time one changes and then stays the same for one poll, so a save in
+/// several writes makes one reload. A file `watched` gains is watched as it
+/// is then. Never returns.
 ///
 /// Files as aw itself last wrote them (`writes`), through
 /// `aw:host/manifest`, are not a change: that edit has queued its own
 /// reload, approved when it was made.
-pub(crate) async fn watch(files: Vec<PathBuf>, boundary: Arc<TurnBoundary>, writes: Arc<HostWrites>) {
-    let read = || files.iter().map(|file| std::fs::read(file).ok()).collect::<Vec<_>>();
-    let mut seen = read();
-    let mut changed: Option<Vec<Option<Vec<u8>>>> = None;
+pub(crate) async fn watch(watched: Arc<WatchedFiles>, boundary: Arc<TurnBoundary>, writes: Arc<HostWrites>) {
+    let look = |last: &[Seen]| -> Vec<Seen> {
+        let files = watched.lock().clone();
+        files
+            .into_iter()
+            .map(|path| {
+                let last = last.iter().find(|seen| seen.path == path);
+                Seen::now(path, last)
+            })
+            .collect()
+    };
+    let mut last = look(&[]);
+    // The contents the session runs with, or a reload is queued for.
+    let mut known = last.clone();
+    let mut changing = false;
     loop {
         tokio::time::sleep(POLL).await;
-        let now = read();
-        match changed.take() {
-            Some(last) if last == now => {
-                // The first two files are the manifest and its lock. A
-                // simultaneous plugin change still needs a reload.
-                if !now
-                    .split_at_checked(2)
-                    .is_some_and(|(pair, plugins)| writes.wrote(pair) && seen.get(2..) == Some(plugins))
-                {
-                    boundary.reload(ReloadTrigger::Watcher);
-                }
-                seen = now;
+        let now = look(&last);
+        known = now
+            .iter()
+            .map(|file| known.iter().find(|seen| seen.path == file.path).unwrap_or(file).clone())
+            .collect();
+        if contents(&now) == contents(&known) {
+            changing = false;
+        } else if !changing || contents(&now) != contents(&last) {
+            changing = true;
+        } else {
+            changing = false;
+            // The first two files are the manifest and its lock. A
+            // simultaneous plugin change still needs a reload.
+            let written = contents(&now)
+                .split_at_checked(2)
+                .is_some_and(|(pair, plugins)| writes.wrote(pair) && contents(&known).get(2..) == Some(plugins));
+            if !written {
+                boundary.reload(ReloadTrigger::Watcher);
             }
-            _ if now != seen => changed = Some(now),
-            _ => {}
+            known.clone_from(&now);
         }
+        last = now;
     }
 }
 
@@ -884,6 +1006,84 @@ mod tests {
         let error = restart(&classification).unwrap_err();
         assert_eq!(error.code(), "AW0231");
         assert_eq!(error.help().as_deref(), Some("restart aw to load the changed manifest"));
+    }
+
+    /// Runs the watcher on `files` while `steps` runs with what the
+    /// reloader shares with it, and returns `steps`' answer.
+    fn watching<T>(files: &[&std::path::Path], steps: impl AsyncFnOnce(&WatchedFiles, &TurnBoundary) -> T) -> T {
+        let files = files.iter().map(|file| file.to_path_buf()).collect();
+        let watched = Arc::new(WatchedFiles(std::sync::Mutex::new(files)));
+        let boundary = Arc::new(TurnBoundary::default());
+        block_on(async {
+            tokio::select! {
+                () = watch(Arc::clone(&watched), Arc::clone(&boundary), Arc::default()) => unreachable!("it never returns"),
+                answer = async {
+                    tokio::time::sleep(POLL / 2).await;
+                    steps(&watched, &boundary).await
+                } => answer,
+            }
+        })
+    }
+
+    #[test]
+    fn a_file_watched_later_is_no_change_until_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let [manifest, lock, plugin] = ["aw.toml", "aw.lock", "plugin.json"].map(|name| dir.path().join(name));
+        std::fs::write(&manifest, "one").unwrap();
+        std::fs::write(&plugin, "{}").unwrap();
+        watching(&[&manifest, &lock], async |watched, boundary| {
+            // Not watched yet.
+            std::fs::write(&plugin, r#"{"a": 1}"#).unwrap();
+            tokio::time::sleep(POLL * 3).await;
+            assert!(!boundary.is_pending());
+
+            watched.lock().push(plugin.clone());
+            tokio::time::sleep(POLL * 3).await;
+            assert!(!boundary.is_pending(), "watching a file is not a change of it");
+
+            std::fs::write(&plugin, r#"{"a": 1, "b": 2}"#).unwrap();
+            tokio::time::sleep(POLL * 5).await;
+            assert!(boundary.is_pending());
+        });
+    }
+
+    #[test]
+    fn a_file_saved_with_the_contents_it_had_is_no_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let [manifest, lock] = ["aw.toml", "aw.lock"].map(|name| dir.path().join(name));
+        std::fs::write(&manifest, "one").unwrap();
+        watching(&[&manifest, &lock], async |_, boundary| {
+            std::fs::write(&manifest, "one").unwrap();
+            tokio::time::sleep(POLL * 4).await;
+            assert!(!boundary.is_pending());
+        });
+    }
+
+    #[test]
+    fn a_file_is_read_again_only_when_its_size_or_time_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aw.toml");
+        let write = |text: &str, modified: SystemTime| {
+            std::fs::write(&path, text).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(modified).unwrap();
+        };
+        let look = |last: &Seen| Seen::now(path.clone(), Some(last));
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+
+        let missing = Seen::now(path.clone(), None);
+        assert_eq!(missing.contents, None);
+        write("one", time);
+        let one = look(&missing);
+        assert_eq!(one.contents.as_deref(), Some(&b"one"[..]));
+        write("two", time);
+        assert_eq!(look(&one).contents, one.contents, "not read: nothing says it changed");
+        write("two", time + Duration::from_secs(1));
+        assert_eq!(look(&one).contents.as_deref(), Some(&b"two"[..]));
+        write("three", time);
+        assert_eq!(look(&one).contents.as_deref(), Some(&b"three"[..]));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(look(&one).contents, None);
     }
 
     // Reloads at a boundary, against fixture components (`make guest`).
@@ -1012,17 +1212,10 @@ mod tests {
             lock.save(&running.lock_path()).unwrap();
         }
         running.pin(&lock);
-        Reloader::new(
-            runtime,
-            env,
-            target,
-            defaults,
-            BTreeMap::new(),
-            chat,
-            running,
-            Arc::new(TurnBoundary::default()),
-            Arc::new(HostWrites::default()),
-        )
+        Reloader::builder(runtime, env, target, running)
+            .defaults(defaults)
+            .chat(chat)
+            .build()
     }
 
     fn applies(answer: &ReloadAnswer) -> bool {

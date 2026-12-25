@@ -593,6 +593,11 @@ impl fmt::Display for Denial {
 impl From<aw_data::session::ConversationError> for EngineError {
     fn from(error: aw_data::session::ConversationError) -> Self {
         match error {
+            aw_data::session::ConversationError::Io {
+                action: aw_data::FileAction::Read,
+                path,
+                source,
+            } => Self::Read { path, source },
             aw_data::session::ConversationError::Io { path, source, .. } => Self::Write { path, source },
             error => Self::Conversation(error),
         }

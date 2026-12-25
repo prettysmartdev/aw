@@ -101,7 +101,6 @@ pub enum CommandError {
 
 /// What asked for a reload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ReloadTrigger {
     /// The manifest file or its lock changed on disk.
     Watcher,
@@ -834,8 +833,6 @@ impl Registry {
     }
 }
 
-/// `/name rest`: the name, which may be qualified as `hook:name`, and the
-/// rest, trimmed. None for a line that is not a command, such as a path.
 /// Whether a setting's config key takes a list or a table, which `/set`
 /// shows written out.
 fn structured(ty: &aw_data::ConfigType) -> bool {
@@ -854,6 +851,8 @@ fn json_example(ty: &aw_data::ConfigType) -> Option<String> {
     serde_json::to_string(&value).ok()
 }
 
+/// `/name rest`: the name, which may be qualified as `hook:name`, and the
+/// rest, trimmed. None for a line that is not a command, such as a path.
 fn parse_line(line: &str) -> Option<(&str, &str)> {
     let rest = line.trim().strip_prefix('/')?;
     let (name, args) = split_word(rest);

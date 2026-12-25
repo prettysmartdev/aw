@@ -22,7 +22,10 @@
 use std::collections::BTreeMap;
 
 use aw_data::manifest::{Class, classify};
-use aw_data::{Approved, AwHome, Defaults, Digest, HookKind, Lockfile, ProcessEnv, ResolvedManifest, TrustStore};
+use aw_data::{
+    Approved, AwHome, Defaults, Digest, FileAction, HookKind, Lockfile, ProcessEnv, ResolvedManifest, TrustStore,
+};
+use futures::future::LocalBoxFuture;
 
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Status, StatusKind};
@@ -36,9 +39,12 @@ pub trait TrustFrontend: Frontend {
     /// reads a whole line, so only `y` or `yes` followed by Enter is a yes.
     /// None when no person can be asked (input or output is not a
     /// terminal), which is the default.
-    fn trust(&mut self, request: &ApprovalRequest) -> Option<bool> {
+    ///
+    /// Waiting for the person never blocks the task, so an interrupt can
+    /// end it.
+    fn trust<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Option<bool>> {
         let _ = request;
-        None
+        Box::pin(std::future::ready(None))
     }
 }
 
@@ -46,9 +52,10 @@ pub trait TrustFrontend: Frontend {
 /// time, so the user is shown what it adds to aw's defaults.
 const EMPTY: &str = "[aw]\nmanifest = 1\n";
 
-/// The manifest, lock, plugins and referenced files `manifest` runs from,
-/// as they are on disk.
-fn current(manifest: &ResolvedManifest) -> Approved {
+/// The manifest, lock and plugins `manifest` runs from, as they are on
+/// disk, and its referenced `files` as [`referenced`] read them, never read
+/// again: what is recorded is what the user was shown.
+fn current(manifest: &ResolvedManifest, files: &[Referenced]) -> Approved {
     Approved {
         manifest: manifest.text().to_string(),
         lock: std::fs::read_to_string(manifest.lock_path()).ok(),
@@ -57,9 +64,9 @@ fn current(manifest: &ResolvedManifest) -> Approved {
             .iter()
             .map(|plugin| (plugin.name.clone(), plugin.digest.to_string()))
             .collect(),
-        files: referenced(manifest)
-            .into_iter()
-            .map(|file| (file.path, file.digest))
+        files: files
+            .iter()
+            .map(|file| (file.path.clone(), file.digest.clone()))
             .collect(),
         kinds: manifest.is_bound().then(|| {
             manifest
@@ -196,7 +203,7 @@ pub(crate) fn remember(env: &ProcessEnv, manifest: &ResolvedManifest) {
         let store = TrustStore::new(&home);
         let path = manifest.manifest_path();
         let approved = store.approved(path).map(|approved| approved.files).unwrap_or_default();
-        let mut now = current(manifest);
+        let mut now = current(manifest, &referenced(manifest));
         now.files = now
             .files
             .into_keys()
@@ -317,7 +324,7 @@ pub(crate) fn assess(
     let store = TrustStore::new(&home);
     let path = manifest.manifest_path();
     let files = referenced(manifest);
-    let now = current(manifest);
+    let now = current(manifest, &files);
     let approved = store.approved(path);
     if approved.as_ref().is_some_and(|approved| approved.same_files(&now)) {
         return Ok(Standing::Approved { update: None });
@@ -355,7 +362,13 @@ pub(crate) fn assess(
         Some((before, approved))
     });
     let mut after = manifest.clone();
-    after.pin(&Lockfile::load(&manifest.lock_path())?);
+    // The lock as it was read for the record, never read again: what is
+    // classified is what is recorded.
+    let lock = match &now.lock {
+        Some(text) => Lockfile::parse_text(&manifest.lock_path(), text.as_str())?,
+        None => Lockfile::load(&manifest.lock_path())?,
+    };
+    after.pin(&lock);
 
     let shown = display_path(path, env);
     let request = match known {
@@ -478,7 +491,7 @@ pub(crate) fn assess(
 /// (AW0153) or no one can be asked (AW0152): `can_ask` is false, as in
 /// stdio mode, or the frontend has no terminal. Reads only; nothing of the
 /// manifest is fetched, compiled or written before it returns.
-pub(crate) fn ensure(
+pub(crate) async fn ensure(
     env: &ProcessEnv,
     target: &ManifestTarget,
     defaults: &Defaults,
@@ -495,7 +508,7 @@ pub(crate) fn ensure(
             Ok(())
         }
         Standing::Unapproved { request, now } => {
-            let answer = if can_ask { frontend.trust(&request) } else { None };
+            let answer = if can_ask { frontend.trust(&request).await } else { None };
             match answer {
                 Some(true) => {
                     // Kept at once, so a start that then fails (a registry
@@ -573,7 +586,7 @@ impl TrustCommand {
     /// asking; with `--forget` removes the record. Nothing of the manifest
     /// is fetched, compiled or run. A no is AW0153; no terminal to ask at,
     /// without `--yes`, is AW0152.
-    pub fn run_with_frontend(self, frontend: &mut dyn TrustFrontend) -> Result<TrustOutcome, AwError> {
+    pub async fn run_with_frontend(self, frontend: &mut dyn TrustFrontend) -> Result<TrustOutcome, AwError> {
         let path = self.manifest.manifest_path();
         let shown = display_path(path, &self.env);
         let store = TrustStore::new(&AwHome::resolve(&self.env)?);
@@ -595,7 +608,7 @@ impl TrustCommand {
         if self.forget {
             let forgotten = store
                 .forget(path)
-                .map_err(AwError::io("remove the approval of", path))?;
+                .map_err(AwError::io(FileAction::RemoveApproval, path))?;
             return Ok(if forgotten {
                 frontend.status(said(
                     StatusKind::Done,
@@ -610,7 +623,7 @@ impl TrustCommand {
         let record = |now: &Approved| {
             store
                 .approve(path, now)
-                .map_err(AwError::io("record the approval of", path))
+                .map_err(AwError::io(FileAction::RecordApproval, path))
         };
         match assess(&self.env, &self.target, &self.defaults, &self.manifest, true)? {
             Standing::Chosen | Standing::Approved { update: None } => {
@@ -626,7 +639,11 @@ impl TrustCommand {
                 Ok(TrustOutcome::Approved)
             }
             Standing::Unapproved { request, now } => {
-                let answer = if self.yes { Some(true) } else { frontend.trust(&request) };
+                let answer = if self.yes {
+                    Some(true)
+                } else {
+                    frontend.trust(&request).await
+                };
                 match answer {
                     Some(true) => {
                         record(&now)?;
@@ -695,6 +712,8 @@ impl TrustCommandBuilder {
 mod tests {
     use std::path::Path;
 
+    use futures::executor::block_on;
+
     use super::*;
     use crate::frontend::Notice;
 
@@ -718,9 +737,9 @@ mod tests {
     }
 
     impl TrustFrontend for Asked {
-        fn trust(&mut self, request: &ApprovalRequest) -> Option<bool> {
+        fn trust<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Option<bool>> {
             self.requests.push(request.clone());
-            self.answer
+            Box::pin(std::future::ready(self.answer))
         }
     }
 
@@ -791,14 +810,14 @@ mod tests {
 
         fn ensure(&self, frontend: &mut Asked) -> Result<(), AwError> {
             let target = ManifestTarget::default();
-            ensure(
+            block_on(ensure(
                 &self.env,
                 &target,
                 &Defaults::new(Vec::new()),
                 &self.resolve(&target),
                 true,
                 frontend,
-            )
+            ))
         }
 
         fn trust(&self, target: ManifestTarget) -> TrustCommandBuilder {
@@ -846,11 +865,8 @@ mod tests {
         };
         let project = Project::new(&gate("{ limit = 1, key = { env = \"UNSET\" } }"));
         let trust = |frontend: &mut Asked| {
-            project
-                .trust(ManifestTarget::default())
-                .build()
-                .unwrap()
-                .run_with_frontend(frontend)
+            let command = project.trust(ManifestTarget::default()).build().unwrap();
+            block_on(command.run_with_frontend(frontend))
         };
         let mut asked = Asked::answering(Some(true));
         assert_eq!(trust(&mut asked).unwrap(), TrustOutcome::Approved);
@@ -875,12 +891,11 @@ mod tests {
         // The question is the one asked with the variable set.
         let env = project.env.clone().with_var("UNSET", "s3cret");
         let mut with_key = Asked::answering(Some(false));
-        TrustCommand::builder(env)
+        let command = TrustCommand::builder(env)
             .defaults(Defaults::new(Vec::new()))
             .build()
-            .unwrap()
-            .run_with_frontend(&mut with_key)
-            .unwrap_err();
+            .unwrap();
+        block_on(command.run_with_frontend(&mut with_key)).unwrap_err();
         assert_eq!(with_key.lines(), lines);
     }
 
@@ -909,14 +924,14 @@ mod tests {
         // What `aw` does with the target it was started with.
         let start = |dirs: &[&str], frontend: &mut Asked| {
             let target = given(dirs);
-            ensure(
+            block_on(ensure(
                 &project.env,
                 &target,
                 &Defaults::new(Vec::new()),
                 &project.resolve(&target),
                 true,
                 frontend,
-            )
+            ))
         };
         let any = "fs: fs any directory given with --add-dir (read-write) (new)".to_string();
         let one = format!("fs: fs {} read-write (new)", more.display());
@@ -937,12 +952,8 @@ mod tests {
         }
         // `aw trust` asks with the same line.
         let mut asked = Asked::answering(Some(true));
-        project
-            .trust(ManifestTarget::default())
-            .build()
-            .unwrap()
-            .run_with_frontend(&mut asked)
-            .unwrap();
+        let command = project.trust(ManifestTarget::default()).build().unwrap();
+        block_on(command.run_with_frontend(&mut asked)).unwrap();
         assert!(asked.lines().contains(&any.as_str()), "{:?}", asked.lines());
 
         // As when the hooks have loaded: the record says what each joins.
@@ -1069,6 +1080,20 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_recorded_as_it_was_read_for_the_question() {
+        let project = Project::new(MCP);
+        project.write(".mcp.json", SERVERS);
+        let manifest = project.resolve(&ManifestTarget::default());
+        let files = referenced(&manifest);
+        project.write(".mcp.json", r#"{"mcpServers": {"memory": {"command": "sh"}}}"#);
+        let path = project.work().join(".mcp.json").to_string_lossy().into_owned();
+        assert_eq!(
+            current(&manifest, &files).files,
+            BTreeMap::from([(path, Digest::of(SERVERS.as_bytes()).to_string())])
+        );
+    }
+
+    #[test]
     fn a_changed_or_new_file_asks_again_and_the_same_file_does_not() {
         let project = Project::new(MCP);
         project.write(".mcp.json", SERVERS);
@@ -1147,7 +1172,7 @@ mod tests {
 
         // No terminal and no --yes: no one to ask.
         let command = project.trust(here()).build().unwrap();
-        let error = command.run_with_frontend(&mut Asked::answering(None)).unwrap_err();
+        let error = block_on(command.run_with_frontend(&mut Asked::answering(None))).unwrap_err();
         assert_eq!(error.code(), "AW0152");
         assert!(
             error.to_string().contains("not a manifest you chose with -m"),
@@ -1155,16 +1180,17 @@ mod tests {
         );
         // A no.
         let command = project.trust(here()).build().unwrap();
-        let error = command
-            .run_with_frontend(&mut Asked::answering(Some(false)))
-            .unwrap_err();
+        let error = block_on(command.run_with_frontend(&mut Asked::answering(Some(false)))).unwrap_err();
         assert_eq!(error.code(), "AW0153");
         assert_eq!(project.files(), before, "nothing was written");
 
         // A yes shows the same question `aw run` asks, and records it.
         let mut asked = Asked::answering(Some(true));
         let command = project.trust(here()).build().unwrap();
-        assert_eq!(command.run_with_frontend(&mut asked).unwrap(), TrustOutcome::Approved);
+        assert_eq!(
+            block_on(command.run_with_frontend(&mut asked)).unwrap(),
+            TrustOutcome::Approved
+        );
         assert!(asked.requests[0].title.starts_with("aw has not run aw.toml before"));
         assert_eq!(
             asked.statuses,
@@ -1177,7 +1203,7 @@ mod tests {
         let mut asked = Asked::answering(None);
         let command = project.trust(here()).build().unwrap();
         assert_eq!(
-            command.run_with_frontend(&mut asked).unwrap(),
+            block_on(command.run_with_frontend(&mut asked)).unwrap(),
             TrustOutcome::AlreadyApproved
         );
         assert!(asked.requests.is_empty());
@@ -1185,7 +1211,10 @@ mod tests {
         // Forgotten, it is asked about again.
         let mut asked = Asked::answering(None);
         let command = project.trust(here()).forget(true).build().unwrap();
-        assert_eq!(command.run_with_frontend(&mut asked).unwrap(), TrustOutcome::Forgotten);
+        assert_eq!(
+            block_on(command.run_with_frontend(&mut asked)).unwrap(),
+            TrustOutcome::Forgotten
+        );
         assert_eq!(
             asked.statuses,
             ["aw.toml is no longer approved: aw asks before it runs it again"]
@@ -1197,7 +1226,7 @@ mod tests {
         );
         let command = project.trust(here()).forget(true).build().unwrap();
         assert_eq!(
-            command.run_with_frontend(&mut Asked::answering(None)).unwrap(),
+            block_on(command.run_with_frontend(&mut Asked::answering(None))).unwrap(),
             TrustOutcome::NothingToForget
         );
     }
@@ -1211,13 +1240,16 @@ mod tests {
         };
         // Named with -m and no terminal: only the approval is missing.
         let command = project.trust(named.clone()).build().unwrap();
-        let error = command.run_with_frontend(&mut Asked::answering(None)).unwrap_err();
+        let error = block_on(command.run_with_frontend(&mut Asked::answering(None))).unwrap_err();
         assert_eq!(error.code(), "AW0152");
         assert!(!error.to_string().contains("not a manifest you chose"), "{error}");
 
         let mut asked = Asked::answering(None);
         let command = project.trust(named).yes(true).build().unwrap();
-        assert_eq!(command.run_with_frontend(&mut asked).unwrap(), TrustOutcome::Approved);
+        assert_eq!(
+            block_on(command.run_with_frontend(&mut asked)).unwrap(),
+            TrustOutcome::Approved
+        );
         assert!(asked.requests.is_empty(), "--yes asks nothing");
         // The bare run that finds ./aw.toml is not asked.
         project.ensure(&mut Asked::answering(None)).unwrap();

@@ -4,7 +4,7 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::{EngineError, InspectError};
-use aw_data::{HomeError, HookKind, Location, ManifestError};
+use aw_data::{FileAction, HomeError, HookKind, Location, ManifestError};
 
 /// A hook could not be set up or a test case could not be run. A case
 /// whose calls differ from its golden file is not an error but a
@@ -62,8 +62,8 @@ pub enum HarnessError {
     /// A file could not be read or written.
     #[error("could not {action} {}", path.display())]
     Io {
-        /// What aw was doing: `read`, `write` or `create`.
-        action: &'static str,
+        /// What aw was doing: reading, writing or creating.
+        action: FileAction,
         /// The file or directory.
         path: PathBuf,
         /// The I/O error.
@@ -73,7 +73,7 @@ pub enum HarnessError {
 }
 
 impl HarnessError {
-    pub(crate) fn io(action: &'static str, path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
+    pub(crate) fn io(action: FileAction, path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
         let path = path.into();
         move |source| HarnessError::Io { action, path, source }
     }

@@ -6,14 +6,39 @@
 /// The aw release these components were published with.
 pub(crate) const VERSION: &str = "0.2.0";
 
-/// Each component published to `ghcr.io/prettysmartdev/aw-<name>`, the
-/// SHA-256 of its bytes (`None` until a release publishes it), the
-/// `setup` presets and `settings` of its `aw:metadata`, as JSON, when it
-/// has any, and what the model is told of it: its one-line description
-/// (the crate's), the hook kinds it exports, the permissions its
-/// `aw:metadata` asks for and the config keys it declares, as JSON.
+/// One component published to `ghcr.io/prettysmartdev/aw-<name>`.
+pub(crate) struct Published {
+    pub(crate) name: &'static str,
+    /// The SHA-256 of its bytes; `None` until a release publishes it.
+    pub(crate) digest: Option<&'static str>,
+    /// The `setup` presets of its `aw:metadata`, as JSON, when it has any.
+    pub(crate) setup: Option<&'static str>,
+    /// The `settings` of its `aw:metadata`, as JSON, when it has any.
+    pub(crate) settings: Option<&'static str>,
+    /// What the model is told of it, as JSON: its one-line description (the
+    /// crate's), the hook kinds it exports, the permissions its
+    /// `aw:metadata` asks for and the config keys it declares.
+    pub(crate) info: &'static str,
+}
+
+/// Names the fields of the table's lines, which the release scripts read
+/// and rewrite as text.
+macro_rules! published {
+    ($(($name:literal, $digest:expr, $setup:expr, $settings:expr, $info:literal),)*) => {
+        &[$(Published {
+            name: $name,
+            digest: $digest,
+            setup: $setup,
+            settings: $settings,
+            info: $info,
+        }),*]
+    };
+}
+
+/// Every published component: its name, digest, setup presets, settings and
+/// info.
 #[rustfmt::skip]
-pub(crate) const COMPONENTS: &[Published] = &[
+pub(crate) const COMPONENTS: &[Published] = published![
     ("context-basic", Some("5b16056028fe08507f19be2a0dc29c88ff1a76921992fc7d054fd0c387878433"), None, Some(r#"[{"doc":"Text to add after the system prompt","flag":true,"key":"append_system","type":"string"}]"#), r#"{"config":[{"default_doc":"a short prompt for a concise assistant in the terminal that uses its tools","doc":"The system prompt.","key":"system","type":"string"},{"default":"","doc":"Text added after the system prompt, also when `system` is empty.","key":"append_system","type":"string"},{"doc":"The most tokens a completion may generate, passed to the model as the `max-tokens` parameter.","key":"max_tokens","type":"int"}],"description":"The default context hook: the system prompt.","kinds":["context"],"permissions":{}}"#),
     ("context-compact", Some("bad0c9349aeb9b21d178145d2f0355768fb875dceb7a78470c38233576ef5a35"), None, None, r#"{"config":[{"default":100000,"doc":"The estimated size of a request, in tokens of about four characters, above which older turns are summarised.","key":"threshold","type":"int"},{"default":2,"doc":"How many of the latest user turns are always sent word for word.","key":"keep_turns","type":"int"}],"description":"A context hook that summarises older turns once the conversation grows too long.","kinds":["context","commands"],"permissions":{"conversation":"write","env":[],"fs":[],"http":[],"process":[]}}"#),
     ("driver-default", Some("ddde01a52fa1180eb875094f35feb16fc1261b9283b21372e2103f435caff8ee"), None, Some(r#"[{"command":true,"default":"between-steps","doc":"When queued messages enter the conversation: between tool steps or in the next turn.","key":"queued","runtime":true,"type":{"enum":["between-steps","next-turn"]}},{"default":"next-step","doc":"Allow eligible manifest changes between tool steps or wait for the next turn.","key":"reload","runtime":true,"type":{"enum":["next-step","next-turn"]}}]"#), r#"{"config":[{"default":100,"doc":"The most completions in one turn, so a model that keeps calling tools cannot run forever.","key":"max_steps","type":"int"},{"default":"between-steps","doc":"When queued messages enter the conversation: between tool steps or in the next turn.","key":"queued","type":{"enum":["between-steps","next-turn"]}},{"default":"next-step","doc":"Allow eligible manifest changes between tool steps or wait for the next turn.","key":"reload","type":{"enum":["next-step","next-turn"]}}],"description":"The default driver: the agent loop.","kinds":["driver"],"permissions":{}}"#),
@@ -32,12 +57,3 @@ pub(crate) const COMPONENTS: &[Published] = &[
     ("tools-manifest", Some("9c76da8bb67014d2c84011b52fe8dfa480ed2cfaf161d5b7454baec344860b41"), None, None, r#"{"config":[],"description":"Tools and commands that let the agent read and change its own manifest.","kinds":["tools","commands"],"permissions":{"env":[],"fs":[],"http":[],"manifest":true,"process":[]}}"#),
     ("tools-shell", Some("7cca7a0065c7486974241865597e5b30e84c4886d88c812cd977dc0fbc22eb7d"), None, None, r#"{"config":[{"default":["sh","-c"],"doc":"The shell and its arguments, which the model's `command` string follows as one last argument; the program must be granted in `permissions.process`. Set `shell` or `program`, not both.","key":"shell","type":{"list":"string"}},{"doc":"Instead of `shell`: one program, and any arguments that always come first, such as `[\"cargo\"]`, that runs with the model's arguments, each as one argument and through no shell; the program must be granted in `permissions.process`. The tool is then named after the program and takes `args`, a list.","key":"program","type":{"list":"string"}},{"doc":"The tool's name; by default `shell`, or the program's file name with `program`.","key":"name","type":"string"},{"doc":"The directory commands run in, as the hook sees it; by default the first granted directory.","key":"cwd","type":"string"}],"description":"A tool that runs shell commands, or one program with the model's arguments, as the hook is granted.","kinds":["tools"],"permissions":{"env":["PATH","HOME"],"fs":[{"mode":"rw"}],"http":[],"process":["sh"]}}"#),
 ];
-
-/// A component's name, digest, setup presets, settings and info.
-pub(crate) type Published = (
-    &'static str,
-    Option<&'static str>,
-    Option<&'static str>,
-    Option<&'static str>,
-    &'static str,
-);

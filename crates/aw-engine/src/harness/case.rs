@@ -9,7 +9,7 @@ use crate::hooks::{
     CheckRequest, Event, Message, ModelEvent, Part, Question, Request, ResultPart, Role, StopReason, ToolActivity,
     ToolCall, ToolResult, ToolRun, ToolSpec, Usage,
 };
-use aw_data::{HookKind, SourceFile};
+use aw_data::{FileAction, HookKind, SourceFile};
 use serde::Deserialize;
 
 use super::error::HarnessError;
@@ -52,11 +52,11 @@ pub fn find_cases(crate_dir: &Path) -> Result<Vec<PathBuf>, HarnessError> {
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => return Err(HarnessError::io("read", &dir)(source)),
+        Err(source) => return Err(HarnessError::io(FileAction::Read, &dir)(source)),
     };
     let mut cases = Vec::new();
     for entry in entries {
-        let path = entry.map_err(HarnessError::io("read", &dir))?.path();
+        let path = entry.map_err(HarnessError::io(FileAction::Read, &dir))?.path();
         if path.extension().is_some_and(|ext| ext == "toml") {
             cases.push(path);
         }
@@ -68,7 +68,7 @@ pub fn find_cases(crate_dir: &Path) -> Result<Vec<PathBuf>, HarnessError> {
 /// Runs the test case at `case` against `component` and compares the
 /// record of its calls with the case's golden file.
 pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) -> Result<CaseOutcome, HarnessError> {
-    let text = std::fs::read_to_string(case).map_err(HarnessError::io("read", case))?;
+    let text = std::fs::read_to_string(case).map_err(HarnessError::io(FileAction::Read, case))?;
     let file = SourceFile::new(case, text);
     let raw: RawCase = toml::from_str(file.text()).map_err(|error| HarnessError::InvalidCase {
         message: format!("invalid test case: {}", error.message()),
@@ -85,7 +85,7 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
     } else {
         Transcript::from_replies(raw.replies.iter().cloned())
     };
-    let work_dir = tempfile::tempdir().map_err(HarnessError::io("create", std::env::temp_dir()))?;
+    let work_dir = tempfile::tempdir().map_err(HarnessError::io(FileAction::Create, std::env::temp_dir()))?;
     for (name, contents) in &raw.files {
         if !stays_inside(name) {
             let span = file
@@ -101,9 +101,9 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
         }
         let path = work_dir.path().join(name);
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(HarnessError::io("create", dir))?;
+            std::fs::create_dir_all(dir).map_err(HarnessError::io(FileAction::Create, dir))?;
         }
-        std::fs::write(&path, contents).map_err(HarnessError::io("write", &path))?;
+        std::fs::write(&path, contents).map_err(HarnessError::io(FileAction::Write, &path))?;
     }
     let keys = raw
         .keys
@@ -181,12 +181,12 @@ pub async fn run_case(component: &Path, case: &Path, options: &CaseOptions<'_>) 
             write(&golden, &actual)?;
             Ok(CaseOutcome::Recorded)
         }
-        Err(source) => Err(HarnessError::io("read", &golden)(source)),
+        Err(source) => Err(HarnessError::io(FileAction::Read, &golden)(source)),
     }
 }
 
 fn write(path: &Path, text: &str) -> Result<(), HarnessError> {
-    aw_data::write_atomic(path, text.as_bytes()).map_err(HarnessError::io("write", path))
+    aw_data::write_atomic(path, text.as_bytes()).map_err(HarnessError::io(FileAction::Write, path))
 }
 
 /// Whether `name` is a relative path that stays inside the directory it is

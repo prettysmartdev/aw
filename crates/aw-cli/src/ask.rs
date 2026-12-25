@@ -16,13 +16,40 @@ enum Step {
     Interrupt,
 }
 
+/// Raw mode while a question is open. Dropped when the wait for the answer
+/// is given up, it leaves the terminal as it was.
+struct Raw {
+    on: bool,
+}
+
+impl Raw {
+    fn enter() -> io::Result<Self> {
+        crossterm::terminal::enable_raw_mode()?;
+        Ok(Self { on: true })
+    }
+
+    fn leave(mut self) -> io::Result<()> {
+        self.on = false;
+        crossterm::terminal::disable_raw_mode()
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        if self.on {
+            let _ = crossterm::terminal::disable_raw_mode();
+        }
+    }
+}
+
 /// Asks `question` on `stderr`, which must be a terminal, and returns the
-/// index of the answer.
-pub(crate) fn ask(painter: Painter, question: &Question, stderr: &mut impl Write) -> Result<usize, AwError> {
+/// index of the answer. The keys are read off the task, so aw can be ended
+/// while the question waits.
+pub(crate) async fn ask(painter: Painter, question: &Question, stderr: &mut impl Write) -> Result<usize, AwError> {
     let mut selected = question.default.min(question.options.len().saturating_sub(1));
-    crossterm::terminal::enable_raw_mode().map_err(AwError::Terminal)?;
-    let result = pick(painter, question, &mut selected, stderr);
-    let restored = crossterm::terminal::disable_raw_mode();
+    let raw = Raw::enter().map_err(AwError::Terminal)?;
+    let result = pick(painter, question, &mut selected, stderr).await;
+    let restored = raw.leave();
     let picked = result.map_err(AwError::Terminal)?;
     restored.map_err(AwError::Terminal)?;
     if !picked {
@@ -34,7 +61,12 @@ pub(crate) fn ask(painter: Painter, question: &Question, stderr: &mut impl Write
 
 /// Draws the picker and moves `selected` until Enter (true) or Ctrl-C
 /// (false), then clears it.
-fn pick(painter: Painter, question: &Question, selected: &mut usize, stderr: &mut impl Write) -> io::Result<bool> {
+async fn pick(
+    painter: Painter,
+    question: &Question,
+    selected: &mut usize,
+    stderr: &mut impl Write,
+) -> io::Result<bool> {
     let last = question.options.len().saturating_sub(1);
     // Draws the question, and returns the rows it takes.
     let draw = |stderr: &mut dyn Write, selected: usize| -> io::Result<usize> {
@@ -53,7 +85,10 @@ fn pick(painter: Painter, question: &Question, selected: &mut usize, stderr: &mu
     }
     let mut drawn = draw(stderr, *selected)?;
     loop {
-        let step = match event::read()? {
+        let event = tokio::task::spawn_blocking(event::read)
+            .await
+            .map_err(io::Error::other)??;
+        let step = match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let control = key.modifiers.contains(KeyModifiers::CONTROL);
                 match key.code {
