@@ -219,6 +219,10 @@ fn wasi_0_2_components_are_rejected() {
         &format!("{MANIFEST_HEADER}[[hook]]\nname = \"driver\"\nkind = \"driver\"\npath = \"old.wasm\"\n"),
     );
     snapshot!("wasi_0_2", transcript(&home, aw(&home).arg("run")));
+    snapshot!(
+        "wasi_0_2_inspect",
+        transcript(&home, aw(&home).args(["inspect", "old.wasm"]))
+    );
 }
 
 #[test]

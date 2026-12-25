@@ -647,7 +647,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0304",
         summary: "a WASI 0.2 component",
-        explanation: r#"The component targets WASI 0.2. aw runs WASI 0.3 components only; rebuild it for `wasm32-wasip3`."#,
+        explanation: r#"The component targets WASI 0.2. aw runs WASI 0.3 components only: build it as a WASI 0.3 component for the `wasm32-wasip3` target."#,
     },
     ErrorDoc {
         code: "AW0305",

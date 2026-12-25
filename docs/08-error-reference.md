@@ -435,7 +435,7 @@ A component's bytes do not match the `sha256` in its manifest entry (or, for a d
 The file is a core WebAssembly module or not WebAssembly at all. Build it as a WASI 0.3 component for the `wasm32-wasip3` target.
 
 ## AW0304
-The component targets WASI 0.2. aw runs WASI 0.3 components only; rebuild it for `wasm32-wasip3`.
+The component targets WASI 0.2. aw runs WASI 0.3 components only: build it as a WASI 0.3 component for the `wasm32-wasip3` target.
 
 ## AW0305
 The hook's `kind` names a kind its component does not export, for example `kind = "model"` for a component without `aw:hooks/model`. `kind` only narrows the kinds a component exports; `aw inspect` lists them. Leave `kind` out to use them all.

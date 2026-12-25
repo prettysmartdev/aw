@@ -13,4 +13,4 @@ error[AW0304]: component of hook `driver` targets WASI 0.2 (it imports `wasi:cli
 4 | [[hook]]
 5 | name = "driver"
   |
-help: rebuild it for the wasm32-wasip3 target
+help: build it as a WASI 0.3 component for the wasm32-wasip3 target

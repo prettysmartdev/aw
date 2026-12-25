@@ -980,13 +980,14 @@ fn inspect_code(error: &InspectError) -> (&'static str, ExitClass) {
 /// The fix for a component that needs a newer aw.
 const NEWER_AW: &str = "update aw, or use a version of the component built for this aw";
 
+/// The fix for a file that is no component aw can run.
+const BUILD_WASI_03: &str = "build it as a WASI 0.3 component for the wasm32-wasip3 target";
+
 fn inspect_help(error: &InspectError) -> String {
     match error {
         InspectError::NotFound { .. } => "check the path, or build the component first".to_string(),
         InspectError::Read { path, .. } => format!("check that {} is readable", path.display()),
-        InspectError::NotAComponent { .. } | InspectError::Wasi02 { .. } => {
-            "build it as a WASI 0.3 component for the wasm32-wasip3 target".to_string()
-        }
+        InspectError::NotAComponent { .. } | InspectError::Wasi02 { .. } => BUILD_WASI_03.to_string(),
         InspectError::Invalid { .. } => "rebuild the component: the file may be truncated or corrupt".to_string(),
         InspectError::Metadata { source, .. } if source.needs_newer_aw() => NEWER_AW.to_string(),
         InspectError::Metadata { .. } => {
@@ -1265,10 +1266,7 @@ fn engine_help(error: &EngineError) -> Option<String> {
             pinned_by: PinnedBy::Release,
             ..
         } => "reinstall aw: its default components must not be modified".to_string(),
-        EngineError::NotAComponent { .. } => {
-            "build it as a WASI 0.3 component for the wasm32-wasip3 target".to_string()
-        }
-        EngineError::Wasi02 { .. } => "rebuild it for the wasm32-wasip3 target".to_string(),
+        EngineError::NotAComponent { .. } | EngineError::Wasi02 { .. } => BUILD_WASI_03.to_string(),
         EngineError::MissingExport { .. } => {
             "narrow `kind` to kinds the component exports, as `aw inspect` lists them, or leave `kind` out".to_string()
         }
@@ -2526,7 +2524,7 @@ mod tests {
                 }),
                 "AW0304",
                 Integrity,
-                "wasm32-wasip3",
+                "build it as a WASI 0.3 component for the wasm32-wasip3 target",
             ),
             (
                 e(EngineError::MissingExport {
