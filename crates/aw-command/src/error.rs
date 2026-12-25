@@ -1261,7 +1261,9 @@ fn engine_help(error: &EngineError) -> Option<String> {
             pinned_by: PinnedBy::Manifest,
             actual,
             ..
-        } => format!("if the component changed on purpose, update the manifest:\nsha256 = \"{actual}\""),
+        } => format!(
+            "if the component changed on purpose, update the manifest, then pin the new digest with `aw update`:\nsha256 = \"{actual}\""
+        ),
         EngineError::DigestMismatch {
             pinned_by: PinnedBy::Release,
             ..
@@ -2495,7 +2497,7 @@ mod tests {
                 }),
                 "AW0302",
                 Integrity,
-                "sha256 = ",
+                "update the manifest, then pin the new digest with `aw update`:\nsha256 = ",
             ),
             (
                 e(EngineError::DigestMismatch {

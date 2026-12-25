@@ -637,7 +637,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0302",
         summary: "a component does not match its sha256",
-        explanation: r#"A component's bytes do not match the `sha256` in its manifest entry (or, for a default hook, the digest the release pins). Update `sha256` if the change is expected."#,
+        explanation: r#"A component's bytes do not match the `sha256` in its manifest entry (or, for a default hook, the digest the release pins). If the change is expected, update `sha256`, then run `aw update` to pin the new digest in the lock file."#,
     },
     ErrorDoc {
         code: "AW0303",

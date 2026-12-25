@@ -429,7 +429,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
 A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest.
 
 ## AW0302
-A component's bytes do not match the `sha256` in its manifest entry (or, for a default hook, the digest the release pins). Update `sha256` if the change is expected.
+A component's bytes do not match the `sha256` in its manifest entry (or, for a default hook, the digest the release pins). If the change is expected, update `sha256`, then run `aw update` to pin the new digest in the lock file.
 
 ## AW0303
 The file is a core WebAssembly module or not WebAssembly at all. Build it as a WASI 0.3 component for the `wasm32-wasip3` target.
