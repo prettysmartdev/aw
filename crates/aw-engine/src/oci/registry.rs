@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use super::Attempt;
 use crate::error::FetchFailure;
+use crate::net::tls_config;
 
 /// The manifest formats a component artifact may use.
 const MANIFEST_TYPES: &str =
@@ -66,8 +67,11 @@ pub(crate) struct Registry {
 
 impl Registry {
     /// A client sending `auth`'s credentials to their registries only.
-    pub(crate) fn new(auth: RegistryAuth) -> Result<Self, reqwest::Error> {
+    pub(crate) fn new(auth: RegistryAuth) -> Result<Self, ClientError> {
+        let mut tls = tls_config(roots()?);
+        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
         let client = Client::builder()
+            .tls_backend_preconfigured(tls)
             .user_agent(concat!("aw/", env!("CARGO_PKG_VERSION")))
             .redirect(redirect_policy())
             .connect_timeout(CONNECT_TIMEOUT)
@@ -240,6 +244,32 @@ impl Registry {
         let body: Token = serde_json::from_slice(&body).map_err(|_| denied())?;
         body.token.or(body.access_token).ok_or_else(denied)
     }
+}
+
+/// Why there is no client to pull with.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ClientError {
+    /// The system has root certificates and none can be used.
+    #[error("none of the system's root certificates is valid")]
+    Roots,
+    /// The HTTP client could not be built.
+    #[error(transparent)]
+    Http(#[from] reqwest::Error),
+}
+
+/// The roots a registry is verified against: Mozilla's, built in, and the
+/// system's, so a registry behind a company's own authority works. System
+/// roots that cannot be read or parsed are skipped, unless all are invalid.
+fn roots() -> Result<rustls::RootCertStore, ClientError> {
+    let mut roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.into(),
+    };
+    let native = rustls_native_certs::load_native_certs();
+    let (valid, invalid) = roots.add_parsable_certificates(native.certs);
+    if valid == 0 && invalid > 0 {
+        return Err(ClientError::Roots);
+    }
+    Ok(roots)
 }
 
 /// How many redirects one request follows, as reqwest's default policy does.

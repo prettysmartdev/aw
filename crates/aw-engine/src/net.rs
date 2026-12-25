@@ -203,14 +203,7 @@ pub(crate) async fn send(
             let roots = rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.into(),
             };
-            // rustls 0.23.49 deprecates `builder()` and the ring provider
-            // (no post-quantum key exchange). Moving to aws-lc-rs is a
-            // separate decision; until then keep the implicit ring provider.
-            #[allow(deprecated)]
-            let config = rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config(roots)));
             let name = server_name(&host)?;
             Box::new(connector.connect(name, stream).await.map_err(Error::Tls)?)
         } else {
@@ -299,6 +292,18 @@ pub(crate) async fn send(
 
 trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin + 'static {}
 impl<T> Stream for T where T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin + 'static {}
+
+/// The TLS settings of every connection the host makes, for a hook or to a
+/// registry: servers are verified against `roots`.
+pub(crate) fn tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
+    // rustls 0.23.49 deprecates `builder()` and the ring provider
+    // (no post-quantum key exchange). Moving to aws-lc-rs is a
+    // separate decision; until then keep the implicit ring provider.
+    #[allow(deprecated)]
+    rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
 
 /// The TLS name of `host`: an address, brackets removed, or a DNS name.
 fn server_name(host: &str) -> Result<rustls::pki_types::ServerName<'static>, Error> {
