@@ -76,7 +76,7 @@ pub struct ComponentStore {
 pub struct FetchedComponent {
     /// Its bytes.
     pub bytes: Vec<u8>,
-    /// Their digest.
+    /// Their digest, checked against them.
     pub digest: Digest,
     /// Where they are cached.
     pub path: PathBuf,
@@ -238,8 +238,14 @@ impl ComponentStore {
             compiled: 0,
         };
         for hook in manifest.hooks() {
-            let (bytes, path) = match &hook.source {
-                SourceRef::Path { resolved, .. } => (read(hook, resolved)?, resolved.clone()),
+            // The digest is always that of these very bytes: a fetched
+            // component's was computed from them when they were read.
+            let (bytes, digest, path) = match &hook.source {
+                SourceRef::Path { resolved, .. } => {
+                    let bytes = read(hook, resolved)?;
+                    let digest = Digest::of(&bytes);
+                    (bytes, digest, resolved.clone())
+                }
                 SourceRef::Oci { .. } => {
                     let component = fetched
                         .remove(&hook.name)
@@ -247,10 +253,9 @@ impl ComponentStore {
                             hook: HookRef::of(hook),
                             path: self.blobs.dir().to_path_buf(),
                         })?;
-                    (component.bytes, component.path)
+                    (component.bytes, component.digest, component.path)
                 }
             };
-            let digest = Digest::of(&bytes);
             check_pins(hook, &digest, lock, policy)?;
             if matches!(hook.origin, HookOrigin::Manifest(_)) {
                 lock.set(&hook.name, hook.source.written(), digest);
