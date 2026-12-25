@@ -429,14 +429,14 @@ impl Reloader<'_> {
             None => Some(history.save(&base, &text).map_err(history_failed)?),
             Some(_) => None,
         };
-        let written = aw_data::write_atomic(&path, text.as_bytes())
+        let written = aw_data::rewrite_atomic(&path, text.as_bytes())
             .map_err(AwError::io(FileAction::Write, &path))
             .and_then(|()| match lock_changed {
                 true => lock.save(&lock_path).map_err(AwError::from),
                 false => Ok(()),
             });
         if let Err(error) = written {
-            let _ = aw_data::write_atomic(&path, base.as_bytes());
+            let _ = aw_data::rewrite_atomic(&path, base.as_bytes());
             if let Some(number) = backup {
                 let _ = history.remove(number);
             }

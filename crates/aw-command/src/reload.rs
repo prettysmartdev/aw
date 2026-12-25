@@ -715,11 +715,11 @@ impl<'r> Reloader<'r> {
             });
             return;
         }
-        let restored = aw_data::write_atomic(&path, text.as_bytes())
+        let restored = aw_data::rewrite_atomic(&path, text.as_bytes())
             .map_err(AwError::io(FileAction::Write, &path))
             .and_then(|()| match lock {
                 Some(bytes) => {
-                    aw_data::write_atomic(&lock_path, bytes).map_err(AwError::io(FileAction::Write, &lock_path))
+                    aw_data::rewrite_atomic(&lock_path, bytes).map_err(AwError::io(FileAction::Write, &lock_path))
                 }
                 None => match std::fs::remove_file(&lock_path) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {

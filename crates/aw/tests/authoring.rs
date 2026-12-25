@@ -66,6 +66,34 @@ fn an_added_fetch_tool_shows_its_pattern_grant() {
     assert!(check.contains("http *:443 (pattern)"), "{check}");
 }
 
+#[cfg(unix)]
+#[test]
+fn adding_to_a_linked_manifest_writes_the_files_the_links_lead_to() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = TestHome::new();
+    let kept = home.root().join("dotfiles");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("aw.toml"), agent()).unwrap();
+    std::fs::write(kept.join("aw.lock"), "version = 1\n").unwrap();
+    for name in ["aw.toml", "aw.lock"] {
+        std::fs::set_permissions(kept.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(kept.join(name), home.work_dir().join(name)).unwrap();
+    }
+    let fs = component("aw-tools-fs");
+    aw(&home).args(["add", fs.to_str().unwrap(), "-y"]).assert().success();
+    for name in ["aw.toml", "aw.lock"] {
+        assert_eq!(
+            std::fs::read_link(home.work_dir().join(name)).unwrap(),
+            kept.join(name),
+            "still a link"
+        );
+        let text = std::fs::read_to_string(kept.join(name)).unwrap();
+        assert!(text.contains("aw-tools-fs"), "{name}: {text}");
+        let mode = kept.join(name).metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
+}
+
 #[test]
 fn add_pins_the_component_and_grants_only_what_is_accepted() {
     let home = TestHome::new();

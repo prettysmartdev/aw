@@ -11,10 +11,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// processes sharing a cache, each write their own temporary file, so every
 /// write succeeds and the last rename wins with a whole file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_through(path, bytes, false)
+    write_through(path, bytes, false, None)
 }
 
-fn write_through(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+/// [`write_atomic`] for a file the user keeps, a manifest or its lock: what
+/// it holds changes, not what it is. A link stays a link, and the regular
+/// file it leads to is replaced; the file keeps its permissions. A path that
+/// leads to no regular file is written as [`write_atomic`] writes it, so a
+/// link to nothing never creates a file where it points.
+pub fn rewrite_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {
+            write_through(&path.canonicalize()?, bytes, false, Some(metadata.permissions()))
+        }
+        _ => write_atomic(path, bytes),
+    }
+}
+
+/// Writes through a temporary file: with `private`, for the owner only, in
+/// directories created so; with `keep`, with those permissions.
+fn write_through(path: &Path, bytes: &[u8], private: bool, keep: Option<std::fs::Permissions>) -> io::Result<()> {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().unwrap_or(Path::new("."));
     if private {
@@ -27,12 +43,16 @@ fn write_through(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let temp = dir.join(format!(".{file_name}.{}.{write}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
-    if private {
+    // Nobody else opens the file before it has the permissions to keep.
+    if private || keep.is_some() {
         owner_only(&mut options);
     }
     let written = options
         .open(&temp)
         .and_then(|mut file| {
+            if let Some(permissions) = keep {
+                file.set_permissions(permissions)?;
+            }
             file.write_all(bytes)?;
             file.sync_all()
         })
@@ -72,7 +92,7 @@ pub fn owner_only(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptio
 /// [`write_atomic`] for a file only its owner may read: missing parent
 /// directories are created `0700` and the file `0600`.
 pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_through(path, bytes, true)
+    write_through(path, bytes, true, None)
 }
 
 /// Creates `dir` and its missing parents, and makes `dir` readable and
@@ -182,6 +202,41 @@ mod tests {
         write_atomic(&path, b"two").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewritten_file_keeps_its_link_and_its_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("dotfiles/aw.toml");
+        write_atomic(&kept, b"one").unwrap();
+        std::fs::create_dir(dir.path().join("project")).unwrap();
+        let link = dir.path().join("project/aw.toml");
+        symlink("../dotfiles/aw.toml", &link).unwrap();
+        for mode in [0o600, 0o640, 0o666] {
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(mode)).unwrap();
+            rewrite_atomic(&link, format!("mode {mode:o}").as_bytes()).unwrap();
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("../dotfiles/aw.toml"));
+            assert_eq!(std::fs::read(&kept).unwrap(), format!("mode {mode:o}").as_bytes());
+            assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, mode);
+        }
+        for dir in [link.parent().unwrap(), kept.parent().unwrap()] {
+            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1, "no temporary file is left");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_a_link_to_no_file_replaces_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("aw.lock");
+        let nowhere = dir.path().join("elsewhere");
+        std::os::unix::fs::symlink(&nowhere, &link).unwrap();
+        rewrite_atomic(&link, b"text").unwrap();
+        assert!(!nowhere.exists(), "nothing is created where the link pointed");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_file());
+        assert_eq!(std::fs::read(&link).unwrap(), b"text");
     }
 
     #[test]

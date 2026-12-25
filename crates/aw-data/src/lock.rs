@@ -236,9 +236,10 @@ impl Lockfile {
         text
     }
 
-    /// Writes the lock file to `path`, replacing it atomically.
+    /// Writes the lock file to `path` atomically: a link stays one, and the
+    /// file keeps its permissions.
     pub fn save(&self, path: &Path) -> Result<(), LockError> {
-        crate::fs::write_atomic(path, self.to_toml().as_bytes()).map_err(|source| LockError::Io {
+        crate::fs::rewrite_atomic(path, self.to_toml().as_bytes()).map_err(|source| LockError::Io {
             action: FileAction::Write,
             path: path.to_path_buf(),
             source,
@@ -269,6 +270,23 @@ mod tests {
             Some(&Digest::of(b"tree"))
         );
         assert_eq!(loaded.plugin_pin("acme.tools", "./elsewhere"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_a_linked_lock_a_link_and_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (kept, link) = (dir.path().join("kept.lock"), dir.path().join("aw.lock"));
+        let mut lock = Lockfile::default();
+        lock.save(&kept).unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&kept, &link).unwrap();
+        lock.set("model", "hooks/model.wasm", Digest::of(b"model"));
+        lock.save(&link).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), kept);
+        assert_eq!(Lockfile::load(&kept).unwrap(), lock);
+        assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

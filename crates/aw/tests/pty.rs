@@ -1862,6 +1862,48 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     assert_eq!(exit_code(&mut aw), 0);
 }
 
+#[test]
+fn edits_to_a_linked_manifest_change_the_file_it_leads_to() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, &manifest_tools());
+    let running = manifest(&home);
+    let link = home.work_dir().join("aw.toml");
+    let kept = home.root().join("dotfiles.toml");
+    std::fs::rename(&link, &kept).unwrap();
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&kept, &link).unwrap();
+    let assert_kept = |text: &str| {
+        assert_eq!(std::fs::read_link(&link).unwrap(), kept, "still a link");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
+        assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    };
+    fake.push([
+        Reply::tool_use("manifest_remove_hook", serde_json::json!({"hook": "fs"})),
+        Reply::fixture("done"),
+    ]);
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+    aw.send("you do not need files\r").unwrap();
+    expect(&mut aw, "manifest reloaded: fs removed");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    let edited = manifest(&home);
+    assert!(!edited.contains(FS_GRANT));
+    assert_kept(&edited);
+
+    aw.send("/manifest undo\r").unwrap();
+    expect(&mut aw, "Apply?");
+    aw.send("y\r").unwrap();
+    expect(&mut aw, "undid the last manifest edit (widening change)");
+    expect(&mut aw, PROMPT);
+    assert_kept(&running);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
 /// Waits for every one of `texts`, in any order: aw writes hooks' text and
 /// draws the prompt from one task and tells the terminal its state from
 /// another, so their order is not fixed.

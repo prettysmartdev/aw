@@ -201,7 +201,7 @@ impl AddCommand {
         // not leave the new entry behind unpinned.
         let lock_path = lock_path(&self.manifest);
         let mut lock = Lockfile::load(&lock_path)?;
-        aw_data::write_atomic(&self.manifest, text.as_bytes())
+        aw_data::rewrite_atomic(&self.manifest, text.as_bytes())
             .map_err(AwError::io(FileAction::Write, &self.manifest))?;
         lock.set(&hook.name, hook.source.written(), info.digest);
         lock.save(&lock_path)?;

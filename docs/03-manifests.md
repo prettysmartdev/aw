@@ -492,7 +492,7 @@ Setting up an agent with `aw init` or the first run asks whether to add this hoo
 
 The grant is itself widening, and it is never one of aw's defaults. Each batch of edits goes through the same comparison as a reload. A narrowing or neutral batch is written straight away. aw asks before writing a widening batch (``? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:``), even when a gate allows every tool call. Once written, a batch takes effect at the next boundary that can take it. The tool tells the model when to expect it. Without a chat it is refused ([AW0230](08-error-reference.md#aw0230)) and the hook is told to ask you to make the change yourself. Either way, the reload that follows does not ask again.
 
-- aw writes only the manifest file it runs. It keeps the file's comments and the order of its keys and hooks, and writes the file and its lock atomically.
+- aw writes only the manifest file it runs. It keeps the file's comments and the order of its keys and hooks, and writes the file and its lock atomically. Where one of them is a link, the file it leads to is written and the link stays, and both keep their permissions.
 - No hook may edit its own entry, or any entry that holds `manifest`, before or after the edit ([AW0234](08-error-reference.md#aw0234)).
 - If the file changed on disk since aw last read or wrote it, nothing is written ([AW0235](08-error-reference.md#aw0235)). Once the disk change reloads, ask again.
 - Hooks below the file, aw's defaults, can be removed (through `[aw] remove`) but not edited. Add an entry with `replace = true` first ([AW0142](08-error-reference.md#aw0142)).
