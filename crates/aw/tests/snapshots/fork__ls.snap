@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/fork.rs
+expression: "transcript(&home, aw(&home).arg(\"ls\"))"
+---
+exit: 0
+--- stdout
+broken       [TMP]/home/manifests/broken.toml
+work-fork-1  [TMP]/home/manifests/work-fork-1.toml  forked from aw.toml
+work-fork-2  [TMP]/home/manifests/work-fork-2.toml  forked from [TMP]/home/manifests/work-fork-1.toml
+--- stderr
