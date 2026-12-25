@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::Deserialize;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use crate::config::{ConfigPath, ResolvedConfig, Shape};
 use crate::config_keys::{ConfigProblem, ConfigType, check_value};
@@ -254,6 +254,19 @@ impl RawSetting {
 }
 
 impl SettingType {
+    /// The type as a component's `aw:metadata` writes it, such as
+    /// `{"enum": ["low", "high"]}`.
+    pub fn declared(&self) -> Json {
+        match self {
+            SettingType::String => json!("string"),
+            SettingType::Bool => json!("bool"),
+            SettingType::Int => json!("int"),
+            SettingType::Float => json!("float"),
+            SettingType::Enum(values) => json!({ "enum": values }),
+            SettingType::Json => json!("json"),
+        }
+    }
+
     /// What the type is, for messages: `a whole number`.
     pub fn expected(&self) -> String {
         match self {

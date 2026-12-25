@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::component::ComponentArg;
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice};
+use crate::structured::{ComponentSource, Permission, SetupPreset};
 use crate::target::ManifestTarget;
 
 /// What `aw inspect` shows.
@@ -67,22 +68,30 @@ impl InspectCommandBuilder {
 pub struct Inspection {
     /// The file as the user knows its path, or the registry source.
     pub path: String,
+    /// Where it comes from: what [`path`](Self::path) shows.
+    pub source: ComponentSource,
     /// The SHA-256 of its bytes.
     pub sha256: String,
     /// Its size in bytes.
     pub size: u64,
     /// The `aw:hooks` package its hook interfaces are from.
     pub world: String,
+    /// The version of that package.
+    pub hooks_version: String,
     /// The hooks it exports.
     pub hooks: Vec<InspectedHook>,
     /// Every interface it imports.
     pub imports: Vec<String>,
     /// The permissions it asks for, one capability each.
     pub requested: Vec<String>,
+    /// The permissions it asks for, field by field, in the same order.
+    pub requested_permissions: Vec<Permission>,
     /// Its setup presets, one each: what `aw add` and `aw init` would let
     /// it contact and which variable it would read, as
     /// `Anthropic: api.anthropic.com:443 with $ANTHROPIC_API_KEY`.
     pub setup: Vec<String>,
+    /// Its setup presets, field by field, in the same order.
+    pub setup_presets: Vec<SetupPreset>,
     /// The tools it offers, listed without config or grants: empty when it
     /// is no tools hook or offers none, none when it could not list them.
     pub tools: Option<Vec<InspectedTool>>,
@@ -102,6 +111,10 @@ pub struct InspectedSetting {
     pub key: String,
     /// What it takes, as `a string` or `one of low, high`.
     pub takes: String,
+    /// Its type, as the component declares it: `"string"` or
+    /// `{"enum": ["low", "high"]}`.
+    #[serde(rename = "type")]
+    pub ty: serde_json::Value,
     /// Its default, as config holds it.
     pub default: Option<String>,
     /// The flag that sets it, without `--`.
@@ -141,9 +154,16 @@ pub struct InspectedConfigKey {
     pub key: String,
     /// What it takes, as `a list of strings`.
     pub takes: String,
+    /// Its type, as the component declares it: `{"list": "string"}`.
+    #[serde(rename = "type")]
+    pub ty: serde_json::Value,
     /// Its default as a manifest writes it, or in words when it is worked
     /// out at run time.
     pub default: Option<String>,
+    /// Its default, when it is fixed.
+    pub default_value: Option<serde_json::Value>,
+    /// Its default in words, when it is worked out at run time.
+    pub default_doc: Option<String>,
     /// Whether the hook cannot start without it.
     pub required: bool,
     /// Whether it takes a secret reference anywhere, written as
@@ -167,7 +187,10 @@ impl InspectedConfigKey {
         InspectedConfigKey {
             key: decl.key.clone(),
             takes: decl.ty.described(),
+            ty: decl.ty.declared(),
             default: decl.default_text(),
+            default_value: decl.default.clone(),
+            default_doc: decl.default_doc.clone(),
             required: decl.required,
             secret: decl.ty.takes_secrets(),
             secret_positions: decl.ty.secret_positions(&aw_data::ConfigPath::key(&decl.key)),
@@ -224,6 +247,8 @@ pub struct InspectedTool {
     pub name: String,
     /// The first sentence of its description.
     pub description: String,
+    /// Its whole description, as the model reads it.
+    pub full_description: String,
 }
 
 impl Inspection {
@@ -305,9 +330,18 @@ impl InspectCommand {
         };
         let report = Inspection {
             path: display_path(&info.path, &self.env),
+            source: match &self.component {
+                ComponentArg::File(path) => ComponentSource::File {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                ComponentArg::Registry { written, .. } => ComponentSource::Registry {
+                    source: written.clone(),
+                },
+            },
             sha256: info.digest.to_string(),
             size: info.size,
             world: format!("aw:hooks@{}", ComponentInfo::hooks_version()),
+            hooks_version: ComponentInfo::hooks_version().to_string(),
             hooks: info
                 .hooks
                 .iter()
@@ -318,6 +352,7 @@ impl InspectCommand {
                 .collect(),
             imports: info.imports.clone(),
             requested: info.metadata.permissions.iter().map(ToString::to_string).collect(),
+            requested_permissions: info.metadata.permissions.iter().map(Permission::from).collect(),
             setup: info
                 .metadata
                 .setup
@@ -329,6 +364,12 @@ impl InspectCommand {
                         crate::models::reach(preset, &self.env)
                     )
                 })
+                .collect(),
+            setup_presets: info
+                .metadata
+                .setup
+                .iter()
+                .map(|preset| SetupPreset::of(preset, &self.env))
                 .collect(),
             tools,
             settings: info
@@ -343,6 +384,7 @@ impl InspectCommand {
                         (aw_data::SettingType::Json, Some(ty)) => format!("{}, as JSON", ty.described()),
                         _ => decl.ty.expected(),
                     },
+                    ty: decl.ty.declared(),
                     default: decl.default.as_ref().map(aw_data::settings::encode),
                     flag: decl.flag.clone(),
                     command: decl.command.clone().filter(|_| decl.runtime),
@@ -390,6 +432,7 @@ async fn tools(component: &Path, cache: &Path) -> Result<Vec<InspectedTool>, Str
         .into_iter()
         .map(|tool| InspectedTool {
             description: first_sentence(&tool.description),
+            full_description: tool.description,
             name: tool.name,
         })
         .collect())

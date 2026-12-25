@@ -551,6 +551,158 @@ fn config_section(text: &str) -> String {
     text[start + 1..end].to_string()
 }
 
+/// The JSON `aw args` prints.
+fn json_of(home: &TestHome, args: &[&str]) -> serde_json::Value {
+    let output = aw(home).args(args).env("ANTHROPIC_API_KEY", SECRET).output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(!stdout.contains(SECRET), "{stdout}");
+    serde_json::from_str(&stdout).unwrap()
+}
+
+/// The entry of `list` whose `field` is `name`.
+#[track_caller]
+fn named<'a>(list: &'a serde_json::Value, field: &str, name: &str) -> &'a serde_json::Value {
+    let found = list.as_array().unwrap().iter().find(|entry| entry[field] == name);
+    found.unwrap_or_else(|| panic!("no {name} in {list}"))
+}
+
+#[test]
+fn check_json_gives_each_hook_field_by_field() {
+    let home = TestHome::new();
+    let anthropic = entry(
+        "anthropic",
+        "model",
+        "aw-model-anthropic",
+        r#"config = { model = "m-1", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "rw" }, { host = "{add-dir}" }], http = ["*:443"], env = ["LANG"] }"#,
+    );
+    let fetch = entry("fetch", "tools", "aw-tools-fetch", r#"stack = "web""#);
+    let guarded = with_metadata(
+        &aw_test::fixture("tools"),
+        r#"{"aw":1,"settings":[{"key":"token","doc":"T.","type":"string","secret":true}]}"#,
+    );
+    std::fs::write(home.work_dir().join("guarded.wasm"), guarded).unwrap();
+    let guarded = r#"
+[[hook]]
+name = "guarded"
+path = "guarded.wasm"
+config = { token = { env = "ANTHROPIC_API_KEY" } }
+"#;
+    home.write("aw.toml", &agent(&format!("{anthropic}{fetch}{guarded}")));
+    let work = home.work_dir().canonicalize().unwrap();
+    let granted = serde_json::json!([
+        {"kind": "fs", "host": work, "guest": "/work", "mode": "read-write"},
+        {"kind": "add-dir", "mode": "read-only"},
+        {"kind": "http", "host": "*", "port": 443},
+        {"kind": "env", "var": "LANG"},
+    ]);
+    let references = serde_json::json!([{"var": "ANTHROPIC_API_KEY", "path": "api_key"}]);
+
+    // Not approved, nothing is loaded: what only the component says is null.
+    let output = aw_untrusted(&home).args(["check", "--json"]).output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["approval"], "not-approved");
+    let hook = named(&report["hooks"], "name", "anthropic");
+    assert_eq!(hook["kinds"], serde_json::json!(["model"]));
+    assert_eq!(hook["granted_permissions"], granted);
+    assert_eq!(hook["secret_references"], references);
+    for unknown in ["sha256", "ungranted_permissions", "setting_values"] {
+        assert_eq!(hook.get(unknown), Some(&serde_json::Value::Null), "{unknown}: {hook}");
+    }
+    let guarded = named(&report["hooks"], "name", "guarded");
+    assert_eq!(guarded.get("kinds"), Some(&serde_json::Value::Null), "{guarded}");
+
+    let report = json_of(&home, &["check", "-m", "aw.toml", "--json"]);
+    let path = std::path::PathBuf::from(report["manifest_path"].as_str().unwrap());
+    assert!(path.is_absolute(), "{path:?}");
+    assert_eq!(path.canonicalize().unwrap(), work.join("aw.toml"));
+    let hook = named(&report["hooks"], "name", "anthropic");
+    assert_eq!(hook["kinds"], serde_json::json!(["model"]));
+    assert_eq!(hook["stack"], "main");
+    let sha256 = hook["sha256"].as_str().unwrap();
+    assert_eq!(sha256.len(), 64, "{sha256}");
+    assert!(sha256.starts_with(hook["digest"].as_str().unwrap()));
+    assert_eq!(hook["granted_permissions"], granted);
+    assert_eq!(hook["grants"].as_array().unwrap().len(), 4);
+    assert_eq!(hook["ungranted_permissions"], serde_json::json!([]));
+    assert_eq!(hook["secret_references"], references);
+    assert_eq!(
+        hook["setting_values"],
+        serde_json::json!([
+            {"key": "model", "value": "m-1", "secret": false, "source": "manifest", "flag": "model", "command": "model"},
+            {"key": "effort", "value": null, "secret": false, "source": null, "flag": "effort", "command": "effort"},
+        ])
+    );
+    assert_eq!(hook["settings"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        named(&report["hooks"], "name", "guarded")["setting_values"],
+        serde_json::json!([
+            {"key": "token", "value": null, "secret": true, "source": "manifest", "flag": null, "command": null},
+        ])
+    );
+    let fetch = named(&report["hooks"], "name", "fetch");
+    assert_eq!(fetch["kind"], "tools/web", "the text stays");
+    assert_eq!(fetch["kinds"], serde_json::json!(["tools"]));
+    assert_eq!(fetch["stack"], "web");
+    let ungranted = &fetch["ungranted_permissions"];
+    assert_eq!(
+        *named(ungranted, "kind", "http"),
+        serde_json::json!({"kind": "http", "host": "*", "port": 443})
+    );
+}
+
+#[test]
+fn inspect_json_gives_each_part_field_by_field() {
+    let home = TestHome::new();
+    let file = component("aw-model-anthropic");
+    let report = json_of(&home, &["inspect", "--json", file.to_str().unwrap()]);
+    let source = &report["source"];
+    assert_eq!(source["kind"], "file");
+    let path = Path::new(source["path"].as_str().unwrap());
+    assert_eq!(path.canonicalize().unwrap(), file.canonicalize().unwrap());
+    let version = report["hooks_version"].as_str().unwrap();
+    assert_eq!(report["world"], format!("aw:hooks@{version}"));
+    assert_eq!(
+        report["requested_permissions"],
+        serde_json::json!([{"kind": "http", "host": "api.anthropic.com", "port": 443}])
+    );
+    // The endpoint is where the test's variables move it.
+    assert_eq!(
+        report["setup_presets"],
+        serde_json::json!([{
+            "id": "anthropic",
+            "label": "Anthropic",
+            "permissions": [
+                {"kind": "http", "host": "127.0.0.1", "port": 9},
+                {"kind": "scheme", "scheme": "http"},
+            ],
+            "key_var": "ANTHROPIC_API_KEY",
+        }])
+    );
+    let efforts = serde_json::json!({"enum": ["low", "medium", "high", "xhigh", "max"]});
+    assert_eq!(named(&report["settings"], "key", "effort")["type"], efforts);
+    let key = |name| named(&report["config"], "key", name);
+    assert_eq!(key("api_key")["type"], "secret");
+    assert_eq!(key("max_tokens")["type"], "int");
+    assert_eq!(key("max_tokens")["default"], "64000", "the text stays");
+    assert_eq!(key("max_tokens")["default_value"], 64000);
+    assert_eq!(key("max_tokens")["default_doc"], serde_json::Value::Null);
+
+    let fetch = json_of(
+        &home,
+        &["inspect", "--json", component("aw-tools-fetch").to_str().unwrap()],
+    );
+    assert_eq!(
+        named(&fetch["config"], "key", "headers")["type"],
+        serde_json::json!({"map": {"map": "secret"}})
+    );
+    let tool = named(&fetch["tools"], "name", "fetch");
+    let (first, full) = (&tool["description"], &tool["full_description"]);
+    assert!(full.as_str().unwrap().len() > first.as_str().unwrap().len(), "{tool}");
+}
+
 #[test]
 fn check_warns_about_each_unset_variable_and_still_passes() {
     let home = TestHome::new();
