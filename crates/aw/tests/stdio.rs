@@ -10,8 +10,8 @@ mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use aw_test::openresponses::check_line;
 use aw_test::{FakeAnthropic, Reply, TestHome};
@@ -40,12 +40,35 @@ fn manifest(home: &TestHome, fake: &FakeAnthropic) {
     );
 }
 
-/// A client of `aw -s`: its stdin, and its stdout lines as they come.
+/// How long one exchange may take: from the wait for an answer to its last
+/// line. The first run compiles every component.
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How long aw may take to exit, and to close its output, once it is told to.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A client of `aw -s`: its stdin, and its stdout and stderr lines, both
+/// read as they come so that aw never waits for room in a pipe.
 struct Client {
     child: Child,
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
+    errors: Receiver<String>,
     seen: Vec<Value>,
+}
+
+/// The lines of `pipe`, read on a thread until it closes.
+fn lines(pipe: impl Read + Send + 'static) -> Receiver<String> {
+    let (sender, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(pipe).lines() {
+            let Ok(line) = line else { break };
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    lines
 }
 
 impl Client {
@@ -66,21 +89,14 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (sender, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
         let stdin = child.stdin.take();
+        let stdout = lines(child.stdout.take().unwrap());
+        let stderr = lines(child.stderr.take().unwrap());
         Self {
             child,
             stdin,
-            lines,
+            lines: stdout,
+            errors: stderr,
             seen: Vec::new(),
         }
     }
@@ -98,15 +114,15 @@ impl Client {
     }
 
     /// The lines up to and including the first of type `kind`, each
-    /// checked against the schema.
+    /// checked against the schema, all within [`EXCHANGE_TIMEOUT`].
     fn until(&mut self, kind: &str) -> Vec<Value> {
+        let deadline = Instant::now() + EXCHANGE_TIMEOUT;
         let mut lines = Vec::new();
         loop {
-            // The first run compiles every component.
-            let line = self
-                .lines
-                .recv_timeout(Duration::from_secs(180))
-                .unwrap_or_else(|error| panic!("waiting for {kind} after {lines:?}: {error}"));
+            let line = match self.lines.recv_timeout(left(deadline)) {
+                Ok(line) => line,
+                Err(error) => self.fail(&format!("waiting for {kind} after {lines:?}: {error}")),
+            };
             let value = check_line(&line).unwrap_or_else(|error| panic!("{error}"));
             self.seen.push(value.clone());
             let done = value["type"] == kind;
@@ -129,15 +145,51 @@ impl Client {
         self.wait()
     }
 
+    /// The exit code, after any remaining stdout lines are checked, and
+    /// stderr, all within [`EXIT_TIMEOUT`].
     fn wait(mut self) -> (Option<i32>, String) {
-        let status = self.child.wait().unwrap();
-        while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(5)) {
-            check_line(&line).unwrap_or_else(|error| panic!("{error}"));
+        let deadline = Instant::now() + EXIT_TIMEOUT;
+        loop {
+            match self.lines.recv_timeout(left(deadline)) {
+                Ok(line) => check_line(&line).unwrap_or_else(|error| panic!("{error}")),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => self.fail("aw did not close its stdout"),
+            };
         }
         let mut stderr = String::new();
-        self.child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-        (status.code(), stderr)
+        loop {
+            match self.errors.recv_timeout(left(deadline)) {
+                Ok(line) => {
+                    stderr.push_str(&line);
+                    stderr.push('\n');
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => self.fail(&format!("aw did not close its stderr:\n{stderr}")),
+            }
+        }
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return (status.code(), stderr);
+            }
+            if left(deadline).is_zero() {
+                self.fail(&format!("aw did not exit; its stderr:\n{stderr}"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
+
+    /// Kills aw and panics with `message` and the stderr not read yet.
+    fn fail(&mut self, message: &str) -> ! {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let stderr: Vec<String> = self.errors.try_iter().collect();
+        panic!("{message}\n--- aw's stderr:\n{}", stderr.join("\n"))
+    }
+}
+
+/// What is left until `deadline`; zero once it has passed.
+fn left(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
 }
 
 fn create(input: &str, previous: Option<&Value>) -> Value {
