@@ -27,6 +27,8 @@ aw
 
 The first time, `aw` sets up an agent by asking up to four questions: which provider to use, which of its models, whether the agent may edit files in the current directory (and in any you name with [`--add-dir`](02-chatting.md#working-in-more-directories)), and whether it may add hooks and change its own setup. It saves the answers as `manifests/default.toml` in the [aw home](07-command-reference.md#the-aw-home), then starts a chat. To answer the questions again, or to set up another agent, run `aw init` (`aw init --global work` saves `manifests/work.toml`, which `aw run work` runs).
 
+If you let the agent edit files, it also follows the project's instructions: when the directory you start aw in has an `AGENTS.md`, its text goes in front of the system prompt, and an edit to it applies from the next request. Without one, nothing changes. aw never changes a manifest you already have; [add the hook](03-manifests.md#prompts-from-files) to one without it.
+
 The first run fetches aw's components from `ghcr.io/prettysmartdev` and compiles them, one spinner line each, then prints `Ready`. Later runs use the cache and start at once.
 
 ## Talk to it
@@ -45,7 +47,7 @@ aw run -p "summarise README.md"
 aw check
 ```
 
-`aw check` validates the manifest and lists every hook with what it asks for and what it is granted. Open the manifest it names: it holds only a model and the tools you said yes to. Everything else (the loop, input, context, the gate, the terminal UI) comes from aw's [default hooks](03-manifests.md#default-hooks).
+`aw check` validates the manifest and lists every hook with what it asks for and what it is granted. Open the manifest it names: it holds only a model, the tools you said yes to and, with the file tools, the hook that reads `AGENTS.md`. Everything else (the loop, input, context, the gate, the terminal UI) comes from aw's [default hooks](03-manifests.md#default-hooks).
 
 ## Next steps
 

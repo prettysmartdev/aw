@@ -1,0 +1,4 @@
+call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
+  < unchanged
+error {"Backend":"could not read the prompt file AGENTS.md: a relative `file` is read in the hook's first granted directory, and it is granted none; add `{ host = \"{cwd}\", mode = \"ro\" }` to its `permissions.fs`"}

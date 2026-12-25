@@ -1,0 +1,5 @@
+# One of `text` and `file` is needed.
+config = { required = false }
+
+[[call]]
+prepare = { prompt = "Hello" }

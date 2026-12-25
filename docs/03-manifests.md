@@ -153,6 +153,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 | `aw-tools-shell` | `shell`: the program and arguments a command line follows; or, instead, `program`: one program, and any arguments that come first, that it runs directly with the model's arguments, each as one argument and through no shell; `name`: the tool's name; `cwd`. With `shell` the tool takes a `command` string; with `program` it takes `args`, a list. Needs `process = ["sh"]`, or the program. | `["sh", "-c"]`; none; `shell`, or the program's file name with `program`; the first directory granted |
 | `aw-mcp` | `mcpServers`: servers in the `mcp.json` format; `file`: an `mcp.json` in a granted directory; `timeout_ms` per request. Tools are named `<server>__<tool>`. From one server it takes at most 256 tools over at most 32 pages of its list, 8 KiB of each tool's description, and per tool result 256 KiB of text and 8 MiB of images and other binary content; what is cut is said in the result or logged. | none; none; `60000` |
 | `aw-context-compact` | `threshold`: estimated tokens (4 characters each) above which older turns are summarised; `keep_turns`: the latest user turns always sent as they are. Summarises with the model stack it `uses` and replaces the conversation with the summary and the kept turns. The summary is stored as a user message, the only role there is for it, that starts by saying it was written by a model and is context, not the user's words, with the text between `<summary>` tags; so it needs `permissions = { conversation = "write" }`. | `100000`; `2` |
+| `aw-context-system` | `text`: a system prompt, as written; or, instead, `file`: a UTF-8 file of at most 64 KiB to read it from, an absolute path or one relative to the first granted directory; `required`: whether a file that is missing or cannot be used fails the request. Needs a read-only `fs` grant of the file's directory; `text` needs none. See [Prompts from files](#prompts-from-files). | none; none; `true` |
 | `aw-openresponses` | `approvals`: who answers gate questions in `aw -s`, `"deny"` or `"client"`. Serves the agent over stdin and stdout with Open Responses, as input, context, output and prompt; needs `permissions = { stdio = true }`, and `conversation = "write"` for a first request that carries earlier messages. See [Serving an agent over stdio](02-chatting.md#serving-an-agent-over-stdio). | `"deny"` |
 | `aw-skills` | `dirs`: where skills are looked for, each relative to every granted directory or absolute; `allowed_tools`: let an active skill's `allowed-tools` skip the gates below, for skills in `trusted_dirs` only (experimental); `trusted_dirs`: skill directories outside the project, as absolute paths, whose skills win a name clash and may use `allowed-tools`; `tools`: the tool each `allowed-tools` name stands for; `catalog`: list the skills in the system prompt, else in the `skill_activate` tool's description; `max_body_bytes`: the most of a skill's instructions sent. Context, tools, gate and commands in one instance; see [Skills](#skills). Needs an `fs` grant of each directory to read. | `[".agents/skills", "skills"]`; `false`; `[]`; `Read` → `read_file`, `Write` → `write_file`, `Edit` → `edit_file`, `Bash` → `shell`; `true`; `65536` |
 | `aw-tools-fetch` | `allow`, `deny`: URL or host patterns, such as `https://docs.rs/*` or `*.github.com`, that narrow the grants (`deny` first); `methods`; `max_bytes`, the largest body `fetch` reads; `max_download_bytes`; `max_output_bytes`, the largest answer; `timeout_ms`; `redirects`; `downgrade`, follow `https` → `http` redirects when `http` is granted; `user_agent`; `headers`: `{ "<host>" = { "<name>" = <value or secret> } }`, sent only over `https` to that exact host and port (`"api.example.com"` is port 443, `"api.example.com:8443"` names another), never over `http`; `headers_from_model`, let the model set `Authorization`, `Cookie`, `Host` and `Proxy-*`. Tools: `fetch` and `download`; see [Web access](#web-access). Asks for `http = ["*:443"]` and a read-write `fs` grant. | `[]` (everything granted); `[]`; `["GET", "HEAD"]`; 5 MiB; 100 MiB; 100 KiB; `30000`; `5`; `false`; `aw-tools-fetch/<version>`; `{}`; `false` |
@@ -183,6 +184,35 @@ The model then calls `cargo` with `{"args": ["build", "--release"]}`. A program 
 - It cuts requests longer than its context length, a few thousand tokens by default, without an error. Start it with a larger `OLLAMA_CONTEXT_LENGTH` and add `aw-context-compact` with a `threshold` below it.
 - A model that is not pulled fails with the `ollama pull` command to run; a server that is not running fails with `ollama serve`.
 - Only models trained for tool calls (such as Qwen 3 and Llama 3.1) can use tools.
+
+#### Prompts from files
+
+`aw-context-system` adds a system prompt to each request: a literal `text`, or the contents of a `file`. `aw init` and the first run add it for the project's `AGENTS.md` when you let the agent edit files:
+
+```toml
+[[hook]]
+name = "project"
+source = "aw:context-system@0.2"
+config = { file = "AGENTS.md", required = false }
+permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }
+```
+
+Add another entry for another prompt, such as one your team shares:
+
+```toml
+[[hook]]
+name = "team-prompt"
+source = "aw:context-system@0.2"
+config = { file = "/home/me/prompts/team.md" }
+permissions = { fs = [{ host = "/home/me/prompts", mode = "ro" }] }
+```
+
+- **Order.** The prompts come in manifest order, before the default prompt of `aw-context-basic`. The text goes in as it is, with no variables; white space alone adds nothing.
+- **Edits.** The file is read for each request, so an edit, or a file that appears during a session, applies from the next one.
+- **When the file cannot be read.** By default the request fails, with the path and the reason. With `required = false` a missing file is ignored, and one that is there but cannot be used (not UTF-8, larger than 64 KiB, not readable) is left out with one warning per session. A file is never cut.
+- **Where.** Only the file named is read: there is no search in parent directories. It must be in a directory the entry grants, else the error names the grant to add; a symbolic link that leads out of the directory is not followed. A directory granted through a symbolic link is seen at its real path, so write that path in `file`, or a relative one.
+
+What a repository's `AGENTS.md` says is [untrusted input](04-capabilities-and-limits.md#project-instructions).
 
 #### Skills
 

@@ -1,0 +1,6 @@
+# With `required = false` a missing file adds nothing and says nothing.
+config = { file = "AGENTS.md", required = false }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }
+
+[[call]]
+prepare = { prompt = "Hello", system = ["You are terse."] }

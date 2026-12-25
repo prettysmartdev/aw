@@ -56,6 +56,10 @@ pub const STARTER_MODELS: [&str; 2] = ["model-anthropic", "model-openai"];
 /// The component of the file tools `aw init` offers.
 pub const STARTER_FILES: &str = "tools-fs";
 
+/// The component `aw init` adds with the file tools, to give the agent the
+/// project's `AGENTS.md`.
+pub const STARTER_PROJECT: &str = "context-system";
+
 /// The component of the manifest tools `aw init` offers, so the agent can
 /// change itself from the first chat.
 pub const STARTER_MANIFEST: &str = "tools-manifest";
@@ -608,6 +612,7 @@ mod tests {
             );
         }
         assert!(listed.contains(&STARTER_FILES));
+        assert!(listed.contains(&STARTER_PROJECT));
         assert_eq!(published::VERSION, env!("CARGO_PKG_VERSION"));
         let (source, _) = Components::Published.pinned("model-anthropic");
         let metadata = Components::Published.published_metadata(&source).unwrap();

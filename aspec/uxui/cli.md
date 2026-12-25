@@ -50,7 +50,7 @@ Welcome to aw. Let's set up your first agent.
 ? Let the agent add hooks and change its own setup? › No
 
 ✓ Saved ~/.aw/manifests/default.toml
-✓ Ready  8 fetched, 8 compiled  3.8s
+✓ Ready  7 fetched, 7 compiled  3.8s
 
 › add a model and usage status line  ⇥ tab
 ```
@@ -63,6 +63,7 @@ Welcome to aw. Let's set up your first agent.
 - Without a terminal, first run does not prompt: it fails with exit code 2 and tells the user to run `aw init`.
 - `aw init` without a terminal takes the first provider and its recommended model, and grants no file access (neither `{cwd}` nor `{add-dir}`) and leaves out the manifest tools: nobody answered the questions, so the default of deny applies.
 - A yes to the question about files grants the file tools `{cwd}` and `{add-dir}`, both `rw`; a no leaves the file tools out. A question too long for the terminal has its answers on the lines below it.
+- A yes to it also adds `aw-context-system` as the hook `project`, reading `AGENTS.md` in `{cwd}` with a read-only grant of that directory and `required = false`, so the agent follows a project's instructions from the first message. It is no question of its own, and a no, or no terminal, leaves it out. Without an `AGENTS.md` nothing is printed; one that cannot be used is one warning and the chat goes on. Only `{cwd}/AGENTS.md` is read, never one in a parent directory, and manifests that exist are not changed.
 - `--add-dir` given to the first run is checked before the questions and holds for the agent they set up.
 - The last question adds `aw-tools-manifest` with `permissions = { manifest = true }`, written into the new manifest as its own entry (never a default hook), so the agent can add hooks and change its setup when asked; every widening change it makes is still approved at the terminal (`security.md` rule 23).
 - The first line read after the very first run's setup shows the suggestion `add a model and usage status line` (see Input below): a first message that asks the agent, through the manifest tools, to add `aw-status-usage`. It is shown once, in that session only; `aw init` and later runs never show it.

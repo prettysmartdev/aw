@@ -62,6 +62,10 @@ A gate decides whether a tool call runs; grants decide what it can reach. They a
 
 What a grant allows then happens without anyone looking: a tool with `mode = "rw"` can overwrite files, and a granted program runs outside the sandbox with your rights. Before a run with `allow-all`, grant only what the run needs, or run aw in a container.
 
+### Project instructions
+
+An agent set up with file access sends the `AGENTS.md` of the directory it starts in to the model ([Prompts from files](03-manifests.md#prompts-from-files)). The file comes from the repository, so treat it like any file the agent reads: untrusted input that can ask the model for anything. It cannot change a grant or approve a call: every tool call it leads to still goes through the gates and runs with exactly its hook's grants. The hook that reads it holds one read-only grant and nothing else. To stop reading it, remove the `project` hook from the manifest.
+
 ## Secrets
 
 A component never reads aw's environment: without an `env` grant it sees no variables. The one other way a variable reaches a hook is a secret reference in its `config`, `{ env = "NAME" }` or `{ env = "NAME", format = "Bearer {}" }` ([Secrets](03-manifests.md#secrets)), and it is bounded on every side:

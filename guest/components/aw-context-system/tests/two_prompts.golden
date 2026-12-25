@@ -1,0 +1,2 @@
+call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
+error {"InvalidInput":"config: set `text` or `file`, not both: add another hook of this component for another prompt"}

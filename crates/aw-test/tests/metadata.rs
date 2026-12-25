@@ -11,9 +11,10 @@ use aw_data::{ConfigPath, ConfigType, Shape, check_value};
 use aw_engine::ComponentInfo;
 use aw_test::{component, fixture};
 
-const DEFAULTS: [&str; 17] = [
+const DEFAULTS: [&str; 18] = [
     "aw-context-basic",
     "aw-context-compact",
+    "aw-context-system",
     "aw-driver-default",
     "aw-gate-ask",
     "aw-input-stdin",

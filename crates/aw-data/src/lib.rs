@@ -43,7 +43,7 @@ pub use config_keys::{
 };
 pub use defaults::{
     AvailableComponent, Components, DEV_COMPONENTS_VAR, DefaultHook, Defaults, STARTER_FILES, STARTER_MANIFEST,
-    STARTER_MODELS, dev_components_dir,
+    STARTER_MODELS, STARTER_PROJECT, dev_components_dir,
 };
 pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;

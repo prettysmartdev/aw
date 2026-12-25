@@ -1,0 +1,20 @@
+[package]
+name = "aw-context-system"
+description = "Adds a system prompt to each request, from text or from a file such as AGENTS.md."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aw-sdk = { path = "../../aw-sdk" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

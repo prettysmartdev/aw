@@ -1,0 +1,6 @@
+# `text` goes in as it is, before what the context hooks below return, and
+# needs no grant.
+config = { text = "You work on {cwd}.\n" }
+
+[[call]]
+prepare = { prompt = "Hello", system = ["You are terse."] }

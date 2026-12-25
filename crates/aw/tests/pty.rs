@@ -311,6 +311,12 @@ fn first_run_sets_up_an_agent_from_the_defaults_and_starts_chat() {
         manifest.contains("aw_tools_manifest.wasm\"\npermissions = { manifest = true }"),
         "{manifest}"
     );
+    assert!(
+        manifest.contains(
+            "aw_context_system.wasm\"\nconfig = { file = \"AGENTS.md\", required = false }\npermissions = { fs = [{ host = \"{cwd}\", mode = \"ro\" }] }"
+        ),
+        "{manifest}"
+    );
 
     aw.send("\x03").unwrap();
     expect(&mut aw, "Press Ctrl-C again to exit");
@@ -407,6 +413,44 @@ fn the_message_a_chat_starts_with_waits_for_first_run_setup_and_replaces_its_sug
         "{}",
         requests[0].transcript()
     );
+}
+
+#[test]
+fn the_agent_a_first_run_sets_up_follows_the_projects_agents_md() {
+    let home = TestHome::new();
+    home.write("AGENTS.md", "Use tabs.\n");
+    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done")]);
+    let url = fake.url();
+    let mut aw = spawn_with(&home, &[], &[("ANTHROPIC_BASE_URL", &url)]);
+
+    expect(&mut aw, "ANTHROPIC_API_KEY found");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "(recommended)");
+    aw.send("\r").unwrap();
+    expect(&mut aw, "current directory");
+    aw.send("\r").unwrap();
+    // No question about it: the next one is about the manifest tools.
+    expect(&mut aw, "its own setup");
+    aw.send("\r").unwrap();
+    expect(&mut aw, READING);
+    aw.send("hello\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, READING);
+    // An edit applies from the next request.
+    home.write("AGENTS.md", "Use spaces.\n");
+    aw.send("again\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, READING);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+
+    let firsts: Vec<_> = fake
+        .requests()
+        .iter()
+        .map(|request| request.body["system"][0]["text"].clone())
+        .collect();
+    assert_eq!(firsts, ["Use tabs.\n", "Use spaces.\n"]);
 }
 
 #[test]

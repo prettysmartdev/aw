@@ -1,0 +1,10 @@
+# A relative `file` is read in the granted directory, for each request.
+config = { file = "AGENTS.md" }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }
+files = { "AGENTS.md" = "# Rules\n\nUse tabs.\n" }
+
+[[call]]
+prepare = { prompt = "Hello", system = ["You are terse."] }
+
+[[call]]
+prepare = { prompt = "And again" }
