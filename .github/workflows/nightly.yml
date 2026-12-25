@@ -18,7 +18,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         # actions/checkout cannot fetch from a SHA-256 repository.
         run: |
           git init --quiet --object-format=sha256 .
@@ -37,13 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - name: Checkout
-        # actions/checkout cannot fetch from a SHA-256 repository.
-        run: |
-          git init --quiet --object-format=sha256 .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
-          git checkout --quiet --detach FETCH_HEAD
+      - *checkout
       - run: rustup toolchain install
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
@@ -51,12 +46,12 @@ jobs:
       - name: Report
         run: |
           cargo build --locked --profile dist -p aw --bin aw
-            echo "By crate, in a release-profile build, which lacks dist's LTO and codegen settings: a guide to where size comes from, not a breakdown of the size above."
-            echo
           {
             echo "## aw binary size"
             echo
             echo "dist profile, x86_64-unknown-linux-gnu: $(stat -c %s target/dist/aw) bytes"
+            echo
+            echo "By crate, in a release-profile build, which lacks dist's LTO and codegen settings: a guide to where size comes from, not a breakdown of the size above."
             echo
             echo '```'
             cargo bloat --release -p aw --bin aw --crates -n 25
@@ -68,13 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout
-        # actions/checkout cannot fetch from a SHA-256 repository.
-        run: |
-          git init --quiet --object-format=sha256 .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
-          git checkout --quiet --detach FETCH_HEAD
+      - *checkout
       - name: Toolchains
         run: |
           rustup toolchain install
@@ -92,13 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout
-        # actions/checkout cannot fetch from a SHA-256 repository.
-        run: |
-          git init --quiet --object-format=sha256 .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
-          git checkout --quiet --detach FETCH_HEAD
+      - *checkout
       - run: rustup toolchain install
       - name: Pull and inspect the released components
         run: |
