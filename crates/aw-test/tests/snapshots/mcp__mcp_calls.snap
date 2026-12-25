@@ -5,7 +5,7 @@ expression: "record.replace(env!(\"CARGO_BIN_EXE_fake-mcp-stdio\"),\n\"[FAKE]\")
 call list
   > tools.list
   < []
-ok [{"name":"local__echo","description":"Echoes text.","input_schema":"{\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}","ext":[["mcp.annotations","{\"readOnlyHint\":true}"]]},{"name":"local__fail","description":"Always fails.","input_schema":"{\"type\":\"object\"}","ext":[]},{"name":"web__echo","description":"Echoes text.","input_schema":"{\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}","ext":[["mcp.annotations","{\"readOnlyHint\":true}"]]},{"name":"web__fail","description":"Always fails.","input_schema":"{\"type\":\"object\"}","ext":[]}]
+ok [{"name":"local__echo","description":"Echoes text.","input_schema":"{\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}","ext":[["aw.effect","\"once\""],["mcp.annotations","{\"readOnlyHint\":true}"]]},{"name":"local__fail","description":"Always fails.","input_schema":"{\"type\":\"object\"}","ext":[["aw.effect","\"once\""],["mcp.annotations","{\"idempotentHint\":true}"]]},{"name":"web__echo","description":"Echoes text.","input_schema":"{\"properties\":{\"text\":{\"type\":\"string\"}},\"type\":\"object\"}","ext":[["aw.effect","\"once\""],["mcp.annotations","{\"readOnlyHint\":true}"]]},{"name":"web__fail","description":"Always fails.","input_schema":"{\"type\":\"object\"}","ext":[["aw.effect","\"once\""],["mcp.annotations","{\"idempotentHint\":true}"]]}]
 call call {"id":"call-1","name":"web__echo","arguments":"{\"text\":\"over http\"}"}
 ok {"call_id":"call-1","content":[{"Text":"over http"}],"is_error":false,"status":null,"ext":[]}
 call call {"id":"call-1","name":"local__echo","arguments":"{\"text\":\"over stdio\"}"}

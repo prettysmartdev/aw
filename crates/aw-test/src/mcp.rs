@@ -1,6 +1,7 @@
 //! Fake MCP servers: one on loopback speaking streamable HTTP, and the
 //! `fake-mcp-stdio` program speaking stdio. Both offer the tools `echo`
-//! (answers its `text`) and `fail` (answers an error), one per page.
+//! (answers its `text`, and hints that it only reads) and `fail` (answers an
+//! error, and hints that it is idempotent), one per page.
 
 // The fake fails the test that misuses it.
 #![allow(clippy::unwrap_used)]
@@ -30,7 +31,7 @@ pub fn answer(message: &Value) -> Option<Value> {
             "nextCursor": "2",
         }),
         "tools/list" => json!({
-            "tools": [{"name": "fail", "description": "Always fails.", "inputSchema": {"type": "object"}}],
+            "tools": [{"name": "fail", "description": "Always fails.", "inputSchema": {"type": "object"}, "annotations": {"idempotentHint": true}}],
         }),
         "tools/call" => match message["params"]["name"].as_str() {
             Some("echo") => json!({"content": [{"type": "text", "text": message["params"]["arguments"]["text"]}]}),

@@ -41,9 +41,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use aw::State;
 use aw::commands::{CommandSpec, Outcome};
 use aw::prelude::*;
+use aw::{Effect, State};
 use serde::Deserialize;
 
 use crate::discover::{Found, Scanner};
@@ -256,7 +256,7 @@ impl Skills {
             description.push_str("\n\n");
             description.push_str(&catalog::catalog(&found.skills));
         }
-        ToolSpec::with_schema("skill_activate", description, schema.to_string())
+        ToolSpec::with_schema("skill_activate", description, schema.to_string()).with_effect(Effect::Once)
     }
 
     fn read_spec(found: &Found) -> ToolSpec {
@@ -274,6 +274,7 @@ impl Skills {
             "Reads a text file inside a skill's directory, such as a reference or a script it mentions.",
             schema.to_string(),
         )
+        .with_effect(Effect::Pure)
     }
 
     fn call_activate(&self, call: &ToolCall) -> ToolResult {

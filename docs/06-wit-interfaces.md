@@ -52,6 +52,7 @@ Keys starting `aw.` are aw's own; every other key is namespaced by whoever defin
 
 | Key | In | Value |
 |---|---|---|
+| `aw.effect` | `tool-spec.ext` | whether a call to the tool can be repeated, a JSON string: `"pure"`, it only reads; `"idempotent"`, repeating it with the same arguments changes nothing more; `"once"`, repeating it may do its work twice. Without the key, or with any other value, a tool counts as `once`. It is information for other hooks, never a grant: it changes no permission and no gate decision. `ToolSpec::with_effect` and `ToolSpec::effect`, with `aw::Effect`, and `#[effect(…)]` in `#[aw::tools]`. |
 | `aw.tool-call` | `question.ext` | The full approval call as a JSON object containing `id`, `name` and `arguments`. Escape arguments before display. See `Question::with_tool_call` and `Question::tool_call`. |
 | `aw.confirm` | `question.ext` | A JSON list of the choice keys that take effect only after Enter, such as `["a"]` for the default gate's "always". A prompt hook that does not read it takes the key at once. See `Question::confirm_choice` and `Question::needs_confirm`. |
 | `aw.interrupted` | `tool-result.ext` | JSON `true` for an interrupted call. See `ToolResult::interrupted` and `ToolResult::is_interrupted`. |

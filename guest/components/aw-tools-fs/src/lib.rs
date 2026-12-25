@@ -82,6 +82,7 @@ struct DeleteFile {
 impl Files {
     /// Reads a text file. Long files can be read in parts with `offset` and
     /// `limit`, in lines.
+    #[effect(pure)]
     fn read_file(&self, args: ReadFile) -> Result<String, String> {
         let path = self.resolve(&args.path)?;
         let text = fs::read_to_string(&path).map_err(|error| failed("read", &path, &error))?;
@@ -101,6 +102,7 @@ impl Files {
 
     /// Creates or replaces a file with the given content, creating its
     /// directory if needed.
+    #[effect(idempotent)]
     fn write_file(&self, args: WriteFile) -> Result<String, String> {
         let path = self.resolve(&args.path)?;
         if let Some(parent) = path.parent() {
@@ -115,6 +117,7 @@ impl Files {
     }
 
     /// Lists a directory: one entry per line, directories ending in `/`.
+    #[effect(pure)]
     fn list_dir(&self, args: ListDir) -> Result<String, String> {
         let path = self.resolve(args.path.as_deref().unwrap_or("."))?;
         let mut entries = fs::read_dir(&path)
@@ -136,6 +139,7 @@ impl Files {
     }
 
     /// Replaces one exact piece of text in a file.
+    #[effect(once)]
     fn edit_file(&self, args: EditFile) -> Result<String, String> {
         if args.old_text.is_empty() {
             return Err("`old_text` is empty; give the exact text to replace".to_string());
@@ -162,6 +166,7 @@ impl Files {
     /// Deletes one file. A symbolic link is removed itself; what it points
     /// to is left alone. Directories are not deleted, and a file that does
     /// not exist is an error.
+    #[effect(once)]
     fn delete_file(&self, args: DeleteFile) -> Result<String, String> {
         // Preserve `..` so the sandbox checks every step before we unlink anything.
         let path = self.absolute_path(&args.path)?;

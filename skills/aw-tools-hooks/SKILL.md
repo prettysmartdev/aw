@@ -35,6 +35,31 @@ impl Greeter {
 
 `#[aw::tools]` makes each method a tool: the doc comment is the description, the argument type's `schemars` schema the input schema (field doc comments describe fields). `Ok` is the result the model sees; `Err` is a failed result it can recover from. Calls to other tools pass down the stack. Add `schemars = "1"` to the dependencies.
 
+## Effects
+
+Declare whether a call can be repeated with `#[effect(…)]` on the method, so a hook that finds a call with an unknown outcome (one that was running when aw was killed) knows whether to run it again:
+
+```rust
+#[derive(serde::Deserialize)]
+struct Readme {}
+
+#[aw::tools(permissions(fs = [{ mode = "ro" }]))]
+impl Readme {
+    /// Reads the project's README.
+    #[effect(pure)]
+    fn readme(&self) -> Result<String, String> {
+        let dirs = aw::fs::granted_dirs();
+        let dir = dirs.first().ok_or("no directory is granted")?;
+        std::fs::read_to_string(format!("{dir}/README.md")).map_err(|error| error.to_string())
+    }
+}
+```
+
+- `pure`: the call only reads. `idempotent`: it changes something, and repeating it with the same arguments changes nothing more, such as writing a whole file. `once`: repeating it may do its work twice, such as sending a message or running a command. Any other word is a compile error.
+- Without the attribute a tool counts as `once`. When in doubt, choose `once`; judge by the worst the tool can do with any arguments.
+- For a spec built by hand, `ToolSpec::new::<Args>(name, description).with_effect(aw::Effect::Idempotent)`; `spec.effect()` reads it. It is the key `aw.effect` of the spec's `ext`, so middleware that rebuilds a spec must keep `ext`.
+- An effect is information, never a grant: it changes no permission, and the gates judge the call as any other.
+
 ## Middleware
 
 Take `next: &Next<Self>` and call it to pass the call to the next hook of the stack, before or after changing it. aw gated the call before it reached you: passing it on unchanged is not gated again, but a call you change or make yourself (a code-mode tool that runs others) goes through the gates with this hook as `origin`, and returns `Err(aw::Error::Denied(reason))` when they refuse it.
