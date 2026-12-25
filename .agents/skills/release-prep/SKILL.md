@@ -58,6 +58,26 @@ git grep -nF "@0.1" -- README.md docs examples skills   # the old series
 
 Update the ones that show what users should type. `aw init` writes `aw:<name>@<series>` from the table, so examples should match.
 
+Then freeze the WIT contract this release ships, so host tests go on loading components built against it (`aspec/architecture/wit.md` rule 2). Skip it if `wit/` has not changed since the last release, which this shows by printing nothing:
+
+```bash
+git diff --stat "$prev" -- wit/aw-hooks wit/aw-host wit/aw-worlds
+```
+
+Otherwise:
+
+```bash
+mkdir -p wit/released/vX.Y.Z
+cp -R wit/aw-hooks wit/aw-host wit/aw-worlds wit/released/vX.Y.Z/
+```
+
+- Add `wit/released/vX.Y.Z` to `RELEASED_WIT` in `crates/xtask/src/main.rs`.
+- Add a small fixture in `guest/fixtures/` built against the copy, as `fixture-tools-v0-2` is, for a hook kind this version changed, and a host test that loads it, as in `crates/aw-engine/tests/progress.rs`.
+- Name the release and the fixture in `wit.md` rule 2.
+- Run `cargo xtask wit-check`.
+
+If `wit/` changes on the branch after this, copy it again. A copy is never edited once its release is out.
+
 ## Step 4: Bring the docs up to date
 
 The docs describe the current behaviour, so they are usually updated alongside the code. Check them; don't assume.
@@ -172,6 +192,7 @@ Then check what `make release` will check in its preflight that you can see from
 
 - [ ] On `release/vX.Y.Z`, containing `origin/main`, with a clean working tree
 - [ ] `scripts/set-version.sh X.Y.Z` run: both manifests, both lock files and the table at the version, with no digests
+- [ ] `wit/released/vX.Y.Z` holds the WIT this release ships, with a fixture and a host test, or `wit/` is unchanged since the last release
 - [ ] References to the old series updated where users copy them
 - [ ] README, Getting started and the numbered guides cover every user-visible change; `make docs` run
 - [ ] `docs/releases/vX.Y.Z.md` written, with no placeholders and only full URLs in its links

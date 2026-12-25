@@ -1,0 +1,145 @@
+/// The user's terminal, for input, prompt and output hooks.
+///
+/// Raw-mode line editing, terminal size, colour capability and Ctrl-C belong
+/// to the host's terminal, so they cannot live in a component.
+///
+/// Which grant each function needs:
+/// - `read-line`, `read-key`, `write`, `write-status`, `set-live`,
+///   `queued`, `take-queued` and `line-queued`: `terminal = true`;
+/// - `suggest`: `suggest = true`, and not `terminal`;
+/// - `get-info` and `interrupted`: none.
+/// Without its grant a call fails with `error.io` naming the grant; the
+/// queue functions have no error, so without it `queued` and `take-queued`
+/// return nothing and `line-queued` never completes. Written
+/// text keeps only newlines, tabs, carriage returns,
+/// styling (`ESC [ ... m`) and erase-line (`ESC [ 2K`); the host removes
+/// every other control character and escape sequence. Live lines
+/// (`set-live`) keep styling only.
+interface terminal {
+    /// How text written to one stream may be decorated.
+    record stream-info {
+        /// Whether the stream is a terminal. Spinners, cursor movement and
+        /// redrawing are allowed only then.
+        terminal: bool,
+        /// Whether to use colour.
+        color: bool,
+        /// The width to wrap text at, when the stream is a terminal.
+        columns: option<u16>,
+    }
+
+    /// What the user's terminal supports.
+    record info {
+        /// Standard output, where `write` goes.
+        output: stream-info,
+        /// Standard error, where `write-status` goes.
+        status: stream-info,
+        /// Whether symbols may use Unicode rather than their ASCII fallbacks.
+        unicode: bool,
+        /// Whether a person can answer `read-key`. False when input comes from
+        /// a pipe.
+        interactive: bool,
+        /// Whether the user chats: `read-line` reads from the person at the
+        /// terminal. False for a one-shot run (`aw run -p`, piped stdin),
+        /// where a failed turn ends the run.
+        chat: bool,
+        /// Whether the session runs until its input ends, a failed turn
+        /// shown and the next one read: true in a chat and in stdio mode
+        /// (`aw -s`), false for a one-shot run.
+        live: bool,
+    }
+
+    /// A key the user pressed.
+    variant key {
+        %char(char),
+        enter,
+        /// Escape, or Ctrl-D.
+        escape,
+        tab,
+        up,
+        down,
+        left,
+        right,
+        /// Any other key, by name: `backspace`, `delete`, `home`, `end`,
+        /// `page-up`, `page-down`, `back-tab`, `insert` or `f1` to `f12`.
+        /// Later versions may name more keys here without a new version.
+        named(string),
+    }
+
+    /// Why a terminal operation failed.
+    variant error {
+        /// The user pressed Ctrl-C.
+        interrupted,
+        /// The terminal could not be read or written.
+        io(string),
+    }
+
+    /// Returns what the terminal supports.
+    get-info: func() -> info;
+
+    /// Reads one line with the host's line editor, showing `prompt`, and
+    /// returns it as the user typed it: slash commands such as `/help` are
+    /// lines like any other, for the hook to dispatch. Returns none at the
+    /// end of input: Ctrl-D, or the end of a one-shot prompt or piped stdin.
+    /// While the user types, the host shows the status lines under the input.
+    /// When lines are queued (see `queued`), returns the first of them at
+    /// once, without reading.
+    read-line: async func(prompt: string) -> result<option<string>, error>;
+
+    /// The lines the user sent during the turn and nothing has read yet,
+    /// oldest first. Empty when the user does not chat (see `info.chat`).
+    queued: func() -> list<string>;
+
+    /// Removes and returns the first `count` queued lines, or every queued
+    /// line when fewer are queued. Lines queued since a call to `queued`
+    /// stay queued behind them.
+    take-queued: func(count: u32) -> list<string>;
+
+    /// Completes when a line is queued, at once if one is. Never completes
+    /// when the user does not chat.
+    line-queued: async func();
+
+    /// Reads a single keypress. When nobody can answer (see
+    /// `info.interactive`), the session ends with an error telling the user to
+    /// run in a terminal.
+    read-key: async func() -> result<key, error>;
+
+    /// Writes text to standard output.
+    write: async func(text: string) -> result<_, error>;
+
+    /// Writes text to standard error, for progress and status.
+    write-status: async func(text: string) -> result<_, error>;
+
+    /// Replaces the calling hook's live lines: lines the host draws directly
+    /// under the cursor's line while something runs, and redraws around
+    /// everything else written, such as a spinner per running tool call or
+    /// the last lines a running tool printed. An empty list removes them.
+    /// Each hook has its own lines, so no hook draws into another's. They
+    /// are not part of the scrollback: a hook writes a line's final form
+    /// with `write-status` and removes it here.
+    ///
+    /// Each line keeps only styling (`ESC [ ... m`): the host removes
+    /// carriage returns, erase-line, newlines and every other control
+    /// character and escape sequence. A line wider than the terminal wraps,
+    /// so nothing in it is hidden; when the lines do not fit the screen the
+    /// host shows the first rows that do. Lines past the 20th are dropped.
+    /// The host hides them while a question is asked. The host removes a hook's
+    /// lines when its instance ends and at the end of every turn. When
+    /// standard error is not a terminal (see `info.status`) nothing is
+    /// drawn and the call succeeds.
+    set-live: func(lines: list<string>) -> result<_, error>;
+
+    /// Suggests the user's next message: the next `read-line` shows `text`
+    /// in the input line as a dim placeholder, marked as a suggestion, which
+    /// the user takes with Tab, then sends with Enter, or replaces by typing.
+    /// The last call before that `read-line` wins, and the suggestion is
+    /// gone once it returns, taken or not. The host keeps plain text only:
+    /// control characters and escape sequences are removed, the text is cut
+    /// at its first newline and to 200 characters. When the user does not
+    /// chat (see `info.chat`) the call does nothing and returns ok.
+    suggest: func(text: string) -> result<_, error>;
+
+    /// Completes when the user interrupts the current turn with Ctrl-C. An
+    /// interrupt earlier in the same turn counts, so none is missed between
+    /// calls.
+    interrupted: async func();
+}

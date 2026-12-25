@@ -1,0 +1,32 @@
+/// The process's standard input and output as a line protocol, for the hook
+/// that speaks a protocol in `aw -s` (stdio mode), such as Open Responses.
+///
+/// In stdio mode stdout is a data channel: this interface is the only thing
+/// that writes it, and the terminal's `write` and every diagnostic go to
+/// stderr. Lines are not run through the terminal's sanitizer; they are
+/// data, checked only to be one line of UTF-8 of at most 16 MiB.
+///
+/// Every function needs the hook's `stdio = true` grant, and works only in
+/// stdio mode: elsewhere each call fails with `unavailable`.
+interface stdio {
+    /// Why a stdio call failed.
+    variant error {
+        /// The session is not in stdio mode (`aw -s`).
+        unavailable,
+        /// The hook is not granted `stdio = true`.
+        denied,
+        /// The line holds `\n` or `\r`, exceeds 16 MiB or is not UTF-8.
+        /// An invalid input line is skipped.
+        invalid(string),
+        /// Standard output was closed, or could not be written.
+        closed,
+    }
+
+    /// The next line of stdin, without its line ending; none at the end of
+    /// input. Reads from several calls are served one at a time.
+    read-line: async func() -> result<option<string>, error>;
+
+    /// Writes `line` and a newline to stdout and flushes it. `line` holds no
+    /// `\n` or `\r`. Writes are served one at a time, whole.
+    write-line: async func(line: string) -> result<_, error>;
+}

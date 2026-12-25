@@ -1,0 +1,378 @@
+package aw:hooks@0.2.0;
+
+/// Types shared by every hook interface.
+///
+/// Every type a hook interface uses is defined here, so that a hook importing
+/// and exporting the same interface sees one set of types.
+interface types {
+    /// Extensions: namespaced keys, such as `anthropic.cache` or
+    /// `mcp.annotations`, each with a JSON value. Data a record has no field
+    /// for goes here, so it can grow without a new package version.
+    type ext = list<tuple<string, string>>;
+
+    /// Data of a kind the types have no case for, named by a namespaced
+    /// `type`, such as `openai.audio`, with a JSON `data`.
+    record custom {
+        %type: string,
+        data: string,
+    }
+
+    /// Who a message is from. The system prompt is `request.system`.
+    enum role {
+        user,
+        assistant,
+        tool,
+    }
+
+    /// A tool offered to the model.
+    record tool-spec {
+        name: string,
+        description: string,
+        /// JSON Schema of the tool's arguments.
+        input-schema: string,
+        /// Extensions, such as `mcp.annotations`.
+        ext: ext,
+    }
+
+    /// A tool call requested by the model.
+    record tool-call {
+        id: string,
+        name: string,
+        /// The arguments, as a JSON object.
+        arguments: string,
+    }
+
+    /// Binary content such as an image.
+    record blob {
+        mime: string,
+        data: list<u8>,
+    }
+
+    /// One piece of a tool result. A separate type from `part`, because a
+    /// part holds tool results and WIT types cannot be recursive.
+    variant result-part {
+        text(string),
+        blob(blob),
+        custom(custom),
+    }
+
+    /// The outcome of a tool call.
+    record tool-result {
+        call-id: string,
+        /// What the model is told: text, images and other content.
+        content: list<result-part>,
+        is-error: bool,
+        /// How the call ended, in a few words for the user, such as
+        /// `exit 101`. Output hooks show it beside the call; models never
+        /// see it.
+        status: option<string>,
+        /// Extensions. `aw.interrupted` (`true`) marks the result of a call
+        /// that was abandoned before it returned, because the user
+        /// interrupted the turn: output hooks show the call as interrupted,
+        /// not as failed.
+        ext: ext,
+    }
+
+    /// The model's reasoning before it answered.
+    record thinking {
+        text: string,
+        /// The provider's signature over the text, which some providers need
+        /// to see again in later requests.
+        signature: option<string>,
+    }
+
+    /// One piece of a message.
+    variant part {
+        text(string),
+        tool-call(tool-call),
+        tool-result(tool-result),
+        blob(blob),
+        thinking(thinking),
+        /// Reasoning the provider encrypted, as it sent it, to send back in
+        /// later requests.
+        redacted-thinking(string),
+        custom(custom),
+    }
+
+    record message {
+        role: role,
+        parts: list<part>,
+    }
+
+    /// Everything a model needs for one completion.
+    record request {
+        system: list<string>,
+        messages: list<message>,
+        tools: list<tool-spec>,
+        /// Model parameters such as `max-tokens`, as name and value.
+        params: list<tuple<string, string>>,
+        /// What the request is for, such as `aw.purpose` or `aw.thread`,
+        /// for hooks that route, cache or account for requests.
+        meta: ext,
+    }
+
+    /// Token and cost accounting for one completion.
+    record usage {
+        /// Input tokens neither read from nor written to the cache, which
+        /// `cache-read-tokens` and `cache-write-tokens` count.
+        input-tokens: u64,
+        output-tokens: u64,
+        cache-read-tokens: option<u64>,
+        cache-write-tokens: option<u64>,
+        /// The model that served the request.
+        model: option<string>,
+        /// The cost in US dollars, when the provider reports it.
+        cost-usd: option<f64>,
+        /// Output tokens spent reasoning, when the provider reports them
+        /// apart; they are included in `output-tokens`.
+        reasoning-tokens: option<u64>,
+        /// Extensions. `aw.provider` names the provider that served the
+        /// request, as a JSON string such as `"anthropic"`.
+        ext: ext,
+    }
+
+    /// A model a model backend serves, as `model.models` lists it.
+    record model-info {
+        /// The id a request names it by, as the backend spells it.
+        id: string,
+        /// A name to show the user, when the backend has one.
+        label: option<string>,
+        /// Extensions. `aw.context-window` (the most tokens a request may
+        /// hold, a number) and `aw.pricing` (US dollars per million tokens:
+        /// `{"input": …, "output": …, "cache-read": …, "cache-write": …}`)
+        /// are reserved for what the backend knows of them.
+        ext: ext,
+    }
+
+    /// Why the model stopped.
+    variant stop-reason {
+        end-turn,
+        tool-use,
+        max-tokens,
+        /// The model declined to answer.
+        refusal,
+        /// Another reason, as the provider named it.
+        other(string),
+    }
+
+    /// One event in a streamed completion.
+    variant model-event {
+        text-delta(string),
+        thinking-delta(string),
+        tool-call(tool-call),
+        usage(usage),
+        stop(stop-reason),
+        /// The signature that closes the thinking streamed so far.
+        thinking-signature(string),
+        /// A block of encrypted reasoning, whole.
+        redacted-thinking(string),
+        custom(custom),
+        /// The completion failed; no events follow. Every failure of a
+        /// completion, also one that fails before it starts, arrives so.
+        error(hook-error),
+    }
+
+    /// A tool call to check, with what a gate needs to judge it.
+    record check-request {
+        call: tool-call,
+        /// The spec of the tool called, when it was offered.
+        spec: option<tool-spec>,
+        /// The hook that made the call, when it is not the driver: a hook
+        /// calling tools itself, or a tools hook calling other tools, such
+        /// as for a code-mode script. Set by the host.
+        origin: option<string>,
+        ext: ext,
+    }
+
+    /// A gate's verdict on a tool call. A gate that has no opinion returns
+    /// what the next gate decides; the end of the stack denies.
+    variant decision {
+        /// Run the call, possibly rewritten.
+        allow(tool-call),
+        /// Refuse the call, with the reason shown to the model.
+        deny(string),
+    }
+
+    /// One answer the user can pick.
+    record choice {
+        /// What the hook gets back, and the key the user presses.
+        key: string,
+        label: string,
+    }
+
+    /// A question for the user.
+    record question {
+        text: string,
+        choices: list<choice>,
+        /// The key taken when the user just presses Enter.
+        default-key: option<string>,
+        /// Who asks, such as the hook or thread, for the prompt to show.
+        source: option<string>,
+        /// Extensions. `aw.tool-call` holds the tool call a gate asks
+        /// about, as `{"id": …, "name": …, "arguments": …}` with the
+        /// arguments as a JSON object (or as a string, when they are not
+        /// one), whole and unescaped: a prompt hook shows the arguments
+        /// from it, escaped, and a protocol hook passes them to its client.
+        /// `text` still says what is asked, for a prompt that ignores it.
+        ext: ext,
+    }
+
+    /// A slash command a hook offers, as `commands.list` returns it.
+    record command-spec {
+        /// The name, without the `/`: lowercase letters, digits, `-` and
+        /// `_`, starting with a letter.
+        name: string,
+        /// One line saying what it does.
+        summary: string,
+        /// What its arguments are, for help, such as `<model>`.
+        args-hint: option<string>,
+        ext: ext,
+    }
+
+    /// A question to ask the user, then the command to run with the answer:
+    /// the host runs `/<command> <key>` with the key of the chosen answer.
+    record command-choice {
+        question: question,
+        command: string,
+    }
+
+    /// What running a slash command did.
+    variant outcome {
+        /// It is done; the text, if any, is shown to the user.
+        done(option<string>),
+        /// The message becomes the user's turn, as if they had typed it.
+        submit(message),
+        /// Ask the user, then run a command with the answer, as pickers do.
+        choose(command-choice),
+        /// End the session.
+        exit,
+    }
+
+    /// A tool call that ran, and how long it took.
+    record tool-run {
+        /// The call as it ran: as the gates allowed it.
+        call: tool-call,
+        /// What the call returned. A call that failed without a result, or
+        /// was interrupted (`aw.interrupted` in `ext`), has an error result
+        /// that says so.
+        %result: tool-result,
+        /// From forwarding the approved call to its return, measured by the
+        /// host when it reports the run.
+        duration-ms: u64,
+    }
+
+    /// A tool call that was refused before it ran.
+    record tool-refusal {
+        call: tool-call,
+        /// Why, as told to the model.
+        reason: string,
+    }
+
+    /// Which of a command's output pipes some output came from.
+    enum output-stream {
+        stdout,
+        stderr,
+    }
+
+    /// Output a running tool produced, as it produced it.
+    record tool-output {
+        %stream: output-stream,
+        text: string,
+    }
+
+    /// How long a running tool call may still run.
+    record tool-deadline {
+        /// Milliseconds left before the call is killed, counted from when
+        /// the item carrying this was sent.
+        left-ms: u64,
+        /// The whole limit, in milliseconds.
+        limit-ms: u64,
+    }
+
+    /// Progress of a running tool call. Every field is optional; an item
+    /// with none is valid and shows nothing new.
+    record tool-progress {
+        /// Output since the last item.
+        output: list<tool-output>,
+        /// Where the call is, in one line, such as `12/40 tests`.
+        status: option<string>,
+        /// The fraction done, 0.0 to 1.0.
+        done: option<f64>,
+        /// How long the call may still run before it is killed, in
+        /// milliseconds from when this item was sent, and the whole limit.
+        deadline: option<tool-deadline>,
+        ext: ext,
+    }
+
+    /// Progress of a call, as the output stack sees it.
+    record tool-update {
+        /// The `id` of the `tool-call` the progress belongs to.
+        call-id: string,
+        progress: tool-progress,
+    }
+
+    /// What happened to a tool call.
+    ///
+    /// The host reports `started` and `finished` itself, to the driver's
+    /// output stack, for each driver call the gates allow. Only the host
+    /// knows when the gates answered, and it measures the run. Every
+    /// `started` the host reports is followed by one `finished` with the
+    /// same call id, also when the call is abandoned. A driver therefore
+    /// reports neither; for a driver that does report `started` for a call
+    /// before making it, as drivers built before the host did, the host
+    /// reports nothing for that call. The driver reports `progress`, which
+    /// it reads from the call's stream, and `refused`; the host passes on a
+    /// driver's `progress` only between the call's `started` and its
+    /// `finished`.
+    variant tool-activity {
+        /// The gates allowed the call and it is about to run, as allowed.
+        started(tool-call),
+        /// The running call reported progress. Never sent to an output hook
+        /// built against `aw:hooks@0.1.0`, whose types lack the case.
+        progress(tool-update),
+        /// The call ran, successfully or not, or was interrupted.
+        finished(tool-run),
+        /// A gate denied the call, or the model asked for a tool it was not
+        /// offered. The host also reports so a call of a hook other than
+        /// the driver that it refused, with a reason naming the hook.
+        refused(tool-refusal),
+    }
+
+    /// Something that happened in the session, for output hooks to show or
+    /// record. Completions are not events: they stream to `output.render`.
+    variant event {
+        /// The session started; no turn has run yet.
+        session-start,
+        /// The session is ending, also when it ends with an error.
+        session-end,
+        /// A turn started: the driver received the user's message.
+        turn-start,
+        /// The turn ended, also when it failed.
+        turn-end,
+        /// What happened to a tool call.
+        tool(tool-activity),
+        /// A failure that ended the turn. A completion's own failure is not
+        /// repeated here: it arrives as the `error` event of the stream
+        /// `output.render` shows.
+        error(hook-error),
+        custom(custom),
+    }
+
+    /// Why a hook call failed.
+    variant hook-error {
+        /// The hook does not support this call.
+        unsupported,
+        /// The call's input was not acceptable.
+        invalid-input(string),
+        /// A backend such as a model provider failed.
+        backend(string),
+        /// A capability or policy refused the call.
+        denied(string),
+        /// The hook that should have answered trapped, ran out of memory or
+        /// exceeded its deadline. Reported by the host.
+        failed(string),
+        /// A backend is temporarily unavailable: rate limited, overloaded or
+        /// unreachable. Trying again later may succeed.
+        unavailable(string),
+    }
+}

@@ -38,7 +38,7 @@ Lint and build jobs restore a Rust cache (`Swatinem/rust-cache`) for the host an
 ## Release
 A release is prepared, then run with one command.
 
-- **Prepare** with the release-prep skill (`.agents/skills/release-prep`): on a `release/vX.Y.Z` branch it sets the version, checks the docs, writes `docs/releases/vX.Y.Z.md` and a blog post, and runs the pre-release checks. It commits, and pushes nothing.
+- **Prepare** with the release-prep skill (`.agents/skills/release-prep`): on a `release/vX.Y.Z` branch it sets the version, freezes the `aw:*` WIT packages in `wit/released/vX.Y.Z` with a compatibility fixture if they changed since the last release (`wit.md` rule 2), checks the docs, writes `docs/releases/vX.Y.Z.md` and a blog post, and runs the pre-release checks. It commits, and pushes nothing.
 - **Release** with `make release VERSION=vX.Y.Z`, run by the maintainer from that branch. It prints each step as it goes, follows the GitHub Actions runs job by job, and returns only when the release is published and verified and the SDK crates are on crates.io. The jobs that publish wait for a reviewer's approval in the `release` environment (see one-time setup): the command says which job waits, and goes on once it is approved. It keeps no state of its own: each step checks GitHub, git, ghcr.io and crates.io to see whether it is done, so after any failure the same command, from any clone, resumes where it stopped.
 - `make release-status VERSION=vX.Y.Z` reports how far a release has got, and changes nothing.
 
