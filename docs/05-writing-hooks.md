@@ -301,7 +301,7 @@ async fn changes() -> aw::Result<String> {
 
 Without `cwd(dir)` the program runs in the hook's first granted directory; a `cwd` must be inside a granted directory, as the hook sees it. A directory granted without `guest` has the same path for the hook and the program.
 
-`spawn()` returns a `Child` whose `stdin`, `stdout` and `stderr` are written and read as the program runs (`stdout.line().await` reads a line), for programs the hook talks to, like an MCP server. The program sees only the variables of the hook's `env` grant and those set with `env(name, value)`. `wait()` waits at most the hook's `call_timeout_ms`, then kills the program and returns `ExitStatus::TimedOut`; a `Child` that is dropped kills its program. Read the output while waiting, as `output()` does, or a program that fills its output pipe never ends.
+`spawn()` returns a `Child` whose `stdin`, `stdout` and `stderr` are written and read as the program runs (`stdout.line().await` reads a line), for programs the hook talks to, like an MCP server. The program sees only the variables of the hook's `env` grant and those set with `env(name, value)`. `wait()` waits at most the hook's `call_timeout_ms`, then kills the program and returns `ExitStatus::TimedOut`; a `Child` that is dropped kills its program. Killing a program also kills the programs it started. A program that ends by itself leaves those running, and its `stdout` and `stderr` end with what was written by then. Read the output while waiting, as `output()` does, or a program that fills its output pipe never ends.
 
 ## State, logs and the conversation
 

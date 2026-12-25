@@ -1,16 +1,23 @@
 //! `aw:host/process`: the programs a hook is granted, started with separate
 //! arguments, no shell, the environment its grants name, and killed with the
 //! hook.
+//!
+//! Each program leads a process group of its own, which the processes it
+//! starts belong to, and is killed with all of it. A program that ended by
+//! itself leaves the rest of its group running: its output ends for the hook
+//! with what was written by then, and what the others still write is read
+//! and thrown away, so that they do not fail on a closed pipe.
 
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use aw_data::{LogLevel, Preopen, ProcessEnv, ResolvedHook};
+use futures::future::{BoxFuture, Fuse, FutureExt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch};
@@ -183,6 +190,8 @@ impl ProcessPolicy {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        process.process_group(0);
         Ok(process)
     }
 
@@ -419,6 +428,92 @@ enum Ending {
     TimedOut,
 }
 
+/// A child process and the process group it leads.
+struct Group(Mutex<tokio::process::Child>);
+
+impl Group {
+    fn child(&self) -> MutexGuard<'_, tokio::process::Child> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Kills the child and every process in its group, unless the child
+    /// has been waited for: until then its id is its own, after that the
+    /// system may give it to another process.
+    fn kill(&self) {
+        let mut child = self.child();
+        #[cfg(unix)]
+        if let Some(leader) = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+        }
+        let _ = child.start_kill();
+    }
+
+    /// Waits until the child has ended, whatever else is in its group, and
+    /// returns its exit code; none when a signal ended it.
+    async fn wait(&self) -> Option<i32> {
+        // The child is locked only while it is polled, so `kill` never
+        // waits for it to end.
+        let ended = std::future::poll_fn(|cx| {
+            let mut child = self.child();
+            std::pin::pin!(child.wait()).poll(cx)
+        });
+        ended.await.ok().and_then(|status| status.code())
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// The programs the hooks of one session started and that still run.
+#[derive(Default)]
+pub(crate) struct Processes(Arc<Mutex<Running>>);
+
+#[derive(Default)]
+struct Running {
+    /// The session is over: nothing it started may run on.
+    ended: bool,
+    groups: Vec<Weak<Group>>,
+}
+
+impl Processes {
+    fn track(&self, group: &Arc<Group>) {
+        let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if running.ended {
+            group.kill();
+        } else {
+            running.groups.retain(|group| group.strong_count() > 0);
+            running.groups.push(Arc::downgrade(group));
+        }
+    }
+
+    /// Kills every program still running when what it returns is dropped.
+    /// The tasks that watch them do so too, but aw may exit before those
+    /// run again.
+    pub(crate) fn end_on_drop(&self) -> EndProcesses {
+        EndProcesses(Arc::clone(&self.0))
+    }
+}
+
+/// Kills a session's programs when dropped; see [`Processes::end_on_drop`].
+pub(crate) struct EndProcesses(Arc<Mutex<Running>>);
+
+impl Drop for EndProcesses {
+    fn drop(&mut self) {
+        let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        running.ended = true;
+        for group in running.groups.drain(..).filter_map(|group| group.upgrade()) {
+            group.kill();
+        }
+    }
+}
+
 /// A running child, as a hook holds it.
 pub struct Child {
     stdout: Option<ChildStdout>,
@@ -430,23 +525,28 @@ pub struct Child {
 }
 
 impl Child {
-    /// Watches `child` from a task that kills it when asked or when the
-    /// hook lets go of it.
-    fn watch(mut child: tokio::process::Child, deadline: Duration, live: Live) -> Self {
+    /// Watches `child` from a task that kills it and its group when asked
+    /// or when the hook lets go of it. A child that ended first leaves its
+    /// group running.
+    fn watch(mut child: tokio::process::Child, deadline: Duration, live: Live, processes: &Processes) -> Self {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (status_sender, status) = watch::channel(None);
         let (ending, mut endings) = mpsc::unbounded_channel();
+        let group = Arc::new(Group(Mutex::new(child)));
+        processes.track(&group);
         tokio::spawn(async move {
             // Counted until the child has ended.
             let _live = live;
             let status = tokio::select! {
-                exited = child.wait() => match exited.ok().and_then(|status| status.code()) {
+                biased;
+                exited = group.wait() => match exited {
                     Some(code) => ExitStatus::Exited(code),
                     None => ExitStatus::Killed,
                 },
                 ending = endings.recv() => {
-                    let _ = child.kill().await;
+                    group.kill();
+                    group.wait().await;
                     match ending {
                         Some(Ending::TimedOut) => {
                             ExitStatus::TimedOut(u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX))
@@ -471,9 +571,9 @@ impl Child {
     }
 }
 
-/// Kills one child process, for the host to end what a cancelled call
-/// started. It does not hold the child: when the hook lets go of the
-/// resource the child is killed as before, and the handle is gone.
+/// Kills one child process and its group, for the host to end what a
+/// cancelled call started. It does not hold the child: when the hook lets
+/// go of the resource the child is killed as before, and the handle is gone.
 pub(crate) struct KillHandle(mpsc::WeakUnboundedSender<Ending>);
 
 impl KillHandle {
@@ -528,7 +628,7 @@ impl<T> process::HostWithStore<T> for HasSelf<HookCtx> {
             }
         };
         let input = child.stdin.take();
-        let child = Child::watch(child, ctx.process.deadline, live);
+        let child = Child::watch(child, ctx.process.deadline, live, &ctx.services.processes);
         // Under the call into the hook that runs now, so cancelling that
         // call can kill what it started and no other call's.
         ctx.calls.track_child(child.kill_handle());
@@ -564,8 +664,13 @@ impl<T> process::HostChildWithStore<T> for HasSelf<HookCtx> {
         mut store: Access<'_, T, Self>,
         child: Resource<Child>,
     ) -> wasmtime::Result<Option<StreamReader<u8>>> {
-        match store.get().table.get_mut(&child)?.stdout.take() {
-            Some(stdout) => Ok(Some(StreamReader::new(&mut store, PipeProducer(stdout))?)),
+        let child = store.get().table.get_mut(&child)?;
+        match child
+            .stdout
+            .take()
+            .map(|stdout| PipeProducer::new(stdout, &child.status))
+        {
+            Some(stdout) => Ok(Some(StreamReader::new(&mut store, stdout)?)),
             None => Ok(None),
         }
     }
@@ -574,8 +679,13 @@ impl<T> process::HostChildWithStore<T> for HasSelf<HookCtx> {
         mut store: Access<'_, T, Self>,
         child: Resource<Child>,
     ) -> wasmtime::Result<Option<StreamReader<u8>>> {
-        match store.get().table.get_mut(&child)?.stderr.take() {
-            Some(stderr) => Ok(Some(StreamReader::new(&mut store, PipeProducer(stderr))?)),
+        let child = store.get().table.get_mut(&child)?;
+        match child
+            .stderr
+            .take()
+            .map(|stderr| PipeProducer::new(stderr, &child.status))
+        {
+            Some(stderr) => Ok(Some(StreamReader::new(&mut store, stderr)?)),
             None => Ok(None),
         }
     }
@@ -597,12 +707,77 @@ impl<T> process::HostChildWithStore<T> for HasSelf<HookCtx> {
     }
 }
 
-/// A child's output, read into the hook's stream as it arrives.
-struct PipeProducer<R>(R);
+/// A child's output, read into the hook's stream as it arrives. It ends
+/// when the pipe does, or once the child has ended and everything written
+/// by then is read: processes the child left running may hold the pipe open
+/// for as long as they like.
+struct PipeProducer<R> {
+    /// None once it was handed to [`discard`].
+    pipe: Option<R>,
+    /// Completes when the child has ended.
+    ended: Fuse<BoxFuture<'static, ()>>,
+    /// How many of the bytes that were in the pipe when the child had ended
+    /// are still to be read.
+    left: Option<u64>,
+}
+
+impl<R> PipeProducer<R> {
+    fn new(pipe: R, status: &watch::Receiver<Option<ExitStatus>>) -> Self {
+        let mut status = status.clone();
+        let ended = async move {
+            let _ = status.wait_for(Option::is_some).await;
+        };
+        Self {
+            pipe: Some(pipe),
+            ended: ended.boxed().fuse(),
+            left: None,
+        }
+    }
+}
+
+/// A pipe whose unread bytes can be counted and read without waiting.
+trait Buffered {
+    /// How many bytes are in the pipe now; none if that cannot be told.
+    fn buffered(&self) -> Option<u64>;
+
+    /// Reads bytes that [`buffered`](Self::buffered) counted. It asks the
+    /// system itself: tokio may not have been told of them yet.
+    fn read_buffered(&self, buffer: &mut [u8]) -> usize;
+}
+
+#[cfg(unix)]
+impl<R: std::os::fd::AsFd> Buffered for R {
+    fn buffered(&self) -> Option<u64> {
+        rustix::io::ioctl_fionread(self).ok()
+    }
+
+    fn read_buffered(&self, buffer: &mut [u8]) -> usize {
+        rustix::io::retry_on_intr(|| rustix::io::read(self, &mut *buffer)).unwrap_or(0)
+    }
+}
+
+#[cfg(not(unix))]
+impl<R: AsyncRead> Buffered for R {
+    fn buffered(&self) -> Option<u64> {
+        None
+    }
+
+    fn read_buffered(&self, _buffer: &mut [u8]) -> usize {
+        0
+    }
+}
+
+/// Reads `pipe` to its end and throws away what comes, so that a process
+/// its program left running can go on writing to it.
+fn discard(mut pipe: impl AsyncRead + Send + Unpin + 'static) {
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
+    });
+}
 
 impl<D, R> StreamProducer<D> for PipeProducer<R>
 where
-    R: AsyncRead + Send + Unpin + 'static,
+    R: AsyncRead + Buffered + Send + Unpin + 'static,
 {
     type Item = u8;
     type Buffer = VecBuffer<u8>;
@@ -619,9 +794,30 @@ where
         if destination.remaining(&mut store)? == Some(0) {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
+        let this = &mut *self;
+        let Some(pipe) = &mut this.pipe else {
+            return Poll::Ready(Ok(StreamResult::Dropped));
+        };
+        if this.ended.poll_unpin(cx).is_ready() {
+            this.left = pipe.buffered();
+        }
         let mut destination = destination.as_direct(store, CHUNK);
+        if let Some(left) = &mut this.left {
+            let buffer = destination.remaining()?;
+            let most = usize::try_from(*left).unwrap_or(usize::MAX).min(buffer.len());
+            let read = pipe.read_buffered(&mut buffer[..most]);
+            if read == 0 {
+                if let Some(pipe) = this.pipe.take() {
+                    discard(pipe);
+                }
+                return Poll::Ready(Ok(StreamResult::Dropped));
+            }
+            *left -= read as u64;
+            destination.mark_written(read);
+            return Poll::Ready(Ok(StreamResult::Completed));
+        }
         let mut buffer = ReadBuf::new(destination.remaining()?);
-        match Pin::new(&mut self.0).poll_read(cx, &mut buffer) {
+        match Pin::new(pipe).poll_read(cx, &mut buffer) {
             Poll::Ready(Ok(())) if buffer.filled().is_empty() => Poll::Ready(Ok(StreamResult::Dropped)),
             Poll::Ready(Ok(())) => {
                 let read = buffer.filled().len();
@@ -754,9 +950,32 @@ mod tests {
         let child = command.spawn().unwrap();
         let pid = child.id().unwrap();
         (
-            Child::watch(child, Duration::from_secs(60), Live(Arc::new(AtomicUsize::new(1)))),
+            Child::watch(
+                child,
+                Duration::from_secs(60),
+                Live(Arc::new(AtomicUsize::new(1))),
+                &Processes::default(),
+            ),
             pid,
         )
+    }
+
+    /// A process starts even while its session ends: it is killed at once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_end_of_a_session_kills_what_runs_and_what_starts_later() {
+        let processes = Processes::default();
+        let start = || {
+            let child = tokio::process::Command::new("sleep").arg("30").spawn().unwrap();
+            let live = Live(Arc::new(AtomicUsize::new(1)));
+            Child::watch(child, Duration::from_secs(60), live, &processes)
+        };
+        let before = start();
+        let end = processes.end_on_drop();
+        assert!(before.status.borrow().is_none());
+        drop(end);
+        assert_eq!(ended(&before).await, ExitStatus::Killed);
+        assert_eq!(ended(&start()).await, ExitStatus::Killed);
     }
 
     async fn ended(child: &Child) -> ExitStatus {

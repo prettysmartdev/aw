@@ -2803,6 +2803,42 @@ fn ctrl_c_during_a_shell_call_kills_the_command_and_ends_the_turn() {
     );
 }
 
+/// A command that writes the process id of one it started to `pid` and
+/// waits for it.
+const PARENT: &str = "sleep 30 & echo $! > pid; echo started; wait";
+
+/// Ctrl-C, which ends the call, and `SIGTERM`, which ends aw at once, both
+/// end what the command started too.
+#[test]
+fn an_interrupted_shell_call_ends_the_processes_its_command_started() {
+    for terminate in [false, true] {
+        let home = TestHome::new();
+        let fake = FakeAnthropic::start([Reply::tool_use("shell", serde_json::json!({"command": PARENT}))]);
+        example(&home, &fake, &shell_hook(60_000));
+        let mut aw = spawn_with(&home, &[], &SHELL_PATH);
+
+        expect(&mut aw, PROMPT);
+        aw.send("run it\r").unwrap();
+        answer(&mut aw, "Allow shell", "y");
+        expect(&mut aw, "  │ started");
+        let pid = sleeper(&home);
+        assert!(running(&pid));
+
+        if terminate {
+            aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+            assert_eq!(exit_code(&mut aw), 130);
+            gone_within(&pid, Duration::from_secs(1));
+        } else {
+            aw.send("\x03").unwrap();
+            gone_within(&pid, Duration::from_secs(1));
+            expect(&mut aw, PROMPT);
+            aw.send("\x04").unwrap();
+            expect(&mut aw, "session ");
+            assert_eq!(exit_code(&mut aw), 0);
+        }
+    }
+}
+
 #[test]
 fn a_project_manifest_is_shown_and_asked_about_before_it_first_runs() {
     let home = TestHome::new();

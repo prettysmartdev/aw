@@ -176,7 +176,7 @@ permissions = { process = ["cargo"], env = ["PATH", "HOME"], fs = [{ host = "{cw
 limits = { call_timeout_ms = 600000 }
 ```
 
-The model then calls `cargo` with `{"args": ["build", "--release"]}`. A program can still run other code with your rights (`cargo run`, build scripts and tests do), so the default gate asks before each call either way. Two hooks of this component need different `name`s, since a tool name is answered by the first hook that has it.
+The model then calls `cargo` with `{"args": ["build", "--release"]}`. A program can still run other code with your rights (`cargo run`, build scripts and tests do), so the default gate asks before each call either way. A command past `call_timeout_ms` is killed with everything it started. A command that ends, such as `npm run dev > dev.log &`, leaves its background jobs running and answers at once with the output so far; what they print later is not kept unless they write it to a file. Two hooks of this component need different `name`s, since a tool name is answered by the first hook that has it.
 
 #### Ollama
 
