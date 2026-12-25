@@ -90,10 +90,9 @@ impl Components {
     pub fn pinned(&self, name: &str) -> (SourceRef, Option<Digest>) {
         match self {
             Components::Published => {
-                let digest = published::COMPONENTS
-                    .iter()
-                    .find(|(component, _, _, _, _)| *component == name)
-                    .and_then(|(_, digest, _, _, _)| digest.and_then(|digest| digest.parse().ok()));
+                let digest = published_component(name)
+                    .and_then(|component| component.digest)
+                    .and_then(|digest| digest.parse().ok());
                 (aw_source(name, published::VERSION), digest)
             }
             Components::Local(dir) => (local_source(dir, name), None),
@@ -106,10 +105,8 @@ impl Components {
     /// and for a component without presets.
     pub fn published_setup(&self, name: &str) -> Option<Result<Vec<ModelSetup>, MetadataError>> {
         match self {
-            Components::Published => published::COMPONENTS
-                .iter()
-                .find(|(component, _, _, _, _)| *component == name)
-                .and_then(|(_, _, setup, _, _)| *setup)
+            Components::Published => published_component(name)
+                .and_then(|component| component.setup)
                 .map(ComponentMetadata::parse_setup),
             Components::Local(_) => None,
         }
@@ -127,14 +124,12 @@ impl Components {
             .repository
             .strip_prefix(&format!("{AW_NAMESPACE}/aw-"))
             .filter(|_| reference.registry == AW_REGISTRY)?;
-        let (_, _, setup, settings, _) = published::COMPONENTS
-            .iter()
-            .find(|(component, _, _, _, _)| *component == name)?;
+        let component = published_component(name)?;
         let mut json = serde_json::Map::new();
-        if let Some(setup) = setup {
+        if let Some(setup) = component.setup {
             json.insert("setup".to_string(), serde_json::from_str(setup).ok()?);
         }
-        if let Some(settings) = settings {
+        if let Some(settings) = component.settings {
             json.insert("settings".to_string(), serde_json::from_str(settings).ok()?);
         }
         let text = serde_json::Value::Object(json).to_string();
@@ -167,7 +162,7 @@ impl Components {
                 };
                 published::COMPONENTS
                     .iter()
-                    .map(|(name, _, _, _, _)| *name)
+                    .map(|component| component.name)
                     .find(
                         |name| matches!(local_source(dir, name), SourceRef::Path { resolved, .. } if same(&resolved)),
                     )?
@@ -175,13 +170,11 @@ impl Components {
             }
             _ => return None,
         };
-        let (_, _, _, settings, info) = published::COMPONENTS
-            .iter()
-            .find(|(component, _, _, _, _)| *component == name)?;
-        let info: PublishedInfo = serde_json::from_str(info).ok()?;
+        let component = published_component(&name)?;
+        let info: PublishedInfo = serde_json::from_str(component.info).ok()?;
         let mut json = serde_json::Map::new();
         json.insert("config".to_string(), serde_json::Value::Array(info.config));
-        if let Some(settings) = settings {
+        if let Some(settings) = component.settings {
             json.insert("settings".to_string(), serde_json::from_str(settings).ok()?);
         }
         let text = serde_json::Value::Object(json).to_string();
@@ -196,8 +189,8 @@ impl Components {
     pub fn available(&self) -> Vec<AvailableComponent> {
         published::COMPONENTS
             .iter()
-            .filter_map(|(name, _, _, _, info)| {
-                let info: PublishedInfo = serde_json::from_str(info).ok()?;
+            .filter_map(|component| {
+                let info: PublishedInfo = serde_json::from_str(component.info).ok()?;
                 let grants = serde_json::json!({ "permissions": info.permissions }).to_string();
                 let grants = ComponentMetadata::parse([grants.as_bytes()])
                     .map(|metadata| metadata.permissions)
@@ -210,7 +203,7 @@ impl Components {
                     .into_iter()
                     .filter(|key| !key.hidden)
                     .collect();
-                let source = self.starter(name);
+                let source = self.starter(component.name);
                 let entry = match &source {
                     SourceRef::Oci { written, .. } => format!("source = {}", toml::Value::from(written.as_str())),
                     SourceRef::Path { written, .. } => format!("path = {}", toml::Value::from(written.as_str())),
@@ -301,6 +294,11 @@ pub struct AvailableComponent {
     pub config: Vec<crate::ConfigKeyDecl>,
 }
 
+/// What the published table says of component `name` (such as `tools-fs`).
+fn published_component(name: &str) -> Option<&'static published::Published> {
+    published::COMPONENTS.iter().find(|component| component.name == name)
+}
+
 /// `aw:<name>@<version>`.
 fn aw_source(name: &str, version: &str) -> SourceRef {
     SourceRef::Oci {
@@ -326,9 +324,7 @@ fn local_source(dir: &Path, name: &str) -> SourceRef {
 /// from, when no release pinned this build. The repository's
 /// `.cargo/config.toml` sets [`DEV_COMPONENTS_VAR`] at build time.
 fn unreleased_checkout() -> Option<&'static Path> {
-    let released = published::COMPONENTS
-        .iter()
-        .any(|(_, digest, _, _, _)| digest.is_some());
+    let released = published::COMPONENTS.iter().any(|component| component.digest.is_some());
     option_env!("AW_DEV_COMPONENTS").filter(|_| !released).map(Path::new)
 }
 
@@ -408,7 +404,7 @@ mod tests {
 
     #[test]
     fn every_published_declaration_parses() {
-        for (name, _, _, _, _) in published::COMPONENTS {
+        for name in published::COMPONENTS.iter().map(|component| component.name) {
             let metadata = Components::Published.declared_config(&aw_source(name, &release_series()));
             assert!(metadata.is_some_and(|metadata| metadata.config.is_some()), "{name}");
         }
@@ -580,9 +576,16 @@ mod tests {
             .filter_map(|name| name.strip_prefix("aw-").map(str::to_string))
             .collect();
         built.sort();
-        let listed: Vec<&str> = published::COMPONENTS.iter().map(|(name, _, _, _, _)| *name).collect();
+        let listed: Vec<&str> = published::COMPONENTS.iter().map(|component| component.name).collect();
         assert_eq!(listed, built);
-        for (name, digest, setup, settings, info) in published::COMPONENTS {
+        for published::Published {
+            name,
+            digest,
+            setup,
+            settings,
+            info,
+        } in published::COMPONENTS
+        {
             assert!(serde_json::from_str::<PublishedInfo>(info).is_ok(), "{name}");
             if let Some(settings) = settings {
                 let json = format!("{{\"settings\":{settings}}}");
