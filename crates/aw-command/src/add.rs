@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use aw_data::manifest::{Edit, NewHook, SourceRef, validate_name};
+use aw_data::manifest::{Edit, ManifestLock, NewHook, SourceRef, validate_name};
 use aw_data::{
     AwHome, FileAction, HookKind, Lockfile, Manifest, ManifestError, ManifestLocator, ModelSetup, PathOverrides,
     PermissionRequest, ProcessEnv, RolePaths, lock_path, merged_names,
@@ -196,7 +196,16 @@ impl AddCommand {
             grants,
             add_dirs: None,
         };
-        let text = self.added(&manifest, &hook)?;
+        // The file may have changed since it was first read, while the user
+        // was asked or a component fetched: the hook is added to the file as
+        // it is now, which no other aw edits meanwhile.
+        let _lock = ManifestLock::try_acquire(&self.manifest)
+            .map_err(AwError::io(FileAction::Lock, &self.manifest))?
+            .ok_or_else(|| AwError::ManifestConflict {
+                path: self.manifest.clone(),
+                held: true,
+            })?;
+        let text = self.added(&Manifest::load(&self.manifest)?, &hook)?;
         // Before the manifest is written: a lock that cannot be read must
         // not leave the new entry behind unpinned.
         let lock_path = lock_path(&self.manifest);

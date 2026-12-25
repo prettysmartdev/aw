@@ -2014,6 +2014,54 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     assert_eq!(exit_code(&mut aw), 0);
 }
 
+/// Runs `aw add` for the file tools, writes `meanwhile` to the manifest while
+/// it asks what to grant them, and says yes.
+fn add_during(home: &TestHome, meanwhile: &str) -> Session {
+    home.write("aw.toml", &format!("{MANIFEST_HEADER}{}", hook("driver", "driver", "driver", "")));
+    let tools = aw_test::component("aw-tools-fs");
+    let mut aw = spawn(home, &["add", tools.to_str().unwrap(), "--name", "files"]);
+    expect(&mut aw, "Grant `files` read-write access to the current directory");
+    expect(&mut aw, "No\r\n");
+    home.write("aw.toml", meanwhile);
+    aw.send("k\r").unwrap();
+    aw
+}
+
+#[test]
+fn a_hook_is_added_to_the_manifest_as_it_is_after_the_questions() {
+    let home = TestHome::new();
+    let changed = format!(
+        "{MANIFEST_HEADER}# changed meanwhile\n{}{}",
+        hook("driver", "driver", "driver", ""),
+        hook("gate", "gate", "gate", "")
+    );
+    let mut aw = add_during(&home, &changed);
+    expect(&mut aw, "added as a tools hook");
+    assert_eq!(exit_code(&mut aw), 0);
+    let written = manifest(&home);
+    let added = written.strip_prefix(&changed).expect("the change is kept as it is");
+    assert!(added.contains("name = \"files\""), "{written}");
+    assert!(added.contains("fs = [{ host = \"{cwd}\", mode = \"rw\" }]"), "{written}");
+    let lock = std::fs::read_to_string(home.work_dir().join("aw.lock")).unwrap();
+    assert!(lock.contains("hook = \"files\""), "{lock}");
+}
+
+#[test]
+fn a_hook_whose_name_was_taken_during_the_questions_is_not_added() {
+    let home = TestHome::new();
+    let changed = format!(
+        "{MANIFEST_HEADER}{}{}",
+        hook("driver", "driver", "driver", ""),
+        hook("files", "gate", "gate", "")
+    );
+    let mut aw = add_during(&home, &changed);
+    expect(&mut aw, "error[AW0124]: ");
+    expect(&mut aw, "already has a hook named `files`");
+    assert_eq!(exit_code(&mut aw), 2);
+    assert_eq!(manifest(&home), changed);
+    assert!(!home.work_dir().join("aw.lock").exists(), "nothing is pinned");
+}
+
 #[test]
 fn edits_to_a_linked_manifest_change_the_file_it_leads_to() {
     use std::os::unix::fs::{PermissionsExt, symlink};

@@ -142,6 +142,26 @@ fn add_with_an_invalid_lock_leaves_the_manifest_as_it_was() {
 }
 
 #[test]
+fn add_while_another_process_edits_the_manifest_changes_nothing() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    let path = home.work_dir().join("aw.toml");
+    let add = || {
+        let mut command = aw(&home);
+        command.args(["add", component("aw-tools-fs").to_str().unwrap(), "-y"]);
+        command
+    };
+    let mut adding = add();
+    let held = std::fs::File::open(&path).unwrap();
+    held.lock().unwrap();
+    snapshot!("add_held", transcript(&home, &mut adding));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), agent());
+    assert!(!home.work_dir().join("aw.lock").exists());
+    drop(held);
+    add().assert().success();
+}
+
+#[test]
 fn inspect_shows_kinds_requests_and_tools() {
     let home = TestHome::new();
     let fs = component("aw-tools-fs");

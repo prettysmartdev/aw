@@ -574,7 +574,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0235",
         summary: "the manifest changed on disk since the session loaded it",
-        explanation: r#"A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Try the edit again after the changed file reloads. aw asks first if the change widens what the agent can do."#,
+        explanation: r#"A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Try the edit again after the changed file reloads. aw asks first if the change widens what the agent can do. `aw add` fails with it too when another aw is editing the manifest: run it again once that edit is made."#,
     },
     ErrorDoc {
         code: "AW0236",
