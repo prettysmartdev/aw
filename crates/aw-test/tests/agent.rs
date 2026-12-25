@@ -942,6 +942,40 @@ fn driver_alone_ends_a_one_shot_run_on_a_failed_turn_and_says_so() {
 }
 
 #[test]
+fn driver_alone_runs_no_tool_of_a_completion_that_ends_without_a_stop() {
+    block(async {
+        let cut_short = vec![
+            ModelEvent::TextDelta("Let me look.".into()),
+            ModelEvent::ToolCall(ToolCall {
+                id: "toolu_1".into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            }),
+        ];
+        let tool = ToolSpec {
+            name: "read_file".into(),
+            description: "Reads a file".into(),
+            input_schema: r#"{"type":"object"}"#.into(),
+            ext: vec![],
+        };
+        let mut hook = start(
+            harness("aw-driver-default")
+                .with_input(["read it"])
+                .with_model(Transcript::from(vec![cut_short]))
+                .with_tool(tool, "never"),
+        )
+        .await;
+        hook.run().await.unwrap().unwrap();
+        let record = hook.record();
+        assert!(!record.contains("tools.call"), "{record}");
+        let conversation = hook.conversation();
+        assert_eq!(conversation.len(), 2, "{conversation:?}");
+        assert_eq!(conversation[1].role, Role::Assistant);
+        assert_eq!(conversation[1].parts, [Part::Text("Let me look.".into())]);
+    });
+}
+
+#[test]
 fn driver_alone_notifies_once_a_failure_the_output_did_not_see() {
     block(async {
         let call = vec![
@@ -989,6 +1023,34 @@ fn driver_alone_notifies_once_a_failure_the_output_did_not_see() {
                 r#""SessionEnd""#,
             ]
         );
+    });
+}
+
+#[test]
+fn compact_alone_replaces_nothing_with_a_summary_that_ends_without_a_stop() {
+    block(async {
+        let message = |role, text: &str| Message {
+            role,
+            parts: vec![Part::Text(text.into())],
+        };
+        let conversation = vec![
+            message(Role::User, "hi"),
+            message(Role::Assistant, "Hello."),
+            message(Role::User, "bye"),
+        ];
+        let half = vec![ModelEvent::TextDelta("The user said".into())];
+        let mut hook = start(
+            harness("aw-context-compact")
+                .with_config(table("threshold = 1\nkeep_turns = 1"))
+                .with_conversation(conversation.clone())
+                .with_model(Transcript::from(vec![half])),
+        )
+        .await;
+        let mut request = ask("");
+        request.messages = conversation.clone();
+        let error = hook.prepare(request).await.unwrap().unwrap_err();
+        assert_eq!(error, HookError::Unavailable("the model's answer ended early".into()));
+        assert_eq!(hook.conversation(), conversation);
     });
 }
 

@@ -59,32 +59,42 @@ pub struct Completion {
     pub stop: Option<StopReason>,
     /// What the completion used, when the model reported it.
     pub usage: Option<Usage>,
-    /// Whether the user interrupted the turn. The message then holds what
-    /// arrived, with no tool calls, since they must not run.
+    /// Whether the completion was cut short: the user interrupted the turn,
+    /// or the model's events ended without a [`ModelEvent::Stop`]. The
+    /// message then holds what arrived, with no tool calls, since they must
+    /// not run.
     pub interrupted: bool,
 }
 
 /// Shows `events` with the output stack while assembling the message they
 /// make, and stops early, keeping what arrived, when the user interrupts
-/// the turn.
+/// the turn. Events that end without a [`ModelEvent::Stop`] were cut short,
+/// and make the same [interrupted](Completion::interrupted) completion.
 ///
 /// The output stack sees every event, the completion's error included, so a
 /// driver does not show a failed completion again. Fails with the
 /// completion's error, or else with the output stack's.
 pub async fn render(events: Events) -> Result<Completion> {
     let (sender, shown) = Events::channel();
-    let (assembled, shown) = futures::join!(assemble(events, sender), output::render(shown));
+    let (assembled, shown) = futures::join!(
+        assemble(events, sender, crate::terminal::interrupted()),
+        output::render(shown)
+    );
     let completion = assembled?;
     shown?;
     Ok(completion)
 }
 
 /// Reads `events` into a [`Completion`], sending each to the output stack.
-/// Stops at an interrupt, dropping `sender` so the output's stream ends
+/// Stops once `interrupted` completes, dropping `sender` so the output's stream ends
 /// without a stop event.
-async fn assemble(mut events: Events, mut sender: crate::EventSender) -> Result<Completion> {
+async fn assemble(
+    mut events: Events,
+    mut sender: crate::EventSender,
+    interrupted: impl Future<Output = ()>,
+) -> Result<Completion> {
     let mut message = Assembler::default();
-    let interrupted = crate::terminal::interrupted().fuse();
+    let interrupted = interrupted.fuse();
     pin_mut!(interrupted);
     loop {
         let next = events.next().fuse();
@@ -94,7 +104,7 @@ async fn assemble(mut events: Events, mut sender: crate::EventSender) -> Result<
             event = next => event,
         };
         let Some(event) = event else {
-            return Ok(message.finish());
+            return Ok(message.ended());
         };
         // An output stack that stopped reading still lets the turn go on.
         let _ = sender.send(event.clone()).await;
@@ -180,8 +190,19 @@ impl Assembler {
         }
     }
 
-    /// The completion as it was when the user interrupted it: what arrived,
-    /// with no tool calls, since they must not run.
+    /// The completion once its events have ended: as it ended if the model
+    /// said it stopped, and otherwise cut short.
+    fn ended(self) -> Completion {
+        if self.stop.is_some() {
+            self.finish()
+        } else {
+            self.interrupted()
+        }
+    }
+
+    /// The completion as it was when it was cut short, by the user or because
+    /// its events ended without a stop: what arrived, with no tool calls,
+    /// since they must not run.
     pub fn interrupted(self) -> Completion {
         let mut completion = self.finish();
         completion
@@ -328,6 +349,65 @@ mod tests {
         assert_eq!(completion.message.parts, vec![Part::Text("Partial".into())]);
         assert!(completion.calls.is_empty());
         assert!(completion.interrupted);
+    }
+
+    /// What [`assemble`] makes of `events`, and the events it passed on.
+    fn assembled(events: impl IntoIterator<Item = ModelEvent>) -> (Result<Completion>, Vec<ModelEvent>) {
+        futures::executor::block_on(async {
+            let (sender, mut shown) = Events::channel();
+            let shown = async {
+                let mut events = Vec::new();
+                while let Some(event) = shown.next().await {
+                    events.push(event);
+                }
+                events
+            };
+            futures::join!(assemble(Events::new(events), sender, std::future::pending()), shown)
+        })
+    }
+
+    #[test]
+    fn a_stream_that_stops_makes_a_whole_completion() {
+        let events = [
+            ModelEvent::TextDelta("Let me look.".into()),
+            ModelEvent::ToolCall(call()),
+            ModelEvent::Stop(StopReason::ToolUse),
+        ];
+        let (completion, shown) = assembled(events.clone());
+        let completion = completion.unwrap();
+        assert_eq!(completion.calls, [call()]);
+        assert_eq!(
+            completion.message.parts,
+            [Part::Text("Let me look.".into()), Part::ToolCall(call())]
+        );
+        assert_eq!(completion.stop, Some(StopReason::ToolUse));
+        assert!(!completion.interrupted);
+        assert_eq!(shown, events);
+    }
+
+    #[test]
+    fn a_stream_that_ends_without_a_stop_is_cut_short_and_loses_its_calls() {
+        let events = [
+            ModelEvent::TextDelta("Let me look.".into()),
+            ModelEvent::ToolCall(call()),
+            ModelEvent::Usage(Usage::new(3, 4)),
+        ];
+        let (completion, shown) = assembled(events.clone());
+        let completion = completion.unwrap();
+        assert!(completion.calls.is_empty());
+        assert_eq!(completion.message.parts, [Part::Text("Let me look.".into())]);
+        assert_eq!(completion.stop, None);
+        assert_eq!(completion.usage, Some(Usage::new(3, 4)));
+        assert!(completion.interrupted);
+        // The output stack sees the same stream, which has no stop either.
+        assert_eq!(shown, events);
+    }
+
+    #[test]
+    fn a_stream_that_fails_is_its_error() {
+        let error = Error::Unavailable("overloaded".into());
+        let (completion, _) = assembled([ModelEvent::ToolCall(call()), ModelEvent::Error(error.clone())]);
+        assert_eq!(completion, Err(error));
     }
 
     fn asked(ids: &[&str]) -> Message {
