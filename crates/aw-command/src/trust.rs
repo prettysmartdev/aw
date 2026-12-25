@@ -362,7 +362,13 @@ pub(crate) fn assess(
         Some((before, approved))
     });
     let mut after = manifest.clone();
-    after.pin(&Lockfile::load(&manifest.lock_path())?);
+    // The lock as it was read for the record, never read again: what is
+    // classified is what is recorded.
+    let lock = match &now.lock {
+        Some(text) => Lockfile::parse_text(&manifest.lock_path(), text.as_str())?,
+        None => Lockfile::load(&manifest.lock_path())?,
+    };
+    after.pin(&lock);
 
     let shown = display_path(path, env);
     let request = match known {
