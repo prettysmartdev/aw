@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use aw_data::manifest::{FsMode, NEW_MANIFEST_HEADER, NewHook, SourceRef};
 use aw_data::{
     AwHome, Components, FileAction, HookKind, ModelSetup, PathOverrides, PermissionRequest, ProcessEnv, STARTER_FILES,
-    STARTER_MANIFEST, STARTER_MODELS,
+    STARTER_MANIFEST, STARTER_MODELS, STARTER_PROJECT,
 };
 use aw_engine::{ComponentInfo, EngineCatalog, ModelCatalog};
 
@@ -305,6 +305,22 @@ impl InitCommand {
                 }],
                 add_dirs: Some(FsMode::ReadWrite),
             });
+            // The project's own instructions, from a directory the user just
+            // let the agent read; most have none, so a missing file is fine.
+            hooks.push(NewHook {
+                name: "project".into(),
+                kind: None,
+                source: self.components.starter(STARTER_PROJECT),
+                config: toml::Table::from_iter([
+                    ("file".to_string(), "AGENTS.md".into()),
+                    ("required".to_string(), false.into()),
+                ]),
+                grants: vec![PermissionRequest::Fs {
+                    guest: None,
+                    mode: FsMode::ReadOnly,
+                }],
+                add_dirs: None,
+            });
         }
         if choices.manifest {
             hooks.push(NewHook {
@@ -448,6 +464,8 @@ mod tests {
         questions: Vec<Question>,
         warnings: Vec<String>,
         yes_to: Option<&'static str>,
+        /// Nobody is at the terminal, so nothing may be asked.
+        absent: bool,
     }
 
     impl Frontend for Accepts {
@@ -462,7 +480,7 @@ mod tests {
 
     impl Ask for Accepts {
         fn interactive(&self) -> bool {
-            true
+            !self.absent
         }
 
         fn ask<'a>(&'a mut self, question: &'a Question) -> LocalBoxFuture<'a, Result<usize, AwError>> {
@@ -664,7 +682,7 @@ mod tests {
             })
             .unwrap();
         let manifest = Manifest::parse(SourceFile::new("/m/default.toml", text.clone())).unwrap();
-        assert_eq!(manifest.hooks.len(), 3);
+        assert_eq!(manifest.hooks.len(), 4);
         assert!(
             text.contains(
                 r#"config = { api_key = { env = "ANTHROPIC_API_KEY" }, base_url = "https://api.anthropic.com", model = "claude-haiku-5-5" }"#
@@ -677,6 +695,12 @@ mod tests {
         ));
         assert!(text.contains(r#"source = "aw:model-anthropic@0.2""#), "{text}");
         assert!(text.contains(r#"source = "aw:tools-fs@0.2""#), "{text}");
+        assert!(
+            text.contains(
+                "[[hook]]\nname = \"project\"\nsource = \"aw:context-system@0.2\"\nconfig = { file = \"AGENTS.md\", required = false }\npermissions = { fs = [{ host = \"{cwd}\", mode = \"ro\" }] }\n"
+            ),
+            "{text}"
+        );
         assert!(
             text.contains(
                 "[[hook]]\nname = \"manifest\"\nkind = \"tools\"\nsource = \"aw:tools-manifest@0.2\"\npermissions = { manifest = true }\n"
@@ -693,7 +717,40 @@ mod tests {
             .unwrap();
         assert!(!without.contains("fs"));
         assert!(!without.contains("add-dir"));
+        assert!(!without.contains("AGENTS.md"));
+        assert!(!without.contains("context-system"));
         assert!(!without.contains("tools-manifest"));
+    }
+
+    #[test]
+    fn the_project_instructions_come_with_file_access_and_never_without_a_terminal() {
+        let home = tempfile::tempdir().unwrap();
+        let saved = |name: &str, frontend: &mut Accepts| {
+            let env = ProcessEnv::new("/").with_var("ANTHROPIC_API_KEY", "sk");
+            let init = InitCommand {
+                path: home.path().join(name),
+                ..command(env, Catalog::default())
+            };
+            let path = block(init.run_with_frontend(frontend)).unwrap().path;
+            std::fs::read_to_string(path).unwrap()
+        };
+        let project = "name = \"project\"";
+        let mut asked = Accepts::default();
+        let text = saved("asked.toml", &mut asked);
+        assert!(text.contains(project), "{text}");
+        assert!(
+            asked
+                .questions
+                .iter()
+                .all(|question| !question.text.contains("AGENTS.md"))
+        );
+        let mut absent = Accepts {
+            absent: true,
+            ..Accepts::default()
+        };
+        let text = saved("absent.toml", &mut absent);
+        assert!(!text.contains(project), "{text}");
+        assert!(absent.questions.is_empty());
     }
 
     #[test]
