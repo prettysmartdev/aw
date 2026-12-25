@@ -958,7 +958,10 @@ release_status() {
   fi
 }
 
-case $MODE in
-  run) release_run ;;
-  status) release_status ;;
-esac
+# Sourced, as crates/xtask/tests/release.rs does, it only defines the above.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  case $MODE in
+    run) release_run ;;
+    status) release_status ;;
+  esac
+fi
