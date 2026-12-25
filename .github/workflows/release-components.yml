@@ -89,7 +89,14 @@ jobs:
             name=$(basename "$dir")
             file="aw_$(echo "${name#aw-}" | tr - _).wasm"
             ref="$NAMESPACE/$name:$VERSION"
-            if oras manifest fetch "$ref" > /dev/null 2>&1; then
+            on_registry=0
+            scripts/component-published.sh "$ref" || on_registry=$?
+            if [ "$on_registry" -ne 0 ] && [ "$on_registry" -ne 2 ]; then
+              # Publishing now could replace a version that is there.
+              echo "::error::cannot tell whether $ref is already published, so it is not published: see the error above, and run this again"
+              exit 1
+            fi
+            if [ "$on_registry" -eq 0 ]; then
               # Already published: reused only when it is what this commit
               # builds. Whoever can write packages could have published other
               # bytes first, and the table would pin them as trusted defaults.

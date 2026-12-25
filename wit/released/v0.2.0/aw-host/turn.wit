@@ -1,0 +1,25 @@
+/// Where the driver is in its turn.
+///
+/// A turn starts when the driver's call to the head of the `input` stack
+/// returns (the turn boundary). Within a turn, a driver that calls `step`
+/// between steps (every tool result appended to the conversation, no call it
+/// made still running, before it asks for the next completion) lets the host
+/// apply a queued manifest reload there, if the reload only changes hooks
+/// that may change mid-turn. Anything else still waits for the turn boundary.
+interface turn {
+    /// What the host did at this step boundary.
+    enum step-outcome {
+        /// Nothing was queued.
+        unchanged,
+        /// A reload applied: list tools again before the next completion.
+        reloaded,
+        /// A reload is queued but waits for the turn boundary.
+        deferred,
+    }
+
+    /// The driver is between steps. Returns once anything that may apply
+    /// here has applied, or been declined or refused. Called by any hook
+    /// other than the session's driver, it applies nothing and returns
+    /// `unchanged`.
+    step: async func() -> step-outcome;
+}

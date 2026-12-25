@@ -789,10 +789,22 @@ fn the_usage_line_appears_after_the_first_turn_and_updates_after_the_next() {
     assert_eq!(fake.model_requests().len(), 1, "the model list is asked once");
 }
 
-/// Waits until the manifest watcher has seen a change: it looks every
-/// 200 ms and acts once a change holds still for one look.
-fn let_the_watcher_see() {
-    std::thread::sleep(Duration::from_millis(900));
+/// Queues a reload with `/reload` at the prompt, for the next message to
+/// apply. The watcher may see the same change before or after it: the two
+/// make one reload, or a second one that changes nothing.
+#[track_caller]
+fn reload(aw: &mut Session) {
+    aw.send("/reload\r").unwrap();
+    expect(aw, "the manifest reloads when the current driver allows, or next turn");
+    expect(aw, PROMPT);
+}
+
+/// Queues a reload with `SIGHUP` while a question is open, for the step
+/// boundary after its answer: `/reload` typed during a turn waits for the
+/// turn to end. aw does not show that it took the signal, but it does so
+/// while it waits for the answer.
+fn hang_up(aw: &mut Session) {
+    aw.get_process_mut().kill(expectrl::Signal::SIGHUP).unwrap();
 }
 
 /// The text of the working directory's `aw.toml`.
@@ -832,10 +844,9 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
 
     // A retry middleware, added back.
     home.write("aw.toml", &full);
-    let_the_watcher_see();
+    reload(&mut aw);
     aw.send("again\r").unwrap();
     expect(&mut aw, "manifest reloaded: retry added to model");
-    expect(&mut aw, "changed on disk");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
 
@@ -848,18 +859,17 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
     );
     let changed = edit(&full, "claude-opus-5-5", "claude-sonnet-5-5");
     home.write("aw.toml", &format!("{changed}{tool}"));
-    let_the_watcher_see();
+    reload(&mut aw);
     aw.send("and again\r").unwrap();
     expect(&mut aw, "manifest reloaded: anthropic changed, lookup added to tools");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
 
-    // A change on disk that changes nothing the agent runs is still shown.
+    // A reload that changes nothing the agent runs is still shown.
     home.write("aw.toml", &format!("# a comment\n{changed}{tool}"));
-    let_the_watcher_see();
+    reload(&mut aw);
     aw.send("once more\r").unwrap();
     expect(&mut aw, "manifest reloaded: no changes");
-    expect(&mut aw, "changed on disk");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
@@ -887,16 +897,21 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
 #[test]
 fn a_plugin_added_by_a_reload_is_watched() {
     let home = TestHome::new();
-    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done"), Reply::fixture("done")]);
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
     example(&home, &fake, "");
     home.write(
         "plugins/devtools/plugin.json",
         r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "devtools"}"#,
     );
-    let servers = home.write(
-        "plugins/devtools/mcp.json",
-        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"local": {"type": "stdio", "command": "nothing"}}}"#,
-    );
+    let servers = |command: &str| {
+        home.write(
+            "plugins/devtools/mcp.json",
+            &format!(
+                r#"{{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {{"local": {{"type": "stdio", "command": "{command}"}}}}}}"#
+            ),
+        );
+    };
+    servers("nothing");
     home.write(
         "plugins/devtools/skills/deploy/SKILL.md",
         "---\nname: deploy\ndescription: Deploys.\n---\nDeploy carefully.\n",
@@ -908,7 +923,7 @@ fn a_plugin_added_by_a_reload_is_watched() {
         "aw.toml",
         &format!("{}\n[[plugin]]\npath = \"plugins/devtools\"\n", manifest(&home)),
     );
-    let_the_watcher_see();
+    reload(&mut aw);
     aw.send("hi\r").unwrap();
     expect(&mut aw, "Apply?");
     aw.send("y\r").unwrap();
@@ -918,18 +933,74 @@ fn a_plugin_added_by_a_reload_is_watched() {
     expect(&mut aw, PROMPT);
 
     // Its files were not watched when the chat started. Without its
-    // servers it is not the plugin that was pinned.
-    let_the_watcher_see();
-    std::fs::remove_file(servers).unwrap();
-    let_the_watcher_see();
-    aw.send("again\r").unwrap();
-    expect(&mut aw, "error[AW0231]");
-    expect(&mut aw, "plugin `devtools` changed since it was pinned");
-    expect(&mut aw, "Done.");
-    expect(&mut aw, PROMPT);
+    // servers it is not the plugin that was pinned. The watcher takes a
+    // moment to start on a new file and to see a change, and only a turn
+    // shows that it has: remove the file and put it back, about once a
+    // second, and take turns until one starts with the reload.
+    let deadline = Instant::now() + EXPECT_TIMEOUT;
+    let mut edits = 0;
+    'edits: loop {
+        edits += 1;
+        if edits % 2 == 1 {
+            std::fs::remove_file(home.work_dir().join("plugins/devtools/mcp.json")).unwrap();
+        } else {
+            servers("nothing");
+        }
+        let next_edit = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < next_edit {
+            fake.push([Reply::fixture("done")]);
+            aw.send("again\r").unwrap();
+            let mut seen = Vec::new();
+            expect_seen(&mut aw, "Done.", &mut seen);
+            expect_seen(&mut aw, PROMPT, &mut seen);
+            let seen = String::from_utf8_lossy(&seen);
+            if seen.contains("error[AW0231]") {
+                assert!(seen.contains("plugin `devtools` changed since it was pinned"), "{seen}");
+                break 'edits;
+            }
+            assert!(Instant::now() < deadline, "the watcher queued no reload: {seen}");
+        }
+    }
     aw.send("\x04").unwrap();
     expect(&mut aw, "session ");
     assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn an_edit_on_disk_reloads_without_being_asked_for() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, "");
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+    home.write(
+        "aw.toml",
+        &edit(&manifest(&home), "claude-opus-5-5", "claude-sonnet-5-5"),
+    );
+
+    // The watcher takes a moment to see the edit, and only a turn shows that
+    // it has: take turns until one starts with the reload.
+    let deadline = Instant::now() + EXPECT_TIMEOUT;
+    loop {
+        fake.push([Reply::fixture("done")]);
+        aw.send("hi\r").unwrap();
+        let mut seen = Vec::new();
+        expect_seen(&mut aw, "Done.", &mut seen);
+        expect_seen(&mut aw, PROMPT, &mut seen);
+        let seen = String::from_utf8_lossy(&seen);
+        if seen.contains("manifest reloaded") {
+            assert!(
+                seen.contains("↻ manifest reloaded: anthropic changed  changed on disk"),
+                "{seen}"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "the watcher queued no reload: {seen}");
+    }
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+    let requests = fake.requests();
+    assert_eq!(requests.last().unwrap().body["model"], "claude-sonnet-5-5");
 }
 
 #[test]
@@ -962,7 +1033,7 @@ fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent()
     expect(&mut aw, "✓ write_file");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
-    let_the_watcher_see();
+    reload(&mut aw);
     aw.send("go on\r").unwrap();
     expect(&mut aw, "These changes widen what the agent can do");
     expect(&mut aw, "fs: http evil.example:443 (new)");
@@ -977,7 +1048,7 @@ fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent()
     // The next change is classified against the running agent, so it asks
     // again; yes applies it.
     home.write("aw.toml", &edit(&widened, "claude-opus-5-5", "claude-sonnet-5-5"));
-    let_the_watcher_see();
+    reload(&mut aw);
     aw.send("once more\r").unwrap();
     expect(&mut aw, "fs: http evil.example:443 (new)");
     expect(&mut aw, "Apply?");
@@ -1198,15 +1269,15 @@ fn an_aw_toml_edit_changes_the_model_before_the_next_step() {
     aw.send("read my notes\r").unwrap();
     expect(&mut aw, "Allow read_file?");
     expect(&mut aw, "path = \"notes.txt\"");
-    // Keep the tool step open at its gate while the watcher sees the edit.
+    // The tool step is open at its gate while the manifest changes.
     home.write(
         "aw.toml",
         &edit(&manifest(&home), "claude-opus-5-5", "claude-sonnet-5-5"),
     );
-    let_the_watcher_see();
+    hang_up(&mut aw);
     answer_asked(&mut aw, "y");
     expect(&mut aw, "✓ read_file path = \"notes.txt\"");
-    expect(&mut aw, "↻ manifest reloaded: anthropic changed  changed on disk");
+    expect(&mut aw, "↻ manifest reloaded: anthropic changed");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
@@ -1327,10 +1398,8 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
     let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("done")]);
     example(&home, &fake, "");
     let writable = manifest(&home);
-    home.write(
-        "aw.toml",
-        &edit(&writable, FS_GRANT, &FS_GRANT.replace("\"rw\"", "\"ro\"")),
-    );
+    let running = edit(&writable, FS_GRANT, &FS_GRANT.replace("\"rw\"", "\"ro\""));
+    home.write("aw.toml", &running);
     home.write("notes.txt", "notes\n");
     let mut aw = chat(&home);
     expect(&mut aw, PROMPT);
@@ -1338,7 +1407,7 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
     expect(&mut aw, "Allow read_file?");
     expect(&mut aw, "path = \"notes.txt\"");
     home.write("aw.toml", &writable);
-    let_the_watcher_see();
+    hang_up(&mut aw);
     answer_asked(&mut aw, "y");
     expect(&mut aw, "These changes widen what the agent can do");
     answer(&mut aw, "Apply?", "\x03");
@@ -1351,6 +1420,9 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
         !output.contains("manifest reloaded") && !output.contains("Done."),
         "{output}"
     );
+    // The watcher may have seen the change after the question was asked, and
+    // the end of the chat is a turn boundary: leave it nothing to ask about.
+    home.write("aw.toml", &running);
     aw.send("\x04").unwrap();
     assert_eq!(exit_code(&mut aw), 0);
 }
@@ -1385,11 +1457,11 @@ fn queued_chat_lines_survive_a_step_boundary_reload_prompt() {
     expect(&mut aw, "Allow read_file?");
     expect(&mut aw, "path = \"notes.txt\"");
     home.write("aw.toml", &writable);
-    let_the_watcher_see();
+    hang_up(&mut aw);
     answer_asked(&mut aw, "y");
     expect(&mut aw, "These changes widen what the agent can do");
     answer(&mut aw, "Apply?", "y\r");
-    expect(&mut aw, "↻ manifest reloaded: fs changed  changed on disk");
+    expect(&mut aw, "↻ manifest reloaded: fs changed");
     expect(&mut aw, "Done.");
     expect(&mut aw, "› first queued message\r\n");
     expect(&mut aw, "Done.");

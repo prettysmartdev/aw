@@ -24,7 +24,7 @@ const WIT_PACKAGES: &[&str] = &[
 /// The `aw:*` packages as each earlier release shipped them, frozen: the
 /// host keeps loading components built against them (`wit.md` rule 2), and
 /// fixtures built against them test that it does.
-const RELEASED_WIT: &[&str] = &["wit/released/v0.1.0"];
+const RELEASED_WIT: &[&str] = &["wit/released/v0.1.0", "wit/released/v0.2.0"];
 
 /// The crate of offline fakes and fixtures: any crate may use it from
 /// `cargo test`, none may ship it, so it is only ever a dev-dependency.

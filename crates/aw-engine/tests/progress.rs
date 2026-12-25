@@ -5,7 +5,8 @@
 //! the bounds of one item by the host, and only ever reaches the caller (and
 //! from a driver, the output stack). A refused call has none. Cancelling a
 //! call kills the child processes it started within a second, and no other
-//! call's. Hooks built against `aw:hooks@0.1.0` keep working beside it.
+//! call's. Hooks built against the released `aw:hooks@0.1.0` and
+//! `aw:hooks@0.2.0` keep working beside it.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -258,6 +259,29 @@ fn a_released_output_hook_never_receives_progress_and_keeps_working() {
         "{events:?}"
     );
     assert_eq!(events[2], "finished build");
+}
+
+#[test]
+fn a_tools_hook_built_against_0_2_0_answers_and_passes_calls_down_with_progress() {
+    let released = |config: &str| hook("released", "tools", "tools-v0-2", config);
+    let answers = run(&[
+        driver(""),
+        gate("allow"),
+        output("output", "output"),
+        released("config = { tool = 'build', result = 'released answer' }"),
+    ]);
+    assert_eq!(lines(&answers, "output", "progress"), ["scripted-0: build"]);
+    assert_eq!(last(&answers), "call build: ok: released answer");
+
+    let passes = run(&[
+        driver(""),
+        gate("allow"),
+        output("output", "output"),
+        released(""),
+        build(SCRIPT),
+    ]);
+    assert_eq!(lines(&passes, "output", "progress"), script_seen("scripted-0"));
+    assert_eq!(last(&passes), "call build: ok: final answer");
 }
 
 // Calls the host makes itself, on hooks of a session without a driver.

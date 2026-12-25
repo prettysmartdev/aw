@@ -1,0 +1,34 @@
+package aw:host@0.1.1;
+
+/// The calling hook's own key-value store for the session.
+///
+/// Values live here rather than in component memory, so a hook that is
+/// replaced or restarted mid-session finds them again. The host scopes every
+/// key to the calling hook by its manifest name: a hook reads, writes and
+/// lists only its own keys, and no hook can reach another hook's values. The
+/// conversation is not kept here but in `conversation`.
+interface state {
+    /// Why a state operation failed.
+    variant error {
+        /// Keys are 1 to 128 characters from `A-Z a-z 0-9 . _ -` and do not
+        /// start with `.`.
+        invalid-key(string),
+        /// The value is larger than the host accepts for one key.
+        too-large,
+        /// The host could not read or persist the value.
+        storage(string),
+    }
+
+    /// Returns the value stored under `key`, if any.
+    get: func(key: string) -> result<option<list<u8>>, error>;
+
+    /// Stores `value` under `key`, replacing any previous value.
+    set: func(key: string, value: list<u8>) -> result<_, error>;
+
+    /// Removes `key`. Removing a missing key succeeds.
+    delete: func(key: string) -> result<_, error>;
+
+    /// Lists this hook's keys that start with `prefix`, in lexicographic
+    /// order.
+    keys: func(prefix: string) -> result<list<string>, error>;
+}
