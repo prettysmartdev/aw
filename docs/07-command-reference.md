@@ -6,7 +6,7 @@ Run agents built from WebAssembly components.
 | Command | What it does |
 |---|---|
 | [`aw run`](#aw-run) | Run an agent: load its manifest, link its hooks and start its driver. |
-| [`aw init`](#aw-init) | Set up an agent by answering up to three questions, and save it as a named manifest. |
+| [`aw init`](#aw-init) | Set up an agent by answering up to four questions, and save it as a named manifest. |
 | [`aw add`](#aw-add) | Add a component to a manifest as a hook, pinning its digest and granting the permissions you accept. |
 | [`aw check`](#aw-check) | Validate a manifest and its components, and show what each hook asks for and is granted. |
 | [`aw ls`](#aw-ls) | List the named manifests in the aw home, or the sessions that can be resumed. |
@@ -90,7 +90,7 @@ aw -s -m agent.toml                    # serve the agent over stdin and stdout, 
 
 ## `aw init`
 
-Set up an agent by answering up to three questions, and save it as a named manifest.
+Set up an agent by answering up to four questions, and save it as a named manifest.
 
 ```
 aw init [OPTIONS]

@@ -10,7 +10,7 @@ Usage: aw [COMMAND] [OPTIONS]
 
 Commands:
   run      Run an agent: load its manifest, link its hooks and start its driver.
-  init     Set up an agent by answering up to three questions, and save it as a named manifest.
+  init     Set up an agent by answering up to four questions, and save it as a named manifest.
   add      Add a component to a manifest as a hook, pinning its digest and granting the permissions you accept.
   check    Validate a manifest and its components, and show what each hook asks for and is granted.
   ls       List the named manifests in the aw home, or the sessions that can be resumed.
