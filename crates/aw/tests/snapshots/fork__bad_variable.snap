@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/fork.rs
+expression: "run(&[\"run\"])"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: AW_FORK cannot be `maybe`: use one of true, 1, false, 0
+help: run `aw --help` to see the commands and flags

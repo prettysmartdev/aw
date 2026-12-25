@@ -1251,6 +1251,42 @@ fn approving_a_widening_edit_shows_what_y_did_and_what_to_press_next() {
     assert!(manifest(&home).contains("name = \"files\""));
 }
 
+/// The question is the one a session without `--fork` asks; the yes makes
+/// the fork, said before the reload.
+#[test]
+fn an_approved_edit_in_fork_mode_says_where_it_went() {
+    let home = TestHome::new();
+    let widen = Reply::tool_use(
+        "manifest_set_permissions",
+        serde_json::json!({
+            "hook": "fs",
+            "toml": "fs = [{ host = \"{cwd}\", guest = \"/work\", mode = \"rw\" }]\nhttp = [\"new.example:443\"]",
+        }),
+    );
+    let fake = FakeAnthropic::start([widen, Reply::fixture("done")]);
+    example(&home, &fake, &manifest_tools());
+    let before = manifest(&home);
+    let mut aw = spawn(&home, &["--fork"]);
+
+    expect(&mut aw, PROMPT);
+    aw.send("give yourself the network\r").unwrap();
+    expect(&mut aw, "Hook `manifest` asks to change the manifest");
+    expect(&mut aw, "fs: http new.example:443 (new)");
+    answer(&mut aw, "Apply?", "y\r");
+    expect(
+        &mut aw,
+        "⑂ forked aw.toml as work-fork-1; this session's changes go there",
+    );
+    expect(&mut aw, "↻ manifest reloaded: fs changed  hook edit");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    expect(&mut aw, "fork work-fork-1");
+    assert_eq!(exit_code(&mut aw), 0);
+    assert_eq!(manifest(&home), before);
+}
+
 #[test]
 fn the_agent_adds_and_uses_an_approved_tool_in_one_turn() {
     let home = TestHome::new();

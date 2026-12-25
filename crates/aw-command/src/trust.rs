@@ -55,7 +55,7 @@ const EMPTY: &str = "[aw]\nmanifest = 1\n";
 /// The manifest, lock and plugins `manifest` runs from, as they are on
 /// disk, and its referenced `files` as [`referenced`] read them, never read
 /// again: what is recorded is what the user was shown.
-fn current(manifest: &ResolvedManifest, files: &[Referenced]) -> Approved {
+pub(crate) fn current(manifest: &ResolvedManifest, files: &[Referenced]) -> Approved {
     Approved {
         manifest: manifest.text().to_string(),
         lock: std::fs::read_to_string(manifest.lock_path()).ok(),
@@ -241,7 +241,29 @@ pub(crate) fn approve_files(
 /// the file anew.
 struct FileGuard {
     env: ProcessEnv,
-    manifest: std::path::PathBuf,
+    manifest: ApprovedAs,
+}
+
+/// The manifest whose approval record a running session goes by: the file
+/// it runs, shared with its [`Reloader`](crate::reload::Reloader), which
+/// changes it when the session moves to a fork.
+#[derive(Debug, Clone)]
+pub(crate) struct ApprovedAs(std::sync::Arc<std::sync::Mutex<std::path::PathBuf>>);
+
+impl ApprovedAs {
+    pub(crate) fn of(manifest: &ResolvedManifest) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(
+            manifest.manifest_path().to_path_buf(),
+        )))
+    }
+
+    pub(crate) fn set(&self, manifest: &std::path::Path) {
+        *self.lock() = manifest.to_path_buf();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::path::PathBuf> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl aw_engine::InstanceGuard for FileGuard {
@@ -260,7 +282,7 @@ impl aw_engine::InstanceGuard for FileGuard {
         let digest = Digest::of(&bytes).to_string();
         let approved = AwHome::resolve(&self.env)
             .ok()
-            .and_then(|home| TrustStore::new(&home).approved(&self.manifest))
+            .and_then(|home| TrustStore::new(&home).approved(&self.manifest.lock()))
             .and_then(|approved| approved.files.get(host.to_string_lossy().as_ref()).cloned());
         if approved.as_deref() == Some(digest.as_str()) {
             return Ok(());
@@ -273,15 +295,17 @@ impl aw_engine::InstanceGuard for FileGuard {
 }
 
 /// The guard a session of `manifest` runs with: one that checks referenced
-/// files, for a manifest that is approved before it runs.
+/// files, for a manifest that is approved before it runs, against what is
+/// recorded for `approved_as`.
 pub(crate) fn guard(
     env: &ProcessEnv,
     manifest: &ResolvedManifest,
+    approved_as: &ApprovedAs,
 ) -> Option<std::sync::Arc<dyn aw_engine::InstanceGuard>> {
     manifest.needs_approval().then(|| {
         std::sync::Arc::new(FileGuard {
             env: env.clone(),
-            manifest: manifest.manifest_path().to_path_buf(),
+            manifest: approved_as.clone(),
         }) as std::sync::Arc<dyn aw_engine::InstanceGuard>
     })
 }

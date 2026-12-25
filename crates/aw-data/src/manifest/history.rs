@@ -88,6 +88,14 @@ impl ManifestHistory {
         Ok(Some(Backup { number, text, wrote }))
     }
 
+    /// Removes every backup: those of an earlier file at the same path.
+    pub fn clear(&self) -> io::Result<()> {
+        match std::fs::remove_dir_all(&self.dir) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     /// Removes backup `number`, once it was restored or its edit undone.
     pub fn remove(&self, number: u64) -> io::Result<()> {
         for extension in ["sha256", "toml"] {
@@ -142,6 +150,10 @@ mod tests {
         assert_eq!(history.last().unwrap().unwrap().number, 1);
         let other = ManifestHistory::new(dir.path(), Path::new("/q/aw.toml"));
         assert_ne!(other.dir(), history.dir());
+        other.clear().unwrap();
+        history.clear().unwrap();
+        assert_eq!(history.last().unwrap(), None);
+        assert_eq!(history.save("one", "two").unwrap(), 1);
     }
 
     #[test]

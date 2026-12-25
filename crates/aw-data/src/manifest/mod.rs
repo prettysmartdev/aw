@@ -3,6 +3,7 @@
 mod classify;
 mod edit;
 mod error;
+mod fork;
 mod history;
 mod kind;
 mod parse;
@@ -18,6 +19,7 @@ use std::str::FromStr;
 pub use classify::{Change, Class, Classification, HookDelta, HookKinds, classify, unified_diff};
 pub use edit::{Edit, Edited, Position, edit};
 pub use error::ManifestError;
+pub use fork::{fork_name, rebase_paths, rebase_pins, set_forked_from};
 pub use history::{Backup, HISTORY_DIR, ManifestHistory, ManifestLock};
 pub use kind::{HookKind, UnknownKind};
 pub use reference::{HookReference, ManifestKey, reference};
@@ -35,6 +37,9 @@ use crate::source::{Location, SourceFile};
 #[derive(Debug, Clone)]
 pub struct Manifest {
     file: SourceFile,
+    /// The manifest this one was forked from (`[aw] forked_from`), written
+    /// by `aw --fork`. Information only: aw never opens it.
+    pub forked_from: Option<PathBuf>,
     /// Whether the release's default hooks are merged in (`[aw] defaults`).
     pub defaults: bool,
     /// The aw versions the manifest needs (`[aw] requires`), already
@@ -58,8 +63,9 @@ pub struct Manifest {
 }
 
 /// One `[aw.aliases]` entry: a flag or command name and the setting or
-/// hook command it reaches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// hook command it reaches. Two are equal when they are the same alias,
+/// wherever each is written.
+#[derive(Debug, Clone)]
 pub struct Alias {
     /// The flag or command name, without `--` or `/`.
     pub name: String,
@@ -68,6 +74,14 @@ pub struct Alias {
     /// Where it is written.
     pub location: Location,
 }
+
+impl PartialEq for Alias {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.target == other.target
+    }
+}
+
+impl Eq for Alias {}
 
 /// What an alias reaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,8 +105,9 @@ pub enum AliasTarget {
 /// How the manifest exposes one of a hook's settings
 /// (`settings.<key> = { flag = false, runtime = false, command = "e" }`).
 /// It may hide, rename or lock what the component declares, never let a
-/// setting change at run time that the component does not allow.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// setting change at run time that the component does not allow. Two are
+/// equal when they say the same, wherever each is written.
+#[derive(Debug, Clone)]
 pub struct SettingOverride {
     /// The flag: hidden, the declared one, or renamed.
     pub flag: Option<Exposure>,
@@ -103,6 +118,14 @@ pub struct SettingOverride {
     /// Where it is written.
     pub location: Location,
 }
+
+impl PartialEq for SettingOverride {
+    fn eq(&self, other: &Self) -> bool {
+        self.flag == other.flag && self.runtime == other.runtime && self.command == other.command
+    }
+}
+
+impl Eq for SettingOverride {}
 
 /// Whether a setting has a flag or command, and its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,8 +239,9 @@ pub struct PluginEntry {
     pub location: Location,
 }
 
-/// Where a plugin's directory is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where a plugin's directory is. Two paths are equal when they resolve to
+/// the same one, however each is written.
+#[derive(Debug, Clone)]
 pub enum PluginSource {
     /// `path = "…"`: a directory, relative to the manifest.
     Path {
@@ -229,6 +253,18 @@ pub enum PluginSource {
     /// `name = "…"`: `<aw config>/plugins/<name>`.
     Named(String),
 }
+
+impl PartialEq for PluginSource {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (PluginSource::Path { resolved, .. }, PluginSource::Path { resolved: other, .. }) => resolved == other,
+            (PluginSource::Named(name), PluginSource::Named(other)) => name == other,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for PluginSource {}
 
 impl PluginSource {
     /// The source as written: the path, or `name:<name>`.
@@ -252,8 +288,9 @@ pub struct PluginHookGrants {
     pub location: Location,
 }
 
-/// Where a component's bytes come from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where a component's bytes come from. Two are equal when they resolve to
+/// the same file or reference, however each is written.
+#[derive(Debug, Clone)]
 pub enum SourceRef {
     /// A local file, as written in the manifest and resolved to an absolute path.
     Path {
@@ -271,6 +308,18 @@ pub enum SourceRef {
         reference: OciReference,
     },
 }
+
+impl PartialEq for SourceRef {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (SourceRef::Path { resolved, .. }, SourceRef::Path { resolved: other, .. }) => resolved == other,
+            (SourceRef::Oci { reference, .. }, SourceRef::Oci { reference: other, .. }) => reference == other,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for SourceRef {}
 
 impl SourceRef {
     /// A local file source, resolving `written` against `base`.

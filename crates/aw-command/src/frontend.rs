@@ -46,6 +46,8 @@ pub enum StatusKind {
     Info,
     /// The running agent's manifest was reloaded.
     Reloaded,
+    /// The session made a fork of its manifest, shown dim.
+    Forked,
     /// A plain line, such as a greeting.
     Plain,
 }

@@ -292,6 +292,13 @@ impl Painter {
                 format!("{} {line}\n", self.paint(self.symbol("↻", "~"), Paint::Name))
             }
             StatusKind::Reloaded => format!("{line}\n"),
+            StatusKind::Forked if self.style.terminal => {
+                format!(
+                    "{}\n",
+                    self.paint(&format!("{} {line}", self.symbol("⑂", "Y")), Paint::Dim)
+                )
+            }
+            StatusKind::Forked => format!("{line}\n"),
             StatusKind::Plain => format!("{}\n\n", status.text),
             StatusKind::Info => {
                 let plain: Vec<_> = [Some(status.text.as_str()), status.detail.as_deref()]
@@ -522,11 +529,17 @@ impl Painter {
         list.manifests
             .iter()
             .map(|manifest| {
-                format!(
-                    "{}  {}\n",
+                let mut line = format!(
+                    "{}  {}",
                     self.paint(&format!("{:width$}", manifest.name), Paint::Name),
                     self.paint(&manifest.path, Paint::Dim)
-                )
+                );
+                if let Some(source) = &manifest.forked_from {
+                    line.push_str("  ");
+                    line.push_str(&self.paint(&format!("forked from {source}"), Paint::Dim));
+                }
+                line.push('\n');
+                line
             })
             .collect()
     }
@@ -673,6 +686,48 @@ help: grant it in the hook's permissions:
         let text = painter(true).report(&denial(), false);
         assert!(text.starts_with("\x1b[1;31merror[AW0213]\x1b[0m"));
         assert!(text.contains("`\x1b[36manthropic\x1b[0m`"));
+    }
+
+    #[test]
+    fn a_fork_is_one_dim_line() {
+        let forked = Status {
+            kind: StatusKind::Forked,
+            subject: None,
+            text: "forked aw.toml as proj-fork-1; this session's changes go there".into(),
+            detail: None,
+        };
+        let line = "forked aw.toml as proj-fork-1; this session's changes go there";
+        assert_eq!(painter(true).status(&forked), format!("\x1b[2m⑂ {line}\x1b[0m\n"));
+        assert_eq!(painter(false).status(&forked), format!("{line}\n"));
+        let ascii = Painter::new(OutputStyle {
+            color: false,
+            terminal: true,
+            unicode: false,
+        });
+        assert_eq!(ascii.status(&forked), format!("Y {line}\n"));
+    }
+
+    #[test]
+    fn listed_forks_say_what_they_were_forked_from() {
+        let listed = |name: &str, forked_from: Option<&str>| aw_command::ListedManifest {
+            name: name.into(),
+            path: format!("~/.aw/manifests/{name}.toml"),
+            forked_from: forked_from.map(str::to_string),
+        };
+        let list = ManifestList {
+            dir: "~/.aw/manifests".into(),
+            manifests: vec![listed("work", None), listed("proj-fork-1", Some("~/src/proj/aw.toml"))],
+        };
+        assert_eq!(
+            painter(false).manifests(&list),
+            "work         ~/.aw/manifests/work.toml\n\
+             proj-fork-1  ~/.aw/manifests/proj-fork-1.toml  forked from ~/src/proj/aw.toml\n"
+        );
+        assert!(
+            painter(true)
+                .manifests(&list)
+                .ends_with("  \x1b[2mforked from ~/src/proj/aw.toml\x1b[0m\n")
+        );
     }
 
     #[test]

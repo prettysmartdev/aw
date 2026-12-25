@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use toml::Spanned;
@@ -72,6 +72,7 @@ struct RawAw {
     manifest: Spanned<i64>,
     #[allow(dead_code, reason = "checked before the shape, by `RawVersions`")]
     requires: Option<String>,
+    forked_from: Option<Spanned<String>>,
     defaults: Option<bool>,
     #[serde(default)]
     remove: Vec<Spanned<String>>,
@@ -230,6 +231,7 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         file: &file,
         doc: doc.as_ref(),
     };
+    let forked_from = raw.aw.forked_from.map(|path| parser.forked_from(path)).transpose()?;
     let log = parser.log(raw.aw.log)?;
     let paths = raw
         .aw
@@ -270,6 +272,7 @@ pub(super) fn parse(file: SourceFile) -> Result<Manifest, ManifestError> {
         .collect::<Result<_, _>>()?;
     Ok(Manifest {
         plugins,
+        forked_from,
         defaults: raw.aw.defaults.unwrap_or(true),
         requires,
         remove,
@@ -380,6 +383,19 @@ impl Parser<'_> {
             ));
         }
         Ok(())
+    }
+
+    fn forked_from(&self, path: Spanned<String>) -> Result<PathBuf, ManifestError> {
+        self.plain_path("forked_from", path.get_ref(), path.span())?;
+        let span = path.span();
+        let path = PathBuf::from(path.into_inner());
+        if !path.is_absolute() {
+            return Err(self.invalid(
+                "`forked_from` must be the absolute path of the manifest this one was forked from".to_string(),
+                span,
+            ));
+        }
+        Ok(path)
     }
 
     fn log(&self, raw: Option<RawLog>) -> Result<LogSettings, ManifestError> {
@@ -1615,6 +1631,23 @@ permissions.terminal = true
     }
 
     #[test]
+    fn forked_from_is_an_absolute_path_in_plain_text() {
+        let parse = |line: &str| parse_text(&format!("[aw]\nmanifest = 1\n{line}\n"));
+        assert_eq!(parse("").unwrap().forked_from, None);
+        assert_eq!(
+            parse("forked_from = '/src/proj/aw.toml'").unwrap().forked_from,
+            Some(PathBuf::from("/src/proj/aw.toml"))
+        );
+        let relative = parse("forked_from = 'aw.toml'").unwrap_err();
+        assert!(relative.to_string().contains("absolute path"), "{relative}");
+        let hidden = parse(r#"forked_from = "/src/\u001b[2Jaw.toml""#).unwrap_err();
+        assert!(
+            hidden.to_string().contains("control or invisible character"),
+            "{hidden}"
+        );
+    }
+
+    #[test]
     fn the_reference_names_every_field_the_parser_reads() {
         let reference = crate::manifest::reference();
         let sorted = |mut names: Vec<&'static str>| {
@@ -1623,6 +1656,9 @@ permissions.terminal = true
         };
         assert_eq!(sorted(keys(&reference.hook)), sorted(fields::<RawHook>()));
         assert_eq!(sorted(keys(&reference.permissions)), sorted(fields::<RawPermissions>()));
+        for key in keys(&reference.aw) {
+            assert!(fields::<RawAw>().contains(&key), "{key}");
+        }
         assert_eq!(sorted(keys(&reference.limits)), sorted(fields::<RawLimits>()));
         assert!(
             fields::<RawLimits>().contains(&"call_timeout_ms"),
@@ -1639,6 +1675,9 @@ permissions.terminal = true
                 .map(drop)
                 .map_err(|error| format!("{table}: {error:?}"))
         };
+        for key in &reference.aw {
+            parse_text(&format!("[aw]\nmanifest = 1\n{}\n", key.example)).unwrap();
+        }
         for key in &reference.hook {
             let example = match key.key {
                 "name" => continue,

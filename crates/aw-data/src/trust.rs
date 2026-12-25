@@ -83,6 +83,15 @@ impl TrustStore {
         (record.path == path).then_some(record.approved)
     }
 
+    /// Whether anything is recorded for the manifest at `path`, readable or
+    /// not.
+    pub fn has_record(&self, path: &Path) -> bool {
+        match std::fs::symlink_metadata(self.file(&canonical(path))) {
+            Ok(_) => true,
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        }
+    }
+
     /// Records `approved` for the manifest at `path`, in a directory only
     /// the user can read or write.
     pub fn approve(&self, path: &Path, approved: &Approved) -> io::Result<()> {
@@ -169,6 +178,23 @@ mod tests {
             let mode = std::fs::metadata(&trust).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
         }
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_is_still_a_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("aw.toml");
+        std::fs::write(&manifest, "x").unwrap();
+        let store = store(dir.path());
+        assert!(!store.has_record(&manifest));
+        store.approve(&manifest, &approved("x")).unwrap();
+        assert!(store.has_record(&manifest));
+        let record = std::fs::read_dir(dir.path().join("home/state/trust")).unwrap();
+        std::fs::write(record.last().unwrap().unwrap().path(), "{").unwrap();
+        assert_eq!(store.approved(&manifest), None);
+        assert!(store.has_record(&manifest));
+        store.forget(&manifest).unwrap();
+        assert!(!store.has_record(&manifest));
     }
 
     #[cfg(unix)]

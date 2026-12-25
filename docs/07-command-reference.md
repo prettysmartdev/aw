@@ -70,13 +70,14 @@ aw run [NAME] [OPTIONS]
 |---|---|
 | `NAME` | Use the named manifest in the aw home's manifests/ directory. |
 
-| Flag | Meaning |
-|---|---|
-| `-p, --prompt <TEXT>` | Run this one prompt to completion, print the answer and exit. |
-| `--message <TEXT>` | Start the chat with this message, sent as if you had typed it, and stay open for more. |
-| `-s, --stdio` | Run until stdin ends, speaking the hook's protocol (such as Open Responses) over stdin and stdout. |
-| `--resume <ID|last>` | Carry on an earlier session: its id, the first 8 or more characters of it, or `last` for the latest one here. |
-| `--add-dir <DIR>` | Also give this directory, for this run, to the hooks whose fs grants name `{add-dir}`; can be given more than once. |
+| Flag | Variable | Meaning |
+|---|---|---|
+| `-p, --prompt <TEXT>` |  | Run this one prompt to completion, print the answer and exit. |
+| `--message <TEXT>` |  | Start the chat with this message, sent as if you had typed it, and stay open for more. |
+| `-s, --stdio` |  | Run until stdin ends, speaking the hook's protocol (such as Open Responses) over stdin and stdout. |
+| `--resume <ID|last>` |  | Carry on an earlier session: its id, the first 8 or more characters of it, or `last` for the latest one here. |
+| `--add-dir <DIR>` |  | Also give this directory, for this run, to the hooks whose fs grants name `{add-dir}`; can be given more than once. |
+| `--fork` | `AW_FORK` | Keep the changes the agent makes to its manifest in a new named manifest, a fork, instead of the one it runs. |
 
 ```sh
 aw                                     # chat with the agent of the manifest selected from this directory
@@ -167,7 +168,7 @@ aw ls [OPTIONS]
 | `--json` | Print the result as JSON. |
 
 ```sh
-aw ls             # show each manifest's name and path
+aw ls             # show each manifest's name and path, and what a fork was forked from
 aw ls --sessions  # show each session's id, manifest, directory and last use
 ```
 

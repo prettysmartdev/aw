@@ -32,7 +32,7 @@ The release's default hooks (below) supply the driver, input, context, gate, pro
 
 ### Manifests you didn't choose
 
-With no `-m` or `aw run <name>`, aw uses `./aw.toml` from the directory it starts in ([Which manifest](07-command-reference.md#which-manifest) gives the full order). That file may have come with a cloned repository, and it decides which hooks run and what they may do. So the first time aw meets a `./aw.toml`, or a path in `$AW_MANIFEST`, it shows what the manifest adds to the defaults and asks `Trust this manifest? [y/N]` before it fetches, writes or runs anything. It asks again only when a change to the file, its lock or its plugins widens what the agent can do. Without a terminal to ask, aw stops with [AW0152](08-error-reference.md#aw0152); run `aw` or [`aw trust`](07-command-reference.md#aw-trust) once in a terminal to approve the manifest, or name it with `-m`. `aw trust` shows what a manifest allows and approves it without running it, and `aw trust --forget` makes aw ask again. A manifest named with `-m` or `aw run <name>`, and the default manifest, are never asked about.
+With no `-m` or `aw run <name>`, aw uses `./aw.toml` from the directory it starts in ([Which manifest](07-command-reference.md#which-manifest) gives the full order). That file may have come with a cloned repository, and it decides which hooks run and what they may do. So the first time aw meets a `./aw.toml`, or a path in `$AW_MANIFEST`, it shows what the manifest adds to the defaults and asks `Trust this manifest? [y/N]` before it fetches, writes or runs anything. It asks again only when a change to the file, its lock or its plugins widens what the agent can do. Without a terminal to ask, aw stops with [AW0152](08-error-reference.md#aw0152); run `aw` or [`aw trust`](07-command-reference.md#aw-trust) once in a terminal to approve the manifest, or name it with `-m`. `aw trust` shows what a manifest allows and approves it without running it, and `aw trust --forget` makes aw ask again. A manifest named with `-m` or `aw run <name>`, and the default manifest, are never asked about, except a [fork](#forks) of a manifest that was.
 
 ## `[aw]`
 
@@ -40,6 +40,7 @@ With no `-m` or `aw run <name>`, aw uses `./aw.toml` from the directory it start
 |---|---|
 | `manifest` | Format version. Required; this release reads `1`. A version aw does not know is an error saying to update aw ([AW0103](08-error-reference.md#aw0103)). |
 | `requires` | Optional. The aw versions the manifest needs, as a semver requirement such as `">=0.2"`. An older aw stops with [AW0117](08-error-reference.md#aw0117) before it reports any field it does not know. |
+| `forked_from` | Written by [`aw --fork`](#forks): the absolute path of the manifest this one was made from. Information only: `aw ls` shows it, and it selects and grants nothing. |
 | `defaults` | `false` drops the release's default hooks. Default `true`. |
 | `remove` | Names of hooks from the layers below to drop, such as `remove = ["gate"]` to run without the default gate. See [Layers](#layers). |
 | `log` | `{ level, stderr, file }`: the lowest level written to the session log (default `info`), the lowest level also shown on stderr (default `warn`), and a log file replacing the default one. Levels are `trace`, `debug`, `info`, `warn`, `error`. |
@@ -529,6 +530,18 @@ The grant is itself widening, and it is never one of aw's defaults. Each batch o
 - If the reload fails when aw tries to apply it, aw puts the file and its lock back.
 
 Before each edit, aw saves the file as it was in its state directory, under `manifest-history/`, with numbered backups. Each applied batch is logged at info with its class, changes and diff. `/manifest` shows the file and the default hooks below it. `/manifest undo` restores the file as it was before the last edit a hook made. The restore is compared like any other edit, so it asks first when it widens (restoring a hook the agent removed, say). It is refused if you have changed the file since that edit.
+
+### Forks
+
+With [`aw --fork`](02-chatting.md#keeping-the-agents-changes-apart), the edits above go to a fork instead of the file you run: a named manifest, `manifests/<name>-fork-<n>.toml` in the aw home, with its lock file beside it. `<name>` is the name of the manifest, or of the directory an `aw.toml` is in. The first edit makes it, from the manifest and the lock file as the session runs them:
+
+- `[aw] forked_from` names the manifest it was made from.
+- Each relative path is written out in full, so the fork works from its new place: a hook's or plugin's `path`, an `fs` grant's `host`, `[aw.paths]` and `[aw.log] file`. A grant's `host` that starts with `{cwd}` or `{home}` stays as it is. The files themselves are not copied: a fork of a project's manifest runs the components in the project, and needs them to stay there.
+- A relative path in a later edit of the same session still starts in the original's directory, and is written out too.
+- Secret references (`{ env = "…" }`) are copied as they are written. The file is readable by you alone.
+- If aw asked you to trust the original, it keeps checking the fork the same way: it asks again when something the fork depends on, such as the project's `mcp.json`, changes in a way that widens what the agent can do.
+
+A fork is an ordinary named manifest in every other way: `aw run <fork>` runs it and edits it in place. To rename or copy one, rename or copy both its `.toml` and its `.lock`; to delete one, delete both. A copy or a renamed fork is a manifest of your own, which aw does not ask about.
 
 ## The lock file
 

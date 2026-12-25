@@ -32,6 +32,7 @@ pub const DEFAULT_CALL_TIMEOUT_MS: u64 = 30_000;
 #[derive(Clone)]
 pub struct ResolvedManifest {
     manifest_path: PathBuf,
+    directory: PathBuf,
     label: String,
     hooks: Vec<ResolvedHook>,
     driver: Option<usize>,
@@ -60,8 +61,10 @@ impl std::fmt::Debug for ResolvedManifest {
     }
 }
 
-/// A plugin the manifest loads, read and checked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A plugin the manifest loads, read and checked. Two are equal when they
+/// are the same directory with the same files, wherever and however each
+/// entry is written.
+#[derive(Debug, Clone)]
 pub struct ResolvedPlugin {
     /// Its name, from `plugin.json`: the prefix of its hooks' names.
     pub name: String,
@@ -77,6 +80,14 @@ pub struct ResolvedPlugin {
     /// The `[[plugin]]` entry.
     pub location: Location,
 }
+
+impl PartialEq for ResolvedPlugin {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.root == other.root && self.data == other.data && self.digest == other.digest
+    }
+}
+
+impl Eq for ResolvedPlugin {}
 
 /// One hook, ready to load.
 #[derive(Debug, Clone)]
@@ -329,6 +340,7 @@ pub struct ResolvedManifestBuilder<'a> {
     defaults: Defaults,
     overrides: PathOverrides,
     name: Option<String>,
+    directory: Option<PathBuf>,
     driver_required: bool,
     needs_approval: bool,
     unset: UnsetVariables,
@@ -345,6 +357,7 @@ impl ResolvedManifest {
             defaults: Defaults::builtin(env),
             overrides: PathOverrides::default(),
             name: None,
+            directory: None,
             driver_required: true,
             needs_approval: false,
             unset: UnsetVariables::default(),
@@ -355,6 +368,13 @@ impl ResolvedManifest {
     /// The manifest file.
     pub fn manifest_path(&self) -> &Path {
         &self.manifest_path
+    }
+
+    /// The directory that counts as the manifest's own when a reload is
+    /// classified: the file's, unless
+    /// [`directory`](ResolvedManifestBuilder::directory) gave another.
+    pub fn directory(&self) -> &Path {
+        &self.directory
     }
 
     /// The lock file beside the manifest: `<stem>.lock`, so `aw.toml` keeps
@@ -516,6 +536,12 @@ impl ResolvedManifest {
             .collect();
     }
 
+    /// Takes over the digests `running` has pinned, by hook name: for a
+    /// copy of the same hooks whose sources are written differently.
+    pub fn pin_from(&mut self, running: &ResolvedManifest) {
+        self.pins = running.pins.clone();
+    }
+
     /// The plugins the manifest loads, in file order.
     pub fn plugins(&self) -> &[ResolvedPlugin] {
         &self.plugins
@@ -668,6 +694,15 @@ impl ResolvedManifestBuilder<'_> {
         self
     }
 
+    /// Counts `directory` as the manifest's own when a reload is
+    /// classified ([`ResolvedManifest::directory`]): for a fork, the
+    /// directory of the manifest it was made from. Relative paths in the
+    /// file still resolve against the file's directory.
+    pub fn directory(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.directory = Some(directory.into());
+        self
+    }
+
     /// Marks the manifest as one the user did not choose
     /// ([`LocatedManifest::needs_approval`](crate::LocatedManifest)).
     pub fn needs_approval(mut self, needs_approval: bool) -> Self {
@@ -745,6 +780,7 @@ impl ResolvedManifestBuilder<'_> {
         });
         Ok(ResolvedManifest {
             manifest_path: manifest.path().to_path_buf(),
+            directory: self.directory.clone().unwrap_or_else(|| manifest.dir().to_path_buf()),
             label,
             hooks,
             driver: None,

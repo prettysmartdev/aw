@@ -69,6 +69,7 @@ pub(crate) fn find(
         path: name.is_none().then(|| recorded.path.clone()),
         name,
         needs_approval: !(recorded.chosen && trusted),
+        directory: None,
         overrides: target.overrides.clone(),
         // Given now, or not at all: the record keeps none.
         add_dirs: target.add_dirs.clone(),

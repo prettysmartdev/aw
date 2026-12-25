@@ -1,0 +1,27 @@
+---
+source: crates/aw/tests/fork.rs
+expression: "transcript(&home, aw(&home).args([\"ls\", \"--json\"]))"
+---
+exit: 0
+--- stdout
+{
+  "dir": "[TMP]/home/manifests",
+  "manifests": [
+    {
+      "name": "broken",
+      "path": "[TMP]/home/manifests/broken.toml",
+      "forked_from": null
+    },
+    {
+      "name": "work-fork-1",
+      "path": "[TMP]/home/manifests/work-fork-1.toml",
+      "forked_from": "aw.toml"
+    },
+    {
+      "name": "work-fork-2",
+      "path": "[TMP]/home/manifests/work-fork-2.toml",
+      "forked_from": "[TMP]/home/manifests/work-fork-1.toml"
+    }
+  ]
+}
+--- stderr
