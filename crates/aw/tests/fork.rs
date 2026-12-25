@@ -85,7 +85,8 @@ fn a_fork_keeps_the_edits_and_runs_by_name_from_anywhere() {
     let text = std::fs::read_to_string(fork(&home, "work-fork-1")).unwrap();
     assert!(text.starts_with("# A coding assistant"), "comments are kept:\n{text}");
     assert!(text.contains("model = \"claude-sonnet-5-5\""), "{text}");
-    let path = home.work_dir().join("build/more.wasm");
+    // aw writes the path as its working directory resolves, links followed.
+    let path = home.work_dir().canonicalize().unwrap().join("build/more.wasm");
     assert!(
         text.contains(&format!("path = \"{}\" # built here", path.display())),
         "{text}"
