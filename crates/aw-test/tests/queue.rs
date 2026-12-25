@@ -7,7 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use aw_test::{FakeAnthropic, Key, MANIFEST_HEADER, Reply, Run, ScriptedTerminal, TestHome, component, fixture};
+use aw_test::{FakeAnthropic, Key, MANIFEST_HEADER, Reply, Run, ScriptedTerminal, TestHome, component, fixture, hook};
 
 fn model_hook(fake: &FakeAnthropic) -> String {
     format!(
@@ -277,4 +277,36 @@ fn the_end_of_the_input_stack_gives_one_turn_per_message() {
     assert_eq!(third.last(), Some(&r#"user: text "and the date?""#), "{third:#?}");
     assert!(terminal.taken().is_empty());
     assert!(terminal.still_queued().is_empty());
+}
+
+/// Input middleware written with the SDK that implements only `next`, on top
+/// of an input hook that queues: `#[aw::hook]` passes the calls it leaves out
+/// to the hook below.
+#[test]
+fn sdk_input_middleware_passes_waiting_messages_on() {
+    let home = TestHome::new();
+    let hooks = [
+        hook(
+            "driver",
+            "driver",
+            "step-driver",
+            r#"config = { steps = '[{"calls": [], "waiting": true}]' }"#,
+        ),
+        hook("middleware", "input", "step-driver", "config = { steps = '[]' }"),
+        hook(
+            "input",
+            "input",
+            "input",
+            "config = { messages = '[\"go\"]', queue = 'terminal' }\npermissions = { terminal = true }",
+        ),
+    ];
+    let manifest = home.resolve(&format!("{MANIFEST_HEADER}{}", hooks.concat()));
+    let terminal = ScriptedTerminal::chat(Vec::<String>::new());
+    terminal.queue(["also this"]);
+    let run = home.run_on(&manifest, &home.env(), &terminal);
+    run.outcome();
+    let trace = run.trace();
+    assert!(trace.contains(&"input: go".to_string()), "{trace:?}");
+    assert!(trace.contains(&"waiting: also this".to_string()), "{trace:?}");
+    assert_eq!(terminal.taken(), ["also this"]);
 }

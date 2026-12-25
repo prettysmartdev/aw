@@ -225,3 +225,57 @@ pub mod export {
         crate::Error::InvalidInput(format!("there is no command /{name}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use futures::executor::block_on;
+
+    use super::{CommandSpec, Commands, Outcome};
+    use crate::Error;
+
+    #[derive(serde::Deserialize)]
+    struct Compact;
+
+    #[crate::commands]
+    impl Compact {
+        /// Compacts the conversation now.
+        ///
+        /// Keeps the last turns.
+        async fn compact(&self, args: &str) -> crate::Result<Outcome> {
+            Ok(Outcome::done(format!("kept {args}")))
+        }
+
+        #[command(name = "dream-on", summary = "Dreams.", args = "<topic>")]
+        fn dream(&self) -> crate::Result<Outcome> {
+            Ok(Outcome::done("dreamt"))
+        }
+
+        /// Matches.
+        fn r#match(&self) -> crate::Result<Outcome> {
+            Ok(Outcome::done("matched"))
+        }
+    }
+
+    #[test]
+    fn methods_are_commands() {
+        assert_eq!(
+            block_on(Compact.list()).unwrap(),
+            [
+                CommandSpec::new("compact", "Compacts the conversation now."),
+                CommandSpec::new("dream-on", "Dreams.").args_hint("<topic>"),
+                CommandSpec::new("match", "Matches."),
+            ]
+        );
+        for (name, args, text) in [
+            ("compact", "two", "kept two"),
+            ("dream-on", "", "dreamt"),
+            ("match", "", "matched"),
+        ] {
+            assert_eq!(block_on(Compact.invoke(name, args)), Ok(Outcome::done(text)));
+        }
+        assert_eq!(
+            block_on(Compact.invoke("dream", "")),
+            Err(Error::InvalidInput("there is no command /dream".into()))
+        );
+    }
+}

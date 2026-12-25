@@ -14,7 +14,7 @@ use aw_test::hooks::{
 };
 use aw_test::{
     FakeAnthropic, Harness, Key, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal, TestHome, Transcript,
-    component, hook,
+    component, fixture, hook,
 };
 
 macro_rules! snapshot {
@@ -514,6 +514,16 @@ fn retry_alone_tries_again_after_a_retryable_error() {
 }
 
 #[test]
+fn retry_passes_the_models_call_on() {
+    block(async {
+        let mut hook = start(harness("aw-model-retry")).await;
+        // The scripted model hook below lists none.
+        assert_eq!(hook.models().await.unwrap(), Err(HookError::Unsupported));
+        assert!(hook.record().contains("  > model.models\n"), "{}", hook.record());
+    });
+}
+
+#[test]
 fn context_alone_adds_the_system_prompt() {
     block(async {
         let mut hook = start(harness("aw-context-basic")).await;
@@ -605,6 +615,42 @@ fn output_without_the_terminal_grant_shows_nothing() {
             "told once: {record}"
         );
         assert!(hook.screen().unwrap_or_default().trim().is_empty(), "{record}");
+    });
+}
+
+#[test]
+fn sdk_tools_go_on_top_of_the_tools_below() {
+    block(async {
+        let below = ToolSpec {
+            name: "probe".into(),
+            description: "Probes.".into(),
+            input_schema: r#"{"type":"object"}"#.into(),
+            ext: vec![],
+        };
+        let mut hook = start(
+            Harness::load(fixture("step-driver"))
+                .unwrap()
+                .kind(aw_data::HookKind::Tools)
+                .cache_dir(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
+                .with_config(table("steps = '[]'"))
+                .with_tool(below.clone(), "probed"),
+        )
+        .await;
+        let tools = hook.list().await.unwrap().unwrap();
+        assert_eq!(tools[1..], [below]);
+        assert_eq!(tools[0].name, "match");
+        assert_eq!(tools[0].description, "Says it matched.\n\nTakes nothing.");
+        let schema: serde_json::Value = serde_json::from_str(&tools[0].input_schema).unwrap();
+        assert_eq!(schema["type"], "object");
+        for (name, text) in [("match", "matched"), ("probe", "probed")] {
+            let call = ToolCall {
+                id: "call-1".into(),
+                name: name.into(),
+                arguments: "{}".into(),
+            };
+            let result = hook.call_tool(call).await.unwrap().unwrap();
+            assert_eq!(result.content, [ResultPart::Text(text.into())]);
+        }
     });
 }
 

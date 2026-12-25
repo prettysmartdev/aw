@@ -1,10 +1,20 @@
 //! Script a driver's first turn to exercise the SDK's step outcomes.
 //! Each step lists tools, runs its calls and offers a boundary. A script
-//! can skip the boundary or try it during a call or an unread stream.
+//! can skip the boundary or try it during a call or an unread stream. A step
+//! with `waiting` first takes a message the user sent during the turn.
+//!
+//! As a second entry it is input middleware that implements only `next`, or
+//! a tools hook with one tool, `match`: what the SDK's macros make of them is
+//! only seen with a hook below. A manifest names the one it wants in `kind`.
+
+use std::convert::Infallible;
+use std::pin::pin;
+use std::time::Duration;
 
 use aw::prelude::*;
 use aw::turn::{self, StepOutcome};
 use aw::{commands, context, input, model, output, tools};
+use futures::future::{Either, select};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -17,6 +27,8 @@ struct Step {
     calls: Vec<Call>,
     step: Option<String>,
     command: Option<String>,
+    #[serde(default)]
+    waiting: bool,
 }
 
 #[derive(Deserialize)]
@@ -48,8 +60,28 @@ impl Driver for Script {
     }
 }
 
+#[aw::hook]
+impl Input for Script {
+    async fn next(&self, next: &Next<Self>) -> aw::Result<Option<Message>> {
+        next.next().await
+    }
+}
+
+#[aw::tools]
+impl Script {
+    /// Says it matched.
+    ///
+    /// Takes nothing.
+    fn r#match(&self) -> Result<String, Infallible> {
+        Ok("matched".to_string())
+    }
+}
+
 impl Step {
     async fn run(self, trace: &mut Vec<String>) -> aw::Result<()> {
+        if self.waiting {
+            trace.push(waiting().await?);
+        }
         if let Some(command) = self.command {
             let answer = commands::run(&command).await;
             trace.push(format!("{command}: {answer:?}"));
@@ -89,6 +121,18 @@ fn describe(outcome: StepOutcome) -> &'static str {
         StepOutcome::Deferred => "deferred",
         _ => "unknown",
     }
+}
+
+/// The messages waiting, once the input stack says there are some.
+async fn waiting() -> aw::Result<String> {
+    let ready = pin!(input::waiting());
+    let limit = pin!(aw::sleep(Duration::from_secs(10)));
+    match select(ready, limit).await {
+        Either::Left((ready, _)) => ready?,
+        Either::Right(_) => return Ok("waiting: nothing in time".to_string()),
+    }
+    let messages: Vec<String> = input::take_waiting().await?.iter().map(Message::text).collect();
+    Ok(format!("waiting: {}", messages.join(", ")))
 }
 
 async fn tool_names() -> aw::Result<String> {

@@ -662,26 +662,6 @@ mod tests {
     use quote::quote;
 
     #[test]
-    fn defaults_from_functions_are_tested() {
-        let input = syn::parse2(quote! {
-            #[serde(deny_unknown_fields)]
-            struct Retry {
-                /// Tries.
-                #[serde(default = "attempts")]
-                #[config(default = 3)]
-                attempts: u32,
-            }
-        })
-        .unwrap();
-        let tokens = expand(&input).unwrap().to_string();
-        assert!(tokens.contains("fn __aw_config_default_Retry_attempts"), "{tokens}");
-        assert!(
-            tokens.contains("check_config_default (\"attempts\" , & attempts () , \"3\")"),
-            "{tokens}"
-        );
-    }
-
-    #[test]
     fn mistakes_are_explained() {
         let cases = [
             (quote! { struct S { model: String } }, false, "deny_unknown_fields"),

@@ -361,6 +361,18 @@ mod tests {
         serde_json::from_str::<serde_json::Value>(&json).unwrap();
     }
 
+    #[test]
+    fn a_default_from_a_function_gets_a_test() {
+        // The test the derive writes for `attempts` of `Price`.
+        __aw_config_default_Price_attempts();
+    }
+
+    #[test]
+    #[should_panic(expected = "config key `attempts`: serde's default is Ok(Number(3))")]
+    fn a_default_that_differs_from_its_function_fails_that_test() {
+        crate::__private::check_config_default("attempts", &attempts(), "4");
+    }
+
     #[derive(crate::Config)]
     struct Empty;
 

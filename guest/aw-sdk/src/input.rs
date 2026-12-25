@@ -118,3 +118,47 @@ pub mod export {
         crate::init::instance::<H>()?.waiting(&Next::new()).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt;
+    use futures::executor::block_on;
+
+    use super::Input;
+    use crate::{Message, Next, Result};
+
+    #[derive(serde::Deserialize)]
+    struct End;
+
+    #[crate::hook]
+    impl Input for End {
+        async fn next(&self) -> Result<Option<Message>> {
+            Ok(None)
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Own;
+
+    #[crate::hook]
+    impl Input for Own {
+        async fn next(&self, next: &Next<Self>) -> Result<Option<Message>> {
+            next.next().await
+        }
+
+        async fn take_waiting(&self) -> Result<Vec<Message>> {
+            Ok(vec![Message::user("own")])
+        }
+    }
+
+    #[test]
+    fn an_end_that_does_not_queue_has_nothing_waiting() {
+        assert_eq!(block_on(End.take_waiting(&Next::new())), Ok(Vec::new()));
+        assert_eq!(End.waiting(&Next::new()).now_or_never(), None);
+    }
+
+    #[test]
+    fn middleware_keeps_the_take_waiting_it_implements() {
+        assert_eq!(block_on(Own.take_waiting(&Next::new())), Ok(vec![Message::user("own")]));
+    }
+}
