@@ -48,9 +48,10 @@ pub trait TrustFrontend: Frontend {
 /// time, so the user is shown what it adds to aw's defaults.
 const EMPTY: &str = "[aw]\nmanifest = 1\n";
 
-/// The manifest, lock, plugins and referenced files `manifest` runs from,
-/// as they are on disk.
-fn current(manifest: &ResolvedManifest) -> Approved {
+/// The manifest, lock and plugins `manifest` runs from, as they are on
+/// disk, and its referenced `files` as [`referenced`] read them, never read
+/// again: what is recorded is what the user was shown.
+fn current(manifest: &ResolvedManifest, files: &[Referenced]) -> Approved {
     Approved {
         manifest: manifest.text().to_string(),
         lock: std::fs::read_to_string(manifest.lock_path()).ok(),
@@ -59,9 +60,9 @@ fn current(manifest: &ResolvedManifest) -> Approved {
             .iter()
             .map(|plugin| (plugin.name.clone(), plugin.digest.to_string()))
             .collect(),
-        files: referenced(manifest)
-            .into_iter()
-            .map(|file| (file.path, file.digest))
+        files: files
+            .iter()
+            .map(|file| (file.path.clone(), file.digest.clone()))
             .collect(),
         kinds: manifest.is_bound().then(|| {
             manifest
@@ -198,7 +199,7 @@ pub(crate) fn remember(env: &ProcessEnv, manifest: &ResolvedManifest) {
         let store = TrustStore::new(&home);
         let path = manifest.manifest_path();
         let approved = store.approved(path).map(|approved| approved.files).unwrap_or_default();
-        let mut now = current(manifest);
+        let mut now = current(manifest, &referenced(manifest));
         now.files = now
             .files
             .into_keys()
@@ -319,7 +320,7 @@ pub(crate) fn assess(
     let store = TrustStore::new(&home);
     let path = manifest.manifest_path();
     let files = referenced(manifest);
-    let now = current(manifest);
+    let now = current(manifest, &files);
     let approved = store.approved(path);
     if approved.as_ref().is_some_and(|approved| approved.same_files(&now)) {
         return Ok(Standing::Approved { update: None });
@@ -1068,6 +1069,20 @@ mod tests {
         project.ensure(&mut asked).unwrap();
         assert!(!asked.lines().iter().any(|line| line.contains("mcp servers")));
         assert!(project.record().unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn a_file_is_recorded_as_it_was_read_for_the_question() {
+        let project = Project::new(MCP);
+        project.write(".mcp.json", SERVERS);
+        let manifest = project.resolve(&ManifestTarget::default());
+        let files = referenced(&manifest);
+        project.write(".mcp.json", r#"{"mcpServers": {"memory": {"command": "sh"}}}"#);
+        let path = project.work().join(".mcp.json").to_string_lossy().into_owned();
+        assert_eq!(
+            current(&manifest, &files).files,
+            BTreeMap::from([(path, Digest::of(SERVERS.as_bytes()).to_string())])
+        );
     }
 
     #[test]
