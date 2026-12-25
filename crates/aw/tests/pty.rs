@@ -932,16 +932,20 @@ fn a_plugin_added_by_a_reload_is_watched() {
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
 
-    // Its files were not watched when the chat started. Changed, it is not
-    // the plugin that was pinned. The watcher takes a moment to start on a
-    // new file and to see an edit, and only a turn shows that it has: edit
-    // the file about once a second and take turns until one starts with the
-    // reload.
+    // Its files were not watched when the chat started. Without its
+    // servers it is not the plugin that was pinned. The watcher takes a
+    // moment to start on a new file and to see a change, and only a turn
+    // shows that it has: remove the file and put it back, about once a
+    // second, and take turns until one starts with the reload.
     let deadline = Instant::now() + EXPECT_TIMEOUT;
     let mut edits = 0;
     'edits: loop {
         edits += 1;
-        servers(&format!("nothing-{edits}"));
+        if edits % 2 == 1 {
+            std::fs::remove_file(home.work_dir().join("plugins/devtools/mcp.json")).unwrap();
+        } else {
+            servers("nothing");
+        }
         let next_edit = Instant::now() + Duration::from_secs(1);
         while Instant::now() < next_edit {
             fake.push([Reply::fixture("done")]);
