@@ -594,6 +594,32 @@ fn output_alone_renders_markdown() {
 }
 
 #[test]
+fn output_alone_says_that_an_answer_ended_early_only_in_a_chat() {
+    block(async {
+        let chat = || ScriptedTerminal::chat(Vec::<String>::new()).color(false);
+        for (terminal, shown) in [
+            (chat(), "Half an\nerror: the model's answer ended early"),
+            // The error that ends the run says it.
+            (chat().one_shot(), "Half an"),
+            (chat().one_shot().piped_output(), ""),
+        ] {
+            let mut hook = start(
+                harness("aw-output-cli")
+                    .kind(aw_data::HookKind::Output)
+                    .with_permissions(table("terminal = true"))
+                    .with_terminal(terminal),
+            )
+            .await;
+            hook.render(vec![ModelEvent::TextDelta("Half an".into())])
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(hook.screen().unwrap().trim_end(), shown);
+        }
+    });
+}
+
+#[test]
 fn output_without_the_terminal_grant_shows_nothing() {
     block(async {
         let terminal = ScriptedTerminal::chat(Vec::<String>::new()).color(false);
@@ -942,7 +968,7 @@ fn driver_alone_ends_a_one_shot_run_on_a_failed_turn_and_says_so() {
 }
 
 #[test]
-fn driver_alone_runs_no_tool_of_a_completion_that_ends_without_a_stop() {
+fn driver_alone_fails_a_turn_whose_completion_ends_without_a_stop_and_runs_none_of_its_tools() {
     block(async {
         let cut_short = vec![
             ModelEvent::TextDelta("Let me look.".into()),
@@ -960,18 +986,47 @@ fn driver_alone_runs_no_tool_of_a_completion_that_ends_without_a_stop() {
         };
         let mut hook = start(
             harness("aw-driver-default")
-                .with_input(["read it"])
+                .with_input(["read it", "never read"])
                 .with_model(Transcript::from(vec![cut_short]))
-                .with_tool(tool, "never"),
+                .with_tool(tool, "never")
+                .with_terminal(ScriptedTerminal::chat(Vec::<String>::new()).one_shot()),
         )
         .await;
-        hook.run().await.unwrap().unwrap();
+        let error = hook.run().await.unwrap().unwrap_err();
+        assert_eq!(error, HookError::Unavailable("the model's answer ended early".into()));
         let record = hook.record();
         assert!(!record.contains("tools.call"), "{record}");
+        // The output stack saw the stream end, so it is not told again.
+        assert!(!record.contains(r#"output.notify {"Error""#), "{record}");
         let conversation = hook.conversation();
         assert_eq!(conversation.len(), 2, "{conversation:?}");
         assert_eq!(conversation[1].role, Role::Assistant);
         assert_eq!(conversation[1].parts, [Part::Text("Let me look.".into())]);
+    });
+}
+
+#[test]
+fn driver_alone_goes_on_with_a_chat_after_a_completion_that_ends_without_a_stop() {
+    block(async {
+        let cut_short = vec![ModelEvent::TextDelta("Half an".into())];
+        let whole = vec![
+            ModelEvent::TextDelta("A whole answer.".into()),
+            ModelEvent::Stop(StopReason::EndTurn),
+        ];
+        let mut hook = start(
+            harness("aw-driver-default")
+                .with_input(["hi", "go on"])
+                .with_model(Transcript::from(vec![cut_short, whole]))
+                .with_terminal(ScriptedTerminal::chat(Vec::<String>::new())),
+        )
+        .await;
+        hook.run().await.unwrap().unwrap();
+        let said: Vec<_> = hook.conversation().into_iter().map(|message| message.parts).collect();
+        let text = |text: &str| vec![Part::Text(text.into())];
+        assert_eq!(
+            said,
+            [text("hi"), text("Half an"), text("go on"), text("A whole answer.")]
+        );
     });
 }
 

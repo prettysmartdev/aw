@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
 use aw_test::{FakeAnthropic, FakeRegistry, MANIFEST_HEADER, Reply, TestHome, fixture, hook};
-use common::example;
+use common::{cut_short, example};
 use expectrl::{Session, WaitStatus};
 
 /// `aw` chatting in a pseudo-terminal, without colour so the text can be
@@ -258,9 +258,12 @@ fn ctrl_c_stops_the_turn_and_keeps_the_chat() {
     aw.send("what do my notes say?\r").unwrap();
     expect(&mut aw, "The notes say");
     aw.send("\x03").unwrap();
-    expect(&mut aw, "interrupted");
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "interrupted", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(!seen.contains("ended early"), "{seen}");
 
-    expect(&mut aw, PROMPT);
     aw.send("go on\r").unwrap();
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
@@ -273,6 +276,49 @@ fn ctrl_c_stops_the_turn_and_keeps_the_chat() {
         resumed.ends_with("assistant: text \"The notes say \"\nuser: text \"go on\""),
         "{resumed}"
     );
+}
+
+#[test]
+fn an_answer_the_model_cuts_short_has_its_own_line_and_keeps_the_chat() {
+    let home = TestHome::new();
+    cut_short(&home);
+    let mut aw = chat(&home);
+
+    let mut seen = Vec::new();
+    expect(&mut aw, PROMPT);
+    for message in ["hi\r", "go on\r"] {
+        aw.send(message).unwrap();
+        expect_seen(&mut aw, "Partial", &mut seen);
+        expect_seen(&mut aw, "error: the model's answer ended early", &mut seen);
+        expect_seen(&mut aw, PROMPT, &mut seen);
+    }
+    aw.send("\x04").unwrap();
+    expect_seen(&mut aw, "session ", &mut seen);
+    assert_eq!(exit_code(&mut aw), 0);
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(!seen.contains("interrupted"), "{seen}");
+
+    let session = home.aw_home().join("state/sessions").join(only_session(&home));
+    let conversation = std::fs::read_to_string(session.join("conversation.jsonl")).unwrap();
+    assert_eq!(conversation.matches("Partial").count(), 2, "{conversation}");
+}
+
+#[test]
+fn an_answer_the_model_cuts_short_in_a_prompt_at_a_terminal_ends_with_the_error() {
+    let home = TestHome::new();
+    cut_short(&home);
+    let mut aw = spawn(&home, &["run", "-p", "hi"]);
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "Partial", &mut seen);
+    expect_seen(
+        &mut aw,
+        "error[AW0204]: driver `driver` failed: the model's answer ended early",
+        &mut seen,
+    );
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(!seen.contains("interrupted"), "{seen}");
+    assert_eq!(seen.matches("ended early").count(), 1, "{seen}");
+    assert_eq!(exit_code(&mut aw), 1);
 }
 
 #[test]

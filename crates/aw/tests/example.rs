@@ -9,7 +9,7 @@ mod common;
 
 use assert_cmd::Command;
 use aw_test::{FakeAnthropic, FakeOpenAi, Reply, TestHome, component};
-use common::{aw, example, example_file, transcript};
+use common::{aw, cut_short, example, example_file, transcript};
 use serde_json::json;
 
 /// A gate that allows `read_file` without asking, replacing the default one.
@@ -84,6 +84,13 @@ fn a_failed_model_call_fails_a_prompt() {
     let fake = FakeAnthropic::start([Reply::error(401, "authentication_error", "invalid x-api-key")]);
     example(&home, &fake, "");
     snapshot!("prompt_failed", transcript(&home, run(&home).args(["-p", "hi"])));
+}
+
+#[test]
+fn an_answer_the_model_cuts_short_fails_a_prompt() {
+    let home = TestHome::new();
+    cut_short(&home);
+    snapshot!("prompt_cut_short", transcript(&home, run(&home).args(["-p", "hi"])));
 }
 
 #[test]

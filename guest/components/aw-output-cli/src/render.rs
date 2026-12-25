@@ -14,7 +14,8 @@ use crate::style::{CLEAR_LINE, Style, error_line};
 const TICK: Duration = Duration::from_millis(100);
 
 /// Renders `events`. Stops early when the user interrupts the turn, which
-/// also shows as a stream that ends without a stop or an error.
+/// also shows as a stream that ends without a stop or an error; without an
+/// interrupt, such a stream is an answer the model cut short.
 pub async fn render(events: Events, show_thinking: bool) -> aw::Result<()> {
     let mut view = View::new(&terminal::info(), show_thinking);
     let (sender, mut received) = mpsc::channel(16);
@@ -39,9 +40,18 @@ pub async fn render(events: Events, show_thinking: bool) -> aw::Result<()> {
         }
     }
     if view.stopped {
-        view.finish().await
-    } else {
-        view.interrupted().await
+        return view.finish().await;
+    }
+    // The driver ends the stream on an interrupt, which can get here before
+    // the interrupt itself. An interrupt earlier in the turn completes a new
+    // wait at once.
+    let earlier = terminal::interrupted().fuse();
+    let tick = aw::sleep(TICK).fuse();
+    pin_mut!(earlier, tick);
+    select_biased! {
+        () = interrupted => view.interrupted().await,
+        () = earlier => view.interrupted().await,
+        () = tick => view.ended_early().await,
     }
 }
 
@@ -214,6 +224,12 @@ impl View {
         self.end_text().await?;
         terminal::write_status(&format!("{}\n", self.status.dim("interrupted"))).await?;
         Ok(())
+    }
+
+    /// Ends an answer the model cut short: a failure, shown as one.
+    async fn ended_early(&mut self) -> aw::Result<()> {
+        self.failed(&aw::Error::Unavailable("the model's answer ended early".to_string()))
+            .await
     }
 }
 

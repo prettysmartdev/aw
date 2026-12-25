@@ -330,6 +330,8 @@ Ctrl-C while a tool runs stops that call at once: aw kills the programs it start
 
 With the default driver, the model is told the call was `[interrupted by the user]`, and the other calls of the same answer as `not run: the turn was interrupted`; none of them starts. The model is not asked again: the turn ends there. aw kills the program the tool started together with the programs that one started, such as everything a command run through `sh -c` runs; only a program that moved itself to another process group or session, as a daemon does, is left. A second Ctrl-C within two seconds exits aw with code 130. If you have typed something in the input line, Ctrl-C first clears it, and the turn goes on; press it again on the empty line to stop the turn.
 
+If the model's answer breaks off before the model says it is done, the turn ends with `error: the model's answer ended early`. What was written so far is kept and none of the tool calls in that answer run. Messages you had queued are sent next, as after any finished turn.
+
 When you stop a turn, or it fails, the messages still queued come back into the prompt, so nothing more is sent behind your back. The prompt holds what you had typed and not sent, then each queued message, oldest first, on a line of its own. Edit it as you like; Enter sends it all as one message. Messages the agent had already taken stay in the conversation and don't come back.
 
 When the chat ends, aw prints the session's id in one dim line, and below it `fork <name>` if [`--fork`](#keeping-the-agents-changes-apart) made one. The session's state and log are under that id in the aw home (see [The aw home](07-command-reference.md#the-aw-home)).
@@ -365,7 +367,7 @@ aw run -p "summarise notes.txt"
 echo "summarise notes.txt" | aw run
 ```
 
-`-p`, or piped stdin, runs one prompt to completion and exits. Only the final answer goes to stdout, as plain text, so it can be piped on; tool lines go to stderr. A failed turn ends the run with exit code 1. Nobody is there to approve tool calls, so a call the gate would ask about fails with [AW0501](08-error-reference.md#aw0501); allow the tools the run needs in the gate's config, or choose another [approval mode](#approval-modes): `--approval allowlist` refuses such a call and lets the model go on, `--approval allow-all` runs it.
+`-p`, or piped stdin, runs one prompt to completion and exits. Only the final answer goes to stdout, as plain text, so it can be piped on; tool lines go to stderr. A failed turn ends the run with exit code 1. So does an answer the model cuts short: the error says `the model's answer ended early`, and nothing is written to stdout when it is piped. Nobody is there to approve tool calls, so a call the gate would ask about fails with [AW0501](08-error-reference.md#aw0501); allow the tools the run needs in the gate's config, or choose another [approval mode](#approval-modes): `--approval allowlist` refuses such a call and lets the model go on, `--approval allow-all` runs it.
 
 `--append-system "…"` adds text after the system prompt for one run, in a chat too, without editing the manifest:
 

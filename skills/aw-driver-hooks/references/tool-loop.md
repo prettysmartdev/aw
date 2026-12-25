@@ -19,6 +19,10 @@ async fn turn() -> aw::Result<()> {
         if !completion.message.is_empty() {
             Conversation::append(&completion.message)?;
         }
+        if completion.ended_early {
+            // The output stack saw the events end without a stop.
+            return Err(aw::Error::Unavailable("the model's answer ended early".into()));
+        }
         if completion.calls.is_empty() {
             return Ok(());
         }

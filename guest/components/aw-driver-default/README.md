@@ -10,6 +10,10 @@ call's result is `[interrupted by the user]`, every later call of the same
 model message is recorded as `not run: the turn was interrupted` without
 starting, and the turn ends as it does when a completion is interrupted.
 
+When the model's events end without a stop, the turn fails with `the
+model's answer ended early`: the text that arrived is kept, and none of its
+tool calls run.
+
 When a session is resumed (`aw --resume`) after aw was killed during a
 turn, the driver first records `not run: the session ended before this call
 finished` for each tool call without a result, then waits for a message. It

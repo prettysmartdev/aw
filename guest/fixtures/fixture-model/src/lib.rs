@@ -2,7 +2,8 @@
 //!
 //! As the last entry of its stack it streams its `reply` config (default: the
 //! last user message) and, when `tool_call` names a tool and the turn has no
-//! tool result yet, asks for that tool first. As middleware (with `prefix`
+//! tool result yet, asks for that tool first. With `ends_early` set its reply
+//! ends without a stop. As middleware (with `prefix`
 //! set) it streams the prefix and then the next model's events.
 
 // SAFETY: the canonical ABI glue wit-bindgen generates for this world's
@@ -108,6 +109,9 @@ fn terminal_events(req: &Request) -> Vec<ModelEvent> {
         return vec![ModelEvent::ToolCall(call), usage, ModelEvent::Stop(StopReason::ToolUse)];
     }
     let reply = config("reply").unwrap_or_else(|| last_user_text(&req.messages));
+    if config("ends_early").is_some() {
+        return vec![ModelEvent::TextDelta(reply)];
+    }
     vec![
         ModelEvent::TextDelta(reply),
         usage,

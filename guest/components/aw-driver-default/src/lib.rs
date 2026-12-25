@@ -11,6 +11,8 @@
 //! Ctrl-C during a tool call stops it: its result is `[interrupted by the
 //! user]`, the later calls of the same message are recorded as not run
 //! without starting, and the turn ends as an interrupted completion does.
+//! When the model's events end without a stop, the turn fails: what arrived
+//! is kept, and none of its tool calls run.
 //! Live progress goes to the output stack only, never into the conversation.
 //!
 //! The output stack sees each completion as it streams and hears
@@ -181,6 +183,13 @@ impl Loop {
             })?;
             if !completion.message.is_empty() {
                 Conversation::append(&completion.message)?;
+            }
+            if completion.ended_early {
+                return Err(Failure {
+                    // The output stack saw the stream end.
+                    error: aw::Error::Unavailable("the model's answer ended early".to_string()),
+                    shown: true,
+                });
             }
             let (results, interrupted) = run_calls(completion.calls, |call| run_tool(call, &req)).await?;
             if interrupted {
