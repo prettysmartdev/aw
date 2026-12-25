@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use aw_data::session;
-use aw_test::{FakeAnthropic, MANIFEST_HEADER, Reply, ScriptedTerminal, TestHome, component};
+use aw_test::{FakeAnthropic, Key, MANIFEST_HEADER, Reply, ScriptedTerminal, TestHome, component};
 
 fn model(name: &str, stack: &str, fake: &FakeAnthropic) -> String {
     format!(
@@ -77,6 +77,64 @@ permissions = {{ conversation = "write" }}
             "Assistant: Done.",
         ],
         "messages appended after the replace follow the summary"
+    );
+}
+
+#[test]
+fn a_large_tool_result_counts_whole_and_is_cut_only_for_the_summariser() {
+    let home = TestHome::new();
+    // About 22,000 tokens in one tool result: over the threshold on its
+    // own, which the rest of the request stays far below.
+    let line = "all work and no play makes a dull file\n";
+    home.write("big.txt", &line.repeat(90_000 / line.len()));
+    let main = FakeAnthropic::start([
+        Reply::tool_use("read_file", serde_json::json!({"path": "big.txt"})),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let summariser = FakeAnthropic::start([Reply::fixture("summary")]);
+    let manifest = format!(
+        r#"{}
+[[hook]]
+name = "compact"
+kind = "context"
+path = '{}'
+config = {{ threshold = 20000, keep_turns = 1 }}
+uses = {{ model = "summary" }}
+permissions = {{ conversation = "write" }}
+
+[[hook]]
+name = "fs"
+kind = "tools"
+path = '{}'
+permissions = {{ fs = [{{ host = "{{cwd}}", mode = "ro" }}] }}
+{}{}"#,
+        MANIFEST_HEADER.replace("defaults = false\n", ""),
+        component("aw-context-compact").display(),
+        component("aw-tools-fs").display(),
+        model("main", "main", &main),
+        model("summariser", "summary", &summariser),
+    );
+    let env = home.env().with_var("ANTHROPIC_API_KEY", "sk-test");
+    let manifest = home.resolve_with_builtin(&manifest, &env);
+    let terminal = ScriptedTerminal::chat(["read big.txt", "thanks"]).keys([Key::Char('y')]);
+    home.run_on(&manifest, &env, &terminal).outcome();
+
+    let main = main.requests();
+    assert_eq!(main.len(), 3);
+    assert!(main[1].transcript().len() > 80_000, "{}", main[1].body);
+    assert!(
+        main[2].transcript().contains("Summary of the earlier conversation:"),
+        "{}",
+        main[2].transcript()
+    );
+    let summaries = summariser.requests();
+    assert_eq!(summaries.len(), 1);
+    let asked = summaries[0].transcript();
+    assert!(asked.contains(line.trim()) && asked.contains("[…]"), "{asked}");
+    assert!(
+        asked.len() < 5_000,
+        "the summariser reads the start of the result: {asked}"
     );
 }
 
