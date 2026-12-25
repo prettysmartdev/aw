@@ -128,8 +128,10 @@ fn a_plugins_parts_join_the_agent_with_the_manifests_grants() {
     let mcp = FakeMcp::start();
     write_plugin(&home, &mcp);
     let fake = FakeAnthropic::start([Reply::fixture("hello")]);
+    // The plugin's context hook is a second `aw-context-basic`: the alias says
+    // whose `--append-system` is the default one's.
     let manifest = format!(
-        "{}\n[[plugin]]\npath = \"plugins/devtools\"\npermissions = {{ http = [\"{}\"], schemes = [\"http\"], process = [\"./bin/server\"] }}\nhooks = {{ context = {{}} }}\n{}",
+        "{}\n[aw.aliases]\nappend-system = \"context.append_system\"\n\n[[plugin]]\npath = \"plugins/devtools\"\npermissions = {{ http = [\"{}\"], schemes = [\"http\"], process = [\"./bin/server\"] }}\nhooks = {{ context = {{}} }}\n{}",
         MANIFEST_HEADER.replace("defaults = false\n", ""),
         mcp.address(),
         model(&fake)

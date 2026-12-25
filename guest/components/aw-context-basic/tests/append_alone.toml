@@ -1,0 +1,8 @@
+# `append_system` is added also without a system prompt.
+config = { system = "", append_system = "Answer in verse." }
+
+[[call]]
+prepare = { prompt = "Hello" }
+
+[[call]]
+prepare = { prompt = "Hello", system = ["You are terse."] }

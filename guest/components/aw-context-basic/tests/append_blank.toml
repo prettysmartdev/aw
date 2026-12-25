@@ -1,0 +1,5 @@
+# White space alone adds nothing, as the empty default does (`prepare.toml`).
+config = { system = "You are a poet.", append_system = " \n\t" }
+
+[[call]]
+prepare = { prompt = "Hello", system = ["You are terse."] }

@@ -1,0 +1,6 @@
+# `append_system` comes after the hook's own prompt and after what the context
+# hooks below return.
+config = { system = "You are a poet.", append_system = "Answer in verse." }
+
+[[call]]
+prepare = { prompt = "Hello", system = ["You are terse.", "You work on aw."] }

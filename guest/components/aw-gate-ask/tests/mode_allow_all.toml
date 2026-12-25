@@ -1,0 +1,12 @@
+# `mode = "allow-all"`: every call runs, in `allow` or not, and nothing is
+# asked. Several calls log one warning.
+config = { allow = ["read_file"], mode = "allow-all" }
+
+[[call]]
+check = { name = "write_file", arguments = '{"path":"notes.txt","content":"x"}' }
+
+[[call]]
+check = { name = "read_file", arguments = '{"path":"notes.txt"}' }
+
+[[call]]
+check = { name = "shell", arguments = '{"command":"ls"}' }

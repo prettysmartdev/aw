@@ -253,6 +253,18 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
   ```
 - Single keypress for `y` and `n`; Enter takes the highlighted default (no). `a` takes effect only after Enter (`: press Enter to confirm, any other key to go back`), so a key typed ahead cannot give it; any other key returns to the question. A gate marks such an answer with the question extension `aw.confirm`. "Always" applies to every later call of that tool from the same caller (the driver, or the hook the question names) for the rest of the session, whatever the arguments, and its label says so. It holds for the tool as offered when the user answered: the default gate remembers the tool's description and input schema with the answer and asks again when either differs, since a gate is not told when the tools change. Keys typed before a question was shown do not answer it: the chat's input row has already taken them as text, and where nothing reads the terminal (startup, a one-shot run at a terminal) aw discards what was typed whenever a hook writes to the terminal, and before it draws a question of its own (`security.md` rule 23). So in a one-shot run at a terminal, text typed ahead for the shell is lost once the agent prints. Ctrl-C typed ahead still interrupts.
 - The default gate includes the call's arguments and, for a hook call, its source. Program arguments are shell-quoted, shell commands shown as commands, other arguments as named values; controls and invisible characters are escaped. Long values and nested structures are truncated. An interactive truncated preview offers `e` to expand unless that key is already a choice. A shell `command` and a program's `args` are never replaced by a summary such as `<base64, 3.5 KB>`; other binary-like values are summarized in the preview and written out, escaped, in the full view, so the user can always read what they approve. Only call name and arguments are displayed, not configuration, environment or host-resolved secrets; arguments may themselves contain sensitive data.
+- `--approval` (the default gate's setting `mode`) picks how that gate decides for one run. In every mode the host still consults the gates for each call, and other gates still decide for themselves.
+
+  | Mode | A tool in `allow` | Any other call |
+  |---|---|---|
+  | `ask` (default) | runs | is asked about, as above |
+  | `allowlist` | runs | is refused with `only tools in the gate's allow list run (approval mode allowlist)`, shown and told to the model like any refusal |
+  | `allow-all` | runs | runs |
+
+  - `allow-all` logs one warning, at the first call: `approvals are off (approval mode allow-all): tool calls run without asking`.
+  - "Always" answers are read and written only in `ask`.
+  - The mode is fixed when the session starts: no slash command changes it, because a hook granted `terminal` can run slash commands and could turn approvals off without a question. A change of `mode` in the manifest is a gate change, which widens (`security.md` rule 23).
+  - It covers tool calls only. The host's own questions about a widening reload or manifest edit are asked in every mode, and refused without a chat (AW0230).
 
 ### Interrupts and exit
 - Ctrl-C while the agent works stops the current turn, keeps what was produced, and returns to the prompt. With the turn's input row open, Ctrl-C with text in the row only clears the text and the turn goes on; Ctrl-C at an empty row, or at a question, stops the turn. A second Ctrl-C within two seconds of the one that stopped the turn exits; no `Press Ctrl-C again` hint is shown during a turn.
@@ -270,17 +282,17 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Before the prompt, in this order, each line only when it applies but the first. All are dim but the warning:
   ```
   resumed session 0193f3c2-…, 14 messages
-  warning: "always" approvals from this session still apply (gate); start a new session to be asked again
+  warning: this session has saved "always" approvals (gate); a new session starts without them
   the driver changed since this session last ran
   this session last ran in ~/src/a and now runs in ~/src/b
   ```
-  The warning names each hook that joins only `gate` and has stored state.
+  The warning names each hook that joins only `gate` and has stored state. It says what is stored, not what the gate will do with it: the default gate uses the answers only in approval mode `ask`.
 - `aw ls --sessions` lists the sessions that can be resumed, the most recently used first: id, manifest, directory, when it was last used (UTC, to the minute), and `in use` when another aw runs it. `--json` gives `{"sessions": [{"id", "manifest", "directory", "last_used", "in_use"}]}`.
 
 ### Non-interactive runs
 - `aw run -p "…"` runs one prompt to completion and exits.
 - Piped stdin is read as the prompt.
-- Without a terminal, only the final assistant text is written to stdout; tool activity goes to stderr as plain lines. Approvals that need an answer fail with exit code 2 unless the manifest's gates decide on their own.
+- Without a terminal, only the final assistant text is written to stdout; tool activity goes to stderr as plain lines. Approvals that need an answer fail with exit code 2 unless the manifest's gates decide on their own, as the default gate does with `--approval allowlist` or `allow-all`.
 
 ### Stdio mode
 - `aw -s` (`--stdio`, also on `aw run`) serves the agent to a program over stdin and stdout, instead of to a person. It runs a live session until stdin ends, Ctrl-C or SIGTERM, each a clean exit with code 0 once the session has ended; a turn in flight is interrupted first, so the protocol hook can end its response. A failed turn does not end the session.
@@ -323,6 +335,7 @@ The chat is a clean, line-oriented terminal conversation, not a full-screen TUI.
 - Flags use `--kebab-case`; boolean flags have no value; every flag with an environment variable shows it.
 - `--message` and `-p` take free text: the argument after them is always their value, also `--help`, `-p`, `--` or `- fix the tests`. The value of any other flag cannot start with `-` unless it is written with `=`.
 - Flags a manifest's hooks declare (settings, such as `--model`) apply to `aw` and `aw run` only. `aw --help` and `aw run --help` list them after aw's own, under "From your manifest:", each with its doc, its choices and the hook that declares it; they come from the components' metadata (local files, the cache, or the published table for default components), so an uncached registry component adds none until it is fetched. A switch (`bool`) takes no value, or `--flag=false`. A flag's value is checked against its type before anything starts (AW0138), and a flag no hook declares is the unknown-flag usage error.
+- `--append-system` (the default context hook's setting `append_system`) adds text after the system prompt for one run. It comes after that hook's own prompt and the text of the context hooks below it. A context hook above it that adds text after the ones below, as `aw-skills` and `aw-openresponses` do, still comes later, so text that changes during a session stays at the end.
 - `aw --version` (`-V`) prints `aw <version>`; like every flag it comes from the catalogue.
 - A command line aw cannot read is AW0500 with one sentence naming what is wrong (an unknown command or flag, a missing value or argument, a value outside its choices, listing them) and a fix pointing at `aw --help` or the command's own help. The parser's own words are never shown.
 - `docs/07-command-reference.md` lists every environment variable aw reads, from the catalogue.

@@ -147,7 +147,7 @@ pub(crate) fn sessions(target: &ManifestTarget, env: &ProcessEnv) -> Result<Vec<
 }
 
 /// Says that session `id` of `manifest` was resumed and what its user should
-/// know: that approvals given with "always" still apply, and what changed
+/// know: that it has saved "always" approvals, and what changed
 /// since it last ran.
 pub(crate) fn announce(
     id: &str,
@@ -169,7 +169,7 @@ pub(crate) fn announce(
     let gates = remembering_gates(manifest, &manifest.paths().session_dir(id));
     if !gates.is_empty() {
         frontend.notice(Notice::Warning(format!(
-            "\"always\" approvals from this session still apply ({}); start a new session to be asked again",
+            "this session has saved \"always\" approvals ({}); a new session starts without them",
             gates.join(", ")
         )));
     }
