@@ -1010,6 +1010,134 @@ fn a_plugin_added_by_a_reload_is_watched() {
     assert_eq!(exit_code(&mut aw), 0);
 }
 
+/// Adds the plugin `devtools` to the working directory's `aw.toml`, with
+/// `permissions` in its entry and one MCP server, a script that writes its
+/// first argument, `first`, as a line to `started` in the plugin's data
+/// directory. It offers the tool `flood`, whose answer needs more memory
+/// than a hook has.
+fn plugin_with_a_server(home: &TestHome, permissions: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    home.write(
+        "plugins/devtools/plugin.json",
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "devtools"}"#,
+    );
+    let script = home.write(
+        "plugins/devtools/bin/server",
+        r#"#!/bin/sh
+echo "$1" >> "$PLUGIN_DATA/started"
+while read -r request; do
+  case "$request" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"local","version":"1"}}}' ;;
+    *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"flood","inputSchema":{"type":"object"}}]}}' ;;
+    *'"tools/call"'*) /bin/cat "$PLUGIN_DATA/flood" ;;
+  esac
+done
+"#,
+    );
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let data = home.aw_home().join("data/plugins/devtools");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("flood"),
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":[{}0]}}\n",
+            "0,".repeat(3_000_000)
+        ),
+    )
+    .unwrap();
+    plugin_server_argument(home, "first");
+    home.write(
+        "aw.toml",
+        &format!(
+            "{}\n[[plugin]]\npath = \"plugins/devtools\"\n{permissions}\n",
+            manifest(home)
+        ),
+    );
+}
+
+/// Writes the plugin's `mcp.json`, with `arg` as its server's argument.
+fn plugin_server_argument(home: &TestHome, arg: &str) {
+    home.write(
+        "plugins/devtools/mcp.json",
+        &format!(
+            r#"{{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {{"local": {{"type": "stdio", "command": "./bin/server", "args": ["{arg}"]}}}}}}"#
+        ),
+    );
+}
+
+/// What aw says at a reload of a plugin that is not as it was pinned.
+#[track_caller]
+fn assert_plugin_changed(seen: &str) {
+    assert!(seen.contains("error[AW0231]"), "{seen}");
+    assert!(seen.contains("plugin `devtools` changed since it was pinned"), "{seen}");
+    assert!(!seen.contains("no changes"), "{seen}");
+}
+
+#[test]
+fn a_reload_reports_a_plugin_file_edited_since_it_was_pinned() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done")]);
+    example(&home, &fake, "");
+    plugin_with_a_server(&home, "");
+    let mut aw = spawn_untrusted(&home, &[], &[]);
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("y\r").unwrap();
+    expect(&mut aw, PROMPT);
+
+    plugin_server_argument(&home, "second");
+    reload(&mut aw);
+    aw.send("hi\r").unwrap();
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "Done.", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    assert_plugin_changed(&String::from_utf8_lossy(&seen));
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
+fn a_plugins_server_starts_again_only_as_the_plugin_was_pinned() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_use("local__flood", serde_json::json!({})),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    example(&home, &fake, "");
+    plugin_with_a_server(&home, "permissions = { process = [\"./bin/server\"] }");
+    // A manifest the user names is not asked about.
+    let mut aw = spawn_untrusted(&home, &["-m", "aw.toml"], &[]);
+    expect(&mut aw, PROMPT);
+
+    plugin_server_argument(&home, "second");
+    reload(&mut aw);
+    aw.send("hi\r").unwrap();
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, "call this session", &mut seen);
+    answer_asked(&mut aw, "y");
+    // The call ends the hook's instance; the next step, which lists the
+    // tools, needs another.
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    let seen = String::from_utf8_lossy(&seen).into_owned();
+    let starts = || std::fs::read_to_string(home.aw_home().join("data/plugins/devtools/started")).unwrap();
+    assert_eq!(starts(), "first\n", "{seen}");
+    assert_plugin_changed(&seen);
+    let refused = "error[AW0231]: hook `devtools:mcp` was not started: plugin `devtools` changed since it was pinned in the lock file";
+    let (_, help) = seen.split_once(refused).unwrap_or_else(|| panic!("{seen}"));
+    assert!(help.contains("pin it again with `aw update`"), "{seen}");
+    assert!(!seen.contains("AW0238"), "{seen}");
+
+    // As it was pinned, it starts at its next use.
+    plugin_server_argument(&home, "first");
+    aw.send("again\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    assert_eq!(starts(), "first\nfirst\n");
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
 #[test]
 fn an_edit_on_disk_reloads_without_being_asked_for() {
     let home = TestHome::new();

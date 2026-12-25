@@ -17,7 +17,7 @@ use wasmtime_wasi_config::WasiConfigVariables;
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
 use crate::calls::Calls;
-use crate::error::{Denial, DeniedCapability, EngineError, HookRef};
+use crate::error::{Denial, DeniedCapability, EngineError, FailureReason, HookRef};
 use crate::held::Held;
 use crate::host::rate::Burst;
 use crate::host::{ConversationStore, LogSink, ProcessPolicy, StateStore, StatusBoard, Terminal};
@@ -53,14 +53,16 @@ pub(crate) struct Services {
 /// Decides whether a new instance of a hook may be made while a session
 /// runs: at a hook's first use, after a trap and when a changed setting
 /// re-creates it. The layer above implements it for what only it can know,
-/// such as whether the user approved a file the hook's config names. Not
-/// asked about the instances a session's start or an approved reload make
-/// at once.
+/// such as whether the user approved a file the hook's config names, or
+/// whether the plugin the hook is from still matches its pin. Not asked
+/// about the instances a session's start or an approved reload make at
+/// once.
 pub trait InstanceGuard: Send + Sync {
     /// Whether hook `hook`, holding `grants`, may get an instance whose
-    /// `wasi:config` is `config`; else why not, in words that complete
-    /// "hook `x` was not started: ".
-    fn admit(&self, hook: &str, grants: &Grants, config: &[(String, String)]) -> Result<(), String>;
+    /// `wasi:config` is `config`; else why not, a
+    /// [`FailureReason::Refused`] or [`FailureReason::Unpinned`] in words
+    /// that complete "hook `x` was not started: ".
+    fn admit(&self, hook: &str, grants: &Grants, config: &[(String, String)]) -> Result<(), FailureReason>;
 }
 
 impl Services {
@@ -206,7 +208,11 @@ impl Sandbox {
 
     /// Whether the session's guard lets an instance with `config`, or the
     /// hook's own, be made.
-    pub(crate) fn admitted(&self, services: &Services, config: Option<&[(String, String)]>) -> Result<(), String> {
+    pub(crate) fn admitted(
+        &self,
+        services: &Services,
+        config: Option<&[(String, String)]>,
+    ) -> Result<(), FailureReason> {
         match &services.guard {
             Some(guard) => guard.admit(&self.hook.name, &self.grants, config.unwrap_or(&self.config)),
             None => Ok(()),

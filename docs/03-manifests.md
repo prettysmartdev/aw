@@ -446,6 +446,8 @@ A plugin's parts fail on their own, as the specification asks:
 
 `aw.lock` pins each plugin by a digest of every file in its directory (`.git` aside; symbolic links are recorded, not followed), and on Unix of whether each file is executable. A plugin whose files change, or where a file gains or loses its executable bit, is refused until you pin it again with `aw update` ([AW0325](08-error-reference.md#aw0325)). A lock file written before aw recorded executable bits no longer matches a plugin that ships an executable file, such as a server script: run `aw update` once to pin it again. Plugins with no executable file keep their pin. The plugin's own `.wasm` hooks are covered by that digest.
 
+aw checks the pin when it loads the manifest, at every reload, `/reload` included, and each time it starts one of the plugin's hooks while the agent runs: at its first use, again after a failure, or because `/set` changed one of its settings. A reload that finds the plugin changed is not applied, and a hook of a changed plugin is not started; both say so ([AW0231](08-error-reference.md#aw0231)). This holds for a manifest you chose yourself too. Put the files back as they were, or pin the plugin again with `aw update`, and the hook starts at its next use once the manifest has reloaded. A hook that is already running keeps the servers it read before.
+
 ### Shipping aw hooks in a plugin
 
 List them under aw's extension namespace in `plugin.json`, as `[[hook]]` tables in JSON, with `path` relative to the plugin's `dev.prettysmart.aw/` directory:
@@ -491,7 +493,7 @@ config = { reload = "next-turn" }
 
 During a chat, use `/set driver.reload next-turn` or `/set driver.reload next-step`. The change takes effect from the next turn and lasts for the session. `queued` controls when your messages enter the conversation. You can combine either value of `queued` with either reload mode.
 
-aw also watches each plugin's `plugin.json` and `mcp.json`; a changed plugin must be pinned again with `aw update` ([AW0325](08-error-reference.md#aw0325)), which changes the lock file and so reloads.
+aw also watches each plugin's `plugin.json` and `mcp.json`; a changed plugin must be pinned again with `aw update` ([AW0231](08-error-reference.md#aw0231)), which changes the lock file and so reloads.
 
 Hooks whose component, config, grants, limits or kinds changed start again, new hooks start, removed hooks stop; the others keep running as they are. Every hook keeps what it remembers (a removed hook's state stays on disk), and settings you changed in the chat stay for hooks that are still there. A reload that changes the tools the model sees keeps the conversation, but with `aw-model-anthropic` the model no longer reads its reasoning from the turns before the reload: the API drops those thinking blocks, since they belong to the tools they were made with.
 

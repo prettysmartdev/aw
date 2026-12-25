@@ -453,9 +453,7 @@ impl Actor {
 
     /// A new instance made while the session runs, if its guard allows it.
     async fn guarded(&self, config: Option<&[(String, String)]>) -> Result<(Store<HookCtx>, Instance), FailureReason> {
-        self.sandbox
-            .admitted(&self.services, config)
-            .map_err(|why| FailureReason::Refused { why })?;
+        self.sandbox.admitted(&self.services, config)?;
         self.instantiate(config).await
     }
 

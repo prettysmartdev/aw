@@ -23,8 +23,10 @@ use std::collections::BTreeMap;
 
 use aw_data::manifest::{Class, classify};
 use aw_data::{
-    Approved, AwHome, Defaults, Digest, FileAction, HookKind, Lockfile, ProcessEnv, ResolvedManifest, TrustStore,
+    Approved, AwHome, Defaults, Digest, FileAction, HookKind, Lockfile, ProcessEnv, ResolvedManifest, ResolvedPlugin,
+    TrustStore,
 };
+use aw_engine::FailureReason;
 use futures::future::LocalBoxFuture;
 
 use crate::error::{AwError, display_path};
@@ -267,7 +269,7 @@ impl ApprovedAs {
 }
 
 impl aw_engine::InstanceGuard for FileGuard {
-    fn admit(&self, _hook: &str, grants: &aw_data::Grants, config: &[(String, String)]) -> Result<(), String> {
+    fn admit(&self, _hook: &str, grants: &aw_data::Grants, config: &[(String, String)]) -> Result<(), FailureReason> {
         let Some((_, written)) = config.iter().find(|(key, _)| key == "file") else {
             return Ok(());
         };
@@ -287,26 +289,80 @@ impl aw_engine::InstanceGuard for FileGuard {
         if approved.as_deref() == Some(digest.as_str()) {
             return Ok(());
         }
-        Err(format!(
-            "the contents of {}, which decide what it starts, are not those you approved",
-            aw_data::visible(&display_path(&host, &self.env))
-        ))
+        Err(FailureReason::Refused {
+            why: format!(
+                "the contents of {}, which decide what it starts, are not those you approved",
+                aw_data::visible(&display_path(&host, &self.env))
+            ),
+        })
     }
 }
 
-/// The guard a session of `manifest` runs with: one that checks referenced
-/// files, for a manifest that is approved before it runs, against what is
-/// recorded for `approved_as`.
+/// The plugins a running session loaded, each with the digest it was
+/// pinned with then: shared with its [`Reloader`](crate::reload::Reloader),
+/// which changes them with each reload.
+#[derive(Debug, Clone)]
+pub(crate) struct LoadedPlugins(std::sync::Arc<std::sync::Mutex<Vec<ResolvedPlugin>>>);
+
+impl LoadedPlugins {
+    pub(crate) fn of(manifest: &ResolvedManifest) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(manifest.plugins().to_vec())))
+    }
+
+    pub(crate) fn set(&self, manifest: &ResolvedManifest) {
+        *self.lock() = manifest.plugins().to_vec();
+    }
+
+    /// The plugin `hook` is from, if any.
+    fn plugin_of(&self, hook: &str) -> Option<ResolvedPlugin> {
+        let (name, _) = hook.split_once(aw_data::manifest::NAMESPACE_SEPARATOR)?;
+        self.lock().iter().find(|plugin| plugin.name == name).cloned()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<ResolvedPlugin>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Keeps a plugin's hook from starting while the plugin's files are not
+/// those it was pinned with, whoever chose the manifest; then asks
+/// `files`.
+struct PluginGuard {
+    plugins: LoadedPlugins,
+    files: Option<FileGuard>,
+}
+
+impl aw_engine::InstanceGuard for PluginGuard {
+    fn admit(&self, hook: &str, grants: &aw_data::Grants, config: &[(String, String)]) -> Result<(), FailureReason> {
+        if let Some(plugin) = self.plugins.plugin_of(hook)
+            && !plugin.is_unchanged()
+        {
+            return Err(FailureReason::Unpinned {
+                why: plugin.changed().to_string(),
+            });
+        }
+        self.files
+            .as_ref()
+            .map_or(Ok(()), |files| files.admit(hook, grants, config))
+    }
+}
+
+/// The guard a session of `manifest` runs with: one that checks a plugin's
+/// hook against the pin of its plugin in `plugins` and, for a manifest that
+/// is approved before it runs, referenced files against what is recorded
+/// for `approved_as`.
 pub(crate) fn guard(
     env: &ProcessEnv,
     manifest: &ResolvedManifest,
     approved_as: &ApprovedAs,
-) -> Option<std::sync::Arc<dyn aw_engine::InstanceGuard>> {
-    manifest.needs_approval().then(|| {
-        std::sync::Arc::new(FileGuard {
+    plugins: &LoadedPlugins,
+) -> std::sync::Arc<dyn aw_engine::InstanceGuard> {
+    std::sync::Arc::new(PluginGuard {
+        plugins: plugins.clone(),
+        files: manifest.needs_approval().then(|| FileGuard {
             env: env.clone(),
             manifest: approved_as.clone(),
-        }) as std::sync::Arc<dyn aw_engine::InstanceGuard>
+        }),
     })
 }
 
