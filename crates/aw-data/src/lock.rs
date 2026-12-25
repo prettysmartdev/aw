@@ -236,8 +236,8 @@ impl Lockfile {
         text
     }
 
-    /// Writes the lock file to `path` atomically: a link stays one, and the
-    /// file keeps its permissions.
+    /// Writes the lock file to `path` atomically. It keeps its permissions,
+    /// and a link to a file in its own directory stays a link.
     pub fn save(&self, path: &Path) -> Result<(), LockError> {
         crate::fs::rewrite_atomic(path, self.to_toml().as_bytes()).map_err(|source| LockError::Io {
             action: FileAction::Write,

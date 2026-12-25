@@ -1870,7 +1870,7 @@ fn edits_to_a_linked_manifest_change_the_file_it_leads_to() {
     example(&home, &fake, &manifest_tools());
     let running = manifest(&home);
     let link = home.work_dir().join("aw.toml");
-    let kept = home.root().join("dotfiles.toml");
+    let kept = home.work_dir().join("kept.toml");
     std::fs::rename(&link, &kept).unwrap();
     std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
     symlink(&kept, &link).unwrap();

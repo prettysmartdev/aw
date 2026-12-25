@@ -15,16 +15,29 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// [`write_atomic`] for a file the user keeps, a manifest or its lock: what
-/// it holds changes, not what it is. A link stays a link, and the regular
-/// file it leads to is replaced; the file keeps its permissions. A path that
-/// leads to no regular file is written as [`write_atomic`] writes it, so a
-/// link to nothing never creates a file where it points.
+/// it holds changes, not what it is. The file keeps its permissions. A link
+/// to a regular file in its own directory, or below it, stays a link, and
+/// that file is replaced. Any other link is replaced by the file, as
+/// [`write_atomic`] does: a manifest can come with a project, and a link in
+/// it must not make aw write a file somewhere else.
 pub fn rewrite_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() => {
-            write_through(&path.canonicalize()?, bytes, false, Some(metadata.permissions()))
-        }
-        _ => write_atomic(path, bytes),
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return write_atomic(path, bytes);
+    };
+    if !metadata.is_file() {
+        return write_atomic(path, bytes);
+    }
+    let keep = Some(metadata.permissions());
+    let linked = std::fs::symlink_metadata(path).is_ok_and(|link| link.file_type().is_symlink());
+    if !linked {
+        return write_through(path, bytes, false, keep);
+    }
+    let target = path.canonicalize()?;
+    let dir = path.parent().unwrap_or(Path::new(".")).canonicalize()?;
+    if target.starts_with(&dir) {
+        write_through(&target, bytes, false, keep)
+    } else {
+        write_through(path, bytes, false, keep)
     }
 }
 
@@ -209,21 +222,41 @@ mod tests {
     fn a_rewritten_file_keeps_its_link_and_its_permissions() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = tempfile::tempdir().unwrap();
-        let kept = dir.path().join("dotfiles/aw.toml");
+        let kept = dir.path().join("project/kept/aw.toml");
         write_atomic(&kept, b"one").unwrap();
-        std::fs::create_dir(dir.path().join("project")).unwrap();
         let link = dir.path().join("project/aw.toml");
-        symlink("../dotfiles/aw.toml", &link).unwrap();
+        symlink("kept/aw.toml", &link).unwrap();
         for mode in [0o600, 0o640, 0o666] {
             std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(mode)).unwrap();
             rewrite_atomic(&link, format!("mode {mode:o}").as_bytes()).unwrap();
-            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("../dotfiles/aw.toml"));
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("kept/aw.toml"));
             assert_eq!(std::fs::read(&kept).unwrap(), format!("mode {mode:o}").as_bytes());
             assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, mode);
         }
-        for dir in [link.parent().unwrap(), kept.parent().unwrap()] {
-            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1, "no temporary file is left");
-        }
+        assert_eq!(std::fs::read_dir(link.parent().unwrap()).unwrap().count(), 2);
+        assert_eq!(
+            std::fs::read_dir(kept.parent().unwrap()).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_out_of_its_directory_is_replaced_and_its_file_left_alone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other/aw.toml");
+        write_atomic(&other, b"other").unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::create_dir(dir.path().join("project")).unwrap();
+        let link = dir.path().join("project/aw.toml");
+        symlink("../other/aw.toml", &link).unwrap();
+        rewrite_atomic(&link, b"text").unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"other");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_file());
+        assert_eq!(std::fs::read(&link).unwrap(), b"text");
+        assert_eq!(link.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[cfg(unix)]

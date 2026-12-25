@@ -71,7 +71,7 @@ fn an_added_fetch_tool_shows_its_pattern_grant() {
 fn adding_to_a_linked_manifest_writes_the_files_the_links_lead_to() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let home = TestHome::new();
-    let kept = home.root().join("dotfiles");
+    let kept = home.work_dir().join("kept");
     std::fs::create_dir(&kept).unwrap();
     std::fs::write(kept.join("aw.toml"), agent()).unwrap();
     std::fs::write(kept.join("aw.lock"), "version = 1\n").unwrap();
