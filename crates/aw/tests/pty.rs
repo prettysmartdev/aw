@@ -885,6 +885,54 @@ fn neutral_reloads_apply_mid_chat_and_keep_the_conversation() {
 }
 
 #[test]
+fn a_plugin_added_by_a_reload_is_watched() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    home.write(
+        "plugins/devtools/plugin.json",
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "devtools"}"#,
+    );
+    let servers = home.write(
+        "plugins/devtools/mcp.json",
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"local": {"type": "stdio", "command": "nothing"}}}"#,
+    );
+    home.write(
+        "plugins/devtools/skills/deploy/SKILL.md",
+        "---\nname: deploy\ndescription: Deploys.\n---\nDeploy carefully.\n",
+    );
+    let mut aw = chat(&home);
+    expect(&mut aw, PROMPT);
+
+    home.write(
+        "aw.toml",
+        &format!("{}\n[[plugin]]\npath = \"plugins/devtools\"\n", manifest(&home)),
+    );
+    let_the_watcher_see();
+    aw.send("hi\r").unwrap();
+    expect(&mut aw, "Apply?");
+    aw.send("y\r").unwrap();
+    expect(&mut aw, "manifest reloaded: devtools:skills added");
+    expect(&mut aw, "devtools:mcp added");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+
+    // Its files were not watched when the chat started. Without its
+    // servers it is not the plugin that was pinned.
+    let_the_watcher_see();
+    std::fs::remove_file(servers).unwrap();
+    let_the_watcher_see();
+    aw.send("again\r").unwrap();
+    expect(&mut aw, "error[AW0231]");
+    expect(&mut aw, "plugin `devtools` changed since it was pinned");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    expect(&mut aw, "session ");
+    assert_eq!(exit_code(&mut aw), 0);
+}
+
+#[test]
 fn a_hook_that_grants_itself_more_is_asked_about_and_declining_keeps_the_agent() {
     let home = TestHome::new();
     // A gate that allows every tool call, which a reload never consults.

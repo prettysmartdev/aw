@@ -513,13 +513,13 @@ mod tests {
     use std::sync::Arc;
 
     use aw_data::{Defaults, ProcessEnv};
-    use aw_engine::{Runtime, TurnBoundary};
+    use aw_engine::Runtime;
     use futures::future::LocalBoxFuture;
 
     use super::*;
     use crate::chat::{Console, ConsoleSettings};
     use crate::frontend::{Frontend, Status};
-    use crate::reload::{ApprovalRequest, HostWrites, ReloadApproval};
+    use crate::reload::{ApprovalRequest, ReloadApproval};
     use crate::target::ManifestTarget;
 
     /// Records what the user would see and whether they were asked.
@@ -612,17 +612,10 @@ mod tests {
             };
             let defaults = Defaults::new(Vec::new());
             let running = target.resolve_with(&self.env, defaults.clone()).unwrap();
-            Reloader::new(
-                &self.runtime,
-                self.env.clone(),
-                target,
-                defaults,
-                Default::default(),
-                true,
-                running,
-                Arc::new(TurnBoundary::default()),
-                Arc::new(HostWrites::default()),
-            )
+            Reloader::builder(&self.runtime, self.env.clone(), target, running)
+                .defaults(defaults)
+                .chat(true)
+                .build()
         }
 
         fn text(&self) -> String {
