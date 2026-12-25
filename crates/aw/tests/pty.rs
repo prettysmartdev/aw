@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
 use aw_test::{FakeAnthropic, FakeRegistry, MANIFEST_HEADER, Reply, TestHome, fixture, hook};
-use common::{cut_short, example};
+use common::{cut_short, cut_short_once_queued, example};
 use expectrl::{Session, WaitStatus};
 
 /// `aw` chatting in a pseudo-terminal, without colour so the text can be
@@ -301,6 +301,42 @@ fn an_answer_the_model_cuts_short_has_its_own_line_and_keeps_the_chat() {
     let session = home.aw_home().join("state/sessions").join(only_session(&home));
     let conversation = std::fs::read_to_string(session.join("conversation.jsonl")).unwrap();
     assert_eq!(conversation.matches("Partial").count(), 2, "{conversation}");
+}
+
+#[test]
+fn an_answer_the_model_cuts_short_fails_the_turn_and_gives_the_queue_back() {
+    let home = TestHome::new();
+    cut_short_once_queued(&home);
+    let mut aw = spawn_with(&home, &[], &[("WT_SESSION", "1")]);
+    let mut seen = Vec::new();
+    expect_seen(&mut aw, READING, &mut seen);
+    aw.send("first\r").unwrap();
+    expect_seen(&mut aw, "Partial", &mut seen);
+    aw.send("queued message\r").unwrap();
+    expect_seen(&mut aw, "error: the model's answer ended early", &mut seen);
+    expect_seen(&mut aw, "state=error", &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
+    expect_seen(&mut aw, "queued message", &mut seen);
+    // The prompt holds the line, unsent: clearing it leaves nothing to send.
+    aw.send("\x15").unwrap();
+    aw.send("/quit\r").unwrap();
+    assert_eq!(rest(&mut aw, &mut seen), 0);
+    let text = String::from_utf8_lossy(&seen);
+    for shown in [title("aw · error"), progress(2)] {
+        assert!(text.contains(&shown), "{shown:?}: {text:?}");
+    }
+    assert_eq!(
+        program_statuses(&seen),
+        [
+            "app=aw:state=idle",
+            "app=aw:state=working",
+            "app=aw:state=error",
+            "state=clear",
+        ]
+    );
+    let session = home.aw_home().join("state/sessions").join(only_session(&home));
+    let conversation = std::fs::read_to_string(session.join("conversation.jsonl")).unwrap();
+    assert!(!conversation.contains("queued message"), "{conversation}");
 }
 
 #[test]

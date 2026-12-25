@@ -330,7 +330,7 @@ Ctrl-C while a tool runs stops that call at once: aw kills the programs it start
 
 With the default driver, the model is told the call was `[interrupted by the user]`, and the other calls of the same answer as `not run: the turn was interrupted`; none of them starts. The model is not asked again: the turn ends there. aw kills the program the tool started together with the programs that one started, such as everything a command run through `sh -c` runs; only a program that moved itself to another process group or session, as a daemon does, is left. A second Ctrl-C within two seconds exits aw with code 130. If you have typed something in the input line, Ctrl-C first clears it, and the turn goes on; press it again on the empty line to stop the turn.
 
-If the model's answer breaks off before the model says it is done, the turn ends with `error: the model's answer ended early`. What was written so far is kept and none of the tool calls in that answer run. Messages you had queued are sent next, as after any finished turn.
+If the model's answer breaks off before the model says it is done, the turn ends with `error: the model's answer ended early`. What was written so far is kept and none of the tool calls in that answer run. The turn counts as failed.
 
 When you stop a turn, or it fails, the messages still queued come back into the prompt, so nothing more is sent behind your back. The prompt holds what you had typed and not sent, then each queued message, oldest first, on a line of its own. Edit it as you like; Enter sends it all as one message. Messages the agent had already taken stay in the conversation and don't come back.
 

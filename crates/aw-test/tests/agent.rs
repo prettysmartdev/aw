@@ -6,6 +6,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::time::{Duration, Instant};
+
 use aw_data::session;
 use aw_engine::{Activity, AskReason, DeniedCapability, SessionEvent};
 use aw_test::hooks::{
@@ -200,6 +202,54 @@ fn the_session_reports_turns_questions_and_failures_as_activity() {
         failed.is_some_and(|failed| seen[..failed].contains(&TurnStarted)),
         "{seen:?}"
     );
+}
+
+/// How often `run` reported a failed turn.
+fn failures(run: &Run) -> usize {
+    run.activity.iter().filter(|a| **a == Activity::TurnFailed).count()
+}
+
+#[test]
+fn an_answer_the_model_cuts_short_fails_its_turn_whichever_driver_runs() {
+    let model = hook(
+        "model",
+        "model",
+        "model",
+        r#"config = { reply = "Partial", ends_early = "true" }"#,
+    );
+    let other_driver = hook("driver", "driver", "driver", "").replace("[[hook]]\n", "[[hook]]\nreplace = true\n");
+    for driver in ["", &other_driver] {
+        let home = TestHome::new();
+        let manifest = format!("{}{driver}{model}", MANIFEST_HEADER.replace("defaults = false\n", ""));
+        let terminal = ScriptedTerminal::chat(["hi"]);
+        let env = home.env();
+        let run = home.run_on(&home.resolve_with_builtin(&manifest, &env), &env, &terminal);
+        run.outcome();
+        assert_eq!(failures(&run), 1, "{:?}", run.activity);
+    }
+}
+
+#[test]
+fn ctrl_c_during_an_answer_does_not_fail_its_turn() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::stall_after("summary", 3)]);
+    let terminal = ScriptedTerminal::chat(["what do my notes say?"]).color(false);
+    let pressed = {
+        let terminal = terminal.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !terminal.screen().contains("The notes say") {
+                assert!(Instant::now() < deadline, "the answer never started");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            terminal.interrupt();
+        })
+    };
+    let run = agent(&home, &fake, "", &terminal);
+    pressed.join().unwrap();
+    run.outcome();
+    assert!(terminal.screen().contains("interrupted"), "{}", terminal.screen());
+    assert_eq!(failures(&run), 0, "{:?}", run.activity);
 }
 
 /// The questions `run` asked the user, by why they were asked.

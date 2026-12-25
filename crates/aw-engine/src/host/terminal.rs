@@ -213,7 +213,7 @@ pub trait Terminal: Send + Sync {
     /// Reads one keypress.
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>>;
 
-    /// The driver reported a failed turn. Called before it can read again,
+    /// The turn failed. Called before the driver can read again,
     /// so a chat can return queued lines to the editor without racing the
     /// asynchronous activity notification used for presentation.
     fn turn_failed(&self) {}
@@ -259,6 +259,11 @@ pub trait Terminal: Send + Sync {
 
     /// Completes when the user interrupts the current turn.
     fn interrupted(&self) -> BoxFuture<'static, ()>;
+
+    /// Whether the user has interrupted the current turn: true from before
+    /// [`interrupted`](Terminal::interrupted) completes until the next
+    /// [`read_line`](Terminal::read_line).
+    fn turn_interrupted(&self) -> bool;
 
     /// Shows `lines`, every status line of the session in slot order, in
     /// place of the lines shown before; none removes them. The engine has
@@ -350,6 +355,10 @@ impl Terminal for NoTerminal {
 
     fn interrupted(&self) -> BoxFuture<'static, ()> {
         Box::pin(std::future::pending())
+    }
+
+    fn turn_interrupted(&self) -> bool {
+        false
     }
 }
 
@@ -737,6 +746,10 @@ mod tests {
             NoTerminal.interrupted()
         }
 
+        fn turn_interrupted(&self) -> bool {
+            NoTerminal.turn_interrupted()
+        }
+
         fn live_lines(&self, hook: &str, _instance: usize, lines: Vec<String>) {
             self.calls.lock().unwrap().push((hook.into(), lines));
         }
@@ -934,6 +947,10 @@ mod tests {
         fn interrupted(&self) -> BoxFuture<'static, ()> {
             NoTerminal.interrupted()
         }
+
+        fn turn_interrupted(&self) -> bool {
+            NoTerminal.turn_interrupted()
+        }
     }
 
     async fn read_line_as(kind: &str) -> (Result<Option<String>, Error>, Vec<Activity>) {
@@ -1001,6 +1018,10 @@ mod tests {
 
         fn interrupted(&self) -> BoxFuture<'static, ()> {
             NoTerminal.interrupted()
+        }
+
+        fn turn_interrupted(&self) -> bool {
+            NoTerminal.turn_interrupted()
         }
     }
 
@@ -1075,6 +1096,10 @@ mod tests {
             }
             fn interrupted(&self) -> BoxFuture<'static, ()> {
                 NoTerminal.interrupted()
+            }
+
+            fn turn_interrupted(&self) -> bool {
+                NoTerminal.turn_interrupted()
             }
         }
         assert_eq!(Lines.read_answer("? ".into()).await, Ok(Some("a line".to_string())));

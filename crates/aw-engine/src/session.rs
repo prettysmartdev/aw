@@ -51,7 +51,8 @@ pub enum Activity {
     TurnStarted,
     /// The driver ended a turn (`turn-end`).
     TurnEnded,
-    /// The driver reported the failure that ended a turn (`error`).
+    /// The turn failed: the driver reported the failure that ended it
+    /// (`error`), its completion failed, or the model cut its answer short.
     TurnFailed,
     /// A hook waits for the user's next line.
     Reading,
