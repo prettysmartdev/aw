@@ -1,0 +1,200 @@
+# The journal protocol
+
+[`aw-journal`](03-manifests.md#restarting-a-killed-run) records each model and tool call of a run with an HTTP service, and replays the ones the service already has a result for. aw ships no such service. This page is for people who write one: the requests, what each answer does, and what a service has to decide. A [complete example](#the-example-service) is in the repository.
+
+**The service sees everything the model sees**: the system prompt, the conversation, every tool's arguments and results, with whatever files and secrets are in them. What it stores is as sensitive as the conversation itself. It can also put words in the model's mouth, since a replayed answer is acted on as if the model had just given it. Run it where you would keep the conversation, let only its owner read what it stores, and serve it over `https` unless it is on the same machine.
+
+## What it is for
+
+Before each call the component asks the service whether the call may run, and after the call it gives the service the result. That is enough for:
+
+- **Restarting a killed run.** Started again with the same prompt, the run goes through its finished calls without repeating them, and carries on at the first one that was not stored.
+- **A record** of what an agent asked, was told and did.
+- **Repeating a run** without a model, from what is stored.
+
+The service decides and the component obeys: it never compares inputs or judges for itself whether a call is safe to repeat.
+
+## Requests
+
+Version 1 has two requests, each a `POST` with a JSON body. The hook's `url` comes before the path, so `https://journal.example/aw` gives `https://journal.example/aw/v1/calls/begin`. With a `token` in the hook's config, every request carries `Authorization: Bearer <token>`. The token is also what tells the service which run is asking: aw sends no other name for it. Redirects are not followed.
+
+In both bodies `kind` is `"model"` or `"tool"`, and `key` names the call within its run. Take the two together: a key belongs to its kind.
+
+### `POST /v1/calls/begin`
+
+Asks whether a call may run. For a model call:
+
+```json
+{"kind": "model", "key": "model/1", "name": null, "effect": null,
+ "input": {"system":["You are a helpful assistant."],"messages":[{"role":"user","parts":[{"type":"text","text":"what do my notes say?"}]}],"tools":[{"name":"read_file","description":"Reads a file.","input-schema":"{\"type\":\"object\"}","ext":[["aw.effect","\"pure\""]]}],"params":[["max-tokens","1024"]],"meta":[]},
+ "input_sha256": "d27c137767590962eb65db2f3ae3a4bb774db86cb0b98a31a48c51b6b9b3da7f"}
+```
+
+For a tool call:
+
+```json
+{"kind": "tool", "key": "toolu_01", "name": "read_file", "effect": "pure",
+ "input": {"id":"toolu_01","name":"read_file","arguments":{"path":"notes.txt"}},
+ "input_sha256": "92c680d4f676096882471d181da8b459af0d5340aa16469d6755c3a85fb892c3"}
+```
+
+Every field is always there.
+
+| Field | Holds |
+|---|---|
+| `name` | The tool's name. For a model call, the request's `model` parameter, or `null` without one, as with aw's own hooks: there the model is a setting of the model hook, and the stored `usage` event names it. |
+| `effect` | The [effect](05-writing-hooks.md#saying-whether-a-call-can-be-repeated) the tool declares: `"pure"`, `"idempotent"` or `"once"`. A tool that declares none is `"once"`. `null` for a model call. |
+| `input` | For a tool call, its `id`, `name` and `arguments`: the JSON the model wrote, or a string with the text when that is not valid JSON. For a model call, the whole request, with the names of [`aw:hooks/types`](06-wit-interfaces.md). `input-schema` and the values in `params`, `meta` and `ext` are strings, also where they hold JSON. |
+| `input_sha256` | The [hash of `input`](#the-hash-of-an-input). |
+
+The answer is any `2xx` status with one of these bodies. Other fields are ignored.
+
+| Answer | What aw does |
+|---|---|
+| `{"action": "run"}` | Makes the call. `end` follows if it finishes. |
+| `{"action": "replay", "output": …}` | Does not make the call, and uses `output`: what `end` was given for this `kind` and `key`. |
+| `{"action": "unknown"}` | For tool calls only. Does not make the call, and tells the model: "This call was cut off before its result was stored. It may have taken effect. Check before you try it again." No `end` follows, so give the same answer each time. |
+
+Any other status [refuses](#refusing-a-call) the call.
+
+### `POST /v1/calls/end`
+
+Gives the service the output of a call that finished. For the model call above:
+
+```json
+{"kind": "model", "key": "model/1",
+ "output": [{"type": "text-delta", "text": "Let me look."},
+            {"type": "tool-call", "id": "toolu_01", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"},
+            {"type": "usage", "input-tokens": 412, "output-tokens": 38, "cache-read-tokens": null,
+             "cache-write-tokens": null, "model": "claude-opus-5-5", "cost-usd": null, "reasoning-tokens": null},
+            {"type": "stop", "reason": "tool-use"}]}
+```
+
+For the tool call:
+
+```json
+{"kind": "tool", "key": "toolu_01",
+ "output": {"call-id": "toolu_01", "content": [{"type": "text", "text": "buy milk"}],
+            "is-error": false, "status": null}}
+```
+
+Answer `204`, or any `2xx`, once the output is stored, and not before: aw acts on the result as soon as it has the answer. The body of the answer is not read.
+
+The output of a tool call is its `tool-result`, with `ext` when that is not empty. A call that failed is stored too, as the failed result the model is told. The output of a model call is the list of its events, in order:
+
+| `type` | Fields |
+|---|---|
+| `text-delta`, `thinking-delta` | `text` |
+| `tool-call` | `id`, `name`, `arguments` (JSON text) |
+| `usage` | `input-tokens`, `output-tokens`, `cache-read-tokens`, `cache-write-tokens`, `model`, `cost-usd`, `reasoning-tokens`, and `ext` when not empty |
+| `stop` | `reason`: `"end-turn"`, `"tool-use"`, `"max-tokens"`, `"refusal"` or `{"other": "…"}` |
+| `thinking-signature` | `signature` |
+| `redacted-thinking` | `data` |
+| `custom` | `custom-type`, `data` (JSON text) |
+
+Images and other binary content, in an input or an output, are `{"type": "blob", "mime": "image/png", "data": "<base64>"}`.
+
+Give `output` back exactly as it came. aw reads it strictly: an output with an event, part or field it does not know, or a model output without a `stop`, fails the call rather than being used in part.
+
+## Keys
+
+Keys are the same each time the same run is started.
+
+- A model call is `model/<n>`: its position in the session, from 1. A position is used up once its answer is stored or replayed. When a model call fails or is cut short, the next one has the same key, and may have another input.
+- A tool call has the `id` the model gave it, which a replayed answer repeats. When an id comes again in a session, the second call is `<id>#2`, the third `<id>#3`, and so on.
+
+Since model calls count from 1 in every session, two runs need two tokens.
+
+## The hash of an input
+
+`input_sha256` is the SHA-256, in lowercase hex, of the bytes of the value of `input` as they stand in the body: from its opening `{` to its closing `}`, nothing around it. The component writes no white space between the parts of an input and keeps the fields in the order shown above, so the same input always has the same hash; `arguments` keep the white space the model wrote.
+
+To check it, hash the bytes you received. A JSON library that parses `input` and writes it again may change them. For the tool call above:
+
+```sh
+printf '%s' '{"id":"toolu_01","name":"read_file","arguments":{"path":"notes.txt"}}' | sha256sum
+```
+
+An equal hash means an equal input. A different one does not mean that a rerun asks for something else: the hash of a model call also changes with the system prompt, and with the `status` of an earlier tool result in the conversation, which says `replayed` in a rerun. To allow for those, [compare the parts](#comparing-a-rerun).
+
+## Order
+
+- **Nothing acts on a result that is not stored.** A tool's result reaches the model, and the end of a model's answer reaches the agent, only after `end` was acknowledged. The text of an answer is shown as it arrives.
+- **`begin` is sent once.** When it fails, or is not answered within the hook's `timeout_ms`, the call does not run.
+- **`end` is sent again** with the same body when it is not acknowledged: after 50 ms, then after twice as long each time, up to a second, until `timeout_ms` has passed in all. So the same `end` may come twice, and the second has to succeed as well.
+- **An answer that failed or was cut short is never stored.** `end` comes for a model call only when the model finished its answer.
+- **A call the user interrupts** with Ctrl-C sends no `end`. For the service it began and has no output, as when aw was killed.
+- **Tool calls may overlap.** aw's default driver makes one call at a time, but another driver may start several at once, so an `end` need not follow its own `begin`.
+
+## What the service decides
+
+| The call | Answer |
+|---|---|
+| never began | `run`, and note that it began |
+| has an output, and asks for the same | `replay` |
+| has an output, and asks for something else | refuse |
+| began, but has no output | see below |
+
+A call that began and has no output was under way when the run ended. Whether it did its work is not known, and what is safe depends on the call:
+
+| The call | Answer | Why |
+|---|---|---|
+| a model call | `run`, whatever its input | Asking again changes nothing. |
+| a tool call, `pure` | `run` | It only reads. |
+| a tool call, `idempotent` | `run`, unless a later call of the run already has an output; then `unknown` | Repeating it alone is harmless. But if calls ran at the same time, a later one may have built on it: writing a whole file again would undo an edit that was made and stored after it. |
+| a tool call, `once` or anything else | `unknown` | It may have sent the message or run the command. The model is told so, and can look. |
+
+"Later" is by the order in which the calls first began, so keep that order.
+
+### Comparing a rerun
+
+A rerun reaches the same calls only if it asks for the same things. A service that replays without looking would answer a new question with an old answer, so compare before you replay:
+
+- **For a tool call**, the `name` and the `arguments`, also when the first one has no output.
+- **For a model call**, `input.messages`: the conversation, with the tool calls and results in it. Leave out the `status` of each `tool-result`. It is a note for the user that the model never sees, and after a replay it says `replayed`.
+- **Allow the rest of a model call to differ**: `system`, `tools`, `params` and `meta`. A system prompt can hold the date, or come from a file that the run itself has edited since. The stored answer still belongs to the conversation; log the difference and replay it.
+
+### Refusing a call
+
+Answer with any status that is not `2xx`, and say why in the body:
+
+```json
+{"error": "this run asks for something else than the recorded one: the conversation of call model/1 differs"}
+```
+
+The user sees the status and the text, and for a tool call the model does too, so name the call. The call does not run. A refused model call ends the turn, and with it an `aw -p` run. After a refused tool call the component refuses every later call of the session without asking the service, so the run stops there as well.
+
+The example answers `401` without a token, `400` for a body it cannot read or a wrong hash, `409` for a rerun that differs and for an `end` whose call never began, and `500` when it cannot write.
+
+## What makes a run repeatable
+
+- **The same prompt and the same token.**
+- **The same tools and model hooks.** The stored calls stand for what those hooks did.
+- **The workspace as the run left it.** The journal replays results, not their effects: a replayed `write_file` writes nothing. On the machine where the run was killed the files are still there. Whoever restarts a run elsewhere brings back the files that match the stored calls.
+
+The system prompt and the date may differ. An answer that was not stored is asked for again, and the model may answer differently; from there the run goes its own way.
+
+## The example service
+
+[`examples/journal-service.rs`](../examples/journal-service.rs) is a complete service in one file. It uses the standard library, `serde`, `serde_json` and `sha2`, and makes every decision on this page. aw's own tests kill agents and start them again with it. It keeps each run in a file named after the hash of its token, and writes every record to disk before it answers, so killing the service loses nothing it has acknowledged.
+
+It is an example, not a product: any token starts a run, nothing is ever deleted, and it speaks plain `http`, so keep it on this machine. Before other people can reach a service, it has to know which tokens it gave out.
+
+Start it with a directory to keep the runs in, and the address to listen on:
+
+```sh
+cargo run -p aw-test --bin journal-service -- ~/journal 127.0.0.1:7071
+```
+
+[`examples/journal.toml`](../examples/journal.toml) is an agent that uses it:
+
+```sh
+make guest
+export ANTHROPIC_API_KEY=...
+export JOURNAL_TOKEN=$(uuidgen)
+aw -m examples/journal.toml -p "tidy up my notes" --approval allow-all
+```
+
+Kill aw while it works, run the last line again, and it carries on where it was.
+
+[← How aw compares](09-comparisons.md) · [Back to contents](contents.md)

@@ -1,0 +1,602 @@
+//! An example service for `aw-journal`: it keeps every model and tool call of
+//! a run in a file, and decides which calls of a restarted run are replayed,
+//! run again or refused. The protocol is in `docs/10-journal-protocol.md`.
+//!
+//! ```sh
+//! cargo run -p aw-test --bin journal-service -- <directory> [address]
+//! ```
+//!
+//! The address is `127.0.0.1:7071` unless you name one; port 0 takes a free
+//! port. The one line on stdout says where it listens. To make it your own,
+//! copy this file into a crate with the dependencies `serde` (feature
+//! `derive`), `serde_json` (feature `raw_value`) and `sha2`.
+//!
+//! The bearer token names the run, and any token starts one: before other
+//! people can reach it, a service has to know which tokens it gave out.
+
+use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
+
+/// The body of `begin`. A `RawValue` keeps the bytes as they came.
+#[derive(Serialize, Deserialize)]
+struct Begin {
+    kind: Kind,
+    key: String,
+    name: Option<String>,
+    effect: Option<String>,
+    input: Box<RawValue>,
+    input_sha256: String,
+}
+
+/// The body of `end`.
+#[derive(Serialize, Deserialize)]
+struct End {
+    kind: Kind,
+    key: String,
+    output: Box<RawValue>,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Model,
+    Tool,
+}
+
+/// One entry of a run's file.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Record {
+    Begin(Begin),
+    End(End),
+}
+
+/// What `begin` is answered with.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Run,
+    Replay(String),
+    Unknown,
+}
+
+/// A status other than success, and why.
+#[derive(Debug, PartialEq)]
+struct Refusal(u16, String);
+
+impl From<io::Error> for Refusal {
+    fn from(error: io::Error) -> Self {
+        Refusal(500, format!("the journal could not be read or written: {error}"))
+    }
+}
+
+struct Call {
+    /// The latest attempt.
+    begin: Begin,
+    output: Option<Box<RawValue>>,
+}
+
+/// The calls of one run, in the order they first began.
+struct Run {
+    path: PathBuf,
+    calls: Vec<Call>,
+}
+
+impl Run {
+    /// Decides whether `asked` may run.
+    fn decide(&self, asked: &Begin) -> Result<Answer, Refusal> {
+        let Some(at) = self.position(asked.kind, &asked.key) else {
+            return Ok(Answer::Run);
+        };
+        let (call, later) = (&self.calls[at], &self.calls[at + 1..]);
+        match (asked.kind, &call.output) {
+            // A model call without an output changed nothing. Its next
+            // attempt may ask something else, and replaces it.
+            (Kind::Model, None) => Ok(Answer::Run),
+            (Kind::Model, Some(output)) => {
+                let (stored, new) = (json(&call.begin.input), json(&asked.input));
+                if conversation(&stored) != conversation(&new) {
+                    return Err(differs(asked, "conversation"));
+                }
+                // The system prompt may hold a date, or a file the run
+                // itself has changed since: the stored answer still stands.
+                for part in ["system", "tools", "params", "meta"] {
+                    if stored[part] != new[part] {
+                        eprintln!("{}: `{part}` differs from the recorded call; replaying it", asked.key);
+                    }
+                }
+                Ok(Answer::Replay(output.get().to_string()))
+            }
+            (Kind::Tool, output) => {
+                let (stored, new) = (json(&call.begin.input), json(&asked.input));
+                if stored["name"] != new["name"] || stored["arguments"] != new["arguments"] {
+                    return Err(differs(asked, "tool or its arguments"));
+                }
+                if let Some(output) = output {
+                    return Ok(Answer::Replay(output.get().to_string()));
+                }
+                // It was cut off, and may have taken effect. What counts is
+                // the effect the tool had declared then.
+                Ok(match call.begin.effect.as_deref() {
+                    Some("pure") => Answer::Run,
+                    // Writing a file again would undo an edit made after it.
+                    Some("idempotent") if later.iter().all(|call| call.output.is_none()) => Answer::Run,
+                    _ => Answer::Unknown,
+                })
+            }
+        }
+    }
+
+    fn position(&self, kind: Kind, key: &str) -> Option<usize> {
+        let same = |call: &Call| call.begin.kind == kind && call.begin.key == key;
+        self.calls.iter().position(same)
+    }
+
+    /// Notes what `record` says, in memory.
+    fn note(&mut self, record: Record) {
+        match record {
+            Record::Begin(begin) => match self.position(begin.kind, &begin.key) {
+                Some(at) => self.calls[at].begin = begin,
+                None => self.calls.push(Call { begin, output: None }),
+            },
+            Record::End(end) => {
+                if let Some(at) = self.position(end.kind, &end.key) {
+                    self.calls[at].output = Some(end.output);
+                }
+            }
+        }
+    }
+
+    /// Appends `record` to the file and waits until it is on disk.
+    fn save(&mut self, record: Record) -> io::Result<()> {
+        let mut line = serde_json::to_vec(&record)?;
+        line.push(b'\n');
+        let mut file = OpenOptions::new().append(true).open(&self.path)?;
+        file.write_all(&line)?;
+        file.sync_all()?;
+        self.note(record);
+        Ok(())
+    }
+
+    /// Reads the run at `path`, or starts it. A record cut off when the
+    /// service was killed was never acknowledged, so it is dropped.
+    fn open(path: PathBuf) -> io::Result<Self> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .read(true)
+            .mode(0o600)
+            .open(&path)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let mut run = Run {
+            path,
+            calls: Vec::new(),
+        };
+        let mut records = serde_json::Deserializer::from_slice(&bytes).into_iter();
+        let mut whole = 0;
+        while let Some(record) = records.next() {
+            match record {
+                Ok(record) => run.note(record),
+                Err(error) if error.is_eof() => {
+                    file.set_len(whole as u64)?;
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            whole = records.byte_offset();
+        }
+        Ok(run)
+    }
+}
+
+fn json(raw: &RawValue) -> Value {
+    serde_json::from_str(raw.get()).unwrap_or_default()
+}
+
+/// The messages of a model call, with the tool calls and results in them. A
+/// result's `status` is left out: that of a replayed one says `replayed`.
+fn conversation(input: &Value) -> Value {
+    let mut messages = input["messages"].clone();
+    for message in messages.as_array_mut().into_iter().flatten() {
+        for part in message["parts"].as_array_mut().into_iter().flatten() {
+            if part["type"] == "tool-result" {
+                part["status"].take();
+            }
+        }
+    }
+    messages
+}
+
+fn differs(asked: &Begin, what: &str) -> Refusal {
+    let tool = asked.name.as_deref().filter(|_| asked.kind == Kind::Tool);
+    let tool = tool.map(|name| format!(" ({name})")).unwrap_or_default();
+    let key = &asked.key;
+    Refusal(
+        409,
+        format!("this run asks for something else than the recorded one: the {what} of call {key}{tool} differs"),
+    )
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+struct Service {
+    directory: PathBuf,
+    /// The runs asked for since the service started, by the name of their
+    /// file.
+    runs: Mutex<HashMap<String, Run>>,
+}
+
+impl Service {
+    /// Answers one request with the body of a success, which is empty for
+    /// `204`.
+    fn answer(&self, function: &str, token: Option<&str>, body: &[u8]) -> Result<String, Refusal> {
+        let token = token.ok_or_else(|| Refusal(401, "a bearer token must name the run".to_string()))?;
+        // The hash is a safe file name, and keeps the token off the disk.
+        let name = sha256(token.as_bytes());
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut run = match runs.remove(&name) {
+            Some(run) => run,
+            None => Run::open(self.directory.join(format!("{name}.jsonl")))?,
+        };
+        let answer = match function {
+            "POST /v1/calls/begin" => begin(&mut run, body),
+            "POST /v1/calls/end" => end(&mut run, body),
+            _ => Err(Refusal(404, format!("there is no `{function}` here"))),
+        };
+        // After a failed write the file is read again, which drops a record
+        // written in part.
+        if !matches!(answer, Err(Refusal(500, _))) {
+            runs.insert(name, run);
+        }
+        answer
+    }
+}
+
+fn begin(run: &mut Run, body: &[u8]) -> Result<String, Refusal> {
+    let asked: Begin = read(body)?;
+    if sha256(asked.input.get().as_bytes()) != asked.input_sha256 {
+        return Err(Refusal(400, "`input_sha256` is not the SHA-256 of `input`".to_string()));
+    }
+    Ok(match run.decide(&asked)? {
+        Answer::Run => {
+            run.save(Record::Begin(asked))?;
+            r#"{"action":"run"}"#.to_string()
+        }
+        Answer::Replay(output) => format!(r#"{{"action":"replay","output":{output}}}"#),
+        Answer::Unknown => r#"{"action":"unknown"}"#.to_string(),
+    })
+}
+
+fn end(run: &mut Run, body: &[u8]) -> Result<String, Refusal> {
+    let ended: End = read(body)?;
+    let Some(at) = run.position(ended.kind, &ended.key) else {
+        return Err(Refusal(409, format!("call {} never began in this run", ended.key)));
+    };
+    // `end` is sent again when its answer was lost.
+    let stored = run.calls[at].output.as_ref();
+    if stored.is_none_or(|output| output.get() != ended.output.get()) {
+        run.save(Record::End(ended))?;
+    }
+    Ok(String::new())
+}
+
+fn read<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Refusal> {
+    serde_json::from_slice(body).map_err(|error| Refusal(400, format!("the body cannot be read: {error}")))
+}
+
+/// Reads one HTTP request, answers it and closes the connection.
+fn serve(service: &Service, mut stream: TcpStream) -> io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    reader.by_ref().take(8192).read_line(&mut line)?;
+    let function = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    let (mut token, mut length) = (None, 0);
+    loop {
+        line.clear();
+        reader.by_ref().take(8192).read_line(&mut line)?;
+        let Some((name, value)) = line.trim_end().split_once(':') else {
+            break;
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "authorization" => token = value.trim().strip_prefix("Bearer ").map(str::to_string),
+            "content-length" => length = value.trim().parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    let mut body = Vec::new();
+    reader.take(length).read_to_end(&mut body)?;
+    let (status, answer) = match service.answer(&function, token.as_deref(), &body) {
+        Ok(answer) if answer.is_empty() => return stream.write_all(b"HTTP/1.1 204 -\r\nconnection: close\r\n\r\n"),
+        Ok(answer) => (200, answer),
+        Err(Refusal(status, error)) => (status, serde_json::json!({ "error": error }).to_string()),
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status} -\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+        answer.len()
+    )
+}
+
+fn main() -> io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let Some(directory) = args.next() else {
+        return Err(io::Error::other("usage: journal-service <directory> [address]"));
+    };
+    let address = args.next().unwrap_or_else(|| "127.0.0.1:7071".to_string());
+    std::fs::create_dir_all(&directory)?;
+    let service = Arc::new(Service {
+        directory: PathBuf::from(directory),
+        runs: Mutex::default(),
+    });
+    let listener = TcpListener::bind(address)?;
+    println!("listening on http://{}", listener.local_addr()?);
+    for stream in listener.incoming().flatten() {
+        let service = Arc::clone(&service);
+        std::thread::spawn(move || {
+            if let Err(error) = serve(&service, stream) {
+                eprintln!("a request failed: {error}");
+            }
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use serde_json::json;
+
+    use super::*;
+
+    const RUN: &str = r#"{"action":"run"}"#;
+    const UNKNOWN: &str = r#"{"action":"unknown"}"#;
+
+    fn service(directory: &tempfile::TempDir) -> Service {
+        Service {
+            directory: directory.path().to_path_buf(),
+            runs: Mutex::default(),
+        }
+    }
+
+    impl Service {
+        fn begin_as(&self, token: &str, kind: &str, key: &str, effect: &Value, input: &str) -> Result<String, Refusal> {
+            let name = &json(&RawValue::from_string(input.to_string()).unwrap())["name"];
+            let hash = sha256(input.as_bytes());
+            let body = format!(
+                r#"{{"kind":"{kind}","key":"{key}","name":{name},"effect":{effect},"input":{input},"input_sha256":"{hash}"}}"#
+            );
+            self.answer("POST /v1/calls/begin", Some(token), body.as_bytes())
+        }
+
+        /// Begins the call `key` of a tool with `effect`, which it is named
+        /// after.
+        fn tool(&self, key: &str, effect: &str) -> Result<String, Refusal> {
+            let input = json!({"id": key, "name": effect, "arguments": {"n": 1}}).to_string();
+            self.begin_as("t", "tool", key, &json!(effect), &input)
+        }
+
+        fn model(&self, key: &str, input: &Value) -> Result<String, Refusal> {
+            self.begin_as("t", "model", key, &Value::Null, &input.to_string())
+        }
+
+        fn end(&self, kind: &str, key: &str, output: &str) -> Result<String, Refusal> {
+            let body = format!(r#"{{"kind":"{kind}","key":"{key}","output":{output}}}"#);
+            self.answer("POST /v1/calls/end", Some("t"), body.as_bytes())
+        }
+    }
+
+    fn replay(output: &str) -> Result<String, Refusal> {
+        Ok(format!(r#"{{"action":"replay","output":{output}}}"#))
+    }
+
+    fn run() -> Result<String, Refusal> {
+        Ok(RUN.to_string())
+    }
+
+    fn unknown() -> Result<String, Refusal> {
+        Ok(UNKNOWN.to_string())
+    }
+
+    fn refused(what: &str) -> Result<String, Refusal> {
+        Err(Refusal(
+            409,
+            format!("this run asks for something else than the recorded one: the {what} differs"),
+        ))
+    }
+
+    /// A request whose conversation has a tool call and its result.
+    fn request(system: &str, path: &str, status: &str) -> Value {
+        json!({"system": [system], "messages": [
+            {"role": "user", "parts": [{"type": "text", "text": "go"}]},
+            {"role": "assistant", "parts": [{"type": "tool-call", "id": "c", "name": "read", "arguments": path}]},
+            {"role": "tool", "parts": [
+                {"type": "tool-result", "call-id": "c", "content": [], "is-error": false, "status": status}
+            ]},
+        ], "tools": [], "params": [], "meta": []})
+    }
+
+    #[test]
+    fn an_output_is_given_back_byte_for_byte() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = "{\"b\": 1.10,\n \"a\": 123456789012345678901234567890}";
+        let first = service(&directory);
+        assert_eq!(first.tool("c", "once"), run());
+        assert_eq!(first.end("tool", "c", output), Ok(String::new()));
+        assert_eq!(first.tool("c", "once"), replay(output));
+        assert_eq!(service(&directory).tool("c", "once"), replay(output), "after a restart");
+    }
+
+    #[test]
+    fn a_tool_call_that_differs_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let begin = |key: &str, input: &str| service.begin_as("t", "tool", key, &json!("pure"), input);
+        for (key, ended) in [("done", true), ("cut-off", false)] {
+            assert_eq!(begin(key, r#"{"name":"add","arguments":{"a":1,"b":2}}"#), run());
+            if ended {
+                service.end("tool", key, "3").unwrap();
+            }
+            let same = begin(key, r#"{"name":"add","arguments":{"b":2, "a":1}}"#);
+            assert_eq!(same, if ended { replay("3") } else { run() });
+            for (name, input) in [
+                ("add", r#"{"name":"add","arguments":{"a":1,"b":3}}"#),
+                ("sub", r#"{"name":"sub","arguments":{"a":1,"b":2}}"#),
+            ] {
+                let expected = refused(&format!("tool or its arguments of call {key} ({name})"));
+                assert_eq!(begin(key, input), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_model_call_is_compared_by_its_conversation() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let recorded = request("Be brief.", "a.txt", "exit 0");
+        assert_eq!(service.model("model/1", &recorded), run());
+        service.end("model", "model/1", "[]").unwrap();
+        for same in [
+            recorded,
+            request("Be kind.", "a.txt", "exit 0"),
+            request("Be brief.", "a.txt", "exit 0, replayed"),
+        ] {
+            assert_eq!(service.model("model/1", &same), replay("[]"));
+        }
+        let differs = refused("conversation of call model/1");
+        assert_eq!(
+            service.model("model/1", &request("Be brief.", "b.txt", "exit 0")),
+            differs
+        );
+        let mut shorter = request("Be brief.", "a.txt", "exit 0");
+        shorter["messages"].as_array_mut().unwrap().pop();
+        assert_eq!(service.model("model/1", &shorter), differs);
+    }
+
+    #[test]
+    fn a_model_call_that_was_cut_off_runs_again_with_any_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let (first, second) = (request("", "a.txt", ""), request("", "b.txt", ""));
+        assert_eq!(service.model("model/1", &first), run());
+        assert_eq!(service.model("model/1", &second), run());
+        service.end("model", "model/1", "[]").unwrap();
+        assert_eq!(service.model("model/1", &second), replay("[]"));
+        assert_eq!(
+            service.model("model/1", &first),
+            refused("conversation of call model/1")
+        );
+    }
+
+    #[test]
+    fn a_tool_call_that_was_cut_off_goes_by_its_effect() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        for (effect, again) in [
+            ("pure", run()),
+            ("idempotent", run()),
+            ("once", unknown()),
+            ("new", unknown()),
+        ] {
+            assert_eq!(service.tool(effect, effect), run());
+            assert_eq!(service.tool(effect, effect), again, "{effect}");
+            assert_eq!(service.tool(effect, effect), again, "{effect}, once more");
+        }
+    }
+
+    #[test]
+    fn an_idempotent_call_runs_again_only_while_no_later_one_is_stored() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = service(&directory);
+        for (key, effect) in [("earlier", "once"), ("write", "idempotent"), ("edit", "once")] {
+            assert_eq!(first.tool(key, effect), run());
+        }
+        first.end("tool", "earlier", "1").unwrap();
+        assert_eq!(first.tool("write", "idempotent"), run(), "it keeps its place");
+        first.end("tool", "edit", "1").unwrap();
+        assert_eq!(first.tool("write", "idempotent"), unknown());
+        assert_eq!(
+            service(&directory).tool("write", "idempotent"),
+            unknown(),
+            "after a restart"
+        );
+    }
+
+    #[test]
+    fn an_end_may_come_twice_but_not_without_a_begin() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let never = Err(Refusal(409, "call c never began in this run".to_string()));
+        assert_eq!(service.end("tool", "c", "1"), never);
+        service.tool("c", "once").unwrap();
+        assert_eq!(service.end("model", "c", "1"), never, "a key belongs to its kind");
+        for _ in 0..2 {
+            assert_eq!(service.end("tool", "c", "1"), Ok(String::new()));
+        }
+        assert_eq!(service.tool("c", "once"), replay("1"));
+    }
+
+    #[test]
+    fn a_token_names_a_run_and_stays_off_the_disk() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let begin = |token| service.begin_as(token, "tool", "c", &json!("once"), r#"{"name":"t","arguments":{}}"#);
+        assert_eq!(begin("s3cret"), run());
+        assert_eq!(begin("other"), run());
+        assert_eq!(begin("s3cret"), unknown());
+        for entry in std::fs::read_dir(directory.path()).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "only its owner may read it");
+            assert!(!path.to_string_lossy().contains("s3cret") && !text.contains("s3cret"));
+        }
+        let refusal = service.answer("POST /v1/calls/begin", None, b"{}").unwrap_err();
+        assert_eq!(refusal.0, 401);
+    }
+
+    #[test]
+    fn a_request_it_cannot_take_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let status = |function: &str, body: &str| service.answer(function, Some("t"), body.as_bytes()).unwrap_err().0;
+        assert_eq!(status("GET /v1/calls/begin", ""), 404);
+        assert_eq!(status("POST /v1/calls/begin", "{"), 400);
+        let forged = r#"{"kind":"tool","key":"c","name":"t","effect":"pure","input":{},"input_sha256":"00"}"#;
+        assert_eq!(status("POST /v1/calls/begin", forged), 400);
+    }
+
+    #[test]
+    fn a_record_cut_off_by_a_kill_is_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = service(&directory);
+        first.tool("a", "once").unwrap();
+        first.end("tool", "a", "1").unwrap();
+        let path = directory.path().join(format!("{}.jsonl", sha256(b"t")));
+        let whole = std::fs::read(&path).unwrap();
+        let mut torn = whole.clone();
+        torn.extend_from_slice(&whole[..40]);
+        std::fs::write(&path, torn).unwrap();
+
+        let second = service(&directory);
+        assert_eq!(second.tool("a", "once"), replay("1"));
+        assert_eq!(second.tool("b", "once"), run());
+        let third = service(&directory);
+        assert_eq!(third.tool("a", "once"), replay("1"));
+        assert_eq!(third.tool("b", "once"), unknown());
+    }
+}

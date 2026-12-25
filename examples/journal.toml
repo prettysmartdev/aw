@@ -1,0 +1,50 @@
+# A coding assistant whose one-shot runs can be killed and started again:
+# each model and tool call is recorded with a service, and a restarted run
+# replays the finished ones instead of repeating them.
+#
+#   make guest                       # build the components
+#   export ANTHROPIC_API_KEY=...
+#   cargo run -p aw-test --bin journal-service -- ~/journal &
+#   export JOURNAL_TOKEN=$(uuidgen)  # names the run: a new one for each task
+#   aw -m examples/journal.toml -p "..." --approval allow-all
+#
+# If aw is killed, run the last line again with the same token. The service
+# is examples/journal-service.rs; docs/10-journal-protocol.md is for writing
+# your own. It sees everything the model sees.
+#
+# The journal stands above the model and tools hooks, so it sees every call.
+# `allow-all` runs every tool call without asking, the shell's included.
+
+[aw]
+manifest = 1
+
+[[hook]]
+name = "journal"
+path = "../target/wasm32-wasip3/release/aw_journal.wasm"
+config = { url = "http://127.0.0.1:7071", token = { env = "JOURNAL_TOKEN" } }
+permissions = { http = ["127.0.0.1:7071"], schemes = ["http"] }
+
+[[hook]]
+name = "retry"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_retry.wasm"
+
+[[hook]]
+name = "anthropic"
+kind = "model"
+path = "../target/wasm32-wasip3/release/aw_model_anthropic.wasm"
+config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
+permissions = { http = ["api.anthropic.com:443"] }
+
+[[hook]]
+name = "fs"
+kind = "tools"
+path = "../target/wasm32-wasip3/release/aw_tools_fs.wasm"
+permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
+
+[[hook]]
+name = "shell"
+kind = "tools"
+path = "../target/wasm32-wasip3/release/aw_tools_shell.wasm"
+permissions = { process = ["sh"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
+limits = { call_timeout_ms = 120000 }
