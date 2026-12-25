@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args(&args))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: --json goes after `check`, not before it
+help: write it after the command: `aw check --json`

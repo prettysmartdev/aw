@@ -17,6 +17,14 @@ pub enum UsageError {
         /// The command it was given to, if one was named.
         command: Option<CommandId>,
     },
+    /// A flag of the command, written before the command's name.
+    #[error("{flag} goes after `{}`, not before it", name_of(*command))]
+    MisplacedFlag {
+        /// The flag as typed.
+        flag: String,
+        /// The command that takes it.
+        command: CommandId,
+    },
     /// A command aw does not have.
     #[error("unknown command `{name}`")]
     UnknownCommand {
@@ -105,6 +113,16 @@ pub enum UsageError {
 }
 
 impl UsageError {
+    /// The error for `flag`, as typed, that is not one where it was written
+    /// on a line that names `command`. The command takes its own flags after
+    /// its name, so one of those was written before it.
+    pub fn unknown_flag(flag: String, command: Option<CommandId>) -> Self {
+        match command {
+            Some(command) if flag_of(command, &flag).is_some() => UsageError::MisplacedFlag { flag, command },
+            command => UsageError::UnknownFlag { flag, command },
+        }
+    }
+
     /// The fix: the help to read.
     pub fn help(&self) -> String {
         if let UsageError::SessionIdTooShort { .. } = self {
@@ -112,6 +130,13 @@ impl UsageError {
         }
         if matches!(self, UsageError::MessageWithoutTerminal) {
             return "run aw in a terminal, or run one prompt without a chat with `aw -p <TEXT>`".to_string();
+        }
+        if let UsageError::MisplacedFlag { flag, command } = self {
+            let value = match flag_of(*command, flag).map(|spec| spec.kind) {
+                Some(FlagKind::Value { name, .. } | FlagKind::Values { name }) => format!(" <{name}>"),
+                _ => String::new(),
+            };
+            return format!("write it after the command: `aw {} {flag}{value}`", name_of(*command));
         }
         let command = match self {
             UsageError::UnknownFlag { command, .. } | UsageError::UnexpectedArgument { command, .. } => *command,
@@ -123,6 +148,20 @@ impl UsageError {
             None => "run `aw --help` to see the commands and flags".to_string(),
         }
     }
+}
+
+/// The name of `command`, as typed.
+fn name_of(command: CommandId) -> &'static str {
+    CommandCatalogue::get().command(command).map_or("", |spec| spec.name)
+}
+
+/// The flag of `command` alone that `typed`, as `--name` or `-n`, is.
+fn flag_of(command: CommandId, typed: &str) -> Option<&'static FlagSpec> {
+    let spec = CommandCatalogue::get().command(command)?;
+    spec.flags.iter().find(|flag| match typed.strip_prefix("--") {
+        Some(long) => flag.long == long,
+        None => flag.short.is_some_and(|short| typed == format!("-{short}")),
+    })
 }
 
 /// Checks the values of `invocation` against the catalogue: arguments a
@@ -274,6 +313,42 @@ mod tests {
             check(&stdio).unwrap_err().to_string(),
             "--message cannot be given with -s/--stdio"
         );
+    }
+
+    #[test]
+    fn a_commands_own_flag_goes_after_its_name() {
+        for (flag, command, message, help) in [
+            (
+                "--json",
+                CommandId::Check,
+                "--json goes after `check`, not before it",
+                "write it after the command: `aw check --json`",
+            ),
+            (
+                "-y",
+                CommandId::Trust,
+                "-y goes after `trust`, not before it",
+                "write it after the command: `aw trust -y`",
+            ),
+            (
+                "--to",
+                CommandId::Add,
+                "--to goes after `add`, not before it",
+                "write it after the command: `aw add --to <NAME>`",
+            ),
+            (
+                "--json",
+                CommandId::Update,
+                "unknown flag `--json`",
+                "run `aw update --help` to see what it takes",
+            ),
+        ] {
+            let error = UsageError::unknown_flag(flag.into(), Some(command));
+            assert_eq!(error.to_string(), message);
+            assert_eq!(error.help(), help);
+            let error = crate::AwError::from(error);
+            assert_eq!((error.code(), error.exit_class().code()), ("AW0500", 2));
+        }
     }
 
     #[test]

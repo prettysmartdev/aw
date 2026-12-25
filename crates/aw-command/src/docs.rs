@@ -44,7 +44,7 @@ pub fn commands_markdown() -> String {
         text.push_str(&format!("| [`aw {0}`](#aw-{0}) | {1} |\n", command.name, command.about));
     }
     text.push_str(&format!(
-        "\nBare `aw` runs `aw run`. `aw --help` and `aw <command> --help` show the same text in the terminal.\n\nThe flags of `aw run`, those of your manifest's hooks included, may come before the word `run` or after it: `aw --add-dir ../api run work` is `aw run work --add-dir ../api`. Every other command takes its own flags after its name.\n\n## Flags every command takes\n\n{}",
+        "\nBare `aw` runs `aw run`. `aw --help` and `aw <command> --help` show the same text in the terminal.\n\nThe flags of `aw run`, those of your manifest's hooks included, may come before the word `run` or after it: `aw --add-dir ../api run work` is `aw run work --add-dir ../api`. Every other command takes its own flags after its name. A flag every command takes may come before the name or after it.\n\n## Flags every command takes\n\n{}",
         flag_table(catalogue.global_flags)
     ));
     text.push_str(

@@ -807,7 +807,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0500",
         summary: "invalid command line",
-        explanation: r#"The command line is invalid: an unknown command or flag, a flag without its value, a missing argument, or a value that is not one of the choices it takes. The error names what is wrong; run `aw --help`, or `aw <command> --help`, to see what each command takes."#,
+        explanation: r#"The command line is invalid: an unknown command or flag, a flag written before the command it belongs to, a flag without its value, a missing argument, or a value that is not one of the choices it takes. The error names what is wrong; run `aw --help`, or `aw <command> --help`, to see what each command takes."#,
     },
     ErrorDoc {
         code: "AW0501",
