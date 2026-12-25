@@ -106,7 +106,8 @@ impl Events {
 
     /// The completion's text, once it has ended, for a hook that asks a
     /// model something and needs only the answer. Fails with the
-    /// completion's error.
+    /// completion's error, and with [`Error::Unavailable`] when the events
+    /// end without a [`ModelEvent::Stop`]: the answer was cut short.
     ///
     /// ```
     /// use aw::{Events, ModelEvent, StopReason};
@@ -122,12 +123,17 @@ impl Events {
     /// ```
     pub async fn text(mut self) -> Result<String, Error> {
         let mut text = String::new();
+        let mut stopped = false;
         while let Some(event) = self.next().await {
             match event {
                 ModelEvent::TextDelta(delta) => text.push_str(&delta),
+                ModelEvent::Stop(_) => stopped = true,
                 ModelEvent::Error(error) => return Err(error),
                 _ => {}
             }
+        }
+        if !stopped {
+            return Err(Error::Unavailable("the model's answer ended early".to_string()));
         }
         Ok(text)
     }
@@ -184,7 +190,7 @@ impl EventSender {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::StopReason;
+    use crate::types::{StopReason, ToolCall};
 
     #[test]
     fn peek_keeps_the_event() {
@@ -194,6 +200,45 @@ mod tests {
             assert_eq!(events.next().await, Some(ModelEvent::TextDelta("a".into())));
             assert_eq!(events.next().await, Some(ModelEvent::Stop(StopReason::EndTurn)));
             assert_eq!(events.next().await, None);
+        });
+    }
+
+    #[test]
+    fn text_is_the_answer_of_a_model_that_stopped() {
+        futures::executor::block_on(async {
+            let events = Events::new([
+                ModelEvent::TextDelta("a".into()),
+                ModelEvent::ToolCall(ToolCall::new("1", "read_file", "{}")),
+                ModelEvent::TextDelta("b".into()),
+                ModelEvent::Stop(StopReason::EndTurn),
+            ]);
+            assert_eq!(events.text().await, Ok("ab".to_string()));
+        });
+    }
+
+    #[test]
+    fn text_fails_when_the_events_end_without_a_stop() {
+        futures::executor::block_on(async {
+            let call = ModelEvent::ToolCall(ToolCall::new("1", "read_file", "{}"));
+            for events in [
+                vec![],
+                vec![ModelEvent::TextDelta("a".into())],
+                vec![ModelEvent::TextDelta("a".into()), call],
+            ] {
+                assert_eq!(
+                    Events::new(events).text().await,
+                    Err(Error::Unavailable("the model's answer ended early".into()))
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn text_fails_with_the_completions_own_error() {
+        futures::executor::block_on(async {
+            let error = Error::Backend("bad request".into());
+            let events = Events::new([ModelEvent::TextDelta("a".into()), ModelEvent::Error(error.clone())]);
+            assert_eq!(events.text().await, Err(error));
         });
     }
 

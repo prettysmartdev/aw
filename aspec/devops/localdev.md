@@ -5,13 +5,13 @@
 - Guest: the toolchain in `guest/rust-toolchain.toml`, with the `wasm32-wasip3` target and `rust-src`. `make setup` installs both.
 
 ## Dev tools
-`wasm-tools`, `cargo-nextest` and `cargo-deny` are pinned to exact versions, so a new upstream release cannot change a build or a check unseen. `make setup` and CI install the same ones. To raise a version, change it in both places in one pull request: the `*_VERSION` variables at the top of the `Makefile`, and every `tool: name@version` in `.github/workflows/` (`ci.yml`, `nightly.yml`, `release.yml`). `cargo-bloat`, which only the nightly size report uses, is pinned in `nightly.yml` alone. The version must be one the pinned `taiki-e/install-action` knows, so raise that action first if it is not (`cicd.md`).
+`wasm-tools`, `cargo-nextest` and `cargo-deny` are pinned to exact versions, so a new upstream release cannot change a build or a check unseen. `make setup` and CI install the same ones. To raise a version, change it in both places in one pull request: the `*_VERSION` variables at the top of the `Makefile`, and every `tool: name@version` in `.github/workflows/` (`ci.yml`, `nightly.yml`, `release.yml`). `cargo-bloat`, which only the nightly size report uses, is pinned in `nightly.yml` alone. The version must be one the pinned `taiki-e/install-action` knows, so raise that action first if it is not (`cicd.md`). That action does not know `actionlint`: `scripts/install-actionlint.sh`, which `make setup` and CI's `lint` job run, pins its version and the checksum of each platform's archive.
 
 ## Make targets
 
 | Target | What it does |
 |---|---|
-| `make setup` | Install toolchains, targets and dev tools (`wasm-tools`, `cargo-nextest`, `cargo-deny`) at pinned versions |
+| `make setup` | Install toolchains, targets and dev tools (`wasm-tools`, `cargo-nextest`, `cargo-deny`, `actionlint`) at pinned versions |
 | `make build` | Build the `aw` binary (debug) |
 | `make guest` | Build every component in `guest/components/` to `target/wasm32-wasip3/` |
 | `make test` | Unit, component and end-to-end tests (no network): `test-host` and `test-extra` |
@@ -20,7 +20,7 @@
 | `make test-archive` | Build the host tests into `target/tests.tar.zst`, as CI does |
 | `make test-shard SHARD=k/N` | Run partition `k` of `N` of that archive, as a CI shard does (needs the components built and the archive made at this checkout path) |
 | `make lint` | `lint-static` and `test-extra` |
-| `make lint-static` | `cargo fmt --check`, `clippy -D warnings` (host and guest), WIT, layers and skills checks |
+| `make lint-static` | `actionlint` on the workflows, `cargo fmt --check`, `clippy -D warnings` (host and guest), WIT, layers and skills checks |
 | `make check` | `lint` and `test`, running `test-extra` once: the PR checks, run before every push |
 | `make install` | Build a release build of `aw` and install it to `~/.local/bin`, replacing a dev build |
 | `make dev` | `make guest`, then install a dev build of `aw` to `~/.local/bin`, replacing a release build, and copy the components to where the dev build loads them (see below) |
@@ -28,7 +28,7 @@
 | `make release VERSION=vX.Y.Z` | Release from the prepared `release/vX.Y.Z` branch to a published, verified release; run it again to resume (see `cicd.md`) |
 | `make release-status VERSION=vX.Y.Z` | Report how far a release has got |
 
-`cargo xtask <task>` runs the repository's own tooling: `wit-check`, `layers`, `skills` (checks `plugin.json` and each skill's shape and links, and compiles every Rust block of `skills/` and `docs/` as its own crate for `wasm32-wasip3` against the checkout's `aw-sdk` and providers, offline, with the guest toolchain and lock file; a block that cannot compile is fenced `rust ignore: <reason>`), `published` (writes the published-components table from a guest build), `sync` (checks what the host copies from the guest: the default model components' setup presets in the published-components table, the toolchain channel and `aw-sdk` version `aw new` scaffolds; `--write` rewrites the presets; `make test-host` runs it). The release command and its helpers are shell scripts in `scripts/`, run by `make release` and the release workflows; `crates/xtask/tests/release.rs` tests their failure paths offline, with a stand-in `oras` and scripted answers. Workflows are checked with `actionlint`.
+`cargo xtask <task>` runs the repository's own tooling: `wit-check`, `layers`, `skills` (checks `plugin.json` and each skill's shape and links, and compiles every Rust block of `skills/` and `docs/` as its own crate for `wasm32-wasip3` against the checkout's `aw-sdk` and providers, offline, with the guest toolchain and lock file; a block that cannot compile is fenced `rust ignore: <reason>`), `published` (writes the published-components table from a guest build), `sync` (checks what the host copies from the guest: the default model components' setup presets in the published-components table, the toolchain channel and `aw-sdk` version `aw new` scaffolds; `--write` rewrites the presets; `make test-host` runs it). The release command and its helpers are shell scripts in `scripts/`, run by `make release` and the release workflows; `crates/xtask/tests/release.rs` tests their failure paths offline, with a stand-in `oras` and scripted answers. `make lint-static` checks the workflows with `actionlint`, without its optional `shellcheck` and `pyflakes` checks, so the result is the same on every machine.
 
 ## Running a local build
 - `cargo run -p aw -- <args>` runs the host.

@@ -53,6 +53,7 @@ jobs:
           workspaces: &workspaces |
             . -> target
             guest -> target
+      - run: scripts/install-actionlint.sh
       - run: make lint
 
   # Separate dependencies let each OS start testing as soon as its build finishes.

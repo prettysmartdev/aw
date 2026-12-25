@@ -4,7 +4,7 @@
 //! set in the server's environment, and nothing a server names may leave
 //! the plugin's directories.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use aw::Secret;
 use serde::Deserialize;
@@ -106,8 +106,8 @@ impl PluginDirs {
 
     /// `path`, with `.` and `..` worked out, if it stays inside `dir`.
     fn inside(&self, dir: &str, path: &Path, field: &str) -> Result<String, String> {
-        let normal = normalize(path);
-        if normal.starts_with(normalize(Path::new(dir))) {
+        let normal = aw::fs::normalize(path);
+        if normal.starts_with(aw::fs::normalize(dir)) {
             Ok(normal.to_string_lossy().into_owned())
         } else {
             Err(format!("`{field}` leaves the plugin's directory"))
@@ -119,21 +119,6 @@ impl PluginDirs {
 fn is_rooted(text: &str, placeholder: &str) -> bool {
     text.strip_prefix(placeholder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// `path` with `.` dropped and `..` taking off the part before it.
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 /// A remote server's URL must be HTTPS, or HTTP to `localhost` or a

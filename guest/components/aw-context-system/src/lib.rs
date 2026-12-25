@@ -12,7 +12,7 @@
 
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use aw::prelude::*;
 use serde::Deserialize;
@@ -149,21 +149,7 @@ fn locate(file: &str, granted: &[String]) -> PathBuf {
         Some(first) => Path::new(first).join(file),
         None => PathBuf::from(file),
     };
-    normalize(&path)
-}
-
-fn normalize(path: &Path) -> PathBuf {
-    let mut normal = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normal.pop();
-            }
-            other => normal.push(other),
-        }
-    }
-    normal
+    aw::fs::normalize(path)
 }
 
 /// The text of the file at `path`.
@@ -208,7 +194,7 @@ fn unread(path: &Path, error: &io::Error, granted: &[String]) -> Unread {
 
 /// Whether `path` is in one of the directories `granted`.
 fn inside(path: &Path, granted: &[String]) -> bool {
-    granted.iter().any(|dir| path.starts_with(normalize(Path::new(dir))))
+    granted.iter().any(|dir| path.starts_with(aw::fs::normalize(dir)))
 }
 
 /// That no granted directory holds `path`, and the grant that would.

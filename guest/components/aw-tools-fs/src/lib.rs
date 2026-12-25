@@ -14,7 +14,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -185,9 +185,10 @@ impl Files {
 }
 
 impl Files {
-    /// The absolute path `path` names: as it is, or in the root.
+    /// The absolute path `path` names: as it is, or in the root, with `.` and
+    /// `..` applied, so error messages and the sandbox see the same path.
     fn resolve(&self, path: &str) -> Result<PathBuf, String> {
-        Ok(normalize(&self.absolute_path(path)?))
+        Ok(aw::fs::normalize(self.absolute_path(path)?))
     }
 
     fn absolute_path(&self, path: &str) -> Result<PathBuf, String> {
@@ -198,22 +199,6 @@ impl Files {
             .ok_or_else(|| "this hook was granted no directory; grant one with `permissions.fs`".to_string())?;
         Ok(Path::new(&root).join(path))
     }
-}
-
-/// `path` without `.` and with `..` applied, so error messages and the
-/// sandbox see the same path.
-fn normalize(path: &Path) -> PathBuf {
-    let mut normal = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normal.pop();
-            }
-            other => normal.push(other),
-        }
-    }
-    normal
 }
 
 /// [`failed`], except that a path outside every granted directory says so
@@ -231,7 +216,7 @@ fn failed_at(action: &str, path: &Path, error: &io::Error) -> String {
 
 /// Whether `path` is in one of the directories `granted`.
 fn inside(path: &Path, granted: &[String]) -> bool {
-    granted.iter().any(|dir| path.starts_with(normalize(Path::new(dir))))
+    granted.iter().any(|dir| path.starts_with(aw::fs::normalize(dir)))
 }
 
 /// What went wrong, in words the model can act on.
@@ -261,15 +246,6 @@ fn truncate(mut text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn paths_normalize() {
-        assert_eq!(
-            normalize(Path::new("/work/./src/../a.txt")),
-            PathBuf::from("/work/a.txt")
-        );
-        assert_eq!(normalize(Path::new("/work/../../etc")), PathBuf::from("/etc"));
-    }
 
     #[test]
     fn paths_are_inside_a_grant_only_below_it() {
