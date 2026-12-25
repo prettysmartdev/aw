@@ -18,6 +18,9 @@
 //!
 //! # The protocol, version 1
 //!
+//! `docs/10-journal-protocol.md` explains it to people who write a service,
+//! and `examples/journal-service.rs` is one.
+//!
 //! JSON over HTTP. Every request is a `POST` with `content-type:
 //! application/json` and, when `token` is set, `Authorization: Bearer
 //! <token>`, which also tells the service which run this is. A redirect is
@@ -66,7 +69,10 @@
 //!   always gives the same bytes: no white space outside strings (but for
 //!   what the model wrote inside `arguments`), and fields in the order shown
 //!   here. A service that parses the body and writes `input` again may get
-//!   other bytes: it compares this hash, or the parsed values.
+//!   other bytes: it hashes the bytes it received. An equal hash is an equal
+//!   input, but the hash of a model call also changes with the system prompt
+//!   and with the `status` of a replayed tool result in `messages`, so a
+//!   service that allows for those compares the parsed values.
 //!
 //! The answer is any `2xx` status with one of these; other fields are
 //! ignored:

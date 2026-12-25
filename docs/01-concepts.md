@@ -17,8 +17,8 @@ A **hook** is one component instance in an agent, named in the manifest. Every s
 | `driver` | runs the loop | `aw-driver-default` |
 | `input` | reads user turns and handles slash commands | `aw-input-stdin` |
 | `context` | builds each model request | `aw-context-basic`, `aw-context-compact`, `aw-context-system` |
-| `model` | calls an LLM and streams its answer | `aw-model-anthropic`, `aw-model-openai`, `aw-model-retry` |
-| `tools` | lists and runs tools | `aw-tools-fs`, `aw-tools-shell`, `aw-mcp` |
+| `model` | calls an LLM and streams its answer | `aw-model-anthropic`, `aw-model-openai`, `aw-model-retry`, `aw-journal` |
+| `tools` | lists and runs tools | `aw-tools-fs`, `aw-tools-shell`, `aw-mcp`, `aw-journal` |
 | `gate` | allows or denies each tool call | `aw-gate-ask` |
 | `prompt` | asks the user yes/no and choice questions | `aw-output-cli` |
 | `output` | shows the answer as it streams, and the session's events | `aw-output-cli` |
@@ -33,7 +33,7 @@ Components come from a local file (`path`) or a registry (`source`, such as `aw:
 
 ## Stacks and middleware
 
-Hooks of one kind **stack** in manifest order. A **middleware** hook imports and exports the same interface: aw links its import to the next hook of the stack, so it can wrap what is below it. An `aw-model-retry` hook above a model retries its failures; a context hook above another can filter what it builds. When a stack runs out, a built-in answer ends it; for a gate, that answer is deny.
+Hooks of one kind **stack** in manifest order. A **middleware** hook imports and exports the same interface: aw links its import to the next hook of the stack, so it can wrap what is below it. An `aw-model-retry` hook above a model retries its failures; an `aw-journal` hook above the model and tools hooks [records their calls](03-manifests.md#restarting-a-killed-run), so a killed run can start again; a context hook above another can filter what it builds. When a stack runs out, a built-in answer ends it; for a gate, that answer is deny.
 
 A kind can have several named stacks. A hook that calls another kind uses that kind's `main` stack, or the one its `uses` names, so a compaction hook can summarise with a cheaper model than the one you chat with. `uses` covers only kinds the hook does not join itself: a middleware always passes calls of its own kind to the next hook of its own stack.
 
