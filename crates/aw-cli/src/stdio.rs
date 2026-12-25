@@ -104,10 +104,9 @@ async fn read_line<R: AsyncBufRead + Unpin>(input: &mut R, max: usize) -> Result
     let mut line = Vec::new();
     let mut too_long = false;
     loop {
-        let buffer = input
-            .fill_buf()
-            .await
-            .map_err(|error| StdioError::Invalid(format!("could not read stdin: {error}")))?;
+        let buffer = input.fill_buf().await.map_err(|error| StdioError::InputFailed {
+            cause: error.to_string(),
+        })?;
         if buffer.is_empty() {
             if line.is_empty() && !too_long {
                 return Ok(None);
@@ -131,10 +130,7 @@ async fn read_line<R: AsyncBufRead + Unpin>(input: &mut R, max: usize) -> Result
         }
     }
     if too_long {
-        return Err(StdioError::Invalid(format!(
-            "a line of stdin is longer than {} MiB; it was skipped",
-            max / (1024 * 1024)
-        )));
+        return Err(StdioError::InputTooLong);
     }
     if line.ends_with(b"\n") {
         line.pop();
@@ -143,14 +139,9 @@ async fn read_line<R: AsyncBufRead + Unpin>(input: &mut R, max: usize) -> Result
         line.pop();
     }
     if line.len() > max {
-        return Err(StdioError::Invalid(format!(
-            "a line of stdin is longer than {} MiB; it was skipped",
-            max / (1024 * 1024)
-        )));
+        return Err(StdioError::InputTooLong);
     }
-    String::from_utf8(line)
-        .map(Some)
-        .map_err(|_| StdioError::Invalid("a line of stdin is not UTF-8; it was skipped".to_string()))
+    String::from_utf8(line).map(Some).map_err(|_| StdioError::InputNotUtf8)
 }
 
 #[cfg(test)]
@@ -190,9 +181,9 @@ mod tests {
     #[test]
     fn long_and_invalid_lines_are_skipped_and_reading_goes_on() {
         let read = lines(b"0123456789abcdef\nok\n\xff\xfe\nend\n", 8);
-        assert!(matches!(&read[0], Err(StdioError::Invalid(message)) if message.contains("longer")));
+        assert_eq!(read[0], Err(StdioError::InputTooLong));
         assert_eq!(read[1], Ok(Some("ok".into())));
-        assert!(matches!(&read[2], Err(StdioError::Invalid(message)) if message.contains("UTF-8")));
+        assert_eq!(read[2], Err(StdioError::InputNotUtf8));
         assert_eq!(read[3], Ok(Some("end".into())));
         assert_eq!(read[4], Ok(None));
     }

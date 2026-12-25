@@ -27,9 +27,25 @@ pub enum StdioError {
     /// The session is not in stdio mode.
     #[error("stdio is only available in `aw -s`")]
     Unavailable,
-    /// The line is not one line of UTF-8, or is too long.
-    #[error("{0}")]
-    Invalid(String),
+    /// A line of stdin is longer than [`MAX_STDIO_LINE`]: it was read to
+    /// its end and dropped.
+    #[error("a line of stdin is longer than {} MiB; it was skipped", MAX_STDIO_LINE / (1024 * 1024))]
+    InputTooLong,
+    /// A line of stdin is not UTF-8: it was dropped.
+    #[error("a line of stdin is not UTF-8; it was skipped")]
+    InputNotUtf8,
+    /// Standard input could not be read.
+    #[error("could not read stdin: {cause}")]
+    InputFailed {
+        /// The I/O error.
+        cause: String,
+    },
+    /// A line for stdout is longer than [`MAX_STDIO_LINE`].
+    #[error("a line of stdout is longer than {} MiB", MAX_STDIO_LINE / (1024 * 1024))]
+    OutputTooLong,
+    /// A line for stdout holds a line ending.
+    #[error("a line holds no `\\n` or `\\r`")]
+    OutputNotOneLine,
     /// Standard output is closed or could not be written.
     #[error("stdout is closed")]
     Closed,
@@ -38,13 +54,10 @@ pub enum StdioError {
 /// Whether `line` fits in one protocol line without a line ending.
 pub(crate) fn check_line(line: &str) -> Result<(), StdioError> {
     if line.len() > MAX_STDIO_LINE {
-        return Err(StdioError::Invalid(format!(
-            "a line of stdout is longer than {} MiB",
-            MAX_STDIO_LINE / (1024 * 1024)
-        )));
+        return Err(StdioError::OutputTooLong);
     }
     if line.contains(['\n', '\r']) {
-        return Err(StdioError::Invalid("a line holds no `\\n` or `\\r`".to_string()));
+        return Err(StdioError::OutputNotOneLine);
     }
     Ok(())
 }
@@ -52,8 +65,12 @@ pub(crate) fn check_line(line: &str) -> Result<(), StdioError> {
 fn wit_error(error: StdioError) -> Error {
     match error {
         StdioError::Unavailable => Error::Unavailable,
-        StdioError::Invalid(message) => Error::Invalid(message),
         StdioError::Closed => Error::Closed,
+        StdioError::InputTooLong
+        | StdioError::InputNotUtf8
+        | StdioError::InputFailed { .. }
+        | StdioError::OutputTooLong
+        | StdioError::OutputNotOneLine => Error::Invalid(error.to_string()),
     }
 }
 
@@ -105,8 +122,8 @@ mod tests {
     #[test]
     fn a_line_holds_no_line_ending() {
         assert_eq!(check_line(r#"{"type":"response.created"}"#), Ok(()));
-        assert!(matches!(check_line("a\nb"), Err(StdioError::Invalid(_))));
-        assert!(matches!(check_line("a\r"), Err(StdioError::Invalid(_))));
+        assert_eq!(check_line("a\nb"), Err(StdioError::OutputNotOneLine));
+        assert_eq!(check_line("a\r"), Err(StdioError::OutputNotOneLine));
     }
 
     #[test]
@@ -114,9 +131,32 @@ mod tests {
         let mut line = "é".repeat(MAX_STDIO_LINE / 2);
         assert_eq!(check_line(&line), Ok(()));
         line.push('a');
+        assert_eq!(check_line(&line), Err(StdioError::OutputTooLong));
+    }
+
+    #[test]
+    fn a_hook_is_told_what_is_wrong_with_a_line() {
+        let told = |error: StdioError| match wit_error(error) {
+            Error::Invalid(message) => message,
+            other => panic!("{other:?}"),
+        };
         assert_eq!(
-            check_line(&line),
-            Err(StdioError::Invalid("a line of stdout is longer than 16 MiB".into()))
+            told(StdioError::InputTooLong),
+            "a line of stdin is longer than 16 MiB; it was skipped"
         );
+        assert_eq!(
+            told(StdioError::InputNotUtf8),
+            "a line of stdin is not UTF-8; it was skipped"
+        );
+        let cause = "Input/output error (os error 5)".to_string();
+        assert_eq!(
+            told(StdioError::InputFailed { cause }),
+            "could not read stdin: Input/output error (os error 5)"
+        );
+        assert_eq!(
+            told(StdioError::OutputTooLong),
+            "a line of stdout is longer than 16 MiB"
+        );
+        assert_eq!(told(StdioError::OutputNotOneLine), r"a line holds no `\n` or `\r`");
     }
 }
