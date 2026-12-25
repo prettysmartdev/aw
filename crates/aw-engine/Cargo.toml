@@ -31,10 +31,10 @@ toml = "1.2"
 uuid = { version = "1", features = ["v7"] }
 wasmparser = "0.264"
 webpki-roots = "1"
-wasmtime = { version = "51.0.2", default-features = false, features = ["async", "call-hook", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std", "task-group-hook"] }
-wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p3"] }
-wasmtime-wasi-config = "51.0.2"
-wasmtime-wasi-http = { version = "51.0.2", default-features = false, features = ["default-send-request", "p3"] }
+wasmtime = { version = "52.0.1", default-features = false, features = ["async", "call-hook", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std", "task-group-hook"] }
+wasmtime-wasi = { version = "52.0.1", default-features = false, features = ["p3"] }
+wasmtime-wasi-config = "52.0.1"
+wasmtime-wasi-http = { version = "52.0.1", default-features = false, features = ["default-send-request", "p3"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
