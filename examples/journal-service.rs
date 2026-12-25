@@ -13,6 +13,9 @@
 //!
 //! The bearer token names the run, and any token starts one: before other
 //! people can reach it, a service has to know which tokens it gave out.
+//!
+//! A token that ends in a number above 1, such as `<name>.2`, names a run
+//! that carries on the conversation of the one before it, `<name>.1`.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -60,6 +63,8 @@ enum Kind {
 enum Record {
     Begin(Begin),
     End(End),
+    /// The conversation before this run, as it was first given.
+    History(Vec<Value>),
 }
 
 /// What `begin` is answered with.
@@ -90,6 +95,7 @@ struct Call {
 struct Run {
     path: PathBuf,
     calls: Vec<Call>,
+    history: Option<Vec<Value>>,
 }
 
 impl Run {
@@ -142,6 +148,40 @@ impl Run {
         self.calls.iter().position(same)
     }
 
+    /// The conversation so far, with the history it started from: what the
+    /// last model call was asked, its answer, and the results of the tools
+    /// that answer called. aw closes the calls that have no result.
+    fn conversation(&self) -> Option<Vec<Value>> {
+        let at = self.calls.iter().rposition(|call| call.begin.kind == Kind::Model)?;
+        let Value::Array(mut messages) = json(&self.calls[at].begin.input)["messages"].take() else {
+            return None;
+        };
+        let Some(output) = &self.calls[at].output else {
+            return Some(messages);
+        };
+        let parts = answer_parts(&json(output));
+        let asked = |id: &Value| {
+            parts
+                .iter()
+                .any(|part| part["type"] == "tool-call" && part["id"] == *id)
+        };
+        let results: Vec<Value> = self.calls[at + 1..]
+            .iter()
+            .filter(|call| call.begin.kind == Kind::Tool && asked(&json(&call.begin.input)["id"]))
+            .filter_map(|call| {
+                let mut result = json(call.output.as_ref()?);
+                result["type"] = "tool-result".into();
+                Some(result)
+            })
+            .collect();
+        for (role, parts) in [("assistant", parts), ("tool", results)] {
+            if !parts.is_empty() {
+                messages.push(serde_json::json!({"role": role, "parts": parts}));
+            }
+        }
+        Some(messages)
+    }
+
     /// Notes what `record` says, in memory.
     fn note(&mut self, record: Record) {
         match record {
@@ -154,6 +194,7 @@ impl Run {
                     self.calls[at].output = Some(end.output);
                 }
             }
+            Record::History(messages) => self.history = Some(messages),
         }
     }
 
@@ -161,27 +202,29 @@ impl Run {
     fn save(&mut self, record: Record) -> io::Result<()> {
         let mut line = serde_json::to_vec(&record)?;
         line.push(b'\n');
-        let mut file = OpenOptions::new().append(true).open(&self.path)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.path)?;
         file.write_all(&line)?;
         file.sync_all()?;
         self.note(record);
         Ok(())
     }
 
-    /// Reads the run at `path`, or starts it. A record cut off when the
-    /// service was killed was never acknowledged, so it is dropped.
+    /// Reads the run at `path`, which has no file before its first record. A
+    /// record cut off when the service was killed was never acknowledged, so
+    /// it is dropped.
     fn open(path: PathBuf) -> io::Result<Self> {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .read(true)
-            .mode(0o600)
-            .open(&path)?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        let bytes = match std::fs::read(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            read => read?,
+        };
         let mut run = Run {
             path,
             calls: Vec::new(),
+            history: None,
         };
         let mut records = serde_json::Deserializer::from_slice(&bytes).into_iter();
         let mut whole = 0;
@@ -189,6 +232,7 @@ impl Run {
             match record {
                 Ok(record) => run.note(record),
                 Err(error) if error.is_eof() => {
+                    let file = OpenOptions::new().write(true).open(&run.path)?;
                     file.set_len(whole as u64)?;
                     break;
                 }
@@ -202,6 +246,52 @@ impl Run {
 
 fn json(raw: &RawValue) -> Value {
     serde_json::from_str(raw.get()).unwrap_or_default()
+}
+
+/// The parts of the assistant message a model call's `events` make: the
+/// pieces of a text or a thought in a row are one part, and a tool call,
+/// redacted thinking and custom data are parts as they are.
+fn answer_parts(events: &Value) -> Vec<Value> {
+    let mut parts: Vec<Value> = Vec::new();
+    for event in events.as_array().into_iter().flatten() {
+        let (kind, new) = match event["type"].as_str().unwrap_or_default() {
+            "text-delta" => ("text", serde_json::json!({"type": "text", "text": ""})),
+            "thinking-delta" | "thinking-signature" => (
+                "thinking",
+                serde_json::json!({"type": "thinking", "text": "", "signature": null}),
+            ),
+            "tool-call" | "redacted-thinking" | "custom" => {
+                parts.push(event.clone());
+                continue;
+            }
+            // `usage` and `stop` are not part of the message.
+            _ => continue,
+        };
+        // A thought ends with its signature.
+        let goes_on = |last: &Value| last["type"] == kind && last["signature"].is_null();
+        if !parts.last().is_some_and(goes_on) {
+            parts.push(new);
+        }
+        let Some(part) = parts.last_mut() else { continue };
+        if let Value::String(signature) = &event["signature"] {
+            part["signature"] = signature.as_str().into();
+        }
+        if let (Value::String(text), Value::String(more)) = (&mut part["text"], &event["text"]) {
+            text.push_str(more);
+        }
+    }
+    // Model providers refuse an empty text.
+    parts.retain(|part| part["type"] != "text" || part["text"] != "");
+    parts
+}
+
+/// The token of the run that the run named by `token` carries on:
+/// `<name>.1` for `<name>.2`, and none for `<name>.1` or a token without a
+/// number.
+fn carries_on(token: &str) -> Option<String> {
+    let (name, number) = token.rsplit_once('.')?;
+    let number: u64 = number.parse().ok().filter(|number| *number > 1)?;
+    Some(format!("{name}.{}", number - 1))
 }
 
 fn differs(asked: &Begin, what: &str) -> Refusal {
@@ -230,16 +320,12 @@ impl Service {
     /// `204`.
     fn answer(&self, function: &str, token: Option<&str>, body: &[u8]) -> Result<String, Refusal> {
         let token = token.ok_or_else(|| Refusal(401, "a bearer token must name the run".to_string()))?;
-        // The hash is a safe file name, and keeps the token off the disk.
-        let name = sha256(token.as_bytes());
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut run = match runs.remove(&name) {
-            Some(run) => run,
-            None => Run::open(self.directory.join(format!("{name}.jsonl")))?,
-        };
+        let (name, mut run) = self.take(&mut runs, token)?;
         let answer = match function {
             "POST /v1/calls/begin" => begin(&mut run, body),
             "POST /v1/calls/end" => end(&mut run, body),
+            "GET /v1/history" => self.history(&mut runs, &mut run, token),
             _ => Err(Refusal(404, format!("there is no `{function}` here"))),
         };
         // After a failed write the file is read again, which drops a record
@@ -248,6 +334,36 @@ impl Service {
             runs.insert(name, run);
         }
         answer
+    }
+
+    /// The run that `token` names, out of `runs` or from its file, and the
+    /// name to put it back under.
+    fn take(&self, runs: &mut HashMap<String, Run>, token: &str) -> io::Result<(String, Run)> {
+        // The hash is a safe file name, and keeps the token off the disk.
+        let name = sha256(token.as_bytes());
+        let run = match runs.remove(&name) {
+            Some(run) => run,
+            None => Run::open(self.directory.join(format!("{name}.jsonl")))?,
+        };
+        Ok((name, run))
+    }
+
+    /// The conversation before `run`, which `token` names. It is kept with
+    /// the run the first time, so it stays the same when the run is started
+    /// again, whatever the run before it does.
+    fn history(&self, runs: &mut HashMap<String, Run>, run: &mut Run, token: &str) -> Result<String, Refusal> {
+        if let (None, Some(before)) = (&run.history, carries_on(token)) {
+            let (name, before) = self.take(runs, &before)?;
+            let conversation = before.conversation();
+            runs.insert(name, before);
+            let Some(conversation) = conversation else {
+                let missing = "the run before this one has no model call, so there is no conversation to carry on";
+                return Err(Refusal(409, missing.to_string()));
+            };
+            run.save(Record::History(conversation))?;
+        }
+        let messages = run.history.as_deref().unwrap_or_default();
+        Ok(serde_json::json!({ "messages": messages }).to_string())
     }
 }
 
@@ -557,6 +673,160 @@ mod tests {
         assert_eq!(status("POST /v1/calls/begin", "{"), 400);
         let forged = r#"{"kind":"tool","key":"c","name":"t","effect":"pure","input":{},"input_sha256":"00"}"#;
         assert_eq!(status("POST /v1/calls/begin", forged), 400);
+    }
+
+    fn user(text: &str) -> Value {
+        json!({"role": "user", "parts": [{"type": "text", "text": text}]})
+    }
+
+    /// Records a run named `token` that asks the model with `messages` and
+    /// gets an answer that calls the tools `ids`.
+    fn asks(service: &Service, token: &str, messages: &[Value], ids: &[&str]) {
+        let input = json!({ "messages": messages }).to_string();
+        service
+            .begin_as(token, "model", "model/1", &Value::Null, &input)
+            .unwrap();
+        let mut events = vec![json!({"type": "text-delta", "text": "Let me "})];
+        events.push(json!({"type": "text-delta", "text": "look."}));
+        for id in ids {
+            events.push(json!({"type": "tool-call", "id": id, "name": "t", "arguments": "{}"}));
+        }
+        events.push(json!({"type": "stop", "reason": "end-turn"}));
+        let body = json!({"kind": "model", "key": "model/1", "output": events}).to_string();
+        service
+            .answer("POST /v1/calls/end", Some(token), body.as_bytes())
+            .unwrap();
+    }
+
+    fn history(service: &Service, token: &str) -> Result<Vec<Value>, Refusal> {
+        let answer = service.answer("GET /v1/history", Some(token), b"")?;
+        let mut answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer.as_object().unwrap().len(), 1);
+        Ok(answer["messages"].as_array_mut().unwrap().split_off(0))
+    }
+
+    #[test]
+    fn a_numbered_token_names_the_run_before_it() {
+        for (token, before) in [
+            ("trip.2", Some("trip.1")),
+            ("a.b.10", Some("a.b.9")),
+            ("trip.1", None),
+            ("trip.0", None),
+            ("trip.two", None),
+            ("trip", None),
+            ("7", None),
+        ] {
+            assert_eq!(carries_on(token).as_deref(), before, "{token}");
+        }
+    }
+
+    #[test]
+    fn the_first_run_of_a_conversation_has_no_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        assert_eq!(history(&service, "trip.1"), Ok(vec![]));
+        assert_eq!(history(&service, "t"), Ok(vec![]));
+        assert_eq!(
+            history(&service, "trip.2"),
+            Err(Refusal(
+                409,
+                "the run before this one has no model call, so there is no conversation to carry on".to_string()
+            ))
+        );
+        let files = std::fs::read_dir(directory.path()).unwrap().count();
+        assert_eq!(files, 0, "asking starts no run");
+    }
+
+    #[test]
+    fn a_run_carries_on_the_whole_conversation_before_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let answer = json!({"role": "assistant", "parts": [{"type": "text", "text": "Let me look."}]});
+        asks(&service, "trip.1", &[user("one")], &[]);
+        let first = [user("one"), answer.clone()];
+        assert_eq!(history(&service, "trip.2").unwrap(), first);
+        // The run's requests have its history in them, so the next one gets
+        // the conversation from the beginning.
+        asks(&service, "trip.2", &[&first[..], &[user("two")]].concat(), &[]);
+        let second = [&first[..], &[user("two"), answer]].concat();
+        assert_eq!(history(&service, "trip.3").unwrap(), second);
+    }
+
+    #[test]
+    fn a_history_has_the_results_there_are() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        asks(&service, "trip.1", &[user("one")], &["a", "b"]);
+        let result = json!({"call-id": "b", "content": [], "is-error": false, "status": null});
+        for (key, id) in [("a", "a"), ("b#2", "b"), ("x", "x")] {
+            let input = json!({"id": id, "name": "t", "arguments": {}}).to_string();
+            service.begin_as("trip.1", "tool", key, &json!("once"), &input).unwrap();
+            if id != "a" {
+                let end = json!({"kind": "tool", "key": key, "output": result}).to_string();
+                service
+                    .answer("POST /v1/calls/end", Some("trip.1"), end.as_bytes())
+                    .unwrap();
+            }
+        }
+        let messages = history(&service, "trip.2").unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["parts"].as_array().unwrap().len(), 3);
+        // Not of `x`, which the answer did not ask for.
+        assert_eq!(
+            messages[2],
+            json!({"role": "tool", "parts": [
+                {"type": "tool-result", "call-id": "b", "content": [], "is-error": false, "status": null}
+            ]})
+        );
+    }
+
+    #[test]
+    fn a_history_stays_as_it_was_first_given() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = service(&directory);
+        let input = json!({"messages": [user("one")]}).to_string();
+        first
+            .begin_as("trip.1", "model", "model/1", &Value::Null, &input)
+            .unwrap();
+        // The run before was cut off before it had an answer.
+        assert_eq!(history(&first, "trip.2").unwrap(), [user("one")]);
+        asks(&first, "trip.1", &[user("one")], &[]);
+        assert_eq!(history(&first, "trip.2").unwrap(), [user("one")]);
+        let second = service(&directory);
+        assert_eq!(history(&second, "trip.2").unwrap(), [user("one")], "after a restart");
+    }
+
+    #[test]
+    fn an_answer_is_put_together_from_its_events() {
+        let call = json!({"type": "tool-call", "id": "c", "name": "t", "arguments": "{}"});
+        let redacted = json!({"type": "redacted-thinking", "data": "enc"});
+        let thought = |text: &str| json!({"type": "thinking-delta", "text": text});
+        let said = |text: &str| json!({"type": "text-delta", "text": text});
+        let events = json!([
+            thought("h"),
+            thought("m"),
+            {"type": "thinking-signature", "signature": "s1"},
+            thought("so"),
+            redacted,
+            said(""),
+            said("Let me "),
+            {"type": "usage", "input-tokens": 1, "output-tokens": 2},
+            said("look."),
+            call,
+            said("Then."),
+            {"type": "stop", "reason": "tool-use"},
+        ]);
+        assert_eq!(
+            Value::Array(answer_parts(&events)),
+            json!([
+                {"type": "thinking", "text": "hm", "signature": "s1"},
+                {"type": "thinking", "text": "so", "signature": null},
+                redacted,
+                {"type": "text", "text": "Let me look."},
+                call,
+                {"type": "text", "text": "Then."},
+            ])
+        );
     }
 
     #[test]

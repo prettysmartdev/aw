@@ -1,6 +1,7 @@
 //! `examples/journal.toml` with the service of `examples/journal-service.rs`,
 //! each a process of its own: runs of `aw -p` that are killed and started
-//! again, runs that have to stop, and the examples of the protocol page.
+//! again, runs that have to stop, runs that carry on a conversation on
+//! another machine, and the examples of the protocol page.
 //!
 //! Every kill comes at a known point. The journal's requests go through a
 //! [`Wire`], which kills `aw` when a named request arrives, before or after
@@ -91,7 +92,8 @@ type Victim = Arc<Mutex<Option<Child>>>;
 struct Switchboard {
     /// The request to kill at, and which process.
     cut: Mutex<Option<(String, When, Victim)>>,
-    /// Every request that came, as `begin model/1`, and its body.
+    /// Every request that came, as `begin model/1` or `history`, and its
+    /// body.
     requests: Mutex<Vec<(String, Value)>>,
 }
 
@@ -157,7 +159,7 @@ impl Switchboard {
     }
 }
 
-/// One request: what it is, as `begin model/1`, its body and all its bytes.
+/// One request: what it is, as `begin model/1` or `history`, its body and all its bytes.
 fn read_request(stream: &TcpStream) -> Option<(String, Value, Vec<u8>)> {
     stream.set_read_timeout(Some(REQUEST_TIMEOUT)).ok()?;
     let mut reader = BufReader::new(stream);
@@ -174,10 +176,14 @@ fn read_request(stream: &TcpStream) -> Option<(String, Value, Vec<u8>)> {
         }
     }
     let head = String::from_utf8_lossy(&bytes).into_owned();
-    let function = head.split(' ').nth(1)?.trim_start_matches("/v1/calls/").to_string();
+    let function = head.split(' ').nth(1)?.trim_start_matches("/v1/").to_string();
+    let function = function.trim_start_matches("calls/");
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
     bytes.extend(&body);
+    if function == "history" {
+        return Some((function.to_string(), Value::Null, bytes));
+    }
     let body: Value = serde_json::from_slice(&body).ok()?;
     let line = format!("{function} {}", body["key"].as_str()?);
     Some((line, body, bytes))
@@ -213,6 +219,7 @@ struct Agent {
     fake: FakeAnthropic,
     service: Service,
     wire: Wire,
+    token: &'static str,
 }
 
 impl Agent {
@@ -227,6 +234,7 @@ impl Agent {
             fake,
             service,
             wire,
+            token: TOKEN,
         }
     }
 
@@ -239,7 +247,7 @@ impl Agent {
             .args(["-p", prompt, "--approval", "allow-all"])
             .env("AW_CACHE_DIR", aw_test::shared_cache_dir())
             .env("ANTHROPIC_API_KEY", "sk-test")
-            .env("JOURNAL_TOKEN", TOKEN)
+            .env("JOURNAL_TOKEN", self.token)
             .env("PATH", std::env::var_os("PATH").unwrap())
             .stdin(Stdio::null())
             .stdout(File::create(&stdout).unwrap())
@@ -271,7 +279,7 @@ impl Agent {
             stdout: std::fs::read_to_string(stdout).unwrap(),
             stderr: std::fs::read_to_string(stderr).unwrap(),
         };
-        assert!(!ended.stderr.contains(TOKEN), "{}", ended.stderr);
+        assert!(!ended.stderr.contains(self.token), "{}", ended.stderr);
         ended
     }
 
@@ -608,6 +616,7 @@ fn a_run_whose_service_dies_during_a_tool_call_stops() {
         fake,
         mut service,
         wire,
+        token,
     } = Agent::new(two_steps());
     // The proxy kills the service instead of `aw`.
     let process = std::mem::replace(&mut service.process, Command::new("true").spawn().unwrap());
@@ -619,6 +628,7 @@ fn a_run_whose_service_dies_during_a_tool_call_stops() {
         fake,
         service,
         wire,
+        token,
     };
     let error = agent.failed("go");
     let expected = format!(
@@ -628,6 +638,132 @@ fn a_run_whose_service_dies_during_a_tool_call_stops() {
     assert!(error.starts_with(&expected), "{error}");
     assert_eq!(agent.fake.requests().len(), 1, "the model was not asked again");
     assert_eq!(agent.file("ledger"), "one\n");
+}
+
+// ---- a conversation carried on
+
+const HISTORY: &str = ", history = true";
+
+/// Moves `agent` to a machine that has seen nothing of it: a new home and
+/// working directory, a model that gives `replies`, and the token of
+/// another run. The service goes on, with its files in the returned home.
+fn on_another_machine(
+    agent: Agent,
+    token: &'static str,
+    replies: impl IntoIterator<Item = Reply>,
+) -> (Agent, TestHome) {
+    let (home, fake) = (TestHome::new(), FakeAnthropic::start(replies));
+    manifest(&home, &fake, &agent.wire.address, HISTORY, "");
+    let moved = Agent {
+        home,
+        fake,
+        token,
+        ..agent
+    };
+    (moved, agent.home)
+}
+
+/// What the model was asked in each request, without the system prompt.
+fn conversations(agent: &Agent) -> Vec<Vec<String>> {
+    let requests = agent.fake.requests();
+    let transcripts = requests.iter().map(aw_test::Request::transcript);
+    let messages = |text: String| {
+        let lines = text.lines().filter(|line| !line.starts_with("system: "));
+        lines.map(str::to_string).collect()
+    };
+    transcripts.map(messages).collect()
+}
+
+/// The first run of a conversation: a command, and the answer.
+fn first_run(replies: impl IntoIterator<Item = Reply>) -> Agent {
+    let mut agent = Agent::new(replies);
+    agent.token = "t0k3n.1";
+    agent
+}
+
+const FIRST: [&str; 4] = [
+    "user: text \"go\"",
+    "assistant: tool_use shell {\"command\":\"echo one\"}",
+    "user: tool_result \"one\"",
+    "assistant: text \"Done.\"",
+];
+
+#[test]
+fn a_new_session_carries_on_a_conversation_another_machine_had() {
+    let agent = first_run([shell("echo one"), Reply::fixture("done")]);
+    agent.finished();
+    let (agent, _first) = on_another_machine(agent, "t0k3n.2", [Reply::fixture("done")]);
+    let ended = agent.prompt("and now?", None);
+    assert!(ended.status.success(), "{}", ended.stderr);
+    assert_eq!(ended.stdout, "Done.\n");
+    let expected = [&FIRST[..], &["user: text \"and now?\""]].concat();
+    assert_eq!(conversations(&agent), std::slice::from_ref(&expected));
+
+    // And a third one has both.
+    let (agent, _second) = on_another_machine(agent, "t0k3n.3", [Reply::fixture("done")]);
+    agent.finished();
+    let more = ["assistant: text \"Done.\"", "user: text \"go\""];
+    assert_eq!(conversations(&agent), [[&expected[..], &more].concat()]);
+}
+
+#[test]
+fn a_killed_run_that_carries_on_a_conversation_is_replayed() {
+    let agent = first_run([shell("echo one"), Reply::fixture("done")]);
+    agent.finished();
+    let (agent, _first) = on_another_machine(agent, "t0k3n.2", two_steps());
+    for (line, when) in [
+        ("history", When::Before),
+        ("history", When::After),
+        ("end toolu_09", When::After),
+        ("begin model/3", When::Before),
+    ] {
+        agent.killed(line, when);
+    }
+    let first = agent.wire.hashes();
+    let ended = agent.finished();
+    assert!(ended.stderr.contains("ok (replayed, "), "{}", ended.stderr);
+    assert_eq!(agent.file("ledger"), "one\ntwo\n", "each command ran once");
+    let asked = conversations(&agent);
+    assert_eq!(asked.len(), 3, "no answered request came again");
+    for conversation in &asked {
+        assert_eq!(conversation[..5], [&FIRST[..], &["user: text \"go\""]].concat());
+    }
+    // The last run asked with the same inputs as the one before it, which
+    // was killed at its fifth call.
+    let hashes = agent.wire.hashes();
+    assert_eq!(hashes[first.len()..], first[first.len() - 5..]);
+}
+
+#[test]
+fn a_run_that_was_killed_for_good_is_carried_on_with_its_call_closed() {
+    let agent = first_run([shell("echo one >> ledger")]);
+    agent.killed("end toolu_09", When::Before);
+    let (agent, _first) = on_another_machine(agent, "t0k3n.2", [Reply::fixture("done")]);
+    agent.finished();
+    assert_eq!(
+        conversations(&agent),
+        [[
+            "user: text \"go\"",
+            "assistant: tool_use shell {\"command\":\"echo one >> ledger\"}",
+            "user: tool_result error \"not run: the session ended before this call finished\"",
+            "user: text \"go\"",
+        ]]
+    );
+    assert_eq!(agent.file("ledger"), "", "the command did not run here");
+}
+
+#[test]
+fn a_run_with_nothing_to_carry_on_stops() {
+    let agent = Agent::new([]);
+    let (agent, _first) = on_another_machine(agent, "t0k3n.2", []);
+    let error = agent.failed("go");
+    let expected = format!(
+        "error[AW0204]: driver `driver` failed: the journal at http://{} did not give the history: it answered HTTP 409: the run before this one has no model call, so there is no conversation to carry on",
+        agent.wire.address
+    );
+    assert!(error.starts_with(&expected), "{error}");
+    assert!(agent.fake.requests().is_empty());
+    assert_eq!(agent.wire.lines(), ["history"]);
 }
 
 // ---- check and inspect
