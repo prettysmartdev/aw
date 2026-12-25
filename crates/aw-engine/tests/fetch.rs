@@ -316,6 +316,82 @@ async fn a_download_left_by_an_earlier_run_resumes() {
     assert_eq!(blob.header("range"), Some("bytes=500-"));
 }
 
+/// The lock and manifest of a driver pinned by digest, whose size aw does not
+/// know before it downloads it, with `partial` left by an earlier run.
+fn pinned_with_partial(home: &TestHome, registry: &FakeRegistry, partial: &[u8]) -> (ResolvedManifest, Digest) {
+    let digest = registry.publish("hooks/driver", "1", &driver_bytes());
+    let manifest = manifest(
+        home,
+        &registry.source("hooks/driver", "1"),
+        &format!("sha256 = \"{digest}\"\n"),
+    );
+    let blobs = manifest.paths().blobs_dir();
+    std::fs::create_dir_all(&blobs).unwrap();
+    std::fs::write(blobs.join(format!("{digest}.partial")), partial).unwrap();
+    (manifest, digest)
+}
+
+/// The `Range` header of each blob request `registry` got.
+fn ranges(registry: &FakeRegistry) -> Vec<Option<String>> {
+    registry
+        .requests()
+        .iter()
+        .filter(|request| request.path.contains("/blobs/"))
+        .map(|request| request.header("range").map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_download_that_finished_but_was_not_kept_is_used() {
+    let home = TestHome::new();
+    let registry = FakeRegistry::start();
+    let bytes = driver_bytes();
+    let (manifest, digest) = pinned_with_partial(&home, &registry, &bytes);
+    // The registry has nothing past the last byte and answers 416.
+    prepare(&manifest, &mut Lockfile::default()).await.result.unwrap();
+    assert_eq!(ranges(&registry), [Some(format!("bytes={}-", bytes.len()))]);
+    let blobs = manifest.paths().blobs_dir();
+    assert_eq!(std::fs::read(blobs.join(digest.to_string())).unwrap(), bytes);
+    assert!(!blobs.join(format!("{digest}.partial")).exists());
+}
+
+#[tokio::test]
+async fn a_partial_file_as_long_as_the_component_but_different_is_downloaded_again() {
+    let home = TestHome::new();
+    let registry = FakeRegistry::start();
+    let bytes = driver_bytes();
+    let mut wrong = bytes.clone();
+    wrong[100] ^= 0xff;
+    wrong.push(0);
+    let (manifest, digest) = pinned_with_partial(&home, &registry, &wrong);
+    prepare(&manifest, &mut Lockfile::default()).await.result.unwrap();
+    assert_eq!(
+        ranges(&registry),
+        [Some(format!("bytes={}-", wrong.len())), None],
+        "started again from the first byte"
+    );
+    let blobs = manifest.paths().blobs_dir();
+    assert_eq!(std::fs::read(blobs.join(digest.to_string())).unwrap(), bytes);
+    assert!(!blobs.join(format!("{digest}.partial")).exists());
+}
+
+#[tokio::test]
+async fn a_416_to_a_download_from_the_start_is_reported() {
+    let home = TestHome::new();
+    let registry = FakeRegistry::start();
+    registry.publish("hooks/driver", "1", &driver_bytes());
+    registry.fault(Fault::Status {
+        path: "/blobs/".into(),
+        status: 416,
+    });
+    let manifest = manifest(&home, &registry.source("hooks/driver", "1"), "");
+    assert_eq!(
+        failure(prepare(&manifest, &mut Lockfile::default()).await),
+        FetchFailure::Status { status: 416 }
+    );
+    assert_eq!(ranges(&registry), [None], "asked once");
+}
+
 #[tokio::test]
 async fn server_errors_are_retried_then_reported() {
     let home = TestHome::new();
