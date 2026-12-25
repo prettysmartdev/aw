@@ -58,7 +58,7 @@ impl UpdateCommand {
     /// `aw run` asks (AW0152 with no terminal, AW0153 on a no), before
     /// anything of it is fetched, compiled or written.
     pub async fn run_with_frontend(mut self, frontend: &mut dyn UpdateFrontend) -> Result<UpdateOutcome, AwError> {
-        crate::trust::ensure(&self.env, &self.target, &self.defaults, &self.manifest, true, frontend)?;
+        crate::trust::ensure(&self.env, &self.target, &self.defaults, &self.manifest, true, frontend).await?;
         let runtime = Runtime::new()?;
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;

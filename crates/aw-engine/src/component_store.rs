@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aw_data::manifest::SourceRef;
@@ -244,7 +245,7 @@ impl ComponentStore {
                 SourceRef::Path { resolved, .. } => {
                     let bytes = read(hook, resolved)?;
                     let digest = Digest::of(&bytes);
-                    (bytes, digest, resolved.clone())
+                    (Arc::new(bytes), digest, resolved.clone())
                 }
                 SourceRef::Oci { .. } => {
                     let component = fetched
@@ -253,7 +254,7 @@ impl ComponentStore {
                             hook: HookRef::of(hook),
                             path: self.blobs.dir().to_path_buf(),
                         })?;
-                    (component.bytes, component.digest, component.path)
+                    (Arc::new(component.bytes), component.digest, component.path)
                 }
             };
             check_pins(hook, &digest, lock, policy)?;
@@ -269,7 +270,7 @@ impl ComponentStore {
                             path,
                         });
                     }
-                    let (component, compiled) = self.load(hook, &bytes, &digest, observer)?;
+                    let (component, compiled) = self.load(hook, &bytes, &digest, observer).await?;
                     prepared.compiled += usize::from(compiled);
                     by_digest.insert(digest, component.clone());
                     component
@@ -406,11 +407,12 @@ impl ComponentStore {
     }
 
     /// The component from the cache, or compiled and cached. Returns whether
-    /// it was compiled.
-    fn load(
+    /// it was compiled. Compiling runs off the task, so aw can be ended
+    /// while it lasts; a component given up on is not cached.
+    async fn load(
         &self,
         hook: &ResolvedHook,
-        bytes: &[u8],
+        bytes: &Arc<Vec<u8>>,
         digest: &Digest,
         observer: &mut dyn FetchObserver,
     ) -> Result<(Component, bool), EngineError> {
@@ -449,14 +451,20 @@ impl ComponentStore {
         let subject = subject(hook);
         observer.compiling(subject);
         let started = Instant::now();
-        let component = Component::new(engine, bytes).map_err(|source| EngineError::InvalidComponent {
-            hook: HookRef::of(hook),
-            source,
-        })?;
-        let serialized = component.serialize().map_err(|source| EngineError::InvalidComponent {
-            hook: HookRef::of(hook),
-            source,
-        })?;
+        let (compiler, source) = (engine.clone(), Arc::clone(bytes));
+        let compiled = tokio::task::spawn_blocking(move || {
+            let component = Component::new(&compiler, source.as_slice())?;
+            let serialized = component.serialize()?;
+            Ok((component, serialized))
+        });
+        let (component, serialized) =
+            compiled
+                .await
+                .unwrap_or_else(|stopped| Err(stopped.into()))
+                .map_err(|source| EngineError::InvalidComponent {
+                    hook: HookRef::of(hook),
+                    source,
+                })?;
         // Private whatever the umask, or the next start would not load it.
         aw_data::write_atomic_private(&cached, &serialized).map_err(|source| EngineError::Write {
             path: cached.clone(),

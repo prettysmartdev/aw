@@ -236,14 +236,15 @@ impl InitCommand {
             offers,
             |offer| offer.preset.label.clone(),
             |_, offer| offer.readiness.note(),
-        )?
+        )
+        .await?
         .ok_or(AwError::NoSetup {
             component: STARTER_MODELS.join(", "),
         })?;
         // A component given with `--model` brings its own preset, which
         // names the key and the host: ask before it is run with them. A
         // starter's preset is the release's.
-        let list = !offer.given || may_list(frontend, offer.written.written(), &offer.preset, &self.env)?;
+        let list = !offer.given || may_list(frontend, offer.written.written(), &offer.preset, &self.env).await?;
         let models = if list {
             offered_models(
                 frontend,
@@ -256,15 +257,21 @@ impl InitCommand {
         } else {
             offer.preset.models.clone()
         };
-        let model = pick_model(frontend, &offer.preset, models)?;
-        let files = frontend.ask(&Question::yes_no(
-            "Let the agent read and edit files in the current directory, and in any you name with --add-dir",
-            true,
-        ))? == 0;
-        let manifest = frontend.ask(&Question::yes_no(
-            "Let the agent add hooks and change its own setup",
-            false,
-        ))? == 0;
+        let model = pick_model(frontend, &offer.preset, models).await?;
+        let files = frontend
+            .ask(&Question::yes_no(
+                "Let the agent read and edit files in the current directory, and in any you name with --add-dir",
+                true,
+            ))
+            .await?
+            == 0;
+        let manifest = frontend
+            .ask(&Question::yes_no(
+                "Let the agent add hooks and change its own setup",
+                false,
+            ))
+            .await?
+            == 0;
         Ok(Choices {
             offer,
             model,
@@ -399,6 +406,7 @@ mod tests {
 
     use aw_data::{Manifest, SourceFile};
     use aw_engine::{CatalogEntry, CatalogError, CatalogFuture, FetchObserver, ListedModel};
+    use futures::future::LocalBoxFuture;
 
     use super::*;
     use crate::frontend::{Frontend, Notice};
@@ -457,12 +465,10 @@ mod tests {
             true
         }
 
-        fn ask(&mut self, question: &Question) -> Result<usize, AwError> {
+        fn ask<'a>(&'a mut self, question: &'a Question) -> LocalBoxFuture<'a, Result<usize, AwError>> {
             self.questions.push(question.clone());
-            if self.yes_to.is_some_and(|start| question.text.starts_with(start)) {
-                return Ok(0);
-            }
-            Ok(question.default)
+            let yes = self.yes_to.is_some_and(|start| question.text.starts_with(start));
+            Box::pin(std::future::ready(Ok(if yes { 0 } else { question.default })))
         }
     }
 

@@ -2613,6 +2613,54 @@ fn a_project_manifest_is_shown_and_asked_about_before_it_first_runs() {
     assert_eq!(exit_code(&mut aw), 0);
 }
 
+/// Ctrl-C and SIGTERM end aw at the trust question at once, without Enter:
+/// as any interrupt (exit 130), with nothing run or remembered.
+#[test]
+fn an_interrupt_at_the_trust_question_ends_aw() {
+    let home = TestHome::new();
+    mcp_project(&home);
+    for args in [&[][..], &["trust"], &["update"]] {
+        for terminate in [false, true] {
+            let mut aw = spawn_untrusted(&home, args, &[]);
+            expect(&mut aw, "Trust this manifest?");
+            expect(&mut aw, "[y/N]");
+            if terminate {
+                aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+            } else {
+                aw.send("\x03").unwrap();
+            }
+            // The shell's prompt starts on a line of its own.
+            expect(&mut aw, "\r\n");
+            assert_eq!(exit_code(&mut aw), 130, "aw {args:?}, SIGTERM: {terminate}");
+            assert_cooked(&aw);
+        }
+    }
+    assert!(!home.work_dir().join("aw.lock").exists());
+    let mut aw = spawn_untrusted(&home, &["trust"], &[]);
+    expect(&mut aw, "aw has not run");
+    expect(&mut aw, "Trust this manifest?");
+    aw.send("n\r").unwrap();
+    assert_eq!(exit_code(&mut aw), 2);
+}
+
+#[test]
+fn an_interrupt_at_a_setup_picker_ends_aw_and_restores_the_terminal() {
+    for terminate in [false, true] {
+        let home = TestHome::new();
+        let mut aw = spawn_untrusted(&home, &["init"], &[]);
+        expect(&mut aw, "Model provider");
+        expect(&mut aw, "OpenAI");
+        if terminate {
+            aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+        } else {
+            aw.send("\x03").unwrap();
+        }
+        assert_eq!(exit_code(&mut aw), 130, "SIGTERM: {terminate}");
+        assert_cooked(&aw);
+        assert!(!home.aw_home().join("manifests").exists(), "nothing was saved");
+    }
+}
+
 /// A small agent of fixtures with a hook that starts programs and names a
 /// file of MCP servers, as `./aw.toml`.
 fn mcp_project(home: &TestHome) {

@@ -137,9 +137,9 @@ impl<O: Write, E: Write> Ask for Terminal<O, E> {
         self.err_painter.style().terminal && std::io::stdin().is_terminal()
     }
 
-    fn ask(&mut self, question: &Question) -> Result<usize, AwError> {
+    fn ask<'a>(&'a mut self, question: &'a Question) -> LocalBoxFuture<'a, Result<usize, AwError>> {
         self.end_live();
-        crate::ask::ask(self.err_painter, question, &mut self.stderr)
+        Box::pin(crate::ask::ask(self.err_painter, question, &mut self.stderr))
     }
 }
 
@@ -239,24 +239,51 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
     }
 }
 
+/// A question whose answer is typed after it on the same line. Unless the
+/// answer ended that line, dropping this does, also when the wait for the
+/// answer is given up.
+struct AnswerLine<'a, O: Write, E: Write> {
+    terminal: &'a mut Terminal<O, E>,
+    ended: bool,
+}
+
+impl<O: Write, E: Write> Drop for AnswerLine<'_, O, E> {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.terminal.err("\n");
+        }
+    }
+}
+
 impl<O: Write, E: Write> TrustFrontend for Terminal<O, E> {
-    fn trust(&mut self, request: &ApprovalRequest) -> Option<bool> {
-        if !self.interactive() {
-            return None;
-        }
-        self.end_live();
-        // What was typed before the question is shown is not its answer,
-        // and the answer is a whole line, so one key cannot give it.
-        crate::statusline::discard_typed_ahead();
-        let text = self.err_painter.approval(request);
-        self.err(&text);
-        let mut line = String::new();
-        let read = std::io::stdin().read_line(&mut line);
-        let yes = read.is_ok() && matches!(line.trim(), "y" | "Y" | "yes" | "Yes" | "YES");
-        if read.is_err() || !line.ends_with('\n') {
-            self.err("\n");
-        }
-        Some(yes)
+    fn trust<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Option<bool>> {
+        Box::pin(async move {
+            if !self.interactive() {
+                return None;
+            }
+            self.end_live();
+            // What was typed before the question is shown is not its answer,
+            // and the answer is a whole line, so one key cannot give it.
+            crate::statusline::discard_typed_ahead();
+            let text = self.err_painter.approval(request);
+            self.err(&text);
+            let mut answer = AnswerLine {
+                terminal: self,
+                ended: false,
+            };
+            // Read off the task, so aw can be ended while it waits.
+            let line = tokio::task::spawn_blocking(|| {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).map(|_| line)
+            })
+            .await;
+            let line = match line {
+                Ok(Ok(line)) => line,
+                _ => return Some(false),
+            };
+            answer.ended = line.ends_with('\n');
+            Some(matches!(line.trim(), "y" | "Y" | "yes" | "Yes" | "YES"))
+        })
     }
 }
 

@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use aw_data::LogLevel;
+use futures::future::LocalBoxFuture;
 
 use crate::error::AwError;
 
@@ -119,8 +120,9 @@ impl Question {
 pub trait Ask: Frontend {
     /// Whether a person can answer: stdin and stderr are terminals.
     fn interactive(&self) -> bool;
-    /// Asks `question` and returns the index of the answer.
-    fn ask(&mut self, question: &Question) -> Result<usize, AwError>;
+    /// Asks `question` and returns the index of the answer. Waiting for the
+    /// person never blocks the task, so an interrupt can end it.
+    fn ask<'a>(&'a mut self, question: &'a Question) -> LocalBoxFuture<'a, Result<usize, AwError>>;
 }
 
 /// A duration as a user reads it: `0.4s`, `2.4s`, `1m 3s`.

@@ -25,6 +25,7 @@ use aw_data::manifest::{Class, classify};
 use aw_data::{
     Approved, AwHome, Defaults, Digest, FileAction, HookKind, Lockfile, ProcessEnv, ResolvedManifest, TrustStore,
 };
+use futures::future::LocalBoxFuture;
 
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Status, StatusKind};
@@ -38,9 +39,12 @@ pub trait TrustFrontend: Frontend {
     /// reads a whole line, so only `y` or `yes` followed by Enter is a yes.
     /// None when no person can be asked (input or output is not a
     /// terminal), which is the default.
-    fn trust(&mut self, request: &ApprovalRequest) -> Option<bool> {
+    ///
+    /// Waiting for the person never blocks the task, so an interrupt can
+    /// end it.
+    fn trust<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Option<bool>> {
         let _ = request;
-        None
+        Box::pin(std::future::ready(None))
     }
 }
 
@@ -481,7 +485,7 @@ pub(crate) fn assess(
 /// (AW0153) or no one can be asked (AW0152): `can_ask` is false, as in
 /// stdio mode, or the frontend has no terminal. Reads only; nothing of the
 /// manifest is fetched, compiled or written before it returns.
-pub(crate) fn ensure(
+pub(crate) async fn ensure(
     env: &ProcessEnv,
     target: &ManifestTarget,
     defaults: &Defaults,
@@ -498,7 +502,7 @@ pub(crate) fn ensure(
             Ok(())
         }
         Standing::Unapproved { request, now } => {
-            let answer = if can_ask { frontend.trust(&request) } else { None };
+            let answer = if can_ask { frontend.trust(&request).await } else { None };
             match answer {
                 Some(true) => {
                     // Kept at once, so a start that then fails (a registry
@@ -576,7 +580,7 @@ impl TrustCommand {
     /// asking; with `--forget` removes the record. Nothing of the manifest
     /// is fetched, compiled or run. A no is AW0153; no terminal to ask at,
     /// without `--yes`, is AW0152.
-    pub fn run_with_frontend(self, frontend: &mut dyn TrustFrontend) -> Result<TrustOutcome, AwError> {
+    pub async fn run_with_frontend(self, frontend: &mut dyn TrustFrontend) -> Result<TrustOutcome, AwError> {
         let path = self.manifest.manifest_path();
         let shown = display_path(path, &self.env);
         let store = TrustStore::new(&AwHome::resolve(&self.env)?);
@@ -629,7 +633,11 @@ impl TrustCommand {
                 Ok(TrustOutcome::Approved)
             }
             Standing::Unapproved { request, now } => {
-                let answer = if self.yes { Some(true) } else { frontend.trust(&request) };
+                let answer = if self.yes {
+                    Some(true)
+                } else {
+                    frontend.trust(&request).await
+                };
                 match answer {
                     Some(true) => {
                         record(&now)?;
@@ -698,6 +706,8 @@ impl TrustCommandBuilder {
 mod tests {
     use std::path::Path;
 
+    use futures::executor::block_on;
+
     use super::*;
     use crate::frontend::Notice;
 
@@ -721,9 +731,9 @@ mod tests {
     }
 
     impl TrustFrontend for Asked {
-        fn trust(&mut self, request: &ApprovalRequest) -> Option<bool> {
+        fn trust<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Option<bool>> {
             self.requests.push(request.clone());
-            self.answer
+            Box::pin(std::future::ready(self.answer))
         }
     }
 
@@ -794,14 +804,14 @@ mod tests {
 
         fn ensure(&self, frontend: &mut Asked) -> Result<(), AwError> {
             let target = ManifestTarget::default();
-            ensure(
+            block_on(ensure(
                 &self.env,
                 &target,
                 &Defaults::new(Vec::new()),
                 &self.resolve(&target),
                 true,
                 frontend,
-            )
+            ))
         }
 
         fn trust(&self, target: ManifestTarget) -> TrustCommandBuilder {
@@ -849,11 +859,8 @@ mod tests {
         };
         let project = Project::new(&gate("{ limit = 1, key = { env = \"UNSET\" } }"));
         let trust = |frontend: &mut Asked| {
-            project
-                .trust(ManifestTarget::default())
-                .build()
-                .unwrap()
-                .run_with_frontend(frontend)
+            let command = project.trust(ManifestTarget::default()).build().unwrap();
+            block_on(command.run_with_frontend(frontend))
         };
         let mut asked = Asked::answering(Some(true));
         assert_eq!(trust(&mut asked).unwrap(), TrustOutcome::Approved);
@@ -878,12 +885,11 @@ mod tests {
         // The question is the one asked with the variable set.
         let env = project.env.clone().with_var("UNSET", "s3cret");
         let mut with_key = Asked::answering(Some(false));
-        TrustCommand::builder(env)
+        let command = TrustCommand::builder(env)
             .defaults(Defaults::new(Vec::new()))
             .build()
-            .unwrap()
-            .run_with_frontend(&mut with_key)
-            .unwrap_err();
+            .unwrap();
+        block_on(command.run_with_frontend(&mut with_key)).unwrap_err();
         assert_eq!(with_key.lines(), lines);
     }
 
@@ -912,14 +918,14 @@ mod tests {
         // What `aw` does with the target it was started with.
         let start = |dirs: &[&str], frontend: &mut Asked| {
             let target = given(dirs);
-            ensure(
+            block_on(ensure(
                 &project.env,
                 &target,
                 &Defaults::new(Vec::new()),
                 &project.resolve(&target),
                 true,
                 frontend,
-            )
+            ))
         };
         let any = "fs: fs any directory given with --add-dir (read-write) (new)".to_string();
         let one = format!("fs: fs {} read-write (new)", more.display());
@@ -940,12 +946,8 @@ mod tests {
         }
         // `aw trust` asks with the same line.
         let mut asked = Asked::answering(Some(true));
-        project
-            .trust(ManifestTarget::default())
-            .build()
-            .unwrap()
-            .run_with_frontend(&mut asked)
-            .unwrap();
+        let command = project.trust(ManifestTarget::default()).build().unwrap();
+        block_on(command.run_with_frontend(&mut asked)).unwrap();
         assert!(asked.lines().contains(&any.as_str()), "{:?}", asked.lines());
 
         // As when the hooks have loaded: the record says what each joins.
@@ -1164,7 +1166,7 @@ mod tests {
 
         // No terminal and no --yes: no one to ask.
         let command = project.trust(here()).build().unwrap();
-        let error = command.run_with_frontend(&mut Asked::answering(None)).unwrap_err();
+        let error = block_on(command.run_with_frontend(&mut Asked::answering(None))).unwrap_err();
         assert_eq!(error.code(), "AW0152");
         assert!(
             error.to_string().contains("not a manifest you chose with -m"),
@@ -1172,16 +1174,17 @@ mod tests {
         );
         // A no.
         let command = project.trust(here()).build().unwrap();
-        let error = command
-            .run_with_frontend(&mut Asked::answering(Some(false)))
-            .unwrap_err();
+        let error = block_on(command.run_with_frontend(&mut Asked::answering(Some(false)))).unwrap_err();
         assert_eq!(error.code(), "AW0153");
         assert_eq!(project.files(), before, "nothing was written");
 
         // A yes shows the same question `aw run` asks, and records it.
         let mut asked = Asked::answering(Some(true));
         let command = project.trust(here()).build().unwrap();
-        assert_eq!(command.run_with_frontend(&mut asked).unwrap(), TrustOutcome::Approved);
+        assert_eq!(
+            block_on(command.run_with_frontend(&mut asked)).unwrap(),
+            TrustOutcome::Approved
+        );
         assert!(asked.requests[0].title.starts_with("aw has not run aw.toml before"));
         assert_eq!(
             asked.statuses,
@@ -1194,7 +1197,7 @@ mod tests {
         let mut asked = Asked::answering(None);
         let command = project.trust(here()).build().unwrap();
         assert_eq!(
-            command.run_with_frontend(&mut asked).unwrap(),
+            block_on(command.run_with_frontend(&mut asked)).unwrap(),
             TrustOutcome::AlreadyApproved
         );
         assert!(asked.requests.is_empty());
@@ -1202,7 +1205,10 @@ mod tests {
         // Forgotten, it is asked about again.
         let mut asked = Asked::answering(None);
         let command = project.trust(here()).forget(true).build().unwrap();
-        assert_eq!(command.run_with_frontend(&mut asked).unwrap(), TrustOutcome::Forgotten);
+        assert_eq!(
+            block_on(command.run_with_frontend(&mut asked)).unwrap(),
+            TrustOutcome::Forgotten
+        );
         assert_eq!(
             asked.statuses,
             ["aw.toml is no longer approved: aw asks before it runs it again"]
@@ -1214,7 +1220,7 @@ mod tests {
         );
         let command = project.trust(here()).forget(true).build().unwrap();
         assert_eq!(
-            command.run_with_frontend(&mut Asked::answering(None)).unwrap(),
+            block_on(command.run_with_frontend(&mut Asked::answering(None))).unwrap(),
             TrustOutcome::NothingToForget
         );
     }
@@ -1228,13 +1234,16 @@ mod tests {
         };
         // Named with -m and no terminal: only the approval is missing.
         let command = project.trust(named.clone()).build().unwrap();
-        let error = command.run_with_frontend(&mut Asked::answering(None)).unwrap_err();
+        let error = block_on(command.run_with_frontend(&mut Asked::answering(None))).unwrap_err();
         assert_eq!(error.code(), "AW0152");
         assert!(!error.to_string().contains("not a manifest you chose"), "{error}");
 
         let mut asked = Asked::answering(None);
         let command = project.trust(named).yes(true).build().unwrap();
-        assert_eq!(command.run_with_frontend(&mut asked).unwrap(), TrustOutcome::Approved);
+        assert_eq!(
+            block_on(command.run_with_frontend(&mut asked)).unwrap(),
+            TrustOutcome::Approved
+        );
         assert!(asked.requests.is_empty(), "--yes asks nothing");
         // The bare run that finds ./aw.toml is not asked.
         project.ensure(&mut Asked::answering(None)).unwrap();

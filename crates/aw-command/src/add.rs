@@ -176,11 +176,11 @@ impl AddCommand {
         // Reading a variable is a grant like any other: the preset that
         // names it is the component's own.
         if let Some(key) = setup.as_ref().and_then(|(preset, _)| preset.key.as_ref()) {
-            grant_key(frontend, &name, key, self.grant_requested, &mut config)?;
+            grant_key(frontend, &name, key, self.grant_requested, &mut config).await?;
         }
         let mut grants = Vec::new();
         for request in requests {
-            if self.grant_requested || ask_grant(frontend, &name, &request)? {
+            if self.grant_requested || ask_grant(frontend, &name, &request).await? {
                 grants.push(request);
             } else {
                 frontend.notice(Notice::Warning(format!(
@@ -244,13 +244,16 @@ impl AddCommand {
         presets.sort_by_key(|preset| Readiness::of(preset, &self.env).rank());
         let interactive = frontend.interactive();
         let preset = match interactive {
-            true => pick(
-                frontend,
-                "Model provider",
-                presets,
-                |preset| preset.label.clone(),
-                |_, preset| Readiness::of(preset, &self.env).note(),
-            )?,
+            true => {
+                pick(
+                    frontend,
+                    "Model provider",
+                    presets,
+                    |preset| preset.label.clone(),
+                    |_, preset| Readiness::of(preset, &self.env).note(),
+                )
+                .await?
+            }
             false => presets.into_iter().next(),
         }
         .ok_or_else(|| AwError::NoSetup {
@@ -261,12 +264,12 @@ impl AddCommand {
                 // The preset is the component's own: it names the variable
                 // and the host, so running it to list models is asked about
                 // first (`security.md` rule 19).
-                let models = if may_list(frontend, &self.source.written(), &preset, &self.env)? {
+                let models = if may_list(frontend, &self.source.written(), &preset, &self.env).await? {
                     offered_models(frontend, catalog, component, &preset, &self.env).await?
                 } else {
                     preset.models.clone()
                 };
-                pick_model(frontend, &preset, models)?
+                pick_model(frontend, &preset, models).await?
             }
             false => preset.models.first().cloned().unwrap_or_default(),
         };
@@ -308,7 +311,7 @@ fn name_taken(error: ManifestError, name: &str, manifest: &Path) -> AwError {
 /// Asks whether `hook` may read the variable its preset's `key` names,
 /// unless `yes` grants what is asked. Not granted, and without a person to
 /// ask, the key leaves `config` and a warning says how to grant it.
-fn grant_key(
+async fn grant_key(
     frontend: &mut dyn Ask,
     hook: &str,
     key: &aw_data::SetupKey,
@@ -317,14 +320,17 @@ fn grant_key(
 ) -> Result<(), AwError> {
     let granted = yes || {
         frontend.interactive()
-            && frontend.ask(&Question::yes_no(
-                format!(
-                    "Let `{hook}` read ${} as its `{}`",
-                    aw_data::visible(&key.env),
-                    aw_data::visible(&key.config)
-                ),
-                false,
-            ))? == 0
+            && frontend
+                .ask(&Question::yes_no(
+                    format!(
+                        "Let `{hook}` read ${} as its `{}`",
+                        aw_data::visible(&key.env),
+                        aw_data::visible(&key.config)
+                    ),
+                    false,
+                ))
+                .await?
+                == 0
     };
     if !granted {
         config.remove(&key.config);
@@ -339,7 +345,7 @@ fn grant_key(
 
 /// Asks whether to grant `request`; without a person to ask, it is not
 /// granted.
-fn ask_grant(frontend: &mut dyn Ask, hook: &str, request: &PermissionRequest) -> Result<bool, AwError> {
+async fn ask_grant(frontend: &mut dyn Ask, hook: &str, request: &PermissionRequest) -> Result<bool, AwError> {
     if !frontend.interactive() {
         return Ok(false);
     }
@@ -360,7 +366,7 @@ fn ask_grant(frontend: &mut dyn Ask, hook: &str, request: &PermissionRequest) ->
         request => format!("Grant `{hook}` {request}"),
     };
     let question = Question::yes_no(text, false);
-    Ok(frontend.ask(&question)? == 0)
+    Ok(frontend.ask(&question).await? == 0)
 }
 
 /// The kinds the hook will join: the one `kind` narrows it to, else every
@@ -470,6 +476,8 @@ impl AddCommandBuilder {
 #[cfg(test)]
 mod tests {
     use aw_data::ComponentMetadata;
+    use futures::executor::block_on;
+    use futures::future::LocalBoxFuture;
 
     use super::*;
     use crate::frontend::Frontend;
@@ -509,9 +517,9 @@ mod tests {
             self.answer.is_some()
         }
 
-        fn ask(&mut self, question: &Question) -> Result<usize, AwError> {
+        fn ask<'a>(&'a mut self, question: &'a Question) -> LocalBoxFuture<'a, Result<usize, AwError>> {
             self.questions.push(question.clone());
-            Ok(self.answer.unwrap_or(question.default))
+            Box::pin(std::future::ready(Ok(self.answer.unwrap_or(question.default))))
         }
     }
 
@@ -536,7 +544,7 @@ mod tests {
         // Yes: the config keeps the reference to the variable.
         let mut frontend = Answers::new(Some(0));
         let mut written = config();
-        grant_key(&mut frontend, "acme", key, false, &mut written).unwrap();
+        block_on(grant_key(&mut frontend, "acme", key, false, &mut written)).unwrap();
         assert_eq!(frontend.questions.len(), 1);
         assert_eq!(frontend.questions[0].text, "Let `acme` read $ACME_KEY as its `api_key`");
         assert_eq!(frontend.questions[0].default, 1, "no is the default");
@@ -546,7 +554,7 @@ mod tests {
         // No: the key is not written, and a warning says how to grant it.
         let mut frontend = Answers::new(Some(1));
         let mut written = config();
-        grant_key(&mut frontend, "acme", key, false, &mut written).unwrap();
+        block_on(grant_key(&mut frontend, "acme", key, false, &mut written)).unwrap();
         assert_eq!(frontend.questions.len(), 1);
         assert!(!written.contains_key("api_key"));
         assert!(written.contains_key("model"), "the rest of the config stays");
@@ -555,7 +563,7 @@ mod tests {
         // Nobody to ask: not granted, and nothing is asked.
         let mut frontend = Answers::new(None);
         let mut written = config();
-        grant_key(&mut frontend, "acme", key, false, &mut written).unwrap();
+        block_on(grant_key(&mut frontend, "acme", key, false, &mut written)).unwrap();
         assert!(frontend.questions.is_empty());
         assert!(!written.contains_key("api_key"));
         assert_eq!(frontend.warnings, [WARNING]);
@@ -563,7 +571,7 @@ mod tests {
         // `--yes` grants it without a question.
         let mut frontend = Answers::new(None);
         let mut written = config();
-        grant_key(&mut frontend, "acme", key, true, &mut written).unwrap();
+        block_on(grant_key(&mut frontend, "acme", key, true, &mut written)).unwrap();
         assert!(frontend.questions.is_empty() && frontend.warnings.is_empty());
         assert!(written.contains_key("api_key"));
     }
@@ -573,7 +581,7 @@ mod tests {
         use aw_data::manifest::FsMode;
         let ask = |request: &PermissionRequest, answer: Option<usize>| {
             let mut frontend = Answers::new(answer);
-            let granted = ask_grant(&mut frontend, "files", request).unwrap();
+            let granted = block_on(ask_grant(&mut frontend, "files", request)).unwrap();
             (granted, frontend.questions)
         };
         // The component names where it sees the directory, never which

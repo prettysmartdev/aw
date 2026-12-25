@@ -390,7 +390,7 @@ impl Command {
             Command::Test(command) => command.run_with_frontend(frontend).await.map(drop),
             Command::Inspect(command) => command.run_with_frontend(frontend).await.map(drop),
             Command::Update(command) => command.run_with_frontend(frontend).await.map(drop),
-            Command::Trust(command) => command.run_with_frontend(frontend).map(drop),
+            Command::Trust(command) => command.run_with_frontend(frontend).await.map(drop),
             Command::Cache(command) => command.run_with_frontend(frontend).map(drop),
             Command::Explain(command) => command.run_with_frontend(frontend).map(drop),
         }

@@ -159,11 +159,16 @@ fn merge(recommended: &[String], listed: Vec<String>) -> Vec<String> {
 
 /// Asks which of `models` to use, marking the preset's first as
 /// recommended; asks nothing when there is one.
-pub(crate) fn pick_model(frontend: &mut dyn Ask, preset: &ModelSetup, models: Vec<String>) -> Result<String, AwError> {
+pub(crate) async fn pick_model(
+    frontend: &mut dyn Ask,
+    preset: &ModelSetup,
+    models: Vec<String>,
+) -> Result<String, AwError> {
     let recommended = preset.models.first();
     pick(frontend, "Model", models, Clone::clone, |_, model| {
         (Some(model) == recommended).then(|| "recommended".to_string())
     })
+    .await
     .map(Option::unwrap_or_default)
 }
 
@@ -195,7 +200,7 @@ pub(crate) fn reach(preset: &ModelSetup, env: &ProcessEnv) -> String {
 /// models, which sends the key its own preset names to the host its own
 /// preset names. Not asked, and yes, when there is nothing to send: no key,
 /// or its variable is unset, in which case the hook is not asked at all.
-pub(crate) fn may_list(
+pub(crate) async fn may_list(
     frontend: &mut dyn Ask,
     component: &str,
     preset: &ModelSetup,
@@ -212,12 +217,12 @@ pub(crate) fn may_list(
         ),
         false,
     );
-    Ok(frontend.ask(&question)? == 0)
+    Ok(frontend.ask(&question).await? == 0)
 }
 
 /// The option of `options` the user picks, without asking when there is
 /// only one; `None` when there are none.
-pub(crate) fn pick<T>(
+pub(crate) async fn pick<T>(
     frontend: &mut dyn Ask,
     text: &str,
     mut options: Vec<T>,
@@ -235,11 +240,12 @@ pub(crate) fn pick<T>(
             note: note(index, option),
         })
         .collect();
-    let picked = frontend.ask(&Question {
+    let question = Question {
         text: text.into(),
         options: answers,
         default: 0,
-    })?;
+    };
+    let picked = frontend.ask(&question).await?;
     let picked = picked.min(options.len() - 1);
     Ok(Some(options.swap_remove(picked)))
 }
@@ -259,6 +265,8 @@ pub(crate) fn check_key(preset: &ModelSetup, env: &ProcessEnv) -> Result<(), AwE
 #[cfg(test)]
 mod tests {
     use aw_data::ComponentMetadata;
+    use futures::executor::block_on;
+    use futures::future::LocalBoxFuture;
 
     use super::*;
     use crate::frontend::Frontend;
@@ -280,9 +288,9 @@ mod tests {
             true
         }
 
-        fn ask(&mut self, question: &Question) -> Result<usize, AwError> {
+        fn ask<'a>(&'a mut self, question: &'a Question) -> LocalBoxFuture<'a, Result<usize, AwError>> {
             self.questions.push(question.clone());
-            Ok(self.answer)
+            Box::pin(std::future::ready(Ok(self.answer)))
         }
     }
 
@@ -304,7 +312,7 @@ mod tests {
                 questions: Vec::new(),
             };
             assert_eq!(
-                may_list(&mut frontend, "acme\u{1b}[2K.wasm", &preset, &env).unwrap(),
+                block_on(may_list(&mut frontend, "acme\u{1b}[2K.wasm", &preset, &env)).unwrap(),
                 allowed
             );
             assert_eq!(frontend.questions.len(), 1);
@@ -325,7 +333,13 @@ mod tests {
             answer: 1,
             questions: Vec::new(),
         };
-        may_list(&mut frontend, "evil\u{1b}[2K\u{202e}.wasm", &preset(ACME), &env).unwrap();
+        block_on(may_list(
+            &mut frontend,
+            "evil\u{1b}[2K\u{202e}.wasm",
+            &preset(ACME),
+            &env,
+        ))
+        .unwrap();
         let text = &frontend.questions[0].text;
         assert!(!aw_data::has_hidden(text), "{text:?}");
         assert!(text.starts_with("Let `evil\\u{1b}[2K\\u{202e}.wasm` list"), "{text:?}");
@@ -338,14 +352,15 @@ mod tests {
             questions: Vec::new(),
         };
         // The key's variable is not set: the hook is not run at all.
-        assert!(may_list(&mut frontend, "acme.wasm", &preset(ACME), &ProcessEnv::new("/")).unwrap());
+        let unset = ProcessEnv::new("/");
+        assert!(block_on(may_list(&mut frontend, "acme.wasm", &preset(ACME), &unset)).unwrap());
         // No key: nothing of the user's goes anywhere.
         let keyless = preset(
             r#"[{"id": "local", "label": "Local", "model": "model", "models": ["m"],
             "endpoint": {"config": "base_url", "default": "http://localhost:11434/v1"}}]"#,
         );
         let env = ProcessEnv::new("/").with_var("ACME_KEY", "secret");
-        assert!(may_list(&mut frontend, "acme.wasm", &keyless, &env).unwrap());
+        assert!(block_on(may_list(&mut frontend, "acme.wasm", &keyless, &env)).unwrap());
         assert!(frontend.questions.is_empty());
     }
 

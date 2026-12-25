@@ -146,7 +146,8 @@ impl RunCommand {
             &self.manifest,
             !self.stdio,
             frontend,
-        )?;
+        )
+        .await?;
         let runtime = Runtime::new()?;
         let lock_path = self.manifest.lock_path();
         let mut lock = Lockfile::load(&lock_path)?;
