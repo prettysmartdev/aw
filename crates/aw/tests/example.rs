@@ -195,9 +195,11 @@ fn the_openai_example_offers_the_shell() {
 }
 
 #[test]
-fn the_ollama_and_mcp_examples_are_valid() {
+fn the_examples_no_other_test_runs_are_valid() {
     let home = TestHome::new();
-    for file in ["ollama.toml", "mcp.toml"] {
+    // skills.toml grants it, and a granted directory must exist.
+    std::fs::create_dir_all(home.user_home().join(".agents/skills")).unwrap();
+    for file in ["ollama.toml", "mcp.toml", "fetch.toml", "skills.toml"] {
         example_file(&home, file, &[], "");
         let output = aw(&home)
             .arg("check")
