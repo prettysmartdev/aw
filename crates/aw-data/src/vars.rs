@@ -23,6 +23,9 @@ pub const AW_DEV_COMPONENTS: &str = "AW_DEV_COMPONENTS";
 /// Whether aw reports its state to the terminal with OSC 7501: `on` or
 /// `1`, `off` or `0`.
 pub const AW_PROGRAM_STATUS: &str = "AW_PROGRAM_STATUS";
+/// Whether manifest edits go to a fork of the manifest: `true` or `1`,
+/// `false` or `0`.
+pub const AW_FORK: &str = "AW_FORK";
 /// Turns colour off when set.
 pub const NO_COLOR: &str = "NO_COLOR";
 /// Turns colour on when set to anything but `0`.

@@ -25,9 +25,13 @@ pub struct ManifestKey {
     pub doc: &'static str,
 }
 
-/// Every key of a `[[hook]]` table, its `permissions` and its `limits`.
+/// Every key of a `[[hook]]` table, its `permissions` and its `limits`, and
+/// the `[aw]` keys aw writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookReference {
+    /// The keys of `[aw]` that aw itself writes, so a reader of a manifest
+    /// knows what they are. No edit sets them.
+    pub aw: Vec<ManifestKey>,
     /// The keys of a `[[hook]]` table.
     pub hook: Vec<ManifestKey>,
     /// The grants a `permissions` table may hold.
@@ -56,6 +60,13 @@ fn key(
 pub fn reference() -> HookReference {
     let kinds = HookKind::NAMES.map(|name| format!("\"{name}\"")).join(", ");
     HookReference {
+        aw: vec![key(
+            "forked_from",
+            "an absolute path",
+            None,
+            r#"forked_from = "/home/me/proj/aw.toml""#,
+            "The manifest this one was forked from, written by `aw --fork`. Information only: it selects nothing and grants nothing.",
+        )],
         hook: vec![
             key(
                 "name",

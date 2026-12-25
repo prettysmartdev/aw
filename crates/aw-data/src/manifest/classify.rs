@@ -735,7 +735,7 @@ fn sources(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifes
             );
         }
     }
-    let dir = after.manifest_path().parent().unwrap_or(Path::new(""));
+    let dir = after.directory();
     let dirs: BTreeSet<std::path::PathBuf> = before
         .hooks()
         .iter()

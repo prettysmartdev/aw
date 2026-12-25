@@ -213,6 +213,11 @@ impl Lockfile {
         &self.pins
     }
 
+    /// Every plugin's pin, by plugin name.
+    pub fn plugin_pins(&self) -> &BTreeMap<String, Pin> {
+        &self.plugins
+    }
+
     /// The lock file's text.
     pub fn to_toml(&self) -> String {
         let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
