@@ -310,6 +310,8 @@ Results go to stdout; progress, warnings and errors go to stderr. Nothing is pri
 
 Colour follows `--color`, then `NO_COLOR` (disables), then `CLICOLOR_FORCE` (enables), then whether the stream is a terminal. Symbols fall back to ASCII when the locale is not UTF-8.
 
+`aw inspect` runs a component that joins the `tools` stack, without config or grants, to list its tools. When that fails, for example because the component needs config, aw warns with the cause and shows the rest; `--json` then gives `null` for `tools`, and `[]` for a component that offers none.
+
 ## Exit codes
 
 | Code | Meaning |

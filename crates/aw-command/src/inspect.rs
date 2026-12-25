@@ -1,15 +1,16 @@
 //! `aw inspect`: what a component is and asks for.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use aw_data::{ConfigType, HookKind, ProcessEnv, RolePaths};
 use aw_engine::ComponentInfo;
 use aw_engine::harness::Harness;
+use aw_engine::hooks::HookError;
 use serde::Serialize;
 
 use crate::component::ComponentArg;
 use crate::error::{AwError, display_path};
-use crate::frontend::Frontend;
+use crate::frontend::{Frontend, Notice};
 use crate::target::ManifestTarget;
 
 /// What `aw inspect` shows.
@@ -82,9 +83,9 @@ pub struct Inspection {
     /// it contact and which variable it would read, as
     /// `Anthropic: api.anthropic.com:443 with $ANTHROPIC_API_KEY`.
     pub setup: Vec<String>,
-    /// The tools it offers, when it is a tools hook that lists them without
-    /// config.
-    pub tools: Vec<InspectedTool>,
+    /// The tools it offers, listed without config or grants: empty when it
+    /// is no tools hook or offers none, none when it could not list them.
+    pub tools: Option<Vec<InspectedTool>>,
     /// The settings it declares.
     pub settings: Vec<InspectedSetting>,
     /// The config keys it reads, without those aw sets itself; `None`
@@ -289,9 +290,18 @@ impl InspectCommand {
             .await?;
         let info = loaded.info;
         let tools = if info.hooks.iter().any(|hook| hook.kind == HookKind::Tools) {
-            tools(&loaded.file, Some(self.paths.cache_dir().to_path_buf())).await
+            match tools(&loaded.file, self.paths.cache_dir()).await {
+                Ok(tools) => Some(tools),
+                Err(reason) => {
+                    frontend.notice(Notice::Warning(format!(
+                        "could not list {}'s tools: {reason}",
+                        display_path(&info.path, &self.env)
+                    )));
+                    None
+                }
+            }
         } else {
-            Vec::new()
+            Some(Vec::new())
         };
         let report = Inspection {
             path: display_path(&info.path, &self.env),
@@ -359,29 +369,42 @@ impl InspectCommand {
 }
 
 /// The tools the component's tools hook lists, run without config or
-/// grants and caching compiled code in `cache`; none when it cannot list
+/// grants and caching compiled code in `cache`; else why it cannot list
 /// them that way.
-async fn tools(component: &Path, cache: Option<PathBuf>) -> Vec<InspectedTool> {
-    let Ok(mut harness) = Harness::load(component) else {
-        return Vec::new();
-    };
-    if let Some(cache) = cache {
-        harness = harness.cache_dir(cache);
-    }
-    let Ok(mut running) = harness.kind(HookKind::Tools).start().await else {
-        return Vec::new();
-    };
+async fn tools(component: &Path, cache: &Path) -> Result<Vec<InspectedTool>, String> {
+    let harness = Harness::load(component).map_err(|error| error.to_string())?;
+    let mut running = harness
+        .cache_dir(cache)
+        .kind(HookKind::Tools)
+        .start()
+        .await
+        .map_err(|error| error.to_string())?;
     let listed = running.list().await;
     running.stop().await;
-    match listed {
-        Ok(Ok(tools)) => tools
-            .into_iter()
-            .map(|tool| InspectedTool {
-                description: first_sentence(&tool.description),
-                name: tool.name,
-            })
-            .collect(),
-        _ => Vec::new(),
+    let tools = match listed {
+        Ok(Ok(tools)) => tools,
+        Ok(Err(error)) => return Err(answered(&error)),
+        Err(failure) => return Err(failure.to_string()),
+    };
+    Ok(tools
+        .into_iter()
+        .map(|tool| InspectedTool {
+            description: first_sentence(&tool.description),
+            name: tool.name,
+        })
+        .collect())
+}
+
+/// What a hook that answered with `error` said. It is the component's own
+/// text, so it is escaped.
+fn answered(error: &HookError) -> String {
+    match error {
+        HookError::Unsupported => "it does not support listing them".to_string(),
+        HookError::InvalidInput(message)
+        | HookError::Backend(message)
+        | HookError::Denied(message)
+        | HookError::Failed(message)
+        | HookError::Unavailable(message) => aw_data::visible(message),
     }
 }
 
@@ -415,6 +438,15 @@ mod tests {
             "Reads a file."
         );
         assert_eq!(first_sentence("Lists a\ndirectory"), "Lists a directory");
+    }
+
+    #[test]
+    fn a_hooks_own_error_is_shown_escaped() {
+        assert_eq!(
+            answered(&HookError::Backend("no \u{1b}[2Kserver".into())),
+            "no \\u{1b}[2Kserver"
+        );
+        assert_eq!(answered(&HookError::Unsupported), "it does not support listing them");
     }
 }
 

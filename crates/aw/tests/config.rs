@@ -294,6 +294,39 @@ fn inspect_shows_nested_types_secret_positions_and_examples() {
     assert_eq!(api_key["secret_positions"], serde_json::json!(["api_key"]), "{api_key}");
 }
 
+#[test]
+fn inspect_says_why_a_components_tools_could_not_be_listed() {
+    let home = TestHome::new();
+    let needy = with_metadata(
+        &aw_test::fixture("tools"),
+        r#"{"aw":1,"config":[{"key":"layout","doc":"How to lay out.","type":"string","required":true}]}"#,
+    );
+    std::fs::write(home.work_dir().join("needy.wasm"), needy).unwrap();
+    const WARNING: &str = "warning: could not list needy.wasm's tools: hook `hook` needs config `layout`\n";
+    let text = transcript(&home, aw(&home).args(["inspect", "needy.wasm"]));
+    assert!(text.starts_with("exit: 0\n"), "{text}");
+    assert!(text.ends_with(&format!("--- stderr\n{WARNING}")), "{text}");
+    assert!(!text.contains("\n  tools\n"), "{text}");
+
+    let inspect = |component: &std::path::Path| {
+        let output = aw(&home)
+            .args(["inspect", "--json", component.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (report["tools"].clone(), String::from_utf8(output.stderr).unwrap())
+    };
+    assert_eq!(
+        inspect("needy.wasm".as_ref()),
+        (serde_json::Value::Null, WARNING.to_string())
+    );
+    // One that lists none, and one that is no tools hook, have none.
+    for component in [aw_test::fixture("tools"), aw_test::fixture("gate")] {
+        assert_eq!(inspect(&component), (serde_json::json!([]), String::new()));
+    }
+}
+
 /// A component built before config declarations were structured declares
 /// its structured keys `json`: it still loads, the key takes any value,
 /// and, since it does not say it takes secrets, a reference there is

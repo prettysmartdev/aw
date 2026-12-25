@@ -89,6 +89,10 @@ Welcome to aw. Let's set up your first agent.
   warning: hook `anthropic` reads ANTHROPIC_API_KEY, which is not set; `aw run` needs it
   ```
   `aw check --json` prints no such warning and lists every reference instead, as `"unset": [{"hook", "var", "path"}]`, empty when there is none. `aw update` and `aw trust` say nothing about them; the question `aw trust` asks shows every variable the manifest reads, set or not.
+- `aw inspect` runs a tools component without config or grants to list its tools. When that fails it warns with the cause, shows the rest and exits 0; `--json` gives `"tools": null` then, and `[]` for a component that offers none:
+  ```
+  warning: could not list aw_x.wasm's tools: hook `hook` needs config `servers`
+  ```
 
 ## Errors
 
