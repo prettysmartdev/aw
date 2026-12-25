@@ -44,9 +44,15 @@ jobs:
         with:
           shared-key: ${{ runner.os }}-lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Both workspaces build into `target`, and the action prunes each
+          # entry's directory of every package that entry's workspace does not
+          # use, so naming `target` twice would leave only what the two share.
+          # The guest's entry names a directory that does not exist: its lock
+          # file and crates count for the cache, and `target` is pruned once,
+          # keeping the host's dependencies.
           workspaces: &workspaces |
             . -> target
-            guest -> ../target
+            guest -> target
       - run: make lint
 
   # Separate dependencies let each OS start testing as soon as its build finishes.
