@@ -1,0 +1,21 @@
+[package]
+name = "aw-journal"
+description = "Records model and tool calls with a service you run, and replays the stored ones when a run starts again."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aw-sdk = { path = "../../aw-sdk" }
+base64 = "0.23"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "0.11"
+
+[lints]
+workspace = true

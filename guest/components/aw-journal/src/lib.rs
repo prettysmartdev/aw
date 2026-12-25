@@ -1,0 +1,549 @@
+//! Records every model and tool call with a service you run, and replays the
+//! calls the service already has a result for: middleware of the `model` and
+//! `tools` stacks that asks the service before each call and gives it the
+//! result after. A run that was killed can start again with the same prompt:
+//! it goes through the finished part without repeating it, and carries on at
+//! the first call that was not stored.
+//!
+//! ```toml
+//! [[hook]]
+//! name = "journal"
+//! source = "aw:journal@0.2"
+//! config = { url = "http://127.0.0.1:7071", token = { env = "JOURNAL_TOKEN" } }
+//! permissions = { http = ["127.0.0.1:7071"], schemes = ["http"] }
+//! ```
+//!
+//! It records the calls that reach it, so it asks to stand first in both
+//! stacks. The service sees everything the model sees.
+//!
+//! # The protocol, version 1
+//!
+//! JSON over HTTP. Every request is a `POST` with `content-type:
+//! application/json` and, when `token` is set, `Authorization: Bearer
+//! <token>`, which also tells the service which run this is. A redirect is
+//! not followed. In every body, `kind` is `"model"` or `"tool"` and `key`
+//! names the call; the two together identify it in its run.
+//!
+//! ## `POST {url}/v1/calls/begin`: may this call run?
+//!
+//! ```json
+//! {"kind": "tool", "key": "toolu_01", "name": "read_file", "effect": "pure",
+//!  "input": {"id": "toolu_01", "name": "read_file", "arguments": {"path": "notes.txt"}},
+//!  "input_sha256": "…"}
+//! ```
+//!
+//! ```json
+//! {"kind": "model", "key": "model/1", "name": null, "effect": null,
+//!  "input": {"system": ["You are …"],
+//!            "messages": [{"role": "user", "parts": [{"type": "text", "text": "hi"}]}],
+//!            "tools": [{"name": "read_file", "description": "…", "input-schema": "{\"type\":\"object\"}",
+//!                       "ext": [["aw.effect", "\"pure\""]]}],
+//!            "params": [["max-tokens", "1024"]],
+//!            "meta": []},
+//!  "input_sha256": "…"}
+//! ```
+//!
+//! Every field is always there.
+//!
+//! - `name` is the tool's name. For a model call it is the request's
+//!   parameter `model`, or `null` without one, as with aw's own hooks: there
+//!   the model is a setting of the model hook below, and the stored `usage`
+//!   event names it.
+//! - `effect` is `"pure"`, `"idempotent"` or `"once"`: what the tool's spec
+//!   declares, and `"once"` for a tool that declares nothing or is not
+//!   listed. `null` for a model call.
+//! - `input` of a tool call has the call's `id`, `name` and `arguments`: the
+//!   JSON the model wrote, or a string with its text when that is not valid
+//!   JSON.
+//! - `input` of a model call is the `request` of `aw:hooks/types` with its
+//!   WIT names. `system` stands apart from `messages`, so a service can
+//!   compare the conversation and let the system prompt differ. A message
+//!   is written as in `conversation.jsonl`, blobs aside (below).
+//!   `input-schema` and the values of `params`, `meta` and `ext` are strings,
+//!   as in WIT, also where they hold JSON.
+//! - `input_sha256` is the SHA-256, in lowercase hex, of the bytes of the
+//!   value of `input` exactly as they stand in this body. The same input
+//!   always gives the same bytes: no white space outside strings (but for
+//!   what the model wrote inside `arguments`), and fields in the order shown
+//!   here. A service that parses the body and writes `input` again may get
+//!   other bytes: it compares this hash, or the parsed values.
+//!
+//! The answer is any `2xx` status with one of these; other fields are
+//! ignored:
+//!
+//! - `{"action": "run"}`: the call runs, and `end` follows if it finishes.
+//! - `{"action": "replay", "output": …}`: the call does not run. `output` is
+//!   what `end` was given for this `kind` and `key`.
+//! - `{"action": "unknown"}`, for tool calls only: the call began earlier and
+//!   nobody knows how it ended. It does not run, and the model is told so.
+//!   No `end` follows, so the service gives the same answer each time.
+//!
+//! Any other status refuses the call, such as `409` for a rerun that asks
+//! for something else under this key. The body may say why, as `{"error":
+//! "…"}`; the user, and for a tool call the model, sees that text. `begin`
+//! is sent once and never retried. The service decides: this component never
+//! compares inputs or judges effects. A model call that began and has no
+//! output changed nothing, so the service answers `run`, also when its
+//! input differs from the first time: a later attempt in the same run has
+//! the same key, and may have another prompt after an interrupted one.
+//!
+//! ## `POST {url}/v1/calls/end`: this call finished
+//!
+//! ```json
+//! {"kind": "tool", "key": "toolu_01",
+//!  "output": {"call-id": "toolu_01", "content": [{"type": "text", "text": "buy milk"}],
+//!             "is-error": false, "status": null}}
+//! ```
+//!
+//! ```json
+//! {"kind": "model", "key": "model/1",
+//!  "output": [{"type": "text-delta", "text": "Hello."},
+//!             {"type": "usage", "input-tokens": 12, "output-tokens": 3, "cache-read-tokens": null,
+//!              "cache-write-tokens": null, "model": "m-1", "cost-usd": null, "reasoning-tokens": null},
+//!             {"type": "stop", "reason": "end-turn"}]}
+//! ```
+//!
+//! The answer is `204`, or any `2xx`, once the output is stored; its body is
+//! not read. Any other answer, or none, is retried with the same body, after
+//! 50 ms, then twice as long each time up to a second, while `timeout_ms`
+//! lasts in all. So the service may see the same `end` twice, and accepts
+//! it.
+//!
+//! The output of a tool call is its `tool-result`, with `ext` when it is not
+//! empty. A call that failed without a result is stored as the failed result
+//! aw's driver tells the model. The output of a model call is every
+//! `model-event`, in order:
+//!
+//! | `type` | Fields |
+//! |---|---|
+//! | `text-delta`, `thinking-delta` | `text` |
+//! | `tool-call` | `id`, `name`, `arguments` (JSON text) |
+//! | `usage` | `input-tokens`, `output-tokens`, `cache-read-tokens`, `cache-write-tokens`, `model`, `cost-usd`, `reasoning-tokens`, and `ext` when not empty |
+//! | `stop` | `reason`: `"end-turn"`, `"tool-use"`, `"max-tokens"`, `"refusal"` or `{"other": "…"}` |
+//! | `thinking-signature` | `signature` |
+//! | `redacted-thinking` | `data` |
+//! | `custom` | `custom-type`, `data` (JSON text) |
+//!
+//! A blob, in an input or an output, is `{"type": "blob", "mime":
+//! "image/png", "data": "<base64>"}`: `conversation.jsonl` has a `sha256`
+//! there, which names a file the service does not have. The whole body is
+//! held in this component's memory, several times over while it is built, so
+//! results of tens of megabytes need a higher `limits.memory_mb`.
+//!
+//! The service gives `output` back as it got it. It is read strictly: an
+//! output with an event, part or field this version does not know, or
+//! a model output without a `stop`, is refused, never read in part.
+//!
+//! # Keys
+//!
+//! They are the same each time the same run is started.
+//!
+//! - A model call is `model/<n>`, its position in the session, from 1. A
+//!   position is used up once its completion is stored or replayed. One that
+//!   failed or was cut short is given out again, so the next attempt has the
+//!   same key. Calls in flight at once get the lowest positions that are
+//!   free, in the order they arrive: a run that makes model calls at once
+//!   has the same keys only if they arrive in the same order.
+//! - A tool call is its `id`, which a replayed completion repeats. The n-th
+//!   call with one id in a session is `<id>#<n>`, from `n` = 2.
+//!
+//! # Order
+//!
+//! - Nothing acts on a result that is not stored. A tool's result is
+//!   returned, and the `stop` of a completion passed on, only after `end`
+//!   was acknowledged. The events before the `stop` pass as they arrive.
+//! - `end` is sent for a model call only when its stream ended with a
+//!   `stop`. One that failed or was cut short is passed on as it is.
+//! - A call the caller drops, as on Ctrl-C, is dropped here and below, and
+//!   no `end` is sent.
+//! - When `begin` or `end` of a tool call fails, every later call is
+//!   refused, model and tool, without asking the service: the driver shows
+//!   the model a failed tool call and goes on, and a run without its journal
+//!   must stop. A failure around a model call ends that completion with an
+//!   error, which ends the turn.
+
+mod keys;
+mod service;
+mod wire;
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
+
+use aw::prelude::*;
+use aw::{Effect, Error, Secret};
+use serde::{Deserialize, Serialize};
+
+use keys::{Position, Positions};
+use service::{Begun, Service};
+
+/// What the model is told of a call that began in an earlier run and whose
+/// outcome nobody knows.
+const UNKNOWN: &str =
+    "This call was cut off before its result was stored. It may have taken effect. Check before you try it again.";
+
+/// Set once the journal was lost around a tool call. It is state, so a new
+/// instance keeps refusing.
+const LOST: aw::State<bool> = aw::State::new("lost");
+
+/// The hook's config, as the manifest gives it.
+#[derive(Deserialize, aw::Config)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    /// Where the service listens, such as `http://127.0.0.1:7071`. Its host
+    /// and port must be granted in `permissions.http`.
+    url: String,
+    /// A secret sent as `Authorization: Bearer` with every request, which
+    /// also tells the service which run this is. It needs an `https` URL, or
+    /// one on this machine.
+    token: Option<Secret<String>>,
+    /// Which calls are recorded and replayed; the others pass through.
+    #[serde(default = "both")]
+    #[config(default = ["model", "tools"])]
+    record: BTreeSet<Record>,
+    /// How long the service has to answer a request, in milliseconds,
+    /// retries included.
+    #[serde(default = "default_timeout_ms")]
+    #[config(default = 30000)]
+    timeout_ms: u64,
+}
+
+/// A kind of call to record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, aw::ConfigShape)]
+#[serde(rename_all = "lowercase")]
+enum Record {
+    Model,
+    Tools,
+}
+
+fn both() -> BTreeSet<Record> {
+    BTreeSet::from([Record::Model, Record::Tools])
+}
+
+fn default_timeout_ms() -> u64 {
+    30_000
+}
+
+/// The hook. Clones share everything, so a completion outlives the call
+/// that started it.
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "Config")]
+struct Journal {
+    service: Rc<Service>,
+    record: BTreeSet<Record>,
+    positions: Positions,
+    /// The effect of each tool the hooks below listed last.
+    effects: Rc<RefCell<BTreeMap<String, Effect>>>,
+    /// Whether the journal was lost, also when that could not be stored.
+    lost: Rc<Cell<bool>>,
+}
+
+impl TryFrom<Config> for Journal {
+    type Error = String;
+
+    fn try_from(config: Config) -> Result<Self, String> {
+        if config.record.is_empty() {
+            return Err("`record` names nothing to record: use \"model\", \"tools\" or both".to_string());
+        }
+        Ok(Self {
+            service: Rc::new(Service::new(&config.url, config.token, config.timeout_ms)?),
+            record: config.record,
+            positions: Positions::default(),
+            effects: Rc::default(),
+            lost: Rc::default(),
+        })
+    }
+}
+
+#[aw::hook(outermost)]
+impl Model for Journal {
+    async fn complete(&self, req: Request, next: &Next<Self>) -> aw::Result<Events> {
+        self.check_kept()?;
+        if !self.record.contains(&Record::Model) {
+            return Ok(next.complete(req).await);
+        }
+        // On demand, so that nothing runs, and nothing is sent, for a caller
+        // that stopped reading.
+        let completion = Completing {
+            journal: self.clone(),
+            step: Step::Begin(req),
+        };
+        Ok(Events::on_demand(futures::stream::unfold(completion, Completing::next)))
+    }
+
+    async fn models(&self, next: &Next<Self>) -> aw::Result<Vec<ModelInfo>> {
+        next.models().await
+    }
+}
+
+#[aw::hook(outermost)]
+impl Tools for Journal {
+    async fn list(&self, next: &Next<Self>) -> aw::Result<Vec<ToolSpec>> {
+        let tools = next.list().await?;
+        self.note_effects(&tools);
+        Ok(tools)
+    }
+
+    async fn call(&self, call: ToolCall, next: &Next<Self>) -> aw::Result<ToolResult> {
+        self.check_kept()?;
+        if !self.record.contains(&Record::Tools) {
+            return next.call(call).await;
+        }
+        self.tool(call, next).await.unwrap_or_else(|failure| {
+            // The driver shows the model this error and goes on, so the
+            // calls after it are what stops the run.
+            self.lost.set(true);
+            if let Err(error) = LOST.set(&true) {
+                aw::log!(warn, "could not note that the journal was lost: {error}");
+            }
+            Err(Error::Backend(failure))
+        })
+    }
+}
+
+impl Journal {
+    /// Fails once the journal was lost around a tool call.
+    fn check_kept(&self) -> aw::Result<()> {
+        if self.lost.get() || LOST.get()?.unwrap_or_default() {
+            return Err(Error::Backend(format!(
+                "the journal at {} was lost during an earlier tool call, so this run cannot go on; start it again",
+                self.service.url()
+            )));
+        }
+        Ok(())
+    }
+
+    fn note_effects(&self, tools: &[ToolSpec]) {
+        *self.effects.borrow_mut() = tools.iter().map(|tool| (tool.name.clone(), tool.effect())).collect();
+    }
+
+    /// The effect of tool `name`, from the last list that passed through or
+    /// a new one; `once`, the safe answer, for a tool nobody lists.
+    async fn effect(&self, name: &str, next: &Next<Self>) -> Effect {
+        let known = |journal: &Self| journal.effects.borrow().get(name).copied();
+        if let Some(effect) = known(self) {
+            return effect;
+        }
+        if let Ok(tools) = next.list().await {
+            self.note_effects(&tools);
+        }
+        known(self).unwrap_or_default()
+    }
+
+    /// Runs or replays `call`. The outer error is the journal's own, the
+    /// inner one that of the hooks below.
+    async fn tool(&self, call: ToolCall, next: &Next<Self>) -> Result<aw::Result<ToolResult>, String> {
+        let key = keys::tool(&call.id).map_err(|error| format!("the call did not run: {error}"))?;
+        let effect = self.effect(&call.name, next).await;
+        let begin = wire::begin_tool(&key, &call, effect).map_err(|reason| self.service.not_begun(&reason))?;
+        match self.service.begin(begin).await? {
+            Begun::Run => {}
+            Begun::Unknown => return Ok(Ok(ToolResult::error(&call.id, UNKNOWN))),
+            Begun::Replay(output) => {
+                let mut result =
+                    wire::read_result(output.get()).map_err(|reason| self.service.unreadable(&key, &reason))?;
+                result.status = Some(replayed(result.status));
+                return Ok(Ok(result));
+            }
+        }
+        let id = call.id.clone();
+        let outcome = next.call(call).await;
+        let end = match &outcome {
+            Ok(result) => wire::end_tool(&key, result),
+            Err(error) => wire::end_tool(&key, &as_told(&id, error)),
+        };
+        let stored = match end {
+            Ok(end) => self.service.end(end).await,
+            Err(reason) => Err(reason),
+        };
+        stored.map_err(|reason| {
+            format!(
+                "the tool ran, but its result could not be stored in the journal at {}, so it is not passed on: {reason}",
+                self.service.url()
+            )
+        })?;
+        Ok(outcome)
+    }
+
+    /// Asks the service about the completion of `req`.
+    async fn begin(&self, req: &Request) -> aw::Result<Asked> {
+        let position = self.positions.take()?;
+        let key = position.key();
+        let begin = wire::begin_model(&key, req).map_err(|reason| Error::Backend(self.service.not_begun(&reason)))?;
+        match self.service.begin(begin).await.map_err(Error::Backend)? {
+            Begun::Run => Ok(Asked::Run(position)),
+            Begun::Unknown => Err(Error::Backend(
+                self.service
+                    .not_begun("it answered `unknown`, which is an answer for tool calls only"),
+            )),
+            Begun::Replay(output) => {
+                let events = wire::read_events(output.get())
+                    .map_err(|reason| Error::Backend(self.service.unreadable(&key, &reason)))?;
+                position.used()?;
+                Ok(Asked::Replay(events))
+            }
+        }
+    }
+
+    /// Stores a completion that ended with a `stop`.
+    async fn end(&self, position: Position, events: &[ModelEvent]) -> aw::Result<()> {
+        let stored = match wire::end_model(&position.key(), events) {
+            Ok(end) => self.service.end(end).await,
+            Err(reason) => Err(reason),
+        };
+        stored.map_err(|reason| {
+            Error::Backend(format!(
+                "the model answered, but its answer could not be stored in the journal at {}, so the run cannot act on it: {reason}",
+                self.service.url()
+            ))
+        })?;
+        position.used()
+    }
+}
+
+/// The service's answer for a model call that may go on.
+enum Asked {
+    Run(Position),
+    Replay(Vec<ModelEvent>),
+}
+
+/// One completion on its way through the journal, as the stream of its
+/// events. Dropping it drops the completion below and any request to the
+/// service.
+struct Completing {
+    journal: Journal,
+    step: Step,
+}
+
+enum Step {
+    /// Nothing happened yet.
+    Begin(Request),
+    /// The model answers.
+    Run {
+        events: Events,
+        position: Position,
+        /// Every event so far.
+        seen: Vec<ModelEvent>,
+        /// How many of `seen` were passed on: all before the `stop`.
+        passed: usize,
+    },
+    /// Only these are left.
+    Finish(VecDeque<ModelEvent>),
+}
+
+impl Completing {
+    async fn next(mut self) -> Option<(ModelEvent, Self)> {
+        loop {
+            self.step = match self.step {
+                Step::Begin(req) => match self.journal.begin(&req).await {
+                    Ok(Asked::Run(position)) => Step::Run {
+                        events: aw::model::complete(req).await,
+                        position,
+                        seen: Vec::new(),
+                        passed: 0,
+                    },
+                    Ok(Asked::Replay(events)) => Step::Finish(events.into()),
+                    Err(error) => Step::Finish(VecDeque::from([ModelEvent::Error(error)])),
+                },
+                Step::Run {
+                    mut events,
+                    position,
+                    mut seen,
+                    mut passed,
+                } => match events.next().await {
+                    // It failed: what was held back goes on, and nothing is
+                    // stored.
+                    Some(error @ ModelEvent::Error(_)) => Step::Finish(seen.drain(passed..).chain([error]).collect()),
+                    Some(event) => {
+                        let hold = passed < seen.len() || matches!(event, ModelEvent::Stop(_));
+                        seen.push(event.clone());
+                        if !hold {
+                            passed += 1;
+                        }
+                        self.step = Step::Run {
+                            events,
+                            position,
+                            seen,
+                            passed,
+                        };
+                        if hold {
+                            continue;
+                        }
+                        return Some((event, self));
+                    }
+                    // Cut short: nothing is stored.
+                    None if passed == seen.len() => return None,
+                    None => match self.journal.end(position, &seen).await {
+                        Ok(()) => Step::Finish(seen.drain(passed..).collect()),
+                        Err(error) => Step::Finish(VecDeque::from([ModelEvent::Error(error)])),
+                    },
+                },
+                Step::Finish(mut events) => {
+                    let event = events.pop_front()?;
+                    self.step = Step::Finish(events);
+                    return Some((event, self));
+                }
+            };
+        }
+    }
+}
+
+/// The status of a replayed result, after the one it had.
+fn replayed(status: Option<String>) -> String {
+    match status {
+        Some(status) if !status.is_empty() => format!("{status}, replayed"),
+        _ => "replayed".to_string(),
+    }
+}
+
+/// The result the default driver tells the model for a call that failed with
+/// `error`: what is stored for it, so a replay tells the model the same.
+fn as_told(id: &str, error: &Error) -> ToolResult {
+    match error {
+        Error::Denied(reason) => ToolResult::error(id, format!("the call was refused: {reason}")),
+        error => ToolResult::error(id, error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_declaration_matches_contract() {
+        assert_eq!(
+            aw::__private::config_json::<Config>(),
+            include_str!("config.expected.json").trim_end()
+        );
+    }
+
+    #[test]
+    fn a_replayed_status_follows_the_stored_one() {
+        assert_eq!(replayed(Some("exit 0".into())), "exit 0, replayed");
+        assert_eq!(replayed(Some(String::new())), "replayed");
+        assert_eq!(replayed(None), "replayed");
+    }
+
+    #[test]
+    fn a_failed_call_is_stored_as_the_model_is_told_of_it() {
+        let text = |error| as_told("c", &error).text();
+        assert!(as_told("c", &Error::Unsupported).is_error);
+        assert_eq!(text(Error::Denied("not now".into())), "the call was refused: not now");
+        assert_eq!(text(Error::InvalidInput("no `x`".into())), "invalid input: no `x`");
+        assert_eq!(text(Error::Backend("it broke".into())), "it broke");
+    }
+
+    #[test]
+    fn an_empty_record_is_refused() {
+        let config = Config {
+            url: "http://127.0.0.1:1".into(),
+            token: None,
+            record: BTreeSet::new(),
+            timeout_ms: 1,
+        };
+        assert_eq!(
+            Journal::try_from(config).err().unwrap(),
+            "`record` names nothing to record: use \"model\", \"tools\" or both"
+        );
+    }
+}

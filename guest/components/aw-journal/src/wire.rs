@@ -1,0 +1,660 @@
+//! What the service is sent and gives back, as JSON with WIT names: the
+//! shapes of `conversation.jsonl`, with blobs inline. Writing gives the same
+//! bytes for the same value; reading refuses anything it does not know.
+
+use aw::{Effect, ModelEvent, Request, ToolResult};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde::{Deserialize, Serialize};
+use serde_json::value::{RawValue, to_raw_value};
+use sha2::{Digest, Sha256};
+
+/// Values of the SDK's open types that this version has no JSON for.
+const NOT_KNOWN: &str = "it holds data of a kind this version of the journal does not know";
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Model,
+    Tool,
+}
+
+#[derive(Serialize)]
+struct Begin<'a> {
+    kind: Kind,
+    key: &'a str,
+    name: Option<&'a str>,
+    effect: Option<Effect>,
+    input: Box<RawValue>,
+    input_sha256: String,
+}
+
+#[derive(Serialize)]
+struct End<'a, T> {
+    kind: Kind,
+    key: &'a str,
+    output: T,
+}
+
+#[derive(Serialize)]
+struct ToolInput<'a> {
+    id: &'a str,
+    name: &'a str,
+    arguments: Box<RawValue>,
+}
+
+#[derive(Serialize)]
+struct ModelInput<'a> {
+    system: &'a [String],
+    messages: Vec<Message<'a>>,
+    tools: Vec<Spec<'a>>,
+    params: &'a [(String, String)],
+    meta: &'a [(String, String)],
+}
+
+#[derive(Serialize)]
+struct Message<'a> {
+    role: Role,
+    parts: Vec<Part<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Role {
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+struct Spec<'a> {
+    name: &'a str,
+    description: &'a str,
+    input_schema: &'a str,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    ext: &'a [(String, String)],
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum Part<'a> {
+    Text { text: &'a str },
+    ToolCall(Call),
+    ToolResult(Outcome),
+    Blob(Blob),
+    Thinking { text: &'a str, signature: Option<&'a str> },
+    RedactedThinking { data: &'a str },
+    Custom(Custom),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// A `tool-result`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct Outcome {
+    call_id: String,
+    content: Vec<ResultPart>,
+    is_error: bool,
+    status: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ext: Vec<(String, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+enum ResultPart {
+    Text { text: String },
+    Blob(Blob),
+    Custom(Custom),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Blob {
+    mime: String,
+    #[serde(with = "base64_text")]
+    data: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Custom {
+    #[serde(rename = "custom-type")]
+    kind: String,
+    data: String,
+}
+
+/// A `model-event`. An `error` has no form: a completion that failed is
+/// never stored.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+enum Event {
+    TextDelta { text: String },
+    ThinkingDelta { text: String },
+    ToolCall(Call),
+    Usage(Usage),
+    Stop { reason: StopReason },
+    ThinkingSignature { signature: String },
+    RedactedThinking { data: String },
+    Custom(Custom),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct Usage {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    model: Option<String>,
+    cost_usd: Option<f64>,
+    reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ext: Vec<(String, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StopReason {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    Refusal,
+    Other(String),
+}
+
+mod base64_text {
+    use super::{BASE64, Engine};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub(super) fn serialize<S: Serializer>(data: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&BASE64.encode(data))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        BASE64
+            .decode(text)
+            .map_err(|_| D::Error::custom("the `data` of a blob is not base64"))
+    }
+}
+
+/// The body of `begin` for `call`.
+pub(crate) fn begin_tool(key: &str, call: &aw::ToolCall, effect: Effect) -> Result<Vec<u8>, String> {
+    // The arguments are JSON by nature, so they stay as the model wrote
+    // them; what is not JSON is sent as a string.
+    let arguments = match serde_json::from_str::<Box<RawValue>>(&call.arguments) {
+        Ok(json) => json,
+        Err(_) => to_raw_value(&call.arguments).map_err(unwritten)?,
+    };
+    let input = ToolInput {
+        id: &call.id,
+        name: &call.name,
+        arguments,
+    };
+    begin(Kind::Tool, key, Some(&call.name), Some(effect), &input)
+}
+
+/// The body of `begin` for the completion of `req`.
+pub(crate) fn begin_model(key: &str, req: &Request) -> Result<Vec<u8>, String> {
+    let input = ModelInput {
+        system: &req.system,
+        messages: req.messages.iter().map(message).collect::<Result<_, _>>()?,
+        tools: req
+            .tools
+            .iter()
+            .map(|tool| Spec {
+                name: &tool.name,
+                description: &tool.description,
+                input_schema: &tool.input_schema,
+                ext: &tool.ext,
+            })
+            .collect(),
+        params: &req.params,
+        meta: &req.meta,
+    };
+    begin(Kind::Model, key, req.param("model"), None, &input)
+}
+
+fn begin(
+    kind: Kind,
+    key: &str,
+    name: Option<&str>,
+    effect: Option<Effect>,
+    input: &impl Serialize,
+) -> Result<Vec<u8>, String> {
+    let input = to_raw_value(input).map_err(unwritten)?;
+    let input_sha256 = sha256(input.get().as_bytes());
+    write(&Begin {
+        kind,
+        key,
+        name,
+        effect,
+        input,
+        input_sha256,
+    })
+}
+
+/// The body of `end` for a tool call.
+pub(crate) fn end_tool(key: &str, result: &ToolResult) -> Result<Vec<u8>, String> {
+    write(&End {
+        kind: Kind::Tool,
+        key,
+        output: outcome(result)?,
+    })
+}
+
+/// The body of `end` for a model call.
+pub(crate) fn end_model(key: &str, events: &[ModelEvent]) -> Result<Vec<u8>, String> {
+    write(&End {
+        kind: Kind::Model,
+        key,
+        output: events.iter().map(event).collect::<Result<Vec<_>, _>>()?,
+    })
+}
+
+/// The tool result a stored `output` is.
+pub(crate) fn read_result(output: &str) -> Result<ToolResult, String> {
+    let stored: Outcome = serde_json::from_str(output).map_err(|error| error.to_string())?;
+    let parts = stored
+        .content
+        .into_iter()
+        .map(|part| match part {
+            ResultPart::Text { text } => aw::ResultPart::Text(text),
+            ResultPart::Blob(blob) => aw::ResultPart::Blob(aw::Blob::new(blob.mime, blob.data)),
+            ResultPart::Custom(custom) => aw::ResultPart::Custom(aw::Custom::new(custom.kind, custom.data)),
+        })
+        .collect();
+    let mut result = ToolResult::new(stored.call_id, parts);
+    result.is_error = stored.is_error;
+    result.status = stored.status;
+    result.ext = stored.ext;
+    Ok(result)
+}
+
+/// The model's events a stored `output` is.
+pub(crate) fn read_events(output: &str) -> Result<Vec<ModelEvent>, String> {
+    let stored: Vec<Event> = serde_json::from_str(output).map_err(|error| error.to_string())?;
+    if !stored.iter().any(|event| matches!(event, Event::Stop { .. })) {
+        return Err("it has no `stop` event, so it is not a whole answer".to_string());
+    }
+    Ok(stored
+        .into_iter()
+        .map(|event| match event {
+            Event::TextDelta { text } => ModelEvent::TextDelta(text),
+            Event::ThinkingDelta { text } => ModelEvent::ThinkingDelta(text),
+            Event::ToolCall(call) => ModelEvent::ToolCall(aw::ToolCall::new(call.id, call.name, call.arguments)),
+            Event::Usage(stored) => {
+                let mut usage = aw::Usage::new(stored.input_tokens, stored.output_tokens)
+                    .with_cache(stored.cache_read_tokens, stored.cache_write_tokens);
+                usage.model = stored.model;
+                usage.cost_usd = stored.cost_usd;
+                usage.reasoning_tokens = stored.reasoning_tokens;
+                usage.ext = stored.ext;
+                ModelEvent::Usage(usage)
+            }
+            Event::Stop { reason } => ModelEvent::Stop(match reason {
+                StopReason::EndTurn => aw::StopReason::EndTurn,
+                StopReason::ToolUse => aw::StopReason::ToolUse,
+                StopReason::MaxTokens => aw::StopReason::MaxTokens,
+                StopReason::Refusal => aw::StopReason::Refusal,
+                StopReason::Other(reason) => aw::StopReason::Other(reason),
+            }),
+            Event::ThinkingSignature { signature } => ModelEvent::ThinkingSignature(signature),
+            Event::RedactedThinking { data } => ModelEvent::RedactedThinking(data),
+            Event::Custom(custom) => ModelEvent::Custom(aw::Custom::new(custom.kind, custom.data)),
+        })
+        .collect())
+}
+
+fn message(message: &aw::Message) -> Result<Message<'_>, String> {
+    let role = match message.role {
+        aw::Role::User => Role::User,
+        aw::Role::Assistant => Role::Assistant,
+        aw::Role::Tool => Role::Tool,
+        _ => return Err(NOT_KNOWN.to_string()),
+    };
+    let parts = message.parts.iter().map(part).collect::<Result<_, _>>()?;
+    Ok(Message { role, parts })
+}
+
+fn part(part: &aw::Part) -> Result<Part<'_>, String> {
+    Ok(match part {
+        aw::Part::Text(text) => Part::Text { text },
+        aw::Part::ToolCall(asked) => Part::ToolCall(call(asked)),
+        aw::Part::ToolResult(result) => Part::ToolResult(outcome(result)?),
+        aw::Part::Blob(data) => Part::Blob(blob(data)),
+        aw::Part::Thinking(thinking) => Part::Thinking {
+            text: &thinking.text,
+            signature: thinking.signature.as_deref(),
+        },
+        aw::Part::RedactedThinking(data) => Part::RedactedThinking { data },
+        aw::Part::Custom(data) => Part::Custom(custom(data)),
+        _ => return Err(NOT_KNOWN.to_string()),
+    })
+}
+
+fn outcome(result: &ToolResult) -> Result<Outcome, String> {
+    let content = result
+        .content
+        .iter()
+        .map(|part| {
+            Ok(match part {
+                aw::ResultPart::Text(text) => ResultPart::Text { text: text.clone() },
+                aw::ResultPart::Blob(data) => ResultPart::Blob(blob(data)),
+                aw::ResultPart::Custom(data) => ResultPart::Custom(custom(data)),
+                _ => return Err(NOT_KNOWN.to_string()),
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Outcome {
+        call_id: result.call_id.clone(),
+        content,
+        is_error: result.is_error,
+        status: result.status.clone(),
+        ext: result.ext.clone(),
+    })
+}
+
+fn event(event: &ModelEvent) -> Result<Event, String> {
+    Ok(match event {
+        ModelEvent::TextDelta(text) => Event::TextDelta { text: text.clone() },
+        ModelEvent::ThinkingDelta(text) => Event::ThinkingDelta { text: text.clone() },
+        ModelEvent::ToolCall(asked) => Event::ToolCall(call(asked)),
+        ModelEvent::Usage(usage) => Event::Usage(Usage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            model: usage.model.clone(),
+            cost_usd: usage.cost_usd,
+            reasoning_tokens: usage.reasoning_tokens,
+            ext: usage.ext.clone(),
+        }),
+        ModelEvent::Stop(reason) => Event::Stop {
+            reason: match reason {
+                aw::StopReason::EndTurn => StopReason::EndTurn,
+                aw::StopReason::ToolUse => StopReason::ToolUse,
+                aw::StopReason::MaxTokens => StopReason::MaxTokens,
+                aw::StopReason::Refusal => StopReason::Refusal,
+                aw::StopReason::Other(reason) => StopReason::Other(reason.clone()),
+                _ => return Err(NOT_KNOWN.to_string()),
+            },
+        },
+        ModelEvent::ThinkingSignature(signature) => Event::ThinkingSignature {
+            signature: signature.clone(),
+        },
+        ModelEvent::RedactedThinking(data) => Event::RedactedThinking { data: data.clone() },
+        ModelEvent::Custom(data) => Event::Custom(custom(data)),
+        _ => return Err(NOT_KNOWN.to_string()),
+    })
+}
+
+fn call(call: &aw::ToolCall) -> Call {
+    Call {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        arguments: call.arguments.clone(),
+    }
+}
+
+fn blob(blob: &aw::Blob) -> Blob {
+    Blob {
+        mime: blob.mime.clone(),
+        data: blob.data.clone(),
+    }
+}
+
+fn custom(custom: &aw::Custom) -> Custom {
+    Custom {
+        kind: custom.r#type.clone(),
+        data: custom.data.clone(),
+    }
+}
+
+fn write(body: &impl Serialize) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(body).map_err(unwritten)
+}
+
+fn unwritten(error: serde_json::Error) -> String {
+    format!("it could not be written as JSON: {error}")
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use aw::{Message as SdkMessage, Part as SdkPart, ResultPart as SdkResultPart, ToolCall, ToolSpec};
+
+    use super::*;
+
+    fn text(body: Result<Vec<u8>, String>) -> String {
+        String::from_utf8(body.unwrap()).unwrap()
+    }
+
+    /// Checks `input_sha256` against the bytes of `input` in `body`, and
+    /// returns the body without it.
+    fn without_hash(body: &str) -> String {
+        let start = body.find(r#""input":"#).unwrap() + r#""input":"#.len();
+        let end = body.rfind(r#","input_sha256":""#).unwrap();
+        let hash = sha256(&body.as_bytes()[start..end]);
+        assert_eq!(body[end..], format!(r#","input_sha256":"{hash}"}}"#));
+        format!("{}}}", &body[..end])
+    }
+
+    #[test]
+    fn a_tool_call_begins_with_its_arguments_as_the_model_wrote_them() {
+        let body = |arguments: &str| {
+            let call = ToolCall::new("c1", "add", arguments);
+            without_hash(&text(begin_tool("c1#2", &call, Effect::Idempotent)))
+        };
+        let with = |arguments: &str| {
+            format!(
+                r#"{{"kind":"tool","key":"c1#2","name":"add","effect":"idempotent","input":{{"id":"c1","name":"add","arguments":{arguments}}}}}"#
+            )
+        };
+        // No key is reordered and no number is rounded.
+        let exact = r#"{"b": 1.10, "a": 123456789012345678901234567890}"#;
+        assert_eq!(body(exact), with(exact));
+        assert_eq!(body(r#"{"path": "#), with(r#""{\"path\": ""#));
+        assert_eq!(body(""), with(r#""""#));
+    }
+
+    #[test]
+    fn the_hash_is_the_sha256_of_the_input_as_sent() {
+        let call = ToolCall::new("c1", "t", "{}");
+        let body: serde_json::Value = serde_json::from_slice(&begin_tool("c1", &call, Effect::Once).unwrap()).unwrap();
+        // printf '{"id":"c1","name":"t","arguments":{}}' | sha256sum
+        assert_eq!(
+            body["input_sha256"],
+            sha256(br#"{"id":"c1","name":"t","arguments":{}}"#)
+        );
+        assert_eq!(
+            sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn a_model_call_begins_with_the_request_in_wit_names() {
+        let result = ToolResult::new(
+            "c1",
+            vec![
+                SdkResultPart::Text("ok".into()),
+                SdkResultPart::Blob(aw::Blob::new("image/png", vec![1, 2, 3])),
+                SdkResultPart::Custom(aw::Custom::new("a.b", "7")),
+            ],
+        )
+        .with_status("exit 0")
+        .with_ext("x.y", "true");
+        let req = Request::new(vec![
+            SdkMessage::user("hi"),
+            SdkMessage::new(
+                aw::Role::Assistant,
+                vec![
+                    SdkPart::Thinking(aw::Thinking::new("hm").with_signature("sig")),
+                    SdkPart::RedactedThinking("enc".into()),
+                    SdkPart::ToolCall(ToolCall::new("c1", "t", r#"{"a":1}"#)),
+                ],
+            ),
+            SdkMessage::tool_results([result]),
+            SdkMessage::new(
+                aw::Role::User,
+                vec![
+                    SdkPart::Blob(aw::Blob::new("image/gif", vec![255])),
+                    SdkPart::Custom(aw::Custom::new("c.d", "{}")),
+                ],
+            ),
+        ])
+        .with_system("Be brief.")
+        .with_tool(ToolSpec::without_args("t", "Does it.").with_effect(Effect::Pure))
+        .with_tool(ToolSpec::without_args("u", "Undoes it."))
+        .with_param("max-tokens", "5")
+        .with_meta("aw.purpose", "\"title\"");
+        let expected = concat!(
+            r#"{"kind":"model","key":"model/1","name":null,"effect":null,"input":{"system":["Be brief."],"messages":["#,
+            r#"{"role":"user","parts":[{"type":"text","text":"hi"}]},"#,
+            r#"{"role":"assistant","parts":[{"type":"thinking","text":"hm","signature":"sig"},{"type":"redacted-thinking","data":"enc"},{"type":"tool-call","id":"c1","name":"t","arguments":"{\"a\":1}"}]},"#,
+            r#"{"role":"tool","parts":[{"type":"tool-result","call-id":"c1","content":[{"type":"text","text":"ok"},{"type":"blob","mime":"image/png","data":"AQID"},{"type":"custom","custom-type":"a.b","data":"7"}],"is-error":false,"status":"exit 0","ext":[["x.y","true"]]}]},"#,
+            r#"{"role":"user","parts":[{"type":"blob","mime":"image/gif","data":"/w=="},{"type":"custom","custom-type":"c.d","data":"{}"}]}],"#,
+            r#""tools":[{"name":"t","description":"Does it.","input-schema":"{\"type\":\"object\",\"properties\":{}}","ext":[["aw.effect","\"pure\""]]},{"name":"u","description":"Undoes it.","input-schema":"{\"type\":\"object\",\"properties\":{}}"}],"#,
+            r#""params":[["max-tokens","5"]],"meta":[["aw.purpose","\"title\""]]}}"#,
+        );
+        let body = text(begin_model("model/1", &req));
+        assert_eq!(without_hash(&body), expected);
+        assert_eq!(text(begin_model("model/1", &req)), body);
+        let named = text(begin_model("model/1", &req.with_param("model", "m-1")));
+        assert!(named.contains(r#""name":"m-1""#), "{named}");
+    }
+
+    fn output(body: Result<Vec<u8>, String>) -> String {
+        let body: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        body["output"].to_string()
+    }
+
+    #[test]
+    fn every_event_round_trips() {
+        let usage = aw::Usage::new(1, 2)
+            .with_cache(Some(3), None)
+            .with_model("m")
+            .with_cost_usd(0.25)
+            .with_provider("p");
+        let mut events = vec![
+            ModelEvent::TextDelta("a".into()),
+            ModelEvent::ThinkingDelta("b".into()),
+            ModelEvent::ThinkingSignature("c".into()),
+            ModelEvent::RedactedThinking("d".into()),
+            ModelEvent::ToolCall(ToolCall::new("1", "t", "{")),
+            ModelEvent::Custom(aw::Custom::new("x.y", "[]")),
+            ModelEvent::Usage(usage),
+            ModelEvent::Usage(aw::Usage::new(1, 2).with_reasoning_tokens(1)),
+        ];
+        for reason in [
+            aw::StopReason::EndTurn,
+            aw::StopReason::ToolUse,
+            aw::StopReason::MaxTokens,
+            aw::StopReason::Refusal,
+            aw::StopReason::Other("pause".into()),
+        ] {
+            events.push(ModelEvent::Stop(reason));
+        }
+        let stored = output(end_model("model/1", &events));
+        assert_eq!(
+            stored,
+            concat!(
+                r#"[{"type":"text-delta","text":"a"},{"type":"thinking-delta","text":"b"},{"type":"thinking-signature","signature":"c"},{"type":"redacted-thinking","data":"d"},"#,
+                r#"{"type":"tool-call","id":"1","name":"t","arguments":"{"},{"type":"custom","custom-type":"x.y","data":"[]"},"#,
+                r#"{"type":"usage","input-tokens":1,"output-tokens":2,"cache-read-tokens":3,"cache-write-tokens":null,"model":"m","cost-usd":0.25,"reasoning-tokens":null,"ext":[["aw.provider","\"p\""]]},"#,
+                r#"{"type":"usage","input-tokens":1,"output-tokens":2,"cache-read-tokens":null,"cache-write-tokens":null,"model":null,"cost-usd":null,"reasoning-tokens":1},"#,
+                r#"{"type":"stop","reason":"end-turn"},{"type":"stop","reason":"tool-use"},{"type":"stop","reason":"max-tokens"},{"type":"stop","reason":"refusal"},{"type":"stop","reason":{"other":"pause"}}]"#,
+            )
+        );
+        assert_eq!(read_events(&stored), Ok(events));
+        assert_eq!(
+            end_model("model/1", &[ModelEvent::Error(aw::Error::Unsupported)]),
+            Err(NOT_KNOWN.to_string())
+        );
+    }
+
+    #[test]
+    fn every_result_round_trips() {
+        let plain = ToolResult::error("c", "no");
+        let stored = output(end_tool("c", &plain));
+        assert_eq!(
+            stored,
+            r#"{"call-id":"c","content":[{"type":"text","text":"no"}],"is-error":true,"status":null}"#
+        );
+        assert_eq!(read_result(&stored), Ok(plain));
+        let rich = ToolResult::new(
+            "c",
+            vec![
+                SdkResultPart::Blob(aw::Blob::new("a/b", vec![0, 255])),
+                SdkResultPart::Custom(aw::Custom::new("x.y", "1")),
+            ],
+        )
+        .with_status("exit 0")
+        .with_ext("k", "2");
+        assert_eq!(read_result(&output(end_tool("c", &rich))), Ok(rich));
+    }
+
+    #[test]
+    fn what_is_not_known_is_refused_whole() {
+        let stop = r#"{"type":"stop","reason":"end-turn"}"#;
+        for (event, reason) in [
+            (r#"{"type":"video-delta","text":"x"}"#, "unknown variant `video-delta`"),
+            (
+                r#"{"type":"text-delta","text":"x","lang":"en"}"#,
+                "unknown field `lang`",
+            ),
+            (
+                r#"{"type":"tool-call","id":"1","name":"t","arguments":"{}","x":1}"#,
+                "unknown field `x`",
+            ),
+            (
+                r#"{"type":"usage","input-tokens":1,"output-tokens":2,"watts":3}"#,
+                "unknown field `watts`",
+            ),
+            (r#"{"type":"stop","reason":"tired"}"#, "unknown variant `tired`"),
+            (r#"{"type":"error","error":"x"}"#, "unknown variant `error`"),
+            (r#"{"type":"text-delta"}"#, "missing field `text`"),
+        ] {
+            let error = read_events(&format!("[{event},{stop}]")).unwrap_err();
+            assert!(error.contains(reason), "{event}: {error}");
+        }
+        assert_eq!(
+            read_events(r#"[{"type":"text-delta","text":"x"}]"#),
+            Err("it has no `stop` event, so it is not a whole answer".to_string())
+        );
+        for (part, extra, reason) in [
+            (r#"{"type":"audio","data":""}"#, "", "unknown variant `audio`"),
+            (r#"{"type":"text","text":"x","n":1}"#, "", "unknown field `n`"),
+            (
+                r#"{"type":"blob","mime":"a/b","sha256":"00"}"#,
+                "",
+                "unknown field `sha256`",
+            ),
+            (
+                r#"{"type":"blob","mime":"a/b","data":"?"}"#,
+                "",
+                "the `data` of a blob is not base64",
+            ),
+            (r#"{"type":"text","text":"x"}"#, r#","cost":1"#, "unknown field `cost`"),
+        ] {
+            let error = read_result(&format!(
+                r#"{{"call-id":"c","content":[{part}],"is-error":false,"status":null{extra}}}"#
+            ))
+            .unwrap_err();
+            assert!(error.contains(reason), "{part}: {error}");
+        }
+    }
+}

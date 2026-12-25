@@ -67,6 +67,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aw-journal"
+version = "0.2.0"
+dependencies = [
+ "aw-sdk",
+ "base64",
+ "futures",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "aw-mcp"
 version = "0.2.0"
 dependencies = [

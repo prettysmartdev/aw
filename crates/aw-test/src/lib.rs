@@ -18,8 +18,10 @@
 //! APIs, so aw's default components run offline. [`FakeMcp`] and the
 //! `fake-mcp-stdio` program are MCP servers for `aw-mcp`, and
 //! [`FakeRegistry`] is an OCI registry that components are fetched from.
+//! [`FakeJournal`] is the service `aw-journal` records calls with.
 
 mod home;
+mod journal;
 mod loopback;
 pub mod mcp;
 mod models;
@@ -34,6 +36,7 @@ pub use aw_engine::harness::{
 };
 pub use aw_engine::{EngineError, Key, hooks};
 pub use home::{MANIFEST_HEADER, Run, TestHome, component, components_dir, fixture, hook, shared_cache_dir};
+pub use journal::{FakeJournal, JournalAnswer, JournalRequest};
 pub use loopback::{Reply, Request};
 pub use mcp::FakeMcp;
 pub use models::{FakeAnthropic, FakeOpenAi};

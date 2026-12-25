@@ -1,0 +1,319 @@
+//! The service, over HTTP: `begin` once, `end` until it is acknowledged.
+
+use std::fmt;
+use std::net::IpAddr;
+use std::pin::pin;
+use std::time::{Duration, Instant};
+
+use aw::Secret;
+use aw::http;
+use futures::future::{Either, select};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+/// The wait before the second try of an `end`; it doubles for each try after
+/// that, up to [`LONGEST_WAIT`].
+const FIRST_WAIT: Duration = Duration::from_millis(50);
+const LONGEST_WAIT: Duration = Duration::from_secs(1);
+
+/// The most of a refusal's body that is read, in bytes, and of its `error`
+/// that is shown, in characters.
+const MAX_REFUSAL: usize = 64 * 1024;
+const MAX_REASON: usize = 1000;
+
+/// The service, as the hook's config names it.
+pub(crate) struct Service {
+    url: String,
+    token: Option<Secret<String>>,
+    timeout: Duration,
+}
+
+/// What the service says of a call about to run.
+#[derive(Debug)]
+pub(crate) enum Begun {
+    Run,
+    Replay(Box<RawValue>),
+    Unknown,
+}
+
+/// Why a request got no usable answer, as the end of a sentence about the
+/// journal.
+#[derive(Debug, PartialEq)]
+enum Failure {
+    Unsent(String),
+    Late(Duration),
+    Refused(String),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsent(reason) | Self::Refused(reason) => f.write_str(reason),
+            Self::Late(timeout) => write!(f, "it did not answer within {} ms", timeout.as_millis()),
+        }
+    }
+}
+
+impl Service {
+    pub(crate) fn new(url: &str, token: Option<Secret<String>>, timeout_ms: u64) -> Result<Self, String> {
+        check_url(url, token.is_some())?;
+        Ok(Self {
+            url: url.trim_end_matches('/').to_string(),
+            token,
+            timeout: Duration::from_millis(timeout_ms),
+        })
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// The error for a call that did not run because of `reason`.
+    pub(crate) fn not_begun(&self, reason: &str) -> String {
+        format!(
+            "the call did not run, because the journal at {} did not accept it: {reason}",
+            self.url
+        )
+    }
+
+    /// The error for a call that did not run because the output stored for
+    /// it cannot be read.
+    pub(crate) fn unreadable(&self, key: &str, reason: &str) -> String {
+        format!(
+            "the call did not run, because the output the journal at {} has for {key} cannot be read by this aw: {reason}",
+            self.url
+        )
+    }
+
+    /// Asks whether a call may run. The error is a whole message.
+    pub(crate) async fn begin(&self, body: Vec<u8>) -> Result<Begun, String> {
+        let answer = self
+            .within(self.timeout, self.post("begin", body))
+            .await
+            .map_err(|failure| self.not_begun(&failure.to_string()))?;
+        read_answer(&answer).map_err(|reason| self.not_begun(&reason))
+    }
+
+    /// Stores an output, trying again while the timeout lasts. The error is
+    /// why the last try that got an answer failed.
+    pub(crate) async fn end(&self, body: Vec<u8>) -> Result<(), String> {
+        let started = Instant::now();
+        let mut wait = FIRST_WAIT;
+        let mut last = Failure::Late(self.timeout);
+        loop {
+            let left = self.timeout.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(last.to_string());
+            }
+            match self.within(left, self.post("end", body.clone())).await {
+                Ok(_) => return Ok(()),
+                Err(Failure::Late(_)) => return Err(last.to_string()),
+                Err(failure) => last = failure,
+            }
+            aw::sleep(wait.min(self.timeout.saturating_sub(started.elapsed()))).await;
+            wait = LONGEST_WAIT.min(wait * 2);
+        }
+    }
+
+    /// `work`, dropped when it takes longer than `limit`.
+    async fn within<T>(&self, limit: Duration, work: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
+        match select(pin!(work), pin!(aw::sleep(limit))).await {
+            Either::Left((done, _)) => done,
+            Either::Right(_) => Err(Failure::Late(self.timeout)),
+        }
+    }
+
+    /// Sends `body` to a function of the service and returns what a success
+    /// says.
+    async fn post(&self, function: &str, body: Vec<u8>) -> Result<Vec<u8>, Failure> {
+        let mut request = http::Request::post(format!("{}/v1/calls/{function}", self.url))
+            .header("content-type", "application/json")
+            .header("accept", "application/json");
+        if let Some(token) = &self.token {
+            request = request.header("authorization", format!("Bearer {}", token.expose()));
+        }
+        let unsent = |error: http::HttpError| Failure::Unsent(error.to_string());
+        let response = request.body(body).send().await.map_err(unsent)?;
+        let status = response.status();
+        let mut body = response.into_body();
+        if (200..300).contains(&status) {
+            return if function == "end" {
+                Ok(Vec::new())
+            } else {
+                body.bytes().await.map_err(unsent)
+            };
+        }
+        // Why it refused is worth a wait, but its status alone will do.
+        let mut said = Vec::new();
+        while said.len() < MAX_REFUSAL
+            && let Ok(Some(chunk)) = body.chunk().await
+        {
+            said.extend(chunk);
+        }
+        Err(Failure::Refused(refusal(status, &said, self.token.as_ref())))
+    }
+}
+
+/// What a refusal says: its status, and the `error` of its body. The token
+/// is taken out, should the service repeat it.
+fn refusal(status: u16, body: &[u8], token: Option<&Secret<String>>) -> String {
+    #[derive(Deserialize)]
+    struct Refusal {
+        error: String,
+    }
+    let Ok(Refusal { error }) = serde_json::from_slice(body) else {
+        return format!("it answered HTTP {status}");
+    };
+    let mut error = error;
+    if let Some(token) = token.map(Secret::expose).filter(|token| !token.is_empty()) {
+        error = error.replace(token.as_str(), "<redacted>");
+    }
+    let error = error.replace(char::is_control, " ");
+    let error = error.trim();
+    if error.is_empty() {
+        return format!("it answered HTTP {status}");
+    }
+    let cut = if error.chars().nth(MAX_REASON).is_some() {
+        "…"
+    } else {
+        ""
+    };
+    let shown: String = error.chars().take(MAX_REASON).collect();
+    format!("it answered HTTP {status}: {shown}{cut}")
+}
+
+fn read_answer(body: &[u8]) -> Result<Begun, String> {
+    #[derive(Deserialize)]
+    struct Answer {
+        action: String,
+        output: Option<Box<RawValue>>,
+    }
+    let Answer { action, output } =
+        serde_json::from_slice(body).map_err(|error| format!("its answer cannot be read: {error}"))?;
+    match action.as_str() {
+        "run" => Ok(Begun::Run),
+        "unknown" => Ok(Begun::Unknown),
+        "replay" => output
+            .map(Begun::Replay)
+            .ok_or_else(|| "it answered `replay` without an `output`".to_string()),
+        other => Err(format!(
+            "it answered with the action `{}`, which this aw does not know",
+            other.escape_debug()
+        )),
+    }
+}
+
+/// Checks that `url` is one the protocol's paths can be added to and that a
+/// token may be sent to it: over `https`, or on this machine
+/// (`security.md` rule 4).
+fn check_url(url: &str, token: bool) -> Result<(), String> {
+    let (plain, rest) = match url.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (false, rest),
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => (true, rest),
+        _ => return Err("`url` must start with `https://` or `http://`".to_string()),
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() {
+        return Err("`url` has no host".to_string());
+    }
+    if authority.contains('@') || url.contains(['?', '#']) {
+        return Err("`url` must have no user information, query or fragment; a secret goes in `token`".to_string());
+    }
+    // The host is parsed, never matched by prefix: `127.evil.example` is a
+    // name anyone can register.
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let local = host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if token && plain && !local {
+        return Err(format!(
+            "`token` is not sent over plain `http` to another machine: use an `https` URL instead of `{url}`"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_goes_only_over_https_or_to_this_machine() {
+        for url in [
+            "https://journal.example",
+            "http://127.0.0.1:7071",
+            "http://localhost:7071/runs/",
+            "HTTP://[::1]:7071",
+        ] {
+            assert_eq!(check_url(url, true), Ok(()), "{url}");
+        }
+        for url in ["http://10.0.0.5:7071", "http://127.evil.example", "http://journal"] {
+            assert_eq!(check_url(url, false), Ok(()), "{url}");
+            assert_eq!(
+                check_url(url, true),
+                Err(format!(
+                    "`token` is not sent over plain `http` to another machine: use an `https` URL instead of `{url}`"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn urls_the_paths_cannot_follow_are_refused() {
+        for (url, reason) in [
+            ("127.0.0.1:7071", "`url` must start with `https://` or `http://`"),
+            ("ftp://h", "`url` must start with `https://` or `http://`"),
+            ("https:///v1", "`url` has no host"),
+        ] {
+            assert_eq!(check_url(url, false), Err(reason.to_string()), "{url}");
+        }
+        for url in ["https://me:pw@h", "https://h/?run=1", "https://h#x"] {
+            assert_eq!(
+                check_url(url, false),
+                Err("`url` must have no user information, query or fragment; a secret goes in `token`".to_string())
+            );
+        }
+        let service = Service::new("https://h/base/", None, 1).ok().unwrap();
+        assert_eq!(service.url(), "https://h/base");
+    }
+
+    #[test]
+    fn a_refusal_shows_the_services_reason_without_the_token() {
+        let token = Secret::new("t0k3n".to_string());
+        let said = |body: &str| refusal(409, body.as_bytes(), Some(&token));
+        assert_eq!(said(""), "it answered HTTP 409");
+        assert_eq!(said("<html>"), "it answered HTTP 409");
+        assert_eq!(said(r#"{"error":" \n"}"#), "it answered HTTP 409");
+        assert_eq!(said(r#"{"error":"not\nmodel/2"}"#), "it answered HTTP 409: not model/2");
+        assert_eq!(
+            said(r#"{"error":"no run for t0k3n","more":1}"#),
+            "it answered HTTP 409: no run for <redacted>"
+        );
+        let long = said(&format!(r#"{{"error":"{}"}}"#, "é".repeat(2000)));
+        assert_eq!(long.chars().count(), "it answered HTTP 409: ".len() + MAX_REASON + 1);
+        assert!(long.ends_with("é…"));
+    }
+
+    #[test]
+    fn answers_are_read_or_refused() {
+        assert!(matches!(read_answer(br#"{"action":"run","later":1}"#), Ok(Begun::Run)));
+        assert!(matches!(read_answer(br#"{"action":"unknown"}"#), Ok(Begun::Unknown)));
+        assert!(
+            matches!(read_answer(br#"{"output": [1],"action":"replay"}"#), Ok(Begun::Replay(output)) if output.get() == "[1]")
+        );
+        assert_eq!(
+            read_answer(br#"{"action":"replay"}"#).unwrap_err(),
+            "it answered `replay` without an `output`"
+        );
+        assert_eq!(
+            read_answer(br#"{"action":"skip"}"#).unwrap_err(),
+            "it answered with the action `skip`, which this aw does not know"
+        );
+        assert!(
+            read_answer(b"ok")
+                .unwrap_err()
+                .starts_with("its answer cannot be read: ")
+        );
+    }
+}
