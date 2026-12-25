@@ -99,6 +99,21 @@ fn add_pins_the_component_and_grants_only_what_is_accepted() {
 }
 
 #[test]
+fn add_with_an_invalid_lock_leaves_the_manifest_as_it_was() {
+    let home = TestHome::new();
+    home.write("aw.toml", &agent());
+    home.write("aw.lock", "not a lock");
+    let fs = component("aw-tools-fs");
+    let output = aw(&home).args(["add", fs.to_str().unwrap()]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("error[AW0308]: lock file is invalid"), "{stderr}");
+    let read = |name: &str| std::fs::read_to_string(home.work_dir().join(name)).unwrap();
+    assert_eq!(read("aw.toml"), agent(), "no entry is added without its pin");
+    assert_eq!(read("aw.lock"), "not a lock");
+}
+
+#[test]
 fn inspect_shows_kinds_requests_and_tools() {
     let home = TestHome::new();
     let fs = component("aw-tools-fs");
