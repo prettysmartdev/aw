@@ -405,6 +405,8 @@ impl Session {
             ..
         } = self;
         let driver = driver.ok_or(EngineError::NoDriver)?;
+        // Also when the caller drops this future, as Ctrl-C does.
+        let _processes = core.services.processes.end_on_drop();
         core.services.run();
         core.graph.spawn(&mut core.tasks);
         // Before the driver runs: a tool name two hooks offer is refused
@@ -648,6 +650,7 @@ impl SessionBuilder<'_> {
             registry,
             manifest: manifest_sender,
             running: AtomicBool::new(false),
+            processes: crate::host::Processes::default(),
             guard: self.guard,
         });
         let graph = Graph::link(

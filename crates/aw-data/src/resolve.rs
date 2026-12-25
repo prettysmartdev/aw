@@ -10,6 +10,7 @@ use crate::config::{ConfigPath, ResolvedConfig, UnsetVariables};
 use crate::defaults::{DefaultHook, Defaults};
 use crate::digest::Digest;
 use crate::env::ProcessEnv;
+use crate::fs::Links;
 use crate::home::AwHome;
 use crate::layers::{Layer, LayerHook, UserLayer, merge};
 use crate::manifest::{
@@ -475,6 +476,12 @@ impl ResolvedManifest {
     /// they approve it (`security.md` rule 26).
     pub fn needs_approval(&self) -> bool {
         self.needs_approval
+    }
+
+    /// Which links aw writes through when it writes the manifest file or
+    /// its lock.
+    pub fn links(&self) -> Links {
+        Links::of_manifest(self.needs_approval)
     }
 
     /// Logging settings.

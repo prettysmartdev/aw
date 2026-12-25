@@ -1172,6 +1172,68 @@ fn a_program_tool_passes_each_argument_through_no_shell() {
     assert!(!home.work_dir().join("pwned").exists(), "no shell ran the arguments");
 }
 
+/// Runs `commands` one after the other through `aw-tools-shell`, each for
+/// at most `limit_ms`, and returns the trace of their results.
+fn shell_calls(home: &TestHome, limit_ms: u64, commands: &[&str]) -> Vec<String> {
+    let calls: Vec<_> = commands
+        .iter()
+        .map(|command| serde_json::json!({"name": "shell", "arguments": {"command": command}}))
+        .collect();
+    let manifest = format!(
+        "{MANIFEST_HEADER}{}{}\n[[hook]]\nname = \"shell\"\nkind = \"tools\"\npath = '{}'\npermissions = {{ process = [\"sh\"], env = [\"PATH\"], fs = [{{ host = \"{{cwd}}\", mode = \"rw\" }}] }}\nlimits = {{ call_timeout_ms = {limit_ms} }}\n",
+        allow_gate(),
+        hook(
+            "driver",
+            "driver",
+            "driver",
+            &format!("config = {{ tool_calls = '{}' }}", serde_json::Value::from(calls))
+        ),
+        component("aw-tools-shell").display(),
+    );
+    let env = home.env().with_var("PATH", "/usr/bin:/bin");
+    let manifest = home.resolve_with(&manifest, Default::default(), &env);
+    home.run_in(&manifest, &env).trace()
+}
+
+/// A shell command that ends answers at once with its output, and the job
+/// it left in the background runs on.
+#[test]
+fn a_shell_command_leaves_its_background_job_running() {
+    let home = TestHome::new();
+    let trace = shell_calls(
+        &home,
+        60_000,
+        &[
+            // The job gives up after ten seconds without `go`, which only
+            // the next call makes.
+            "i=0; (while [ ! -e go ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -e go ] && touch late) & echo started",
+            "touch go; i=0; while [ ! -e late ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -e late ] && echo running",
+        ],
+    );
+    assert_eq!(trace, ["call shell: ok: started", "call shell: ok: running"]);
+}
+
+/// A shell command past its deadline is killed with what it started: the
+/// process that would write `late` does not get to.
+#[test]
+fn a_shell_command_past_its_deadline_is_killed_with_what_it_started() {
+    let home = TestHome::new();
+    let trace = shell_calls(
+        &home,
+        1_000,
+        &[
+            "echo started; (i=0; while [ ! -e go ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; touch late) | cat",
+            "touch go; sleep 0.5; [ -e late ] || echo nothing",
+        ],
+    )
+    .join("\n");
+    assert!(
+        trace.starts_with("call shell: error: started\n[timed out after 1s: the command was killed;"),
+        "{trace}"
+    );
+    assert!(trace.ends_with("call shell: ok: nothing"), "{trace}");
+}
+
 /// `manifest_reference` tells the model every key a `[[hook]]` table, its
 /// `permissions` and its `limits` take, from the running aw: the log that
 /// prompted it had a model that knew the shell's config keys but not

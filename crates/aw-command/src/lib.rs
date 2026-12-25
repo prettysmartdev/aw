@@ -45,6 +45,7 @@ mod reload;
 mod resume;
 mod run;
 mod settings;
+mod structured;
 mod style;
 mod target;
 mod terminal_state;
@@ -84,6 +85,7 @@ pub use new::{Created, NewCommand, NewCommandBuilder, SCAFFOLD_KINDS};
 pub use reload::{ApprovalLine, ApprovalRequest, ReloadApproval};
 pub use run::{RunCommand, RunCommandBuilder, RunFrontend, RunOutcome};
 pub use settings::{ComponentFlag, component_flags};
+pub use structured::{ComponentSource, Permission, SecretReference, SettingValue, SetupPreset};
 pub use style::{ColorChoice, OutputStyle};
 pub use target::ManifestTarget;
 pub use terminal_state::{

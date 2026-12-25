@@ -507,14 +507,15 @@ impl Reloader<'_> {
             }
             Some(_) => None,
         };
-        let written = aw_data::rewrite_atomic(path, text.as_bytes())
+        let links = batch.manifest.links();
+        let written = aw_data::rewrite_atomic(path, text.as_bytes(), links)
             .map_err(AwError::io(FileAction::Write, path))
             .and_then(|()| match batch.lock_changed {
-                true => batch.lock.save(&aw_data::lock_path(path)).map_err(AwError::from),
+                true => batch.lock.save(&aw_data::lock_path(path), links).map_err(AwError::from),
                 false => Ok(()),
             });
         if let Err(error) = written {
-            let _ = aw_data::rewrite_atomic(path, base.as_bytes());
+            let _ = aw_data::rewrite_atomic(path, base.as_bytes(), links);
             if let Some(number) = backup {
                 let _ = history.remove(number);
             }

@@ -553,6 +553,113 @@ fn settling_during_cancellation_does_not_spare_a_retained_child() {
     });
 }
 
+/// The `run` tool, which starts `/bin/sh` and waits for it at most
+/// `limit_ms`, and for its output.
+fn shell(limit_ms: u64) -> String {
+    hook(
+        "sandbox",
+        "tools",
+        "sandbox",
+        &format!(
+            "permissions = {{ process = ['/bin/sh'], fs = [{{ host = '{{cwd}}', guest = '/work', mode = 'rw' }}] }}\nlimits = {{ call_timeout_ms = {limit_ms} }}"
+        ),
+    )
+}
+
+/// A call of [`shell`]'s tool with the command line `script`.
+fn sh(script: &str) -> ToolCall {
+    let arguments = serde_json::json!({"program": "/bin/sh", "args": ["-c", script]});
+    call("1", "run", &arguments.to_string())
+}
+
+/// A command whose own child would write `late` once `go` exists, or gives
+/// up after 20 seconds, and that waits for it.
+const WAITS_FOR_ITS_CHILD: &str = "i=0; (while [ ! -e go ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; \
+     echo more; echo more >&2; touch late) & echo $! > job; echo started; wait";
+
+/// As [`WAITS_FOR_ITS_CHILD`], but ends at once and leaves its child.
+fn leaves_its_child() -> String {
+    WAITS_FOR_ITS_CHILD.replace("; wait", "")
+}
+
+/// Whether `late` is written soon after the job is told to go on.
+async fn job_goes_on(home: &TestHome, limit: Duration) -> bool {
+    home.write("go", "");
+    let late = home.work_dir().join("late");
+    let asked = Instant::now();
+    while asked.elapsed() < limit {
+        if late.exists() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+#[test]
+fn a_timeout_kills_the_processes_the_command_started() {
+    block(async {
+        let home = TestHome::new();
+        let live = start(&home, &[shell(500)]).await;
+        let running = live.hook("sandbox").unwrap().start_tool(sh(WAITS_FOR_ITS_CHILD));
+        let result = running.result().await.unwrap().unwrap();
+        assert_eq!(text(&result), "timed out after 500 ms: started");
+        assert!(home.work_dir().join("job").exists());
+        assert!(!job_goes_on(&home, Duration::from_millis(500)).await);
+        live.stop().await;
+    });
+}
+
+#[test]
+fn a_cancelled_call_kills_the_processes_the_command_started() {
+    block(async {
+        let home = TestHome::new();
+        let live = start(&home, &[shell(60_000)]).await;
+        let running = live.hook("sandbox").unwrap().start_tool(sh(WAITS_FOR_ITS_CHILD));
+        pid(&home, "job").await;
+        drop(running);
+        // The fixture ignores the cancellation: the host kills after the
+        // grace.
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        assert!(!job_goes_on(&home, Duration::from_millis(500)).await);
+        live.stop().await;
+    });
+}
+
+#[test]
+fn a_command_that_ends_leaves_its_background_job_running_and_does_not_wait_for_it() {
+    block(async {
+        let home = TestHome::new();
+        let live = start(&home, &[shell(60_000)]).await;
+        let running = live.hook("sandbox").unwrap().start_tool(sh(&leaves_its_child()));
+        let result = running.result().await.unwrap().unwrap();
+        assert_eq!(text(&result), "exit 0: started");
+        // The job waits for `go`, so the call did not wait for the job. What
+        // the job still writes has somewhere to go, or it would be ended
+        // before it gets to `late`.
+        assert!(!home.work_dir().join("late").exists());
+        assert!(job_goes_on(&home, Duration::from_secs(10)).await);
+        live.stop().await;
+    });
+}
+
+#[test]
+fn everything_a_command_wrote_is_read_when_a_job_holds_its_output() {
+    block(async {
+        let home = TestHome::new();
+        let live = start(&home, &[shell(60_000)]).await;
+        let script = "i=0; (while [ ! -e go ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done) & head -c 300000 /dev/zero | tr '\\0' x; echo end";
+        for _ in 0..5 {
+            let running = live.hook("sandbox").unwrap().start_tool(sh(script));
+            let result = running.result().await.unwrap().unwrap();
+            assert_eq!(text(&result).len(), "exit 0: ".len() + 300_000 + "end".len());
+            assert!(text(&result).ends_with("xend"));
+        }
+        home.write("go", "");
+        live.stop().await;
+    });
+}
+
 #[test]
 fn a_child_never_outlives_its_instance() {
     block(async {

@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use aw_data::manifest::{Edit, NewHook, SourceRef, validate_name};
+use aw_data::manifest::{Edit, ManifestLock, NewHook, SourceRef, validate_name};
 use aw_data::{
-    AwHome, FileAction, HookKind, Lockfile, Manifest, ManifestError, ManifestLocator, ModelSetup, PathOverrides,
-    PermissionRequest, ProcessEnv, RolePaths, lock_path, merged_names,
+    AwHome, FileAction, HookKind, Links, LocatedManifest, Lockfile, Manifest, ManifestError, ManifestLocator,
+    ModelSetup, PermissionRequest, ProcessEnv, RolePaths, lock_path, merged_names,
 };
 use aw_engine::{ComponentInfo, EngineCatalog, ModelCatalog};
 
@@ -25,8 +25,8 @@ pub struct AddCommand {
     env: ProcessEnv,
     home: AwHome,
     source: ComponentArg,
-    overrides: PathOverrides,
-    manifest: PathBuf,
+    target: ManifestTarget,
+    located: LocatedManifest,
     kind: Option<HookKind>,
     name: String,
     grant_requested: bool,
@@ -37,7 +37,7 @@ impl std::fmt::Debug for AddCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AddCommand")
             .field("source", &self.source)
-            .field("manifest", &self.manifest)
+            .field("manifest", &self.located.path)
             .field("kind", &self.kind)
             .field("name", &self.name)
             .finish_non_exhaustive()
@@ -77,7 +77,7 @@ pub struct Added {
 impl AddCommand {
     /// The environment it runs in and the manifest it uses.
     pub(crate) fn manifest_in(&self) -> (&ProcessEnv, &std::path::Path) {
-        (&self.env, &self.manifest)
+        (&self.env, &self.located.path)
     }
 
     /// Starts building `aw add <source>` in `env`, where `source` is a
@@ -107,10 +107,10 @@ impl AddCommand {
             &[],
         )?
         .text;
-        let added = Manifest::parse(aw_data::SourceFile::new(&self.manifest, text.clone()))
-            .map_err(|error| name_taken(error, &hook.name, &self.manifest))?;
+        let added = Manifest::parse(aw_data::SourceFile::new(&self.located.path, text.clone()))
+            .map_err(|error| name_taken(error, &hook.name, &self.located.path))?;
         merged_names(&added, &aw_data::Defaults::builtin(&self.env))
-            .map_err(|error| name_taken(error, &hook.name, &self.manifest))?;
+            .map_err(|error| name_taken(error, &hook.name, &self.located.path))?;
         Ok(text)
     }
 
@@ -120,8 +120,14 @@ impl AddCommand {
     /// with the model picked from those the hook lists, and the grants it
     /// needs, offered for consent.
     pub async fn run_with_frontend(self, frontend: &mut dyn AddFrontend) -> Result<Added, AwError> {
-        let manifest = Manifest::load(&self.manifest)?;
-        let paths = RolePaths::resolve(&self.home, &self.overrides, &self.env, &manifest.paths, &manifest.log);
+        let manifest = Manifest::load(&self.located.path)?;
+        let paths = RolePaths::resolve(
+            &self.home,
+            &self.target.overrides,
+            &self.env,
+            &manifest.paths,
+            &manifest.log,
+        );
         let loaded = self.source.load(&self.env, || Ok(paths.clone()), frontend).await?;
         let info = loaded.info;
         let kinds = joined_kinds(&info, self.kind)?;
@@ -196,15 +202,26 @@ impl AddCommand {
             grants,
             add_dirs: None,
         };
+        // The file may have changed since it was first read, while the user
+        // was asked or a component fetched: the hook is added to the file as
+        // it is now, which no other aw edits meanwhile.
+        let _lock = ManifestLock::try_acquire(&self.located.path)
+            .map_err(AwError::io(FileAction::Lock, &self.located.path))?
+            .ok_or_else(|| AwError::ManifestConflict {
+                path: self.located.path.clone(),
+                held: true,
+            })?;
+        let manifest = Manifest::load(&self.located.path)?;
         let text = self.added(&manifest, &hook)?;
         // Before the manifest is written: a lock that cannot be read must
         // not leave the new entry behind unpinned.
-        let lock_path = lock_path(&self.manifest);
+        let lock_path = lock_path(&self.located.path);
         let mut lock = Lockfile::load(&lock_path)?;
-        aw_data::rewrite_atomic(&self.manifest, text.as_bytes())
-            .map_err(AwError::io(FileAction::Write, &self.manifest))?;
+        let links = Links::of_manifest(self.target.needs_approval(&self.located, &manifest, &self.home));
+        aw_data::rewrite_atomic(&self.located.path, text.as_bytes(), links)
+            .map_err(AwError::io(FileAction::Write, &self.located.path))?;
         lock.set(&hook.name, hook.source.written(), info.digest);
-        lock.save(&lock_path)?;
+        lock.save(&lock_path, links)?;
         let granted = if hook.grants.is_empty() {
             "no permissions".to_string()
         } else {
@@ -220,7 +237,7 @@ impl AddCommand {
             text: format!(
                 "added as {} hook to {}",
                 kinds_phrase(&kinds),
-                display_path(&self.manifest, &self.env)
+                display_path(&self.located.path, &self.env)
             ),
             detail: Some(format!("sha256:{}, granted {granted}", info.digest.short())),
         });
@@ -229,7 +246,7 @@ impl AddCommand {
         }
         Ok(Added {
             hook,
-            manifest: self.manifest,
+            manifest: self.located.path,
         })
     }
 
@@ -463,8 +480,8 @@ impl AddCommandBuilder {
             env: self.env,
             home,
             source,
-            overrides: self.target.overrides,
-            manifest: located.path,
+            target: self.target,
+            located,
             kind: self.kind,
             name,
             grant_requested: self.grant_requested,

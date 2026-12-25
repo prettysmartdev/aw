@@ -75,7 +75,7 @@ impl UpdateCommand {
         if !prepared.lock_changed() {
             return Ok(UpdateOutcome { changed: 0 });
         }
-        lock.save(&lock_path)?;
+        lock.save(&lock_path, self.manifest.links())?;
         // The pins the user just asked for are part of what is approved.
         self.manifest.pin(&lock);
         crate::trust::remember(&self.env, &self.manifest);

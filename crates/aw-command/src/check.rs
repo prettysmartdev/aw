@@ -14,6 +14,7 @@ use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Notice, Status, StatusKind, count};
 use crate::prepare::prepare;
 use crate::settings::settings_of;
+use crate::structured::{Permission, SecretReference, SettingValue};
 use crate::target::{ManifestTarget, ResolveInputs};
 use crate::trust::Standing;
 
@@ -47,6 +48,8 @@ pub struct CheckCommandBuilder {
 pub struct CheckReport {
     /// The manifest, as the user knows its path.
     pub manifest: String,
+    /// The manifest's absolute path.
+    pub manifest_path: String,
     /// Whether the user approved it, when it is a manifest aw asks about
     /// before it runs (one not chosen with `-m` or by name); none for a
     /// manifest the user chose.
@@ -92,20 +95,37 @@ pub struct CheckedHook {
     /// The kinds whose stacks it joins, each with its stack when not
     /// `main`: `model`, `output, prompt` or `model/cheap`.
     pub kind: String,
+    /// Those kinds; none when they are not known, because the component
+    /// was not loaded and the manifest does not write them.
+    pub kinds: Option<Vec<String>>,
+    /// The stack it is in, of each of its kinds.
+    pub stack: String,
     /// The short digest of its component; empty when the component was
     /// not loaded ([`Approval::NotApproved`]).
     pub digest: String,
+    /// The SHA-256 of its component; none when it was not loaded.
+    pub sha256: Option<String>,
     /// What it is granted, one capability each; empty when nothing.
     pub grants: Vec<String>,
+    /// What it is granted, field by field, in the same order.
+    pub granted_permissions: Vec<Permission>,
     /// What its component asks for and the manifest does not grant.
     pub ungranted: Vec<String>,
+    /// The same, field by field, in the same order; none when the component
+    /// was not loaded.
+    pub ungranted_permissions: Option<Vec<Permission>>,
     /// Its settings, one each: `key = value (where from)`, with the flag
     /// and command that change it.
     pub settings: Vec<String>,
+    /// Its settings, field by field, in the same order; none when the
+    /// component was not loaded.
+    pub setting_values: Option<Vec<SettingValue>>,
     /// Every secret reference in its config, one each, by its full path:
     /// `config headers."api.github.com".Authorization reads $GH_TOKEN`.
     /// The variables' values are never shown.
     pub references: Vec<String>,
+    /// Those references, field by field, in the same order.
+    pub secret_references: Vec<SecretReference>,
     /// The plugin it comes from, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
@@ -181,45 +201,52 @@ impl CheckCommand {
             .manifest
             .hooks()
             .iter()
-            .map(|hook| CheckedHook {
-                name: hook.name.clone(),
-                kind: match hook.stack.as_str() {
-                    "main" => hook.kinds_text(),
-                    stack => hook
-                        .kinds
-                        .iter()
-                        .map(|kind| format!("{kind}/{stack}"))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                },
-                digest: prepared.digest(&hook.name).map(Digest::short).unwrap_or_default(),
-                grants: grants(hook, &self.env),
-                ungranted: prepared
+            .map(|hook| {
+                let (grants, granted_permissions) = grants(hook, &self.env).into_iter().unzip();
+                let ungranted: Vec<&PermissionRequest> = prepared
                     .metadata(&hook.name)
                     .map(|metadata| {
                         metadata
                             .permissions
                             .iter()
                             .filter(|request| !request.is_granted(&hook.grants))
-                            .map(ToString::to_string)
                             .collect()
                     })
-                    .unwrap_or_default(),
-                settings: settings
-                    .all()
-                    .iter()
-                    .filter(|setting| setting.hook == hook.name)
-                    .map(|setting| setting_line(&settings, setting))
-                    .collect(),
-                references: references(hook),
-                plugin: match &hook.origin {
-                    HookOrigin::Plugin { plugin, .. } => Some(plugin.clone()),
-                    _ => None,
-                },
+                    .unwrap_or_default();
+                let own = || settings.all().iter().filter(|setting| setting.hook == hook.name);
+                CheckedHook {
+                    name: hook.name.clone(),
+                    kind: match hook.stack.as_str() {
+                        "main" => hook.kinds_text(),
+                        stack => hook
+                            .kinds
+                            .iter()
+                            .map(|kind| format!("{kind}/{stack}"))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    },
+                    kinds: Some(hook.kinds.iter().map(ToString::to_string).collect()),
+                    stack: hook.stack.to_string(),
+                    digest: prepared.digest(&hook.name).map(Digest::short).unwrap_or_default(),
+                    sha256: prepared.digest(&hook.name).map(ToString::to_string),
+                    grants,
+                    granted_permissions,
+                    ungranted_permissions: Some(ungranted.iter().map(|request| Permission::from(*request)).collect()),
+                    ungranted: ungranted.iter().map(ToString::to_string).collect(),
+                    settings: own().map(|setting| setting_line(&settings, setting)).collect(),
+                    setting_values: Some(own().map(|setting| setting_value(&settings, setting, hook)).collect()),
+                    references: references(hook),
+                    secret_references: SecretReference::all(hook),
+                    plugin: match &hook.origin {
+                        HookOrigin::Plugin { plugin, .. } => Some(plugin.clone()),
+                        _ => None,
+                    },
+                }
             })
             .collect();
         let report = CheckReport {
             manifest: display_path(self.manifest.manifest_path(), &self.env),
+            manifest_path: self.manifest.manifest_path().to_string_lossy().into_owned(),
             approval,
             hooks,
             unset,
@@ -284,18 +311,26 @@ impl CheckCommand {
                         stack => format!("{kind}/{stack}"),
                     })
                     .collect();
+                let (grants, granted_permissions) = grants(hook, &self.env).into_iter().unzip();
                 CheckedHook {
                     name: hook.name.clone(),
+                    kinds: (!kinds.is_empty()).then(|| hook.declared_kinds.iter().map(ToString::to_string).collect()),
+                    stack: hook.stack.to_string(),
                     kind: if kinds.is_empty() {
                         "(not known)".to_string()
                     } else {
                         kinds.join(", ")
                     },
                     digest: String::new(),
-                    grants: grants(hook, &self.env),
+                    sha256: None,
+                    grants,
+                    granted_permissions,
                     ungranted: Vec::new(),
+                    ungranted_permissions: None,
                     settings: Vec::new(),
+                    setting_values: None,
                     references: references(hook),
+                    secret_references: SecretReference::all(hook),
                     plugin: match &hook.origin {
                         HookOrigin::Plugin { plugin, .. } => Some(plugin.clone()),
                         _ => None,
@@ -305,6 +340,7 @@ impl CheckCommand {
             .collect();
         let report = CheckReport {
             manifest: display_path(self.manifest.manifest_path(), &self.env),
+            manifest_path: self.manifest.manifest_path().to_string_lossy().into_owned(),
             approval: Some(Approval::NotApproved),
             hooks,
             unset,
@@ -339,6 +375,20 @@ fn setting_line(settings: &Settings, setting: &Setting) -> String {
     line
 }
 
+/// `setting` of `hook`, field by field: what [`setting_line`] says.
+fn setting_value(settings: &Settings, setting: &Setting, hook: &ResolvedHook) -> SettingValue {
+    let current = settings.current(setting);
+    let secret = setting.decl.secret || hook.config.is_secret(&setting.decl.key);
+    SettingValue {
+        key: setting.decl.key.clone(),
+        source: current.as_ref().map(|current| current.layer.to_string()),
+        value: current.filter(|_| !secret).map(|current| current.text),
+        secret,
+        flag: setting.flag.clone(),
+        command: setting.command.clone().filter(|_| setting.runtime),
+    }
+}
+
 /// Each secret reference in `hook`'s config, by its full path, in path
 /// order.
 fn references(hook: &ResolvedHook) -> Vec<String> {
@@ -348,48 +398,50 @@ fn references(hook: &ResolvedHook) -> Vec<String> {
         .collect()
 }
 
-fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<String> {
+/// What `hook` is granted, one capability each: as a person reads it, and
+/// field by field.
+fn grants(hook: &ResolvedHook, env: &ProcessEnv) -> Vec<(String, Permission)> {
     let dir = |preopen: &Preopen| {
         let mode = preopen.mode.as_text();
         let host = display_path(&preopen.host, env);
-        if preopen.host.to_str() == Some(preopen.guest.as_str()) {
+        let text = if preopen.host.to_str() == Some(preopen.guest.as_str()) {
             // Seen at its host path.
             format!("fs {host} ({mode})")
         } else {
             format!("fs {} = {host} ({mode})", preopen.guest)
-        }
+        };
+        (text, Permission::granted(preopen))
     };
     // The opt-in to `--add-dir`, then the directories it stands for.
     let of = |added: bool| hook.grants.fs.iter().filter(move |preopen| preopen.added == added);
-    let fs = of(false)
-        .map(dir)
-        .chain(hook.grants.add_dirs.map(Grants::add_dirs_text))
-        .chain(of(true).map(dir));
-    let http = hook
+    let add_dirs = hook
         .grants
-        .http
-        .iter()
-        .map(|grant| PermissionRequest::Http(grant.clone()).to_string());
-    let schemes = hook.grants.schemes.iter().map(|scheme| format!("scheme {scheme}"));
-    let vars = hook.grants.env.iter().map(|name| format!("env {name}"));
-    let programs = hook.grants.process.iter().map(|program| format!("process {program}"));
-    let conversation =
-        (hook.grants.conversation == ConversationAccess::Write).then(|| "conversation write".to_string());
-    let status = (hook.grants.status > 0).then(|| PermissionRequest::Status(hook.grants.status).to_string());
-    let terminal = hook.grants.terminal.then(|| PermissionRequest::Terminal.to_string());
-    let manifest = hook.grants.manifest.then(|| PermissionRequest::Manifest.to_string());
-    let suggest = hook.grants.suggest.then(|| PermissionRequest::Suggest.to_string());
-    let stdio = hook.grants.stdio.then(|| PermissionRequest::Stdio.to_string());
-    fs.chain(http)
+        .add_dirs
+        .map(|mode| (Grants::add_dirs_text(mode), Permission::AddDir { mode: mode.as_text() }));
+    let grants = &hook.grants;
+    let http = grants.http.iter().cloned().map(PermissionRequest::Http);
+    let schemes = grants.schemes.iter().cloned().map(PermissionRequest::Scheme);
+    let vars = grants.env.iter().cloned().map(PermissionRequest::Env);
+    let programs = grants.process.iter().cloned().map(PermissionRequest::Process);
+    let others = [
+        (grants.conversation == ConversationAccess::Write).then_some(PermissionRequest::ConversationWrite),
+        (grants.status > 0).then_some(PermissionRequest::Status(grants.status)),
+        grants.terminal.then_some(PermissionRequest::Terminal),
+        grants.manifest.then_some(PermissionRequest::Manifest),
+        grants.suggest.then_some(PermissionRequest::Suggest),
+        grants.stdio.then_some(PermissionRequest::Stdio),
+    ];
+    let named = http
         .chain(schemes)
         .chain(vars)
         .chain(programs)
-        .chain(conversation)
-        .chain(status)
-        .chain(terminal)
-        .chain(manifest)
-        .chain(suggest)
-        .chain(stdio)
+        .chain(others.into_iter().flatten())
+        .map(|request| (request.to_string(), Permission::from(&request)));
+    of(false)
+        .map(dir)
+        .chain(add_dirs)
+        .chain(of(true).map(dir))
+        .chain(named)
         .collect()
 }
 
@@ -453,7 +505,11 @@ mod tests {
                 ..ManifestTarget::default()
             };
             let manifest = target.resolve_with(&env, Defaults::new(Vec::new())).unwrap();
-            grants(&manifest.hooks()[0], &env)
+            let (lines, permissions): (Vec<String>, Vec<Permission>) =
+                grants(&manifest.hooks()[0], &env).into_iter().unzip();
+            assert_eq!(lines.len(), permissions.len());
+            assert!(permissions.contains(&Permission::AddDir { mode: "read-write" }));
+            lines
         };
         const OPT_IN: &str = "fs any directory given with --add-dir (read-write)";
         assert_eq!(lines(&[]), ["fs . (read-only)", OPT_IN, "env LANG"]);

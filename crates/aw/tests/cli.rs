@@ -209,6 +209,44 @@ fn errors_render_with_code_pointer_and_fix() {
 }
 
 #[test]
+fn a_changed_sha256_is_fixed_in_the_manifest_and_then_in_the_lock() {
+    let home = TestHome::new();
+    let write = |component_name: &str, digest: &str| {
+        let bytes = std::fs::read(aw_test::fixture(component_name)).unwrap();
+        std::fs::write(home.work_dir().join("driver.wasm"), bytes).unwrap();
+        home.write(
+            "aw.toml",
+            &format!("{MANIFEST_HEADER}[[hook]]\nname = \"driver\"\npath = \"driver.wasm\"\nsha256 = \"{digest}\"\n"),
+        );
+    };
+    let run = |args: &[&str]| transcript(&home, aw(&home).args(args));
+    /// The digest the fix of an AW0302 says to write.
+    fn suggested(text: &str) -> String {
+        assert!(text.contains("error[AW0302]"), "{text}");
+        let line = text.lines().find_map(|line| line.trim().strip_prefix("sha256 = \""));
+        line.unwrap().trim_end_matches('"').to_string()
+    }
+    write("driver", &"0".repeat(64));
+    let text = run(&["run"]);
+    snapshot!("sha256_mismatch", text);
+    let first = suggested(&text);
+    write("driver", &first);
+    assert!(run(&["run"]).starts_with("exit: 0\n"));
+
+    // The component changes: following the fix, both pins move.
+    write("step-driver", &first);
+    let second = suggested(&run(&["check"]));
+    write("step-driver", &second);
+    let text = run(&["check"]);
+    assert!(
+        text.contains("error[AW0301]"),
+        "the lock still pins the old one: {text}"
+    );
+    assert!(run(&["update"]).starts_with("exit: 0\n"));
+    assert!(run(&["check"]).starts_with("exit: 0\n"));
+}
+
+#[test]
 fn wasi_0_2_components_are_rejected() {
     let home = TestHome::new();
     let component = home.work_dir().join("old.wasm");
@@ -219,6 +257,10 @@ fn wasi_0_2_components_are_rejected() {
         &format!("{MANIFEST_HEADER}[[hook]]\nname = \"driver\"\nkind = \"driver\"\npath = \"old.wasm\"\n"),
     );
     snapshot!("wasi_0_2", transcript(&home, aw(&home).arg("run")));
+    snapshot!(
+        "wasi_0_2_inspect",
+        transcript(&home, aw(&home).args(["inspect", "old.wasm"]))
+    );
 }
 
 #[test]

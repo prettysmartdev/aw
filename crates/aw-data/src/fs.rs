@@ -14,13 +14,35 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_through(path, bytes, false, None)
 }
 
+/// Which links to a regular file [`rewrite_atomic`] writes through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Links {
+    /// Those that lead to a file in the link's own directory, or below it.
+    Within,
+    /// All of them.
+    Anywhere,
+}
+
+impl Links {
+    /// Those followed for a manifest and its lock:
+    /// [`Anywhere`](Self::Anywhere) for one the user chose,
+    /// [`Within`](Self::Within) for one that needs approval
+    /// ([`LocatedManifest::needs_approval`](crate::LocatedManifest)).
+    pub fn of_manifest(needs_approval: bool) -> Self {
+        match needs_approval {
+            true => Links::Within,
+            false => Links::Anywhere,
+        }
+    }
+}
+
 /// [`write_atomic`] for a file the user keeps, a manifest or its lock: what
 /// it holds changes, not what it is. The file keeps its permissions. A link
-/// to a regular file in its own directory, or below it, stays a link, and
-/// that file is replaced. Any other link is replaced by the file, as
+/// to a regular file that `links` follows stays a link, and that file is
+/// replaced. Any other link is replaced by the file, as
 /// [`write_atomic`] does: a manifest can come with a project, and a link in
 /// it must not make aw write a file somewhere else.
-pub fn rewrite_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn rewrite_atomic(path: &Path, bytes: &[u8], links: Links) -> io::Result<()> {
     let Ok(metadata) = std::fs::metadata(path) else {
         return write_atomic(path, bytes);
     };
@@ -34,7 +56,7 @@ pub fn rewrite_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     let target = path.canonicalize()?;
     let dir = path.parent().unwrap_or(Path::new(".")).canonicalize()?;
-    if target.starts_with(&dir) {
+    if links == Links::Anywhere || target.starts_with(&dir) {
         write_through(&target, bytes, false, keep)
     } else {
         write_through(path, bytes, false, keep)
@@ -228,7 +250,7 @@ mod tests {
         symlink("kept/aw.toml", &link).unwrap();
         for mode in [0o600, 0o640, 0o666] {
             std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(mode)).unwrap();
-            rewrite_atomic(&link, format!("mode {mode:o}").as_bytes()).unwrap();
+            rewrite_atomic(&link, format!("mode {mode:o}").as_bytes(), Links::Within).unwrap();
             assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("kept/aw.toml"));
             assert_eq!(std::fs::read(&kept).unwrap(), format!("mode {mode:o}").as_bytes());
             assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, mode);
@@ -243,7 +265,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_that_leads_out_of_its_directory_is_replaced_and_its_file_left_alone() {
+    fn a_link_that_leads_out_of_its_directory_is_written_through_only_when_followed_anywhere() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = tempfile::tempdir().unwrap();
         let other = dir.path().join("other/aw.toml");
@@ -252,8 +274,12 @@ mod tests {
         std::fs::create_dir(dir.path().join("project")).unwrap();
         let link = dir.path().join("project/aw.toml");
         symlink("../other/aw.toml", &link).unwrap();
-        rewrite_atomic(&link, b"text").unwrap();
-        assert_eq!(std::fs::read(&other).unwrap(), b"other");
+        rewrite_atomic(&link, b"anywhere", Links::Anywhere).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("../other/aw.toml"));
+        assert_eq!(std::fs::read(&other).unwrap(), b"anywhere");
+        assert_eq!(other.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        rewrite_atomic(&link, b"text", Links::Within).unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"anywhere");
         assert!(std::fs::symlink_metadata(&link).unwrap().is_file());
         assert_eq!(std::fs::read(&link).unwrap(), b"text");
         assert_eq!(link.metadata().unwrap().permissions().mode() & 0o777, 0o600);
@@ -262,14 +288,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn rewriting_a_link_to_no_file_replaces_the_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let link = dir.path().join("aw.lock");
-        let nowhere = dir.path().join("elsewhere");
-        std::os::unix::fs::symlink(&nowhere, &link).unwrap();
-        rewrite_atomic(&link, b"text").unwrap();
-        assert!(!nowhere.exists(), "nothing is created where the link pointed");
-        assert!(std::fs::symlink_metadata(&link).unwrap().is_file());
-        assert_eq!(std::fs::read(&link).unwrap(), b"text");
+        for links in [Links::Within, Links::Anywhere] {
+            let dir = tempfile::tempdir().unwrap();
+            let link = dir.path().join("aw.lock");
+            let nowhere = dir.path().join("elsewhere");
+            std::os::unix::fs::symlink(&nowhere, &link).unwrap();
+            rewrite_atomic(&link, b"text", links).unwrap();
+            assert!(!nowhere.exists(), "nothing is created where the link pointed");
+            assert!(std::fs::symlink_metadata(&link).unwrap().is_file());
+            assert_eq!(std::fs::read(&link).unwrap(), b"text");
+        }
     }
 
     #[test]

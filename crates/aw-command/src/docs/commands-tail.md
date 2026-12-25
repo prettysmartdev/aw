@@ -4,6 +4,45 @@ Results go to stdout; progress, warnings and errors go to stderr. Nothing is pri
 
 Colour follows `--color`, then `NO_COLOR` (disables), then `CLICOLOR_FORCE` (enables), then whether the stream is a terminal. Symbols fall back to ASCII when the locale is not UTF-8.
 
+`aw inspect` runs a component that joins the `tools` stack, without config or grants, to list its tools. When that fails, for example because the component needs config, aw warns with the cause and shows the rest; `--json` then gives `null` for `tools`, and `[]` for a component that offers none.
+
+### JSON of `aw check` and `aw inspect`
+
+Some fields of `aw check --json` and `aw inspect --json` hold text written for people. Beside each is a field for programs. The text fields will be removed in a later release, so read these instead:
+
+| Command | Text field | Read instead |
+|---|---|---|
+| `aw check` | `manifest` | `manifest_path`: the absolute path |
+| | `hooks[].kind` | `hooks[].kinds`, a list, and `hooks[].stack` |
+| | `hooks[].digest` | `hooks[].sha256`: the whole digest |
+| | `hooks[].grants[]` | `hooks[].granted_permissions[]`: permissions, as below |
+| | `hooks[].ungranted[]` | `hooks[].ungranted_permissions[]`: permissions |
+| | `hooks[].settings[]` | `hooks[].setting_values[]`: `{ key, value, secret, source, flag, command }`; `value` is `null` when the setting is not set or `secret` is true, and `source` is `default`, `manifest` or `null` |
+| | `hooks[].references[]` | `hooks[].secret_references[]`: `{ var, path }` |
+| `aw inspect` | `path` | `source`: `{ "kind": "file", "path" }` with the absolute path, or `{ "kind": "registry", "source" }` |
+| | `world` | `hooks_version`: the version of the `aw:hooks` package |
+| | `requested[]` | `requested_permissions[]`: permissions |
+| | `setup[]` | `setup_presets[]`: `{ id, label, permissions, key_var }`; `key_var` is the variable the key is read from, or `null` |
+| | `tools[].description` | `tools[].full_description` |
+| | `settings[].takes`, `config[].takes` | `type`, as the component's [metadata](06-wit-interfaces.md) declares it, such as `"int"`, `{"list": "string"}` or `{"map": "secret"}`; the shape of a `"json"` setting is the `type` of the config key of the same name |
+| | `config[].default` | `default_value`, a JSON value, or `default_doc`, words for a default worked out at run time; the other is `null` |
+
+In the report of a manifest you have not approved, `sha256`, `ungranted_permissions` and `setting_values` are `null`, and so is `kinds` for a hook whose entry has no `kind`: nothing was loaded that says.
+
+A permission is an object with a `kind`:
+
+| `kind` | Other fields |
+|---|---|
+| `fs` | `host`, the absolute directory granted (left out of a request); `guest`, where the hook sees it, or `null`; `mode`: `read-only` or `read-write` |
+| `add-dir` | `mode`, for every directory given with `--add-dir` |
+| `http` | `host`, a name or a pattern such as `*.example.com`; `port`, or `null` for any |
+| `scheme` | `scheme`: `http` |
+| `env` | `var` |
+| `process` | `program` |
+| `conversation` | `access`: `write` |
+| `status` | `lines`, the most it may show |
+| `terminal`, `manifest`, `suggest`, `stdio` | none |
+
 ## Exit codes
 
 | Code | Meaning |

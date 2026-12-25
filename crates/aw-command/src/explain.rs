@@ -574,7 +574,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0235",
         summary: "the manifest changed on disk since the session loaded it",
-        explanation: r#"A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Try the edit again after the changed file reloads. aw asks first if the change widens what the agent can do."#,
+        explanation: r#"A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Try the edit again after the changed file reloads. aw asks first if the change widens what the agent can do. `aw add` fails with it too when another aw is editing the manifest: run it again once that edit is made."#,
     },
     ErrorDoc {
         code: "AW0236",
@@ -637,7 +637,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0302",
         summary: "a component does not match its sha256",
-        explanation: r#"A component's bytes do not match the `sha256` in its manifest entry (or, for a default hook, the digest the release pins). Update `sha256` if the change is expected."#,
+        explanation: r#"A component's bytes do not match the `sha256` in its manifest entry (or, for a default hook, the digest the release pins). If the change is expected, update `sha256`, then run `aw update` to pin the new digest in the lock file."#,
     },
     ErrorDoc {
         code: "AW0303",
@@ -647,7 +647,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0304",
         summary: "a WASI 0.2 component",
-        explanation: r#"The component targets WASI 0.2. aw runs WASI 0.3 components only; rebuild it for `wasm32-wasip3`."#,
+        explanation: r#"The component targets WASI 0.2. aw runs WASI 0.3 components only: build it as a WASI 0.3 component for the `wasm32-wasip3` target."#,
     },
     ErrorDoc {
         code: "AW0305",

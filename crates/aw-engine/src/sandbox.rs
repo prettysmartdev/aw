@@ -43,6 +43,9 @@ pub(crate) struct Services {
     /// Whether the driver runs the session, so an abort ends it; not when
     /// the hooks are called directly, as the test harness does.
     pub(crate) running: AtomicBool,
+    /// The programs the hooks started, to end what runs when the session
+    /// does.
+    pub(crate) processes: crate::host::Processes,
     /// Asked before an instance is made while the session runs.
     pub(crate) guard: Option<Arc<dyn InstanceGuard>>,
 }

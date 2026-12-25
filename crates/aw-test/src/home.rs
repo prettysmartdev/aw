@@ -355,7 +355,7 @@ pub(crate) async fn prepare(runtime: &Runtime, manifest: &mut ResolvedManifest) 
     let store = ComponentStore::new(runtime, manifest.paths());
     let prepared = store.prepare(manifest, &mut lock, LockPolicy::Verify, &mut ()).await?;
     if prepared.lock_changed() {
-        lock.save(&manifest.lock_path()).unwrap();
+        lock.save(&manifest.lock_path(), manifest.links()).unwrap();
     }
     Ok(prepared)
 }

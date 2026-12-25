@@ -2014,28 +2014,100 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
     assert_eq!(exit_code(&mut aw), 0);
 }
 
+/// Runs `aw add` for the file tools, writes `meanwhile` to the manifest while
+/// it asks what to grant them, and says yes.
+fn add_during(home: &TestHome, meanwhile: &str) -> Session {
+    home.write(
+        "aw.toml",
+        &format!("{MANIFEST_HEADER}{}", hook("driver", "driver", "driver", "")),
+    );
+    let tools = aw_test::component("aw-tools-fs");
+    let mut aw = spawn(home, &["add", tools.to_str().unwrap(), "--name", "files"]);
+    expect(&mut aw, "Grant `files` read-write access to the current directory");
+    expect(&mut aw, "No\r\n");
+    home.write("aw.toml", meanwhile);
+    aw.send("k\r").unwrap();
+    aw
+}
+
+#[test]
+fn a_hook_is_added_to_the_manifest_as_it_is_after_the_questions() {
+    let home = TestHome::new();
+    let changed = format!(
+        "{MANIFEST_HEADER}# changed meanwhile\n{}{}",
+        hook("driver", "driver", "driver", ""),
+        hook("gate", "gate", "gate", "")
+    );
+    let mut aw = add_during(&home, &changed);
+    expect(&mut aw, "added as a tools hook");
+    assert_eq!(exit_code(&mut aw), 0);
+    let written = manifest(&home);
+    let added = written.strip_prefix(&changed).expect("the change is kept as it is");
+    assert!(added.contains("name = \"files\""), "{written}");
+    assert!(
+        added.contains("fs = [{ host = \"{cwd}\", mode = \"rw\" }]"),
+        "{written}"
+    );
+    let lock = std::fs::read_to_string(home.work_dir().join("aw.lock")).unwrap();
+    assert!(lock.contains("hook = \"files\""), "{lock}");
+}
+
+#[test]
+fn a_hook_whose_name_was_taken_during_the_questions_is_not_added() {
+    let home = TestHome::new();
+    let changed = format!(
+        "{MANIFEST_HEADER}{}{}",
+        hook("driver", "driver", "driver", ""),
+        hook("files", "gate", "gate", "")
+    );
+    let mut aw = add_during(&home, &changed);
+    expect(&mut aw, "error[AW0124]: ");
+    expect(&mut aw, "already has a hook named `files`");
+    assert_eq!(exit_code(&mut aw), 2);
+    assert_eq!(manifest(&home), changed);
+    assert!(!home.work_dir().join("aw.lock").exists(), "nothing is pinned");
+}
+
 #[test]
 fn edits_to_a_linked_manifest_change_the_file_it_leads_to() {
+    // Beside the link for one aw found, anywhere for one the user picked.
+    edit_and_undo_through_a_link("work/kept.toml", &[], true);
+    edit_and_undo_through_a_link("dotfiles/kept.toml", &["-m", "aw.toml"], true);
+}
+
+#[test]
+fn edits_to_a_found_manifest_replace_a_link_that_leaves_its_directory() {
+    edit_and_undo_through_a_link("dotfiles/kept.toml", &[], false);
+}
+
+/// Edits and undoes the edit of a manifest that is a link to `kept`, in the
+/// temporary directory, in a chat started with `args`: with `follows`, the
+/// link stays and `kept` is written, else the file replaces the link and
+/// `kept` stays as it was.
+fn edit_and_undo_through_a_link(kept: &str, args: &[&str], follows: bool) {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let home = TestHome::new();
     let fake = FakeAnthropic::start([]);
     example(&home, &fake, &manifest_tools());
     let running = manifest(&home);
     let link = home.work_dir().join("aw.toml");
-    let kept = home.work_dir().join("kept.toml");
+    let kept = home.root().join(kept);
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
     std::fs::rename(&link, &kept).unwrap();
     std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
     symlink(&kept, &link).unwrap();
     let assert_kept = |text: &str| {
-        assert_eq!(std::fs::read_link(&link).unwrap(), kept, "still a link");
-        assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
-        assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_link(&link).ok(), follows.then(|| kept.clone()));
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), text);
+        assert_eq!(link.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let kept_text = if follows { text } else { &running };
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), kept_text);
     };
     fake.push([
         Reply::tool_use("manifest_remove_hook", serde_json::json!({"hook": "fs"})),
         Reply::fixture("done"),
     ]);
-    let mut aw = chat(&home);
+    let mut aw = spawn(&home, args);
     expect(&mut aw, PROMPT);
     aw.send("you do not need files\r").unwrap();
     expect(&mut aw, "manifest reloaded: fs removed");
@@ -2729,6 +2801,42 @@ fn ctrl_c_during_a_shell_call_kills_the_command_and_ends_the_turn() {
         resumed.ends_with("tool_result error \"[interrupted by the user]\"\nuser: text \"go on\""),
         "{resumed}"
     );
+}
+
+/// A command that writes the process id of one it started to `pid` and
+/// waits for it.
+const PARENT: &str = "sleep 30 & echo $! > pid; echo started; wait";
+
+/// Ctrl-C, which ends the call, and `SIGTERM`, which ends aw at once, both
+/// end what the command started too.
+#[test]
+fn an_interrupted_shell_call_ends_the_processes_its_command_started() {
+    for terminate in [false, true] {
+        let home = TestHome::new();
+        let fake = FakeAnthropic::start([Reply::tool_use("shell", serde_json::json!({"command": PARENT}))]);
+        example(&home, &fake, &shell_hook(60_000));
+        let mut aw = spawn_with(&home, &[], &SHELL_PATH);
+
+        expect(&mut aw, PROMPT);
+        aw.send("run it\r").unwrap();
+        answer(&mut aw, "Allow shell", "y");
+        expect(&mut aw, "  │ started");
+        let pid = sleeper(&home);
+        assert!(running(&pid));
+
+        if terminate {
+            aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+            assert_eq!(exit_code(&mut aw), 130);
+            gone_within(&pid, Duration::from_secs(1));
+        } else {
+            aw.send("\x03").unwrap();
+            gone_within(&pid, Duration::from_secs(1));
+            expect(&mut aw, PROMPT);
+            aw.send("\x04").unwrap();
+            expect(&mut aw, "session ");
+            assert_eq!(exit_code(&mut aw), 0);
+        }
+    }
 }
 
 #[test]

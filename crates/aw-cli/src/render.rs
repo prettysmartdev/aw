@@ -581,10 +581,10 @@ impl Painter {
         for (label, value) in report.fields() {
             field(&mut out, label, &value);
         }
-        if !report.tools.is_empty() {
+        if let Some(tools) = report.tools.as_ref().filter(|tools| !tools.is_empty()) {
             let _ = writeln!(out, "  {}", self.paint(Inspection::TOOLS, Paint::Dim));
-            let width = report.tools.iter().map(|tool| tool.name.len()).max().unwrap_or(0);
-            for tool in &report.tools {
+            let width = tools.iter().map(|tool| tool.name.len()).max().unwrap_or(0);
+            for tool in tools {
                 let _ = writeln!(
                     out,
                     "    {}  {}",

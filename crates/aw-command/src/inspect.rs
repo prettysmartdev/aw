@@ -1,15 +1,17 @@
 //! `aw inspect`: what a component is and asks for.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use aw_data::{ConfigType, HookKind, ProcessEnv, RolePaths};
 use aw_engine::ComponentInfo;
 use aw_engine::harness::Harness;
+use aw_engine::hooks::HookError;
 use serde::Serialize;
 
 use crate::component::ComponentArg;
 use crate::error::{AwError, display_path};
-use crate::frontend::Frontend;
+use crate::frontend::{Frontend, Notice};
+use crate::structured::{ComponentSource, Permission, SetupPreset};
 use crate::target::ManifestTarget;
 
 /// What `aw inspect` shows.
@@ -66,25 +68,33 @@ impl InspectCommandBuilder {
 pub struct Inspection {
     /// The file as the user knows its path, or the registry source.
     pub path: String,
+    /// Where it comes from: what [`path`](Self::path) shows.
+    pub source: ComponentSource,
     /// The SHA-256 of its bytes.
     pub sha256: String,
     /// Its size in bytes.
     pub size: u64,
     /// The `aw:hooks` package its hook interfaces are from.
     pub world: String,
+    /// The version of that package.
+    pub hooks_version: String,
     /// The hooks it exports.
     pub hooks: Vec<InspectedHook>,
     /// Every interface it imports.
     pub imports: Vec<String>,
     /// The permissions it asks for, one capability each.
     pub requested: Vec<String>,
+    /// The permissions it asks for, field by field, in the same order.
+    pub requested_permissions: Vec<Permission>,
     /// Its setup presets, one each: what `aw add` and `aw init` would let
     /// it contact and which variable it would read, as
     /// `Anthropic: api.anthropic.com:443 with $ANTHROPIC_API_KEY`.
     pub setup: Vec<String>,
-    /// The tools it offers, when it is a tools hook that lists them without
-    /// config.
-    pub tools: Vec<InspectedTool>,
+    /// Its setup presets, field by field, in the same order.
+    pub setup_presets: Vec<SetupPreset>,
+    /// The tools it offers, listed without config or grants: empty when it
+    /// is no tools hook or offers none, none when it could not list them.
+    pub tools: Option<Vec<InspectedTool>>,
     /// The settings it declares.
     pub settings: Vec<InspectedSetting>,
     /// The config keys it reads, without those aw sets itself; `None`
@@ -101,6 +111,10 @@ pub struct InspectedSetting {
     pub key: String,
     /// What it takes, as `a string` or `one of low, high`.
     pub takes: String,
+    /// Its type, as the component declares it: `"string"` or
+    /// `{"enum": ["low", "high"]}`.
+    #[serde(rename = "type")]
+    pub ty: serde_json::Value,
     /// Its default, as config holds it.
     pub default: Option<String>,
     /// The flag that sets it, without `--`.
@@ -140,9 +154,16 @@ pub struct InspectedConfigKey {
     pub key: String,
     /// What it takes, as `a list of strings`.
     pub takes: String,
+    /// Its type, as the component declares it: `{"list": "string"}`.
+    #[serde(rename = "type")]
+    pub ty: serde_json::Value,
     /// Its default as a manifest writes it, or in words when it is worked
     /// out at run time.
     pub default: Option<String>,
+    /// Its default, when it is fixed.
+    pub default_value: Option<serde_json::Value>,
+    /// Its default in words, when it is worked out at run time.
+    pub default_doc: Option<String>,
     /// Whether the hook cannot start without it.
     pub required: bool,
     /// Whether it takes a secret reference anywhere, written as
@@ -166,7 +187,10 @@ impl InspectedConfigKey {
         InspectedConfigKey {
             key: decl.key.clone(),
             takes: decl.ty.described(),
+            ty: decl.ty.declared(),
             default: decl.default_text(),
+            default_value: decl.default.clone(),
+            default_doc: decl.default_doc.clone(),
             required: decl.required,
             secret: decl.ty.takes_secrets(),
             secret_positions: decl.ty.secret_positions(&aw_data::ConfigPath::key(&decl.key)),
@@ -223,6 +247,8 @@ pub struct InspectedTool {
     pub name: String,
     /// The first sentence of its description.
     pub description: String,
+    /// Its whole description, as the model reads it.
+    pub full_description: String,
 }
 
 impl Inspection {
@@ -289,15 +315,33 @@ impl InspectCommand {
             .await?;
         let info = loaded.info;
         let tools = if info.hooks.iter().any(|hook| hook.kind == HookKind::Tools) {
-            tools(&loaded.file, Some(self.paths.cache_dir().to_path_buf())).await
+            match tools(&loaded.file, self.paths.cache_dir()).await {
+                Ok(tools) => Some(tools),
+                Err(reason) => {
+                    frontend.notice(Notice::Warning(format!(
+                        "could not list {}'s tools: {reason}",
+                        display_path(&info.path, &self.env)
+                    )));
+                    None
+                }
+            }
         } else {
-            Vec::new()
+            Some(Vec::new())
         };
         let report = Inspection {
             path: display_path(&info.path, &self.env),
+            source: match &self.component {
+                ComponentArg::File(path) => ComponentSource::File {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                ComponentArg::Registry { written, .. } => ComponentSource::Registry {
+                    source: written.clone(),
+                },
+            },
             sha256: info.digest.to_string(),
             size: info.size,
             world: format!("aw:hooks@{}", ComponentInfo::hooks_version()),
+            hooks_version: ComponentInfo::hooks_version().to_string(),
             hooks: info
                 .hooks
                 .iter()
@@ -308,6 +352,7 @@ impl InspectCommand {
                 .collect(),
             imports: info.imports.clone(),
             requested: info.metadata.permissions.iter().map(ToString::to_string).collect(),
+            requested_permissions: info.metadata.permissions.iter().map(Permission::from).collect(),
             setup: info
                 .metadata
                 .setup
@@ -319,6 +364,12 @@ impl InspectCommand {
                         crate::models::reach(preset, &self.env)
                     )
                 })
+                .collect(),
+            setup_presets: info
+                .metadata
+                .setup
+                .iter()
+                .map(|preset| SetupPreset::of(preset, &self.env))
                 .collect(),
             tools,
             settings: info
@@ -333,6 +384,7 @@ impl InspectCommand {
                         (aw_data::SettingType::Json, Some(ty)) => format!("{}, as JSON", ty.described()),
                         _ => decl.ty.expected(),
                     },
+                    ty: decl.ty.declared(),
                     default: decl.default.as_ref().map(aw_data::settings::encode),
                     flag: decl.flag.clone(),
                     command: decl.command.clone().filter(|_| decl.runtime),
@@ -359,29 +411,43 @@ impl InspectCommand {
 }
 
 /// The tools the component's tools hook lists, run without config or
-/// grants and caching compiled code in `cache`; none when it cannot list
+/// grants and caching compiled code in `cache`; else why it cannot list
 /// them that way.
-async fn tools(component: &Path, cache: Option<PathBuf>) -> Vec<InspectedTool> {
-    let Ok(mut harness) = Harness::load(component) else {
-        return Vec::new();
-    };
-    if let Some(cache) = cache {
-        harness = harness.cache_dir(cache);
-    }
-    let Ok(mut running) = harness.kind(HookKind::Tools).start().await else {
-        return Vec::new();
-    };
+async fn tools(component: &Path, cache: &Path) -> Result<Vec<InspectedTool>, String> {
+    let harness = Harness::load(component).map_err(|error| error.to_string())?;
+    let mut running = harness
+        .cache_dir(cache)
+        .kind(HookKind::Tools)
+        .start()
+        .await
+        .map_err(|error| error.to_string())?;
     let listed = running.list().await;
     running.stop().await;
-    match listed {
-        Ok(Ok(tools)) => tools
-            .into_iter()
-            .map(|tool| InspectedTool {
-                description: first_sentence(&tool.description),
-                name: tool.name,
-            })
-            .collect(),
-        _ => Vec::new(),
+    let tools = match listed {
+        Ok(Ok(tools)) => tools,
+        Ok(Err(error)) => return Err(answered(&error)),
+        Err(failure) => return Err(failure.to_string()),
+    };
+    Ok(tools
+        .into_iter()
+        .map(|tool| InspectedTool {
+            description: first_sentence(&tool.description),
+            full_description: tool.description,
+            name: tool.name,
+        })
+        .collect())
+}
+
+/// What a hook that answered with `error` said. It is the component's own
+/// text, so it is escaped.
+fn answered(error: &HookError) -> String {
+    match error {
+        HookError::Unsupported => "it does not support listing them".to_string(),
+        HookError::InvalidInput(message)
+        | HookError::Backend(message)
+        | HookError::Denied(message)
+        | HookError::Failed(message)
+        | HookError::Unavailable(message) => aw_data::visible(message),
     }
 }
 
@@ -415,6 +481,15 @@ mod tests {
             "Reads a file."
         );
         assert_eq!(first_sentence("Lists a\ndirectory"), "Lists a directory");
+    }
+
+    #[test]
+    fn a_hooks_own_error_is_shown_escaped() {
+        assert_eq!(
+            answered(&HookError::Backend("no \u{1b}[2Kserver".into())),
+            "no \\u{1b}[2Kserver"
+        );
+        assert_eq!(answered(&HookError::Unsupported), "it does not support listing them");
     }
 }
 

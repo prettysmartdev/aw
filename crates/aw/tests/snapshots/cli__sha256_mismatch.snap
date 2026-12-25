@@ -1,0 +1,15 @@
+---
+source: crates/aw/tests/cli.rs
+expression: text
+---
+exit: 3
+--- stdout
+--- stderr
+error[AW0302]: component of hook `driver` does not match its pinned digest
+ --> aw.toml:4:1
+  |
+4 | [[hook]]
+5 | name = "driver"
+  |
+help: if the component changed on purpose, update the manifest, then pin the new digest with `aw update`:
+      sha256 = "[DIGEST]"

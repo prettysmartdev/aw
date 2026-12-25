@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/authoring.rs
+expression: "transcript(&home, &mut adding)"
+---
+exit: 1
+--- stdout
+--- stderr
+error[AW0235]: [TMP]/work/aw.toml is being edited by another aw, so the edit was not made
+help: wait for the other edit to finish, then try again

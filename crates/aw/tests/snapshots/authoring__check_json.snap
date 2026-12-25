@@ -6,38 +6,79 @@ exit: 0
 --- stdout
 {
   "manifest": "aw.toml",
+  "manifest_path": "[TMP]/work/aw.toml",
   "approval": "approved",
   "hooks": [
     {
       "name": "driver",
       "kind": "driver",
+      "kinds": [
+        "driver"
+      ],
+      "stack": "main",
       "digest": "[DIGEST]",
+      "sha256": "[DIGEST]",
       "grants": [],
+      "granted_permissions": [],
       "ungranted": [],
+      "ungranted_permissions": [],
       "settings": [],
-      "references": []
+      "setting_values": [],
+      "references": [],
+      "secret_references": []
     },
     {
       "name": "aw-tools-fs",
       "kind": "tools",
+      "kinds": [
+        "tools"
+      ],
+      "stack": "main",
       "digest": "[DIGEST]",
+      "sha256": "[DIGEST]",
       "grants": [],
+      "granted_permissions": [],
       "ungranted": [
         "fs a directory (read-write)"
       ],
+      "ungranted_permissions": [
+        {
+          "kind": "fs",
+          "guest": null,
+          "mode": "read-write"
+        }
+      ],
       "settings": [],
-      "references": []
+      "setting_values": [],
+      "references": [],
+      "secret_references": []
     },
     {
       "name": "files",
       "kind": "tools",
+      "kinds": [
+        "tools"
+      ],
+      "stack": "main",
       "digest": "[DIGEST]",
+      "sha256": "[DIGEST]",
       "grants": [
         "fs . (read-write)"
       ],
+      "granted_permissions": [
+        {
+          "kind": "fs",
+          "host": "[TMP]/work",
+          "guest": "[TMP]/work",
+          "mode": "read-write"
+        }
+      ],
       "ungranted": [],
+      "ungranted_permissions": [],
       "settings": [],
-      "references": []
+      "setting_values": [],
+      "references": [],
+      "secret_references": []
     }
   ],
   "unset": []

@@ -386,7 +386,7 @@ Hooks read and change the running agent's manifest through `aw:host/manifest`, a
 A hook granted `manifest = true` changes the manifest, but never its own entry nor any entry that holds the `manifest` grant, whatever the change and even when you would approve it: otherwise a hook could raise its own grants or limits, or those of another hook that edits the manifest. Nothing was changed. Edit that entry in the manifest file yourself; aw reloads it when the driver allows or at the next turn, and asks before anything widens.
 
 ## AW0235
-A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Try the edit again after the changed file reloads. aw asks first if the change widens what the agent can do.
+A hook edits the manifest file the session runs, so each edit starts from that file. Someone else changed it since (you, an editor or another program), or another aw is editing it now, so the edit was not made and nothing changed. Try the edit again after the changed file reloads. aw asks first if the change widens what the agent can do. `aw add` fails with it too when another aw is editing the manifest: run it again once that edit is made.
 
 ## AW0236
 `/manifest undo` restores the manifest file as it was before the last edit a hook made through `aw:host/manifest`. aw keeps a backup of each edit under the state directory, in `manifest-history/`. There is none for this manifest, or the last was already undone. With `--fork`, edits go to a fork that has a history of its own, so there is nothing to undo until the first edit made it. A backup is restored only over the file its edit wrote; edit the file yourself to change it back.
@@ -429,13 +429,13 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
 A component's bytes no longer match the digest pinned in the lock file. If the change is expected, run `aw update` to pin the new digest.
 
 ## AW0302
-A component's bytes do not match the `sha256` in its manifest entry (or, for a default hook, the digest the release pins). Update `sha256` if the change is expected.
+A component's bytes do not match the `sha256` in its manifest entry (or, for a default hook, the digest the release pins). If the change is expected, update `sha256`, then run `aw update` to pin the new digest in the lock file.
 
 ## AW0303
 The file is a core WebAssembly module or not WebAssembly at all. Build it as a WASI 0.3 component for the `wasm32-wasip3` target.
 
 ## AW0304
-The component targets WASI 0.2. aw runs WASI 0.3 components only; rebuild it for `wasm32-wasip3`.
+The component targets WASI 0.2. aw runs WASI 0.3 components only: build it as a WASI 0.3 component for the `wasm32-wasip3` target.
 
 ## AW0305
 The hook's `kind` names a kind its component does not export, for example `kind = "model"` for a component without `aw:hooks/model`. `kind` only narrows the kinds a component exports; `aw inspect` lists them. Leave `kind` out to use them all.

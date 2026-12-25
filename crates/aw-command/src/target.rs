@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use aw_data::{
-    AddedDirs, AwHome, Defaults, Manifest, ManifestLocator, PathOverrides, ProcessEnv, ResolvedManifest, UnsetVariables,
+    AddedDirs, AwHome, Defaults, LocatedManifest, Manifest, ManifestLocator, PathOverrides, ProcessEnv,
+    ResolvedManifest, UnsetVariables,
 };
 
 use crate::catalogue::{ArgId, FlagId, Invocation};
@@ -112,10 +113,7 @@ impl ManifestTarget {
             Some(text) => Manifest::parse(aw_data::SourceFile::new(&located.path, text))?,
             None => Manifest::load(&located.path)?,
         };
-        // A fork is a named manifest, but one made from a manifest that was
-        // approved before it ran may still depend on files that manifest's
-        // project controls. The record it was given keeps it checked.
-        let checked_fork = manifest.forked_from.is_some() && aw_data::TrustStore::new(&home).has_record(&located.path);
+        let needs_approval = self.needs_approval(&located, &manifest, &home);
         let directory = self.directory.clone().unwrap_or_else(|| manifest.dir().to_path_buf());
         Ok(ResolvedManifest::builder(manifest, env, &home)
             .directory(directory)
@@ -124,7 +122,17 @@ impl ManifestTarget {
             .overrides(self.overrides.clone())
             .add_dirs(self.add_dirs.clone())
             .name(located.name)
-            .needs_approval(located.needs_approval || self.needs_approval || checked_fork)
+            .needs_approval(needs_approval)
             .build()?)
+    }
+
+    /// Whether `manifest`, found as `located`, needs the user's approval.
+    pub(crate) fn needs_approval(&self, located: &LocatedManifest, manifest: &Manifest, home: &AwHome) -> bool {
+        // A fork is a named manifest, but one made from a manifest that was
+        // approved before it ran may still depend on files that manifest's
+        // project controls. The record it was given keeps it checked.
+        let checked_fork =
+            || manifest.forked_from.is_some() && aw_data::TrustStore::new(home).has_record(&located.path);
+        located.needs_approval || self.needs_approval || checked_fork()
     }
 }

@@ -176,7 +176,7 @@ permissions = { process = ["cargo"], env = ["PATH", "HOME"], fs = [{ host = "{cw
 limits = { call_timeout_ms = 600000 }
 ```
 
-The model then calls `cargo` with `{"args": ["build", "--release"]}`. A program can still run other code with your rights (`cargo run`, build scripts and tests do), so the default gate asks before each call either way. Two hooks of this component need different `name`s, since a tool name is answered by the first hook that has it.
+The model then calls `cargo` with `{"args": ["build", "--release"]}`. A program can still run other code with your rights (`cargo run`, build scripts and tests do), so the default gate asks before each call either way. A command past `call_timeout_ms` is killed with everything it started. A command that ends, such as `npm run dev > dev.log &`, leaves its background jobs running and answers at once with the output so far; what they print later is not kept unless they write it to a file. Two hooks of this component need different `name`s, since a tool name is answered by the first hook that has it.
 
 #### Ollama
 
@@ -523,7 +523,7 @@ Setting up an agent with `aw init` or the first run asks whether to add this hoo
 
 The grant is itself widening, and it is never one of aw's defaults. Each batch of edits goes through the same comparison as a reload. A narrowing or neutral batch is written straight away. aw asks before writing a widening batch (``? Hook `manifest` asks to change the manifest. These changes widen what the agent can do:``), even when a gate allows every tool call. Once written, a batch takes effect at the next boundary that can take it. The tool tells the model when to expect it. Without a chat it is refused ([AW0230](08-error-reference.md#aw0230)) and the hook is told to ask you to make the change yourself. Either way, the reload that follows does not ask again.
 
-- aw writes only the manifest file it runs. It keeps the file's comments and the order of its keys and hooks, and writes the file and its lock atomically. Both keep their permissions. Where one of them is a link to a file in the same directory or below it, that file is written and the link stays; a link that leads anywhere else is replaced by the file.
+- aw writes only the manifest file it runs. It keeps the file's comments and the order of its keys and hooks, and writes the file and its lock atomically. Both keep their permissions. Where one of them is a link to a file, that file is written and the link stays. For a manifest aw found itself (`./aw.toml`, or a path in `$AW_MANIFEST`) that holds only when the file is in the link's directory or below it; a link that leads anywhere else is replaced by the file. `aw add`, `aw run` and `aw update` write them the same way.
 - No hook may edit its own entry, or any entry that holds `manifest`, before or after the edit ([AW0234](08-error-reference.md#aw0234)).
 - If the file changed on disk since aw last read or wrote it, nothing is written ([AW0235](08-error-reference.md#aw0235)). Once the disk change reloads, ask again.
 - Hooks below the file, aw's defaults, can be removed (through `[aw] remove`) but not edited. Add an entry with `replace = true` first ([AW0142](08-error-reference.md#aw0142)).

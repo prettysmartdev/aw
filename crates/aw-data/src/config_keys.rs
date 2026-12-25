@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::{Map, Value as Json};
+use serde_json::{Map, Value as Json, json};
 
 use crate::config::{ConfigPath, Shape, render_key};
 use crate::manifest::ManifestError;
@@ -48,6 +48,21 @@ impl ConfigKeyDecl {
             (None, Some(text)) => Some(text.clone()),
             (None, None) => None,
         }
+    }
+
+    /// The key of a `table`, as a component's `aw:metadata` writes it.
+    fn declared(&self) -> Json {
+        let mut entry = json!({ "key": self.key, "doc": self.doc, "type": self.ty.declared() });
+        if let Some(default) = &self.default {
+            entry["default"] = default.clone();
+        }
+        if let Some(text) = &self.default_doc {
+            entry["default_doc"] = json!(text);
+        }
+        if self.required {
+            entry["required"] = json!(true);
+        }
+        entry
     }
 
     /// A value of its type, as a manifest writes it, for an example: its
@@ -138,6 +153,27 @@ impl ConfigType {
             ConfigType::Any { secrets: true } => {
                 "any value, as its description says, with secrets { env = \"NAME\" } anywhere in it".to_string()
             }
+        }
+    }
+
+    /// The type as a component's `aw:metadata` writes it, such as
+    /// `{"map": "secret"}`.
+    pub fn declared(&self) -> Json {
+        match self {
+            ConfigType::String => json!("string"),
+            ConfigType::Bool => json!("bool"),
+            ConfigType::Int => json!("int"),
+            ConfigType::Float => json!("float"),
+            ConfigType::Secret => json!("secret"),
+            ConfigType::Enum(values) => json!({ "enum": values }),
+            ConfigType::List(item) => json!({ "list": item.declared() }),
+            ConfigType::Map(value) => json!({ "map": value.declared() }),
+            ConfigType::Table(keys) => {
+                let keys: Vec<Json> = keys.iter().map(ConfigKeyDecl::declared).collect();
+                json!({ "table": keys })
+            }
+            ConfigType::Any { secrets: false } => json!("any"),
+            ConfigType::Any { secrets: true } => json!({ "any": { "secrets": true } }),
         }
     }
 
@@ -994,6 +1030,27 @@ mod tests {
             "its `aw:metadata` config key `k` is invalid: its key `k[*].?`: its key must be a bare TOML key: letters, digits, `-` and `_`"
                 .replace("`k[*].?`", "`k[*].\"a b\"`")
         );
+    }
+
+    #[test]
+    fn a_type_is_written_as_it_is_declared() {
+        for ty in [
+            r#""string""#,
+            r#""bool""#,
+            r#""int""#,
+            r#""float""#,
+            r#""secret""#,
+            r#""any""#,
+            r#"{"any":{"secrets":true}}"#,
+            r#"{"enum":["a","b"]}"#,
+            r#"{"list":"string"}"#,
+            r#"{"map":{"map":"secret"}}"#,
+            r#"{"table":[{"key":"in","doc":"D.","type":"float","required":true},{"key":"n","doc":"D.","type":"int","default":1},{"key":"d","doc":"D.","type":"string","default_doc":"worked out"}]}"#,
+        ] {
+            let written: Json = serde_json::from_str(ty).unwrap();
+            assert_eq!(one_type(ty).unwrap().declared(), written);
+        }
+        assert_eq!(one_type(r#""strings""#).unwrap().declared(), json!({"list": "string"}));
     }
 
     #[test]

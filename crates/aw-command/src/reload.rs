@@ -477,7 +477,8 @@ impl<'r> Reloader<'r> {
             Ok(Staging::Declined) => Ok(ReloadAnswer::Unchanged),
             Ok(Staging::Ready(reload, late)) => {
                 if reload.prepared.lock_changed() {
-                    lock.save(&lock_path).map_err(|error| failed(error.into()))?;
+                    lock.save(&lock_path, reload.manifest.links())
+                        .map_err(|error| failed(error.into()))?;
                     // Do not let the watcher queue another reload for
                     // the pins we just wrote.
                     self.writes.record(&text, Some(lock.to_toml().into_bytes()));
@@ -731,6 +732,7 @@ impl<'r> Reloader<'r> {
         };
         let path = self.running.manifest_path().to_path_buf();
         let lock_path = self.running.lock_path();
+        let links = self.running.links();
         let (text, lock) = &staged.before;
         // Only over the file as the edit left it: if someone changed it
         // since, their change stays and is reloaded like any other.
@@ -743,12 +745,11 @@ impl<'r> Reloader<'r> {
             });
             return;
         }
-        let restored = aw_data::rewrite_atomic(&path, text.as_bytes())
+        let restored = aw_data::rewrite_atomic(&path, text.as_bytes(), links)
             .map_err(AwError::io(FileAction::Write, &path))
             .and_then(|()| match lock {
-                Some(bytes) => {
-                    aw_data::rewrite_atomic(&lock_path, bytes).map_err(AwError::io(FileAction::Write, &lock_path))
-                }
+                Some(bytes) => aw_data::rewrite_atomic(&lock_path, bytes, links)
+                    .map_err(AwError::io(FileAction::Write, &lock_path)),
                 None => match std::fs::remove_file(&lock_path) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                         Err(AwError::io(FileAction::Remove, &lock_path)(error))
@@ -1240,7 +1241,7 @@ pub(crate) mod tests {
         .await
         .unwrap();
         if prepared.lock_changed() {
-            lock.save(&running.lock_path()).unwrap();
+            lock.save(&running.lock_path(), running.links()).unwrap();
         }
         running.pin(&lock);
         Reloader::builder(runtime, env, target, running)
@@ -1653,7 +1654,7 @@ pub(crate) mod tests {
             let path = reloader.running.lock_path();
             let mut lock = Lockfile::load(&path).unwrap();
             lock.retain(["driver", "ui", "tools"]);
-            lock.save(&path).unwrap();
+            lock.save(&path, aw_data::Links::Within).unwrap();
             shown.approve = false;
             let answer = reloader
                 .reload(ReloadTrigger::Watcher, Boundary::Turn, &mut shown)

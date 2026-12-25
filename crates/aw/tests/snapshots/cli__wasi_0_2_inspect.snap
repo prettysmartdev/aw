@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args([\"inspect\", \"old.wasm\"]))"
+---
+exit: 3
+--- stdout
+--- stderr
+error[AW0304]: [TMP]/work/old.wasm targets WASI 0.2 (it imports `wasi:cli/environment@0.2.0`); aw runs WASI 0.3 components only
+help: build it as a WASI 0.3 component for the wasm32-wasip3 target

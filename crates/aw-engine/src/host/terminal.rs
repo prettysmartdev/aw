@@ -794,6 +794,7 @@ mod tests {
             registry: Registry::new(Default::default(), Default::default(), None),
             manifest: mpsc::unbounded_channel().0,
             running: Default::default(),
+            processes: crate::host::Processes::default(),
             guard: None,
         });
         let runtime = crate::Runtime::new().unwrap();

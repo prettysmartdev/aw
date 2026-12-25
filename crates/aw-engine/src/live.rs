@@ -15,6 +15,7 @@ use crate::bindings::types::{
 use crate::commands::{CommandError, CommandInfo};
 use crate::error::{EngineError, HookFailure};
 use crate::graph::{self, Bridged, HookHandle};
+use crate::host::EndProcesses;
 use crate::sandbox::Services;
 use crate::session::SessionEvent;
 use crate::wit;
@@ -27,6 +28,7 @@ pub struct LiveHooks {
     events: crate::events::EventReceiver,
     aborts: mpsc::UnboundedReceiver<EngineError>,
     session_dir: PathBuf,
+    _processes: EndProcesses,
     services: Arc<Services>,
 }
 
@@ -56,6 +58,7 @@ impl LiveHooks {
             events,
             aborts,
             session_dir,
+            _processes: services.processes.end_on_drop(),
             services,
         }
     }

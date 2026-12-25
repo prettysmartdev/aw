@@ -49,7 +49,7 @@ pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;
 pub use file_action::FileAction;
 pub use fs::{
-    create_owner_dir, create_private_dir, is_private_file, owner_only, rewrite_atomic, write_atomic,
+    Links, create_owner_dir, create_private_dir, is_private_file, owner_only, rewrite_atomic, write_atomic,
     write_atomic_private,
 };
 pub use home::{AwHome, HomeError};

@@ -33,6 +33,9 @@ wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p3"
 wasmtime-wasi-config = "51.0.2"
 wasmtime-wasi-http = { version = "51.0.2", default-features = false, features = ["default-send-request", "p3"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
 aw-test.workspace = true
 wat = "1"
