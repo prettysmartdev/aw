@@ -20,6 +20,10 @@ pub struct ManifestTarget {
     /// manifest needs approval like one aw picked up itself: the manifest
     /// of a session that is resumed, as its record says.
     pub needs_approval: bool,
+    /// The directory that counts as the manifest's own when a change of it
+    /// is classified, when that is not the file's: the one a fork's source
+    /// is in, for the session that made the fork.
+    pub directory: Option<PathBuf>,
     /// Role directories moved by flags.
     pub overrides: PathOverrides,
     /// `--add-dir`: the directories the user gives this run, for the hooks
@@ -76,6 +80,7 @@ impl ManifestTarget {
             path: path(FlagId::Manifest),
             name: invocation.args.get(&ArgId::ManifestName).cloned(),
             needs_approval: false,
+            directory: None,
             overrides: PathOverrides {
                 state_dir: path(FlagId::StateDir),
                 data_dir: path(FlagId::DataDir),
@@ -107,13 +112,19 @@ impl ManifestTarget {
             Some(text) => Manifest::parse(aw_data::SourceFile::new(&located.path, text))?,
             None => Manifest::load(&located.path)?,
         };
+        // A fork is a named manifest, but one made from a manifest that was
+        // approved before it ran may still depend on files that manifest's
+        // project controls. The record it was given keeps it checked.
+        let checked_fork = manifest.forked_from.is_some() && aw_data::TrustStore::new(&home).has_record(&located.path);
+        let directory = self.directory.clone().unwrap_or_else(|| manifest.dir().to_path_buf());
         Ok(ResolvedManifest::builder(manifest, env, &home)
+            .directory(directory)
             .defaults(inputs.defaults)
             .unset_variables(inputs.unset)
             .overrides(self.overrides.clone())
             .add_dirs(self.add_dirs.clone())
             .name(located.name)
-            .needs_approval(located.needs_approval || self.needs_approval)
+            .needs_approval(located.needs_approval || self.needs_approval || checked_fork)
             .build()?)
     }
 }

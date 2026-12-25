@@ -30,12 +30,14 @@ use futures::future::LocalBoxFuture;
 
 use crate::chat::ChatTurns;
 use crate::error::AwError;
+use crate::fork::EditsTo;
 use crate::frontend::{Notice, Status, StatusKind};
 use crate::prepare::prepare;
 use crate::run::RunFrontend;
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 use crate::terminal_state::SharedStates;
+use crate::trust::ApprovedAs;
 
 /// Asks the user whether to apply a reload that widens what the agent can
 /// do. The chat frontend draws it: never a prompt hook, which is a
@@ -124,6 +126,10 @@ pub(crate) struct Reloader<'r> {
     /// Edits made through `aw:host/manifest` since the running manifest
     /// was loaded, written and approved, waiting to apply.
     pub(crate) staged: Option<Staged>,
+    /// Where those edits are written.
+    pub(crate) edits_to: EditsTo,
+    /// Whose approval record the session's hooks are checked against.
+    pub(crate) approved_as: ApprovedAs,
     /// The staged edits the reload [`reload`](Self::reload) returned
     /// carries, undone if it does not apply.
     applying: Option<Staged>,
@@ -132,7 +138,7 @@ pub(crate) struct Reloader<'r> {
     pending: Option<(ResolvedManifest, String, ReloadTrigger)>,
     /// The change a step boundary left for the turn boundary, if one
     /// waits.
-    deferred: Option<Deferred>,
+    pub(crate) deferred: Option<Deferred>,
     /// What the terminal is told of the session's state.
     terminal: SharedStates,
     turns: Option<ChatTurns>,
@@ -157,7 +163,7 @@ pub(crate) struct Staged {
 }
 
 /// A change that waits for the turn boundary, as a step boundary found it.
-struct Deferred {
+pub(crate) struct Deferred {
     text: String,
     lock: Lockfile,
     /// A late deferral keeps the verified components and the exact
@@ -208,6 +214,11 @@ impl WatchedFiles {
     /// Watches the files of `manifest` from the watcher's next look on.
     fn replace(&self, manifest: &ResolvedManifest) {
         *self.lock() = Self::list(manifest);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.lock().clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<PathBuf>> {
@@ -290,6 +301,21 @@ impl<'r> ReloaderBuilder<'r> {
         self
     }
 
+    /// Writes edits to a fork, made at the first of them, instead of the
+    /// running manifest (`--fork`).
+    pub(crate) fn fork(mut self, fork: bool) -> Self {
+        if fork {
+            self.reloader.edits_to = EditsTo::NewFork;
+        }
+        self
+    }
+
+    /// Shares the manifest whose approval record the session's guard reads.
+    pub(crate) fn approved_as(mut self, approved_as: ApprovedAs) -> Self {
+        self.reloader.approved_as = approved_as;
+        self
+    }
+
     /// Reports to `states` while aw asks the user to approve a change.
     pub(crate) fn reporting(mut self, states: SharedStates, turns: ChatTurns) -> Self {
         self.reloader.terminal = states;
@@ -322,6 +348,8 @@ impl<'r> Reloader<'r> {
                 boundary: Arc::new(TurnBoundary::default()),
                 writes: Arc::new(HostWrites::default()),
                 watched: Arc::new(WatchedFiles::of(&running)),
+                edits_to: EditsTo::default(),
+                approved_as: ApprovedAs::of(&running),
                 running,
                 staged: None,
                 applying: None,
@@ -335,7 +363,7 @@ impl<'r> Reloader<'r> {
 
     /// From now on the session runs `manifest`: the next reload is
     /// classified against it, and its files are the ones watched.
-    fn now_runs(&mut self, manifest: ResolvedManifest) {
+    pub(crate) fn now_runs(&mut self, manifest: ResolvedManifest) {
         self.watched.replace(&manifest);
         self.running = manifest;
     }
@@ -930,7 +958,7 @@ pub(crate) fn check_watchable(file: &std::path::Path) -> Result<(), AwError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1100,25 +1128,27 @@ mod tests {
 
     /// Records what a reload shows, and answers its approval prompts.
     #[derive(Default)]
-    struct Shown {
-        statuses: Vec<Status>,
-        errors: Vec<String>,
-        approve: bool,
-        asked: usize,
+    pub(crate) struct Shown {
+        pub(crate) statuses: Vec<Status>,
+        pub(crate) errors: Vec<String>,
+        pub(crate) approve: bool,
+        pub(crate) asked: usize,
+        /// What was asked, each time.
+        pub(crate) requests: Vec<ApprovalRequest>,
     }
 
     impl Shown {
         /// The dim lines shown so far.
-        fn info(&self) -> Vec<&str> {
+        pub(crate) fn info(&self) -> Vec<&str> {
             self.lines(StatusKind::Info)
         }
 
         /// The `manifest reloaded` lines shown so far.
-        fn reloads(&self) -> Vec<&str> {
+        pub(crate) fn reloads(&self) -> Vec<&str> {
             self.lines(StatusKind::Reloaded)
         }
 
-        fn lines(&self, kind: StatusKind) -> Vec<&str> {
+        pub(crate) fn lines(&self, kind: StatusKind) -> Vec<&str> {
             self.statuses
                 .iter()
                 .filter(|status| status.kind == kind)
@@ -1142,8 +1172,9 @@ mod tests {
     }
 
     impl ReloadApproval for Shown {
-        fn approve<'a>(&'a mut self, _request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Result<bool, TerminalError>> {
+        fn approve<'a>(&'a mut self, request: &'a ApprovalRequest) -> LocalBoxFuture<'a, Result<bool, TerminalError>> {
             self.asked += 1;
+            self.requests.push(request.clone());
             let answer = self.approve;
             Box::pin(async move { Ok(answer) })
         }
@@ -1157,7 +1188,7 @@ mod tests {
         }
     }
 
-    fn block_on<T>(future: impl Future<Output = T>) -> T {
+    pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1166,7 +1197,7 @@ mod tests {
     }
 
     /// A driver, a gate, a tools hook and an output hook, each a fixture.
-    fn base() -> String {
+    pub(crate) fn base() -> String {
         format!(
             "{MANIFEST_HEADER}{}{}{}{}",
             hook("driver", "driver", "driver", ""),
@@ -1188,7 +1219,7 @@ mod tests {
     }
 
     /// A reloader for a session that runs the manifest `target` selects.
-    async fn reloader_of<'r>(
+    pub(crate) async fn reloader_of<'r>(
         home: &TestHome,
         runtime: &'r Runtime,
         chat: bool,
@@ -1218,7 +1249,7 @@ mod tests {
             .build()
     }
 
-    fn applies(answer: &ReloadAnswer) -> bool {
+    pub(crate) fn applies(answer: &ReloadAnswer) -> bool {
         matches!(answer, ReloadAnswer::Apply(_))
     }
 
@@ -1394,7 +1425,8 @@ mod tests {
             home.write(".mcp.json", approved);
             home.trust();
             let mut reloader = reloader_of(&home, &runtime, true, ManifestTarget::default()).await;
-            let guard = crate::trust::guard(&reloader.env, &reloader.running).expect("a manifest aw asks about");
+            let guard = crate::trust::guard(&reloader.env, &reloader.running, &reloader.approved_as)
+                .expect("a manifest aw asks about");
             let grants = reloader.running.hook("tools").unwrap().grants.clone();
             let config = |file: &str| vec![("file".to_string(), file.to_string())];
             let admit = |file: &str| guard.admit("tools", &grants, &config(file));
@@ -1475,7 +1507,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         block_on(async {
             let reloader = reloader(&home, &runtime, true).await;
-            assert!(crate::trust::guard(&reloader.env, &reloader.running).is_none());
+            assert!(crate::trust::guard(&reloader.env, &reloader.running, &reloader.approved_as).is_none());
         });
     }
 

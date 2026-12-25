@@ -2,7 +2,7 @@
 //! sessions that can be resumed.
 
 use aw_data::session::StoredSession;
-use aw_data::{AwHome, ProcessEnv, rfc3339_millis};
+use aw_data::{AwHome, Manifest, ProcessEnv, rfc3339_millis};
 use serde::Serialize;
 
 use crate::error::{AwError, display_path};
@@ -84,6 +84,9 @@ pub struct ListedManifest {
     pub name: String,
     /// Its path, as the user knows it.
     pub path: String,
+    /// The manifest it was forked from, as the user knows the path; none
+    /// when it is not a fork or cannot be read.
+    pub forked_from: Option<String>,
 }
 
 /// The sessions `aw --resume` can carry on.
@@ -178,9 +181,16 @@ impl LsCommand {
             manifests: home
                 .manifest_names()
                 .into_iter()
-                .map(|name| ListedManifest {
-                    path: display_path(&home.manifest_path(&name), &self.env),
-                    name,
+                .map(|name| {
+                    let path = home.manifest_path(&name);
+                    ListedManifest {
+                        forked_from: Manifest::load(&path)
+                            .ok()
+                            .and_then(|manifest| manifest.forked_from)
+                            .map(|source| display_path(&source, &self.env)),
+                        path: display_path(&path, &self.env),
+                        name,
+                    }
                 })
                 .collect(),
         };
@@ -197,5 +207,73 @@ impl LsCommand {
             frontend.manifests(&list);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontend::Notice;
+
+    #[derive(Default)]
+    struct Listing {
+        manifests: Vec<ListedManifest>,
+        printed: String,
+    }
+
+    impl Frontend for Listing {
+        fn status(&mut self, _: Status) {}
+        fn notice(&mut self, _: Notice) {}
+        fn print(&mut self, text: &str) {
+            self.printed.push_str(text);
+        }
+    }
+
+    impl LsFrontend for Listing {
+        fn manifests(&mut self, list: &ManifestList) {
+            self.manifests.clone_from(&list.manifests);
+        }
+        fn sessions(&mut self, _: &SessionList) {}
+    }
+
+    #[test]
+    fn a_fork_is_listed_with_its_parent() {
+        let home = aw_test::TestHome::new();
+        let dir = home.aw_home().join("manifests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let parent = home.user_home().join("src/proj/aw.toml");
+        for (name, text) in [
+            ("broken", "[aw]\nforked_from = ".to_string()),
+            (
+                "proj-fork-1",
+                format!("[aw]\nmanifest = 1\nforked_from = '{}'\n", parent.display()),
+            ),
+            ("work", "[aw]\nmanifest = 1\n".to_string()),
+        ] {
+            std::fs::write(dir.join(format!("{name}.toml")), text).unwrap();
+        }
+        let list = |json: bool| {
+            let mut shown = Listing::default();
+            let command = LsCommand::builder(home.env()).json(json).build().unwrap();
+            command.run_with_frontend(&mut shown).unwrap();
+            shown
+        };
+        let plain: Vec<_> = list(false)
+            .manifests
+            .into_iter()
+            .map(|manifest| (manifest.name, manifest.forked_from))
+            .collect();
+        assert_eq!(
+            plain,
+            [
+                ("broken".to_string(), None),
+                ("proj-fork-1".to_string(), Some("~/src/proj/aw.toml".to_string())),
+                ("work".to_string(), None),
+            ]
+        );
+        let json: serde_json::Value = serde_json::from_str(&list(true).printed).unwrap();
+        assert_eq!(json["manifests"][1]["forked_from"], "~/src/proj/aw.toml");
+        assert!(json["manifests"][2]["forked_from"].is_null());
+        assert!(json["manifests"][2].as_object().unwrap().contains_key("forked_from"));
     }
 }

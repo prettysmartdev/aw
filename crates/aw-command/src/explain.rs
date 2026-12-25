@@ -579,7 +579,7 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0236",
         summary: "there is no manifest edit to undo",
-        explanation: r#"`/manifest undo` restores the manifest file as it was before the last edit a hook made through `aw:host/manifest`. aw keeps a backup of each edit under the state directory, in `manifest-history/`. There is none for this manifest, or the last was already undone. A backup is restored only over the file its edit wrote; edit the file yourself to change it back."#,
+        explanation: r#"`/manifest undo` restores the manifest file as it was before the last edit a hook made through `aw:host/manifest`. aw keeps a backup of each edit under the state directory, in `manifest-history/`. There is none for this manifest, or the last was already undone. With `--fork`, edits go to a fork that has a history of its own, so there is nothing to undo until the first edit made it. A backup is restored only over the file its edit wrote; edit the file yourself to change it back."#,
     },
     ErrorDoc {
         code: "AW0237",

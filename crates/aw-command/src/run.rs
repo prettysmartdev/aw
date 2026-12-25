@@ -22,7 +22,7 @@ use crate::reload::{ReloadApproval, Reloader, check_watchable, watch};
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 use crate::terminal_state::{SessionEnd, SharedStates, TerminalSignal, TerminalStates};
-use crate::trust::TrustFrontend;
+use crate::trust::{ApprovedAs, TrustFrontend};
 use crate::usage::UsageError;
 
 /// What `aw run` shows while an agent runs, and how it asks the user to
@@ -73,6 +73,8 @@ pub struct RunCommand {
     resume: Option<String>,
     /// What `AW_PROGRAM_STATUS` says, if it is set.
     program_status: Option<ProgramStatusMode>,
+    /// Whether manifest edits go to a fork of the manifest.
+    fork: bool,
 }
 
 /// Builds a [`RunCommand`].
@@ -89,6 +91,7 @@ pub struct RunCommandBuilder {
     suggestion: Option<String>,
     stdio: bool,
     resume: Option<String>,
+    fork: bool,
 }
 
 /// How a run that completed ended.
@@ -96,6 +99,8 @@ pub struct RunCommandBuilder {
 pub struct RunOutcome {
     /// The session's id.
     pub session_id: String,
+    /// The fork the session made of its manifest, by name.
+    pub fork: Option<String>,
 }
 
 impl RunCommand {
@@ -117,6 +122,7 @@ impl RunCommand {
             suggestion: None,
             stdio: false,
             resume: None,
+            fork: false,
         }
     }
 
@@ -223,7 +229,8 @@ impl RunCommand {
         let mut session = Session::builder(&runtime, &self.manifest, &prepared, &self.env)
             .settings(settings)
             .terminal(Arc::new(terminal));
-        if let Some(guard) = crate::trust::guard(&self.env, &self.manifest) {
+        let approved_as = ApprovedAs::of(&self.manifest);
+        if let Some(guard) = crate::trust::guard(&self.env, &self.manifest, &approved_as) {
             session = session.guard(guard);
         }
         if let Some(id) = &self.resume {
@@ -245,6 +252,8 @@ impl RunCommand {
             .defaults(self.defaults)
             .flags(self.flags)
             .chat(can_approve)
+            .fork(self.fork)
+            .approved_as(approved_as)
             .boundary(Arc::clone(&boundary))
             .reporting(Rc::clone(&states), turns.clone())
             .build();
@@ -271,6 +280,7 @@ impl RunCommand {
             .borrow_mut()
             .done(SessionEnd::of(&outcome), &mut *events.frontend);
         let outcome = outcome?;
+        let fork = events.reloader.forked_as().map(str::to_string);
         let frontend = events.frontend;
         frontend.status(Status {
             kind: StatusKind::Info,
@@ -282,7 +292,18 @@ impl RunCommand {
                 outcome.id.clone()
             }),
         });
-        Ok(RunOutcome { session_id: outcome.id })
+        if let Some(fork) = &fork {
+            frontend.status(Status {
+                kind: StatusKind::Info,
+                subject: None,
+                text: "fork".to_string(),
+                detail: Some(fork.clone()),
+            });
+        }
+        Ok(RunOutcome {
+            session_id: outcome.id,
+            fork,
+        })
     }
 }
 
@@ -363,7 +384,15 @@ impl RunCommandBuilder {
         self
     }
 
-    /// Checks the prompt, the message and `AW_PROGRAM_STATUS`, finds the session to resume, if
+    /// Writes the manifest edits the agent makes to a new named manifest,
+    /// a fork, instead of the one it runs (`--fork`). `AW_FORK` turns it
+    /// on too.
+    pub fn fork(mut self, fork: bool) -> Self {
+        self.fork = fork;
+        self
+    }
+
+    /// Checks the prompt, the message, `AW_PROGRAM_STATUS` and `AW_FORK`, finds the session to resume, if
     /// any, then finds and resolves the manifest. `--add-dir` with a manifest in
     /// which no hook takes the directories is an error.
     pub fn build(mut self) -> Result<RunCommand, AwError> {
@@ -378,6 +407,7 @@ impl RunCommandBuilder {
             return Err(UsageError::EmptyPrompt.into());
         }
         let program_status = ProgramStatusMode::from_env(&self.env)?;
+        let fork = self.fork || crate::fork::from_env(&self.env)?;
         if let Some(message) = &self.message {
             let other = match (&self.prompt, self.stdio) {
                 (Some(_), _) => Some("-p/--prompt"),
@@ -430,6 +460,7 @@ impl RunCommandBuilder {
             stdio: self.stdio,
             resume: resume.map(|session| session.id),
             program_status,
+            fork,
         })
     }
 }

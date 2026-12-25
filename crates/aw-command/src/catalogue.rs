@@ -106,6 +106,8 @@ pub enum FlagId {
     Sessions,
     /// `--add-dir <dir>`.
     AddDir,
+    /// `--fork`.
+    Fork,
 }
 
 /// What a flag takes.
@@ -315,6 +317,15 @@ const ADD_DIR: FlagSpec = FlagSpec {
     )
 };
 
+const FORK: FlagSpec = FlagSpec {
+    env: Some(vars::AW_FORK),
+    ..switch(
+        FlagId::Fork,
+        "fork",
+        "Keep the changes the agent makes to its manifest in a new named manifest, a fork, instead of the one it runs",
+    )
+};
+
 const JSON: FlagSpec = switch(FlagId::Json, "json", "Print the result as JSON");
 
 /// The `--color` values.
@@ -337,7 +348,7 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
             name: "run",
             about: "Run an agent: load its manifest, link its hooks and start its driver.",
             args: &[MANIFEST_NAME],
-            flags: &[PROMPT, MESSAGE, STDIO, RESUME, ADD_DIR],
+            flags: &[PROMPT, MESSAGE, STDIO, RESUME, ADD_DIR, FORK],
             examples: &[
                 ("aw", "chat with the agent of the manifest selected from this directory"),
                 ("aw run work", "chat with manifests/work.toml from the aw home"),
@@ -471,7 +482,10 @@ const CATALOGUE: CommandCatalogue = CommandCatalogue {
                 JSON,
             ],
             examples: &[
-                ("aw ls", "show each manifest's name and path"),
+                (
+                    "aw ls",
+                    "show each manifest's name and path, and what a fork was forked from",
+                ),
                 (
                     "aw ls --sessions",
                     "show each session's id, manifest, directory and last use",
@@ -902,6 +916,17 @@ mod tests {
             catalogue.command_named("check").map(|command| command.id),
             Some(CommandId::Check)
         );
+    }
+
+    #[test]
+    fn a_run_may_fork_by_flag_or_variable() {
+        let run = CommandCatalogue::get().command(CommandId::Run).unwrap();
+        let fork = run.flags.iter().find(|flag| flag.id == FlagId::Fork).unwrap();
+        assert_eq!(
+            (fork.long, fork.kind, fork.env),
+            ("fork", FlagKind::Switch, Some("AW_FORK"))
+        );
+        assert!(fork.conflicts.is_empty());
     }
 
     #[test]

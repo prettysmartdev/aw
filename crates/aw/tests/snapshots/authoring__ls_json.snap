@@ -9,11 +9,13 @@ exit: 0
   "manifests": [
     {
       "name": "default",
-      "path": "[TMP]/home/manifests/default.toml"
+      "path": "[TMP]/home/manifests/default.toml",
+      "forked_from": null
     },
     {
       "name": "work",
-      "path": "[TMP]/home/manifests/work.toml"
+      "path": "[TMP]/home/manifests/work.toml",
+      "forked_from": null
     }
   ]
 }

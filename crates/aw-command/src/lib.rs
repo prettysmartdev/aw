@@ -31,6 +31,7 @@ mod docs;
 mod edits;
 mod error;
 mod explain;
+mod fork;
 mod frontend;
 mod help;
 mod init;
@@ -288,6 +289,7 @@ impl Command {
                     .message(invocation.text(FlagId::Message).map(str::to_string))
                     .stdio(invocation.switch(FlagId::Stdio))
                     .resume(invocation.text(FlagId::Resume).map(str::to_string))
+                    .fork(invocation.switch(FlagId::Fork))
                     .flags(invocation.settings.clone())
                     .interrupts(interrupts.clone());
                 match run.clone().build() {

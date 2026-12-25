@@ -61,6 +61,7 @@ pub fn status_line(status: &Status) -> Option<String> {
         StatusKind::Failed => "failed",
         StatusKind::Info | StatusKind::Plain => "info",
         StatusKind::Reloaded => "reloaded",
+        StatusKind::Forked => "forked",
     };
     let mut fields = Map::new();
     fields.insert("kind".into(), json!(kind));
@@ -130,6 +131,14 @@ mod tests {
         };
         let session = parse(&status_line(&session).unwrap());
         assert_eq!(session["fields"]["detail"], "0190");
+        let forked = Status {
+            kind: StatusKind::Forked,
+            subject: None,
+            text: "forked aw.toml as proj-fork-1".into(),
+            detail: None,
+        };
+        let forked = parse(&status_line(&forked).unwrap());
+        assert_eq!(forked["fields"]["kind"], "forked");
         let working = Status {
             kind: StatusKind::Working,
             subject: None,

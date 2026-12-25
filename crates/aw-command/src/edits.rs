@@ -12,17 +12,21 @@
 //! the reload see the same file and ask nothing again. A failure at any
 //! step changes nothing, and a staged edit whose reload cannot apply is
 //! undone.
+//!
+//! In fork mode (`aw --fork`) the first batch is written to a fork made for
+//! it instead ([`crate::fork`]), and the later ones to that fork.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use aw_data::manifest::{Classification, Edit, ManifestHistory, ManifestLock, classify, edit};
+use aw_data::manifest::{Classification, Edit, Edited, ManifestHistory, ManifestLock, classify, edit, rebase_paths};
 use aw_data::{Digest, FileAction, HookOrigin, Lockfile, ResolvedManifest, SourceFile};
 use aw_engine::{
     AppliesAt, EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest, ReloadTrigger,
 };
 
 use crate::error::AwError;
+use crate::fork::{Batch, EditsTo};
 use crate::frontend::Notice;
 use crate::reload::{Ask, Reloader, Staged, Staging};
 use crate::run::RunFrontend;
@@ -167,6 +171,25 @@ impl Reloader<'_> {
         self.defaults.hooks().iter().map(|hook| hook.name.clone()).collect()
     }
 
+    /// `edits` made to `base`, the manifest file's text. In a fork, a
+    /// relative path an edit writes means what it means without one: it
+    /// resolves against the directory the session's manifest started in,
+    /// and is written out.
+    fn edited(&self, base: &str, edits: &[Edit]) -> Result<Edited, Refused> {
+        let path = self.path();
+        let make = |base: &str| {
+            edit(&SourceFile::new(&path, base), edits, &self.below()).map_err(|error| Refused::Invalid(error.into()))
+        };
+        let (Some(origin), Some(dir)) = (&self.target.directory, path.parent()) else {
+            return make(base);
+        };
+        let failed = |source| Refused::Failed(AwError::io(FileAction::Write, &path)(source));
+        // A relative path the user wrote in the fork is the fork's own.
+        let mut edited = make(&rebase_paths(base, dir).map_err(failed)?)?;
+        edited.text = rebase_paths(&edited.text, origin).map_err(failed)?;
+        Ok(edited)
+    }
+
     /// `text` resolved as the manifest file, pinned by the lock on disk.
     fn resolve(&self, text: String) -> Result<(ResolvedManifest, Lockfile), Refused> {
         let mut manifest = self
@@ -246,8 +269,7 @@ impl Reloader<'_> {
     fn preview(&self, hook: &str, edits: &[Edit]) -> Result<EditSummary, Refused> {
         let base = self.base();
         self.check_unchanged(&base)?;
-        let edited = edit(&SourceFile::new(self.path(), base.clone()), edits, &self.below())
-            .map_err(|error| Refused::Invalid(error.into()))?;
+        let edited = self.edited(&base, edits)?;
         let (after, lock) = self.resolve(edited.text)?;
         self.check_known_config(&after, &lock)?;
         let before = self.staged_manifest();
@@ -331,21 +353,27 @@ impl Reloader<'_> {
         frontend: &mut dyn RunFrontend,
     ) -> Result<EditSummary, Refused> {
         let path = self.path();
+        // Before its first edit, a session in fork mode has no history: the
+        // file's belongs to the file, which it does not write.
+        let forking = self.edits_to == EditsTo::NewFork;
+        if forking && matches!(change, Change::Undo) {
+            return Err(Refused::Failed(AwError::NothingToUndo { path }));
+        }
         let held = || {
             Refused::Conflict(AwError::ManifestConflict {
                 path: path.clone(),
                 held: true,
             })
         };
-        let _lock = ManifestLock::try_acquire(&path)
-            .map_err(|source| {
-                Refused::Failed(AwError::Io {
-                    action: FileAction::Lock,
-                    path: path.clone(),
-                    source,
-                })
-            })?
-            .ok_or_else(held)?;
+        // Only read, the file may be edited or forked by another session
+        // meanwhile; what is written then is the fork, under its own lock.
+        let _lock = if forking {
+            None
+        } else {
+            let lock = ManifestLock::try_acquire(&path)
+                .map_err(|source| Refused::Failed(AwError::io(FileAction::Lock, &path)(source)))?;
+            Some(lock.ok_or_else(held)?)
+        };
         let base = self.base();
         self.check_unchanged(&base)?;
         let history = ManifestHistory::new(self.running.paths().state_dir(), &path);
@@ -358,8 +386,7 @@ impl Reloader<'_> {
         };
         let (text, targets, undone, title) = match change {
             Change::Edits(edits) => {
-                let edited = edit(&SourceFile::new(&path, base.clone()), &edits, &self.below())
-                    .map_err(|error| Refused::Invalid(error.into()))?;
+                let edited = self.edited(&base, &edits)?;
                 let title =
                     format!("Hook `{hook}` asks to change the manifest. These changes widen what the agent can do:");
                 (edited.text, edited.targets, None, title)
@@ -406,8 +433,8 @@ impl Reloader<'_> {
             title,
             declined: "manifest edit declined; nothing changed",
         };
-        let lock_path = after.lock_path();
-        let lock_before = std::fs::read(&lock_path).ok();
+        let lock_before = std::fs::read(after.lock_path()).ok();
+        let pins = lock.clone();
         let (lock_changed, after) = match self.stage(after, &mut lock, &mut approved, ask, frontend).await {
             // It runs as the running manifest does, whose hooks' kinds are
             // known.
@@ -420,37 +447,35 @@ impl Reloader<'_> {
         };
 
         // The batch, as it changes what the last edit made.
-        let batch = classify(self.staged_manifest(), &after);
+        let changes = classify(self.staged_manifest(), &after);
         let reload = classify(&self.running, &after);
 
         // Nothing is written over a file someone changed meanwhile.
         self.check_unchanged(&base)?;
-        let backup = match undone {
-            None => Some(history.save(&base, &text).map_err(history_failed)?),
-            Some(_) => None,
+        let mut batch = Batch {
+            path: path.clone(),
+            base,
+            text,
+            lock,
+            lock_before,
+            lock_changed,
+            approved,
+            manifest: after,
         };
-        let written = aw_data::rewrite_atomic(&path, text.as_bytes())
-            .map_err(AwError::io(FileAction::Write, &path))
-            .and_then(|()| match lock_changed {
-                true => lock.save(&lock_path).map_err(AwError::from),
-                false => Ok(()),
-            });
-        if let Err(error) = written {
-            let _ = aw_data::rewrite_atomic(&path, base.as_bytes());
-            if let Some(number) = backup {
-                let _ = history.remove(number);
-            }
-            return Err(Refused::Failed(error));
+        let fork = match forking {
+            true => Some(self.fork(&pins, &mut batch).map_err(Refused::Failed)?),
+            false => None,
+        };
+        let backup = self.write(&batch, undone).map_err(Refused::Failed)?;
+        if let Some(fork) = fork {
+            self.move_to(fork, frontend);
         }
-        if let Some(number) = undone {
-            let _ = history.remove(number);
-        }
-        let written_lock = if lock_changed {
-            Some(lock.to_toml().into_bytes())
+        let written_lock = if batch.lock_changed {
+            Some(batch.lock.to_toml().into_bytes())
         } else {
-            lock_before.clone()
+            batch.lock_before.clone()
         };
-        self.writes.record(&text, written_lock);
+        self.writes.record(&batch.text, written_lock);
         let staged = self.staged.take();
         let mut backups = staged.as_ref().map(|staged| staged.backups.clone()).unwrap_or_default();
         backups.extend(backup);
@@ -458,15 +483,47 @@ impl Reloader<'_> {
             backups.retain(|known| *known != number);
         }
         self.staged = Some(Staged {
-            text,
-            lock,
-            approved,
-            before: staged.map_or_else(|| (base, lock_before), |staged| staged.before),
+            text: batch.text,
+            lock: batch.lock,
+            approved: batch.approved,
+            before: staged.map_or_else(|| (batch.base, batch.lock_before), |staged| staged.before),
             backups,
-            manifest: after,
+            manifest: batch.manifest,
         });
         self.boundary.reload(ReloadTrigger::Manifest);
-        Ok(summary(&batch, &reload))
+        Ok(summary(&changes, &reload))
+    }
+
+    /// Writes `batch` to the manifest file and its lock, after a backup of
+    /// the file, whose number it returns; an undo drops the backup `undone`
+    /// it restores instead. A failure leaves both files as they were.
+    fn write(&self, batch: &Batch, undone: Option<u64>) -> Result<Option<u64>, AwError> {
+        let Batch { path, base, text, .. } = batch;
+        let history = ManifestHistory::new(self.running.paths().state_dir(), path);
+        let backup = match undone {
+            None => {
+                let saved = history.save(base, text);
+                Some(saved.map_err(AwError::io(FileAction::Write, history.dir()))?)
+            }
+            Some(_) => None,
+        };
+        let written = aw_data::rewrite_atomic(path, text.as_bytes())
+            .map_err(AwError::io(FileAction::Write, path))
+            .and_then(|()| match batch.lock_changed {
+                true => batch.lock.save(&aw_data::lock_path(path)).map_err(AwError::from),
+                false => Ok(()),
+            });
+        if let Err(error) = written {
+            let _ = aw_data::rewrite_atomic(path, base.as_bytes());
+            if let Some(number) = backup {
+                let _ = history.remove(number);
+            }
+            return Err(error);
+        }
+        if let Some(number) = undone {
+            let _ = history.remove(number);
+        }
+        Ok(backup)
     }
 }
 
