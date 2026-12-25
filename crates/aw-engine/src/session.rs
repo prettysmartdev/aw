@@ -51,7 +51,8 @@ pub enum Activity {
     TurnStarted,
     /// The driver ended a turn (`turn-end`).
     TurnEnded,
-    /// The driver reported the failure that ended a turn (`error`).
+    /// The turn failed: the driver reported the failure that ended it
+    /// (`error`), its completion failed, or the model cut its answer short.
     TurnFailed,
     /// A hook waits for the user's next line.
     Reading,
@@ -347,8 +348,8 @@ impl Session {
     /// `prepared` holds, with `settings`: run-time values of hooks still
     /// there carry over, and `new` runs with the config they give.
     ///
-    /// Hooks that are new, or whose component, config, grants, limits or
-    /// kinds change, get new instances, made before anything is swapped;
+    /// Hooks that are new, or whose component, config, grants, limits,
+    /// kinds or plugin files change, get new instances, made before anything is swapped;
     /// the others keep theirs. Then the routes between hooks swap in one
     /// step, and instances of removed and replaced hooks stop. The
     /// conversation and every hook's state stay: they live in the host. If

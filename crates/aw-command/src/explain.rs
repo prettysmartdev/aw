@@ -554,7 +554,9 @@ permissions = { http = ["localhost:11434"], schemes = ["http"] }
     ErrorDoc {
         code: "AW0231",
         summary: "a changed manifest could not be loaded",
-        explanation: r#"After the manifest changes, aw reloads it at the next boundary that may take the change: between two tool steps of a turn when the driver allows and the change only touches model, context, tools or gate hooks, otherwise at the start of the next turn. The changed file could not be read or resolved, a component could not be fetched or started, or the change needs a restart because it changes the driver, `[aw.paths]` or `[aw.log]`. The agent runs on as it was, with the conversation and every hook's state. The message gives the cause and its fix; fix the manifest and save it again, or type `/reload`."#,
+        explanation: r#"After the manifest changes, aw reloads it at the next boundary that may take the change: between two tool steps of a turn when the driver allows and the change only touches model, context, tools or gate hooks, otherwise at the start of the next turn. The changed file could not be read or resolved, a component could not be fetched or started, or the change needs a restart because it changes the driver, `[aw.paths]` or `[aw.log]`. The agent runs on as it was, with the conversation and every hook's state. The message gives the cause and its fix; fix the manifest and save it again, or type `/reload`.
+
+A plugin whose files changed since `aw.lock` pinned them has this error too: at a reload, and when aw starts one of the plugin's hooks while the agent runs (at its first use, again after a failure, or when `/set` re-creates it). Then the hook is not started, nothing of it runs, and the calls that needed it fail. Put the plugin's files back as they were, or, if you trust the change, pin the plugin again with `aw update`, which reloads the manifest."#,
     },
     ErrorDoc {
         code: "AW0232",

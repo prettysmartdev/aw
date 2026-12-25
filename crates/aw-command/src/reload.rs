@@ -37,7 +37,7 @@ use crate::run::RunFrontend;
 use crate::settings::settings_of;
 use crate::target::ManifestTarget;
 use crate::terminal_state::SharedStates;
-use crate::trust::ApprovedAs;
+use crate::trust::{ApprovedAs, LoadedPlugins};
 
 /// Asks the user whether to apply a reload that widens what the agent can
 /// do. The chat frontend draws it: never a prompt hook, which is a
@@ -130,6 +130,8 @@ pub(crate) struct Reloader<'r> {
     pub(crate) edits_to: EditsTo,
     /// Whose approval record the session's hooks are checked against.
     pub(crate) approved_as: ApprovedAs,
+    /// The plugins whose pins the session's hooks are checked against.
+    pub(crate) plugins: LoadedPlugins,
     /// The staged edits the reload [`reload`](Self::reload) returned
     /// carries, undone if it does not apply.
     applying: Option<Staged>,
@@ -316,6 +318,12 @@ impl<'r> ReloaderBuilder<'r> {
         self
     }
 
+    /// Shares the plugins whose pins the session's guard checks.
+    pub(crate) fn plugins(mut self, plugins: LoadedPlugins) -> Self {
+        self.reloader.plugins = plugins;
+        self
+    }
+
     /// Reports to `states` while aw asks the user to approve a change.
     pub(crate) fn reporting(mut self, states: SharedStates, turns: ChatTurns) -> Self {
         self.reloader.terminal = states;
@@ -350,6 +358,7 @@ impl<'r> Reloader<'r> {
                 watched: Arc::new(WatchedFiles::of(&running)),
                 edits_to: EditsTo::default(),
                 approved_as: ApprovedAs::of(&running),
+                plugins: LoadedPlugins::of(&running),
                 running,
                 staged: None,
                 applying: None,
@@ -365,6 +374,7 @@ impl<'r> Reloader<'r> {
     /// classified against it, and its files are the ones watched.
     pub(crate) fn now_runs(&mut self, manifest: ResolvedManifest) {
         self.watched.replace(&manifest);
+        self.plugins.set(&manifest);
         self.running = manifest;
     }
 
@@ -400,14 +410,19 @@ impl<'r> Reloader<'r> {
                 ReloadAnswer::Unchanged
             }
         };
-        match answer {
+        match &answer {
             // Nothing is rolled back: the change is still to come.
             ReloadAnswer::Deferred => {}
             ReloadAnswer::Unchanged => {
                 self.deferred = None;
                 self.roll_back(frontend);
             }
-            ReloadAnswer::Apply(_) => self.deferred = None,
+            ReloadAnswer::Apply(reload) => {
+                self.deferred = None;
+                // The session may make instances of its hooks while it
+                // takes them on, before `reloaded` says it has.
+                self.plugins.set(&reload.manifest);
+            }
         }
         answer
     }
@@ -528,7 +543,8 @@ impl<'r> Reloader<'r> {
         ReloadAnswer::Deferred
     }
 
-    /// Gets `manifest` ready to run in place of the running one: classifies
+    /// Gets `manifest` ready to run in place of the running one: checks its
+    /// plugins against the pins in `lock`, classifies
     /// it, asks the user about widening changes not in `approved` (or
     /// refuses them without a chat) before anything is fetched, fetches
     /// and compiles its components, pinning them in `lock`, and classifies
@@ -543,6 +559,10 @@ impl<'r> Reloader<'r> {
         frontend: &mut dyn RunFrontend,
     ) -> Result<Staging, AwError> {
         manifest.pin(lock);
+        // Before any question, and even when nothing else changed: a
+        // plugin's hook reads the plugin's files, which its config only
+        // names.
+        manifest.verify_plugins(lock)?;
         // Before anything is fetched: a widening change, such as a new
         // registry, is approved first.
         let early = classify(&self.running, &manifest);
@@ -715,6 +735,7 @@ impl<'r> Reloader<'r> {
                 }
             }
             Err(error) => {
+                self.plugins.set(&self.running);
                 frontend.notice(Notice::Error(AwError::ReloadFailed {
                     cause: Box::new(error.into()),
                 }));
@@ -960,6 +981,8 @@ pub(crate) fn check_watchable(file: &std::path::Path) -> Result<(), AwError> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use aw_engine::{FailureReason, InstanceGuard};
+
     use super::*;
 
     #[test]
@@ -1226,8 +1249,18 @@ pub(crate) mod tests {
         chat: bool,
         target: ManifestTarget,
     ) -> Reloader<'r> {
+        reloader_with(home, runtime, chat, target, Defaults::default()).await
+    }
+
+    /// [`reloader_of`], with `defaults` as the release's.
+    async fn reloader_with<'r>(
+        home: &TestHome,
+        runtime: &'r Runtime,
+        chat: bool,
+        target: ManifestTarget,
+        defaults: Defaults,
+    ) -> Reloader<'r> {
         let env = home.env();
-        let defaults = Defaults::default();
         let mut running = target.resolve_with(&env, defaults.clone()).unwrap();
         let mut lock = Lockfile::load(&running.lock_path()).unwrap();
         let prepared = prepare(
@@ -1248,6 +1281,16 @@ pub(crate) mod tests {
             .defaults(defaults)
             .chat(chat)
             .build()
+    }
+
+    /// The guard of a session that `reloader` reloads.
+    pub(crate) fn guard_of(reloader: &Reloader<'_>) -> Arc<dyn InstanceGuard> {
+        crate::trust::guard(
+            &reloader.env,
+            &reloader.running,
+            &reloader.approved_as,
+            &reloader.plugins,
+        )
     }
 
     pub(crate) fn applies(answer: &ReloadAnswer) -> bool {
@@ -1426,8 +1469,7 @@ pub(crate) mod tests {
             home.write(".mcp.json", approved);
             home.trust();
             let mut reloader = reloader_of(&home, &runtime, true, ManifestTarget::default()).await;
-            let guard = crate::trust::guard(&reloader.env, &reloader.running, &reloader.approved_as)
-                .expect("a manifest aw asks about");
+            let guard = guard_of(&reloader);
             let grants = reloader.running.hook("tools").unwrap().grants.clone();
             let config = |file: &str| vec![("file".to_string(), file.to_string())];
             let admit = |file: &str| guard.admit("tools", &grants, &config(file));
@@ -1444,7 +1486,10 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 admit(".mcp.json"),
-                Err("the contents of .mcp.json, which decide what it starts, are not those you approved".to_string())
+                Err(FailureReason::Refused {
+                    why: "the contents of .mcp.json, which decide what it starts, are not those you approved"
+                        .to_string()
+                })
             );
             // Recording what loaded never approves them.
             crate::trust::remember(&reloader.env, &reloader.running);
@@ -1506,9 +1551,299 @@ pub(crate) mod tests {
     fn a_manifest_the_user_chose_has_no_file_guard() {
         let home = TestHome::new();
         let runtime = Runtime::new().unwrap();
+        let tools = "name = \"tools\"\nconfig.file = \".mcp.json\"\npermissions = { process = [\"npx\"], fs = [{ host = \"{cwd}\" }] }";
+        let path = home.write("aw.toml", &base().replace("name = \"tools\"", tools));
         block_on(async {
-            let reloader = reloader(&home, &runtime, true).await;
-            assert!(crate::trust::guard(&reloader.env, &reloader.running, &reloader.approved_as).is_none());
+            let reloader = reloader_of(&home, &runtime, true, chosen(path)).await;
+            let guard = guard_of(&reloader);
+            let grants = reloader.running.hook("tools").unwrap().grants.clone();
+            let config = [("file".to_string(), ".mcp.json".to_string())];
+            for contents in ["{}", r#"{"mcpServers": {}}"#] {
+                home.write(".mcp.json", contents);
+                assert_eq!(guard.admit("tools", &grants, &config), Ok(()), "{contents}");
+            }
+        });
+    }
+
+    /// A target that names the manifest at `path`, which the user chose.
+    fn chosen(path: PathBuf) -> ManifestTarget {
+        ManifestTarget {
+            path: Some(path),
+            ..ManifestTarget::default()
+        }
+    }
+
+    /// Writes the plugin `devtools`, with one MCP server given `arg`.
+    fn write_plugin(home: &TestHome, arg: &str) {
+        home.write(
+            "plugins/devtools/plugin.json",
+            r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "devtools"}"#,
+        );
+        home.write(
+            "plugins/devtools/mcp.json",
+            &format!(
+                r#"{{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {{"local": {{"type": "stdio", "command": "server", "args": ["{arg}"]}}}}}}"#
+            ),
+        );
+    }
+
+    /// Pins the plugins of `reloader`'s manifest as they are, as `aw
+    /// update` does.
+    fn pin_again(reloader: &Reloader<'_>) {
+        let manifest = reloader
+            .target
+            .resolve_with(&reloader.env, reloader.defaults.clone())
+            .unwrap();
+        let mut lock = Lockfile::load(&manifest.lock_path()).unwrap();
+        manifest.check_plugins(&mut lock, false).unwrap();
+        lock.save(&manifest.lock_path(), manifest.links()).unwrap();
+    }
+
+    /// Whether `guard` lets the plugin `devtools`'s MCP hook start.
+    fn admit_plugin(guard: &dyn InstanceGuard) -> Result<(), FailureReason> {
+        guard.admit("devtools:mcp", &aw_data::Grants::default(), &[])
+    }
+
+    fn plugin_changed() -> Result<(), FailureReason> {
+        Err(FailureReason::Unpinned {
+            why: "plugin `devtools` changed since it was pinned in the lock file".to_string(),
+        })
+    }
+
+    /// Runs `base()` with a pinned plugin that has an MCP server, as
+    /// `target` selects it, with `permissions` in the plugin's entry; then
+    /// gives the server other arguments and reloads, and puts the file back
+    /// and reloads. Returns what each of the two reloads showed.
+    fn reload_with_an_edited_plugin(target: impl FnOnce(PathBuf) -> ManifestTarget, permissions: &str) -> [Shown; 2] {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        write_plugin(&home, "first");
+        let path = home.write(
+            "aw.toml",
+            &format!("{}\n[[plugin]]\npath = \"plugins/devtools\"\n{permissions}\n", base()),
+        );
+        home.trust();
+        block_on(async {
+            let defaults = Defaults::local(&aw_test::components_dir());
+            let mut reloader = reloader_with(&home, &runtime, true, target(path), defaults).await;
+            assert!(reloader.running.hook("devtools:mcp").is_some());
+            let mut reload = async || {
+                let mut shown = Shown::default();
+                let answer = reloader
+                    .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                    .await;
+                assert!(matches!(answer, ReloadAnswer::Unchanged), "the agent runs as before");
+                shown
+            };
+            write_plugin(&home, "second");
+            let edited = reload().await;
+            write_plugin(&home, "first");
+            [edited, reload().await]
+        })
+    }
+
+    /// The edited plugin is reported as one that no longer matches its pin,
+    /// without a question; as it was pinned, nothing is.
+    #[track_caller]
+    fn assert_refused_then_unchanged([edited, restored]: [Shown; 2]) {
+        assert_eq!(
+            edited.errors,
+            ["AW0231"],
+            "asked {} times; {:?}",
+            edited.asked,
+            edited.statuses
+        );
+        assert_eq!(edited.asked, 0, "{:?}", edited.requests);
+        assert!(edited.reloads().is_empty(), "{:?}", edited.reloads());
+        assert_eq!(restored.errors, [""; 0]);
+        assert_eq!(restored.reloads().len(), 1, "{:?}", restored.statuses);
+    }
+
+    #[test]
+    fn a_reload_checks_a_plugins_files_against_its_pin() {
+        assert_refused_then_unchanged(reload_with_an_edited_plugin(
+            chosen,
+            "permissions = { process = [\"server\"] }",
+        ));
+    }
+
+    #[test]
+    fn a_reload_checks_a_plugins_pin_in_a_manifest_that_needs_approval() {
+        assert_refused_then_unchanged(reload_with_an_edited_plugin(|_| ManifestTarget::default(), ""));
+    }
+
+    #[test]
+    fn a_reload_checks_a_plugins_pin_before_it_asks_about_its_file() {
+        assert_refused_then_unchanged(reload_with_an_edited_plugin(
+            |_| ManifestTarget::default(),
+            "permissions = { process = [\"server\"] }",
+        ));
+    }
+
+    #[test]
+    fn a_plugins_hook_starts_only_as_the_plugin_was_pinned_when_last_loaded() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        let path = home.write("aw.toml", &base());
+        block_on(async {
+            let defaults = Defaults::local(&aw_test::components_dir());
+            let mut reloader = reloader_with(&home, &runtime, true, chosen(path), defaults).await;
+            let guard = guard_of(&reloader);
+            let mut shown = Shown {
+                approve: true,
+                ..Shown::default()
+            };
+
+            // A reload adds the plugin: its hook may start while the
+            // session takes the reload on, and after.
+            write_plugin(&home, "first");
+            let with_plugin = format!("{}\n[[plugin]]\npath = \"plugins/devtools\"\n", base());
+            home.write("aw.toml", &with_plugin);
+            let mut reload = async |reloader: &mut Reloader<'_>| {
+                reloader
+                    .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                    .await
+            };
+            assert!(applies(&reload(&mut reloader).await));
+            assert_eq!(admit_plugin(&*guard), Ok(()));
+            reloader.reloaded(Ok(Reconfigured::default()), &mut Shown::default());
+            assert_eq!(admit_plugin(&*guard), Ok(()));
+
+            // Any file of it changed: it does not start, and the other
+            // hooks do. As it was pinned, it starts.
+            write_plugin(&home, "second");
+            assert_eq!(admit_plugin(&*guard), plugin_changed());
+            assert_eq!(guard.admit("tools", &aw_data::Grants::default(), &[]), Ok(()));
+            write_plugin(&home, "first");
+            assert_eq!(admit_plugin(&*guard), Ok(()));
+            let extra = home.write("plugins/devtools/README.md", "more");
+            assert_eq!(admit_plugin(&*guard), plugin_changed());
+            std::fs::remove_file(extra).unwrap();
+            assert_eq!(admit_plugin(&*guard), Ok(()));
+
+            // Pinned again, it starts once a reload has loaded the pin.
+            write_plugin(&home, "second");
+            pin_again(&reloader);
+            assert_eq!(admit_plugin(&*guard), plugin_changed());
+            assert!(applies(&reload(&mut reloader).await));
+            let mut done = Shown::default();
+            reloader.reloaded(Ok(Reconfigured::default()), &mut done);
+            assert_eq!(done.reloads(), ["manifest reloaded: devtools:mcp changed"]);
+            assert_eq!(admit_plugin(&*guard), Ok(()));
+            // Once: as it runs now, nothing changes.
+            assert!(matches!(reload(&mut reloader).await, ReloadAnswer::Unchanged));
+
+            // A reload the session could not take leaves the earlier pin.
+            write_plugin(&home, "third");
+            pin_again(&reloader);
+            home.write(
+                "aw.toml",
+                &format!("{with_plugin}{}", hook("extra", "tools", "tools", "")),
+            );
+            assert!(applies(&reload(&mut reloader).await));
+            assert_eq!(admit_plugin(&*guard), Ok(()));
+            let failed = aw_engine::EngineError::NoDriver;
+            reloader.reloaded(Err(failed), &mut Shown::default());
+            assert_eq!(admit_plugin(&*guard), plugin_changed());
+            assert!(shown.errors.is_empty(), "{:?}", shown.errors);
+        });
+    }
+
+    #[test]
+    fn a_plugin_pinned_again_is_new_code_the_user_approves() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        write_plugin(&home, "first");
+        let path = home.write(
+            "aw.toml",
+            &format!("{}\n[[plugin]]\npath = \"plugins/devtools\"\n", base()),
+        );
+        block_on(async {
+            let defaults = Defaults::local(&aw_test::components_dir());
+            let mut reloader = reloader_with(&home, &runtime, true, chosen(path), defaults).await;
+            write_plugin(&home, "second");
+            pin_again(&reloader);
+            let mut shown = Shown::default();
+            let answer = reloader
+                .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            let lines: Vec<&str> = shown.requests[0]
+                .changes
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect();
+            assert_eq!(lines, ["devtools:mcp: its plugin has new files (new code)"]);
+            assert_eq!(shown.info(), ["manifest reload declined; the agent runs as before"]);
+
+            // Without a chat nobody can be asked.
+            reloader.chat = false;
+            let answer = reloader.reload(ReloadTrigger::Signal, Boundary::Turn, &mut shown).await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(shown.errors, ["AW0230"]);
+
+            // Changed since it was pinned again: that comes first.
+            write_plugin(&home, "third");
+            reloader.chat = true;
+            let answer = reloader
+                .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                .await;
+            assert!(matches!(answer, ReloadAnswer::Unchanged));
+            assert_eq!(
+                (shown.asked, shown.errors.as_slice()),
+                (1, &["AW0230".to_string(), "AW0231".to_string()][..])
+            );
+        });
+    }
+
+    #[test]
+    fn a_plugins_pin_is_checked_before_the_file_the_user_approved() {
+        let home = TestHome::new();
+        let runtime = Runtime::new().unwrap();
+        write_plugin(&home, "first");
+        home.write(
+            "aw.toml",
+            &format!(
+                "{}\n[[plugin]]\npath = \"plugins/devtools\"\npermissions = {{ process = [\"server\"] }}\n",
+                base()
+            ),
+        );
+        block_on(async {
+            let defaults = Defaults::local(&aw_test::components_dir());
+            home.trust();
+            let mut reloader = reloader_with(&home, &runtime, true, ManifestTarget::default(), defaults).await;
+            crate::trust::approve_files(
+                &reloader.env,
+                reloader.running.manifest_path(),
+                crate::trust::referenced(&reloader.running)
+                    .into_iter()
+                    .map(|file| (file.path, file.digest)),
+            );
+            let guard = guard_of(&reloader);
+            let mcp = reloader.running.hook("devtools:mcp").unwrap();
+            let grants = mcp.grants.clone();
+            let config = mcp.config_values().unwrap();
+            let admit = || guard.admit("devtools:mcp", &grants, &config);
+            assert_eq!(admit(), Ok(()));
+
+            write_plugin(&home, "second");
+            assert_eq!(admit(), plugin_changed());
+
+            // Pinned again, its file is still the user's to approve.
+            pin_again(&reloader);
+            let mut shown = Shown::default();
+            reloader
+                .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                .await;
+            assert_eq!((shown.asked, shown.errors.len()), (1, 0));
+            // Declined: the session goes by what it loaded before.
+            assert_eq!(admit(), plugin_changed());
+            shown.approve = true;
+            reloader
+                .reload(ReloadTrigger::Command, Boundary::Turn, &mut shown)
+                .await;
+            assert_eq!((shown.asked, shown.errors.len()), (2, 0));
+            assert_eq!(admit(), Ok(()));
         });
     }
 

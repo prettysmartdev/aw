@@ -84,7 +84,7 @@ pub enum HookDelta {
         hook: String,
     },
     /// A hook gets a new instance: its source, config, grants, limits or
-    /// kinds change.
+    /// kinds change, or the files of the plugin it is from.
     Changed {
         /// The hook.
         hook: String,
@@ -372,6 +372,16 @@ fn changed(
             format!("source {} → {} (new code)", was.source, hook.source)
         };
         out.push(name, class, text);
+    }
+
+    // A plugin's hook reads and runs the plugin's files, so new ones are
+    // new code for it like new bytes of its own.
+    if let Some(digest_was) = before.plugin_digest_of(was)
+        && let Some(digest) = after.plugin_digest_of(hook)
+        && digest_was != digest
+    {
+        instance = true;
+        out.push(name, Class::Widening, "its plugin has new files (new code)");
     }
 
     if kinds_was != kinds {
@@ -841,6 +851,7 @@ fn restart(out: &mut Changes, before: &ResolvedManifest, after: &ResolvedManifes
             let same = was.name == now.name
                 && was.source == now.source
                 && before.digest_of(&was) == after.digest_of(&now)
+                && before.plugin_digest_of(&was) == after.plugin_digest_of(&now)
                 && was.config == now.config
                 && was.grants == now.grants
                 && was.limits == now.limits
@@ -1150,6 +1161,67 @@ path = "second.wasm"
             class,
             line: Some(line),
         }
+    }
+
+    /// New files of a plugin are new code for the hooks that can use them,
+    /// whichever file it is; a hook of it without the grants to reach a
+    /// file, and one of another plugin, stay as they are.
+    #[test]
+    fn a_plugins_new_files_change_the_hooks_that_use_them() {
+        let fixture = Fixture::new();
+        let write = |path: &str, text: &str| {
+            let path = fixture.dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        for name in ["p", "other"] {
+            write(&format!("{name}/dev.prettysmart.aw/pure.wasm"), "");
+            write(&format!("{name}/dev.prettysmart.aw/reads.wasm"), "");
+            write(
+                &format!("{name}/plugin.json"),
+                &format!(
+                    r#"{{"$schema": "{}", "name": "{name}", "extensions": {{"dev.prettysmart.aw": {{"hooks": [
+                        {{"name": "pure", "kind": "tools", "path": "pure.wasm"}},
+                        {{"name": "reads", "kind": "tools", "path": "reads.wasm"}}]}}}}}}"#,
+                    crate::plugin::PLUGIN_SCHEMA
+                ),
+            );
+            write(
+                &format!("{name}/mcp.json"),
+                &format!(
+                    r#"{{"$schema": "{}", "mcpServers": {{"s": {{"type": "stdio", "command": "x"}}}}}}"#,
+                    crate::plugin::MCP_SCHEMA
+                ),
+            );
+        }
+        let entry = |name: &str, reads: &str| {
+            format!("[[plugin]]\npath = \"{name}\"\nhooks.pure = {{}}\nhooks.reads = {{ {reads} }}\n")
+        };
+        let grant = "permissions = { fs = [{ host = \"{cwd}\" }] }";
+        let body = format!("{}{}", entry("p", grant), entry("other", grant));
+        let before = fixture.resolve("", &body);
+        assert_eq!(before.warnings().len(), 0, "{:?}", before.warnings());
+        assert!(classify(&before, &fixture.resolve("", &body)).is_empty());
+
+        write("p/README.md", "more");
+        let after = fixture.resolve("", &body);
+        let classification = classify(&before, &after);
+        let mut lines: Vec<String> = classification.changes.iter().map(ToString::to_string).collect();
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "p:mcp: its plugin has new files (new code)",
+                "p:reads: its plugin has new files (new code)",
+            ]
+        );
+        assert_eq!(classification.class, Class::Widening);
+        assert_eq!(classification.hooks.len(), 2, "{:?}", classification.hooks);
+        assert!(classification.restart.is_empty());
+
+        // A hook that loses its grants cannot use the files any more.
+        let narrowed = fixture.resolve("", &format!("{}{}", entry("p", ""), entry("other", grant)));
+        assert_eq!(classify(&after, &narrowed).class, Class::Narrowing);
     }
 
     fn check(cases: Vec<Case>) {

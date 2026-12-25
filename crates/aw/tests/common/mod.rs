@@ -107,6 +107,27 @@ pub fn example(home: &TestHome, fake: &aw_test::FakeAnthropic, extra: &str) {
     );
 }
 
+/// An agent of aw's default hooks whose model streams `Partial` and then
+/// ends without saying that it stopped, as the working directory's
+/// `aw.toml`.
+pub fn cut_short(home: &TestHome) {
+    cut_short_with(home, r#"config = { reply = "Partial", ends_early = "true" }"#);
+}
+
+/// [`cut_short`], whose answer has a second word and ends only once a line is
+/// queued: the first is on screen until then.
+pub fn cut_short_once_queued(home: &TestHome) {
+    cut_short_with(
+        home,
+        "config = { reply = \"Partial answer\", ends_early = \"queued\" }\npermissions = { terminal = true }",
+    );
+}
+
+fn cut_short_with(home: &TestHome, extra: &str) {
+    let model = aw_test::hook("model", "model", "model", extra);
+    home.write("aw.toml", &format!("[aw]\nmanifest = 1\n{model}"));
+}
+
 /// `examples/<file>`, written to the working directory as `aw.toml` with
 /// its components found in this checkout, each `(from, to)` of `changes`
 /// made, and `extra` added.

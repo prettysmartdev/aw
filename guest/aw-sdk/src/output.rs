@@ -41,8 +41,10 @@ use crate::{Event, Events, Next, Result};
 pub trait Output {
     /// Shows a completion as it streams. A stream that ends without a
     /// [`ModelEvent::Stop`](crate::ModelEvent::Stop) or
-    /// [`ModelEvent::Error`](crate::ModelEvent::Error) was cut short by the
-    /// user interrupting the turn. By default, passes the events down.
+    /// [`ModelEvent::Error`](crate::ModelEvent::Error) was cut short: by the
+    /// user, when [`terminal::interrupted`](crate::terminal::interrupted)
+    /// completes, and otherwise by the model. By default, passes the events
+    /// down.
     async fn render(&self, events: Events, next: &Next<Self>) -> Result<()> {
         next.render(events).await
     }

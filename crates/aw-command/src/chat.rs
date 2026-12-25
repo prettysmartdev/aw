@@ -1074,6 +1074,10 @@ impl Terminal for ChatTerminal {
         Box::pin(self.interrupts.turn_interrupted())
     }
 
+    fn turn_interrupted(&self) -> bool {
+        self.interrupts.0.borrow().turn.is_some()
+    }
+
     fn suggest(&self, text: String) {
         if self.chat {
             *self.suggestion.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
@@ -1796,6 +1800,20 @@ mod tests {
         let (_, terminal, _) = in_turn(vec![line("first")]);
         terminal.turn_failed();
         assert!(!terminal.turns().interrupted());
+        assert!(!terminal.turn_interrupted());
+    }
+
+    #[test]
+    fn a_turn_is_interrupted_from_the_press_until_the_next_read() {
+        let (script, terminal, _) = in_turn(vec![line("first"), line("next")]);
+        assert!(!terminal.turn_interrupted());
+        // Known as soon as a hook could see it.
+        sink(&script).interrupt();
+        assert!(terminal.turn_interrupted());
+        block_on(terminal.interrupted());
+        assert!(terminal.turn_interrupted());
+        block_on(terminal.read_line("> ".into())).unwrap();
+        assert!(!terminal.turn_interrupted());
     }
 
     /// The states the terminal is told as the engine reports `activity`,
