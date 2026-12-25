@@ -604,7 +604,7 @@ impl NewCommandBuilder {
         if !starts_with_letter || aw_data::manifest::validate_name(&self.name).is_err() {
             return Err(AwError::InvalidCrateName { name: self.name });
         }
-        if !SCAFFOLD_KINDS.contains(&self.kind) || (self.middleware && self.kind == HookKind::Driver) {
+        if self.middleware && self.kind == HookKind::Driver {
             return Err(AwError::CannotScaffold {
                 kind: self.kind,
                 middleware: self.middleware,

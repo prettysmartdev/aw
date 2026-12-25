@@ -1178,16 +1178,15 @@ impl ResolvedManifestBuilder<'_> {
                         out.push((hook.name.clone(), None));
                         continue;
                     };
-                    let grants = Some(grants);
-                    hook.permissions = grants.map(|grants| grants.permissions.clone()).unwrap_or_default();
-                    if let Some(config) = grants.and_then(|grants| grants.config.as_ref()) {
+                    hook.permissions = grants.permissions.clone();
+                    if let Some(config) = &grants.config {
                         for (key, value) in &config.table {
                             hook.config.table.insert(key.clone(), value.clone());
                         }
                         hook.config.location = config.location.clone();
                         hook.config.locations = config.locations.clone();
                     }
-                    hook.location = grants.map_or_else(|| entry.location.clone(), |grants| grants.location.clone());
+                    hook.location = grants.location.clone();
                     out.push((hook.name.clone(), Some(hook)));
                 }
             }

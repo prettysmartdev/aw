@@ -319,12 +319,6 @@ impl Session {
         }
     }
 
-    /// Where changed settings wait for the next turn boundary. Re-creating
-    /// a hook there with new config keeps its state and the conversation.
-    pub fn boundary(&self) -> Arc<TurnBoundary> {
-        Arc::clone(&self.core.services.registry.boundary)
-    }
-
     /// The session's settings, with every value set so far.
     pub fn settings(&self) -> Settings {
         self.core.services.registry.settings()
@@ -346,7 +340,7 @@ impl Session {
     /// [`TurnBoundary::reload`]; the session asks its frontend for the
     /// manifest when a boundary comes.
     pub fn reloads(&self) -> Arc<TurnBoundary> {
-        self.boundary()
+        Arc::clone(&self.core.services.registry.boundary)
     }
 
     /// Replaces the session's hooks with those of `new`, whose components
