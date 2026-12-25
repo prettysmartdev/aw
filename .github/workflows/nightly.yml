@@ -51,6 +51,8 @@ jobs:
       - name: Report
         run: |
           cargo build --locked --profile dist -p aw --bin aw
+            echo "By crate, in a release-profile build, which lacks dist's LTO and codegen settings: a guide to where size comes from, not a breakdown of the size above."
+            echo
           {
             echo "## aw binary size"
             echo

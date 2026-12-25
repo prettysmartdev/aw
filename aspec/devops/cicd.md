@@ -30,7 +30,7 @@ Lint and build jobs restore a Rust cache (`Swatinem/rust-cache`) for the host an
 - `SECURITY.md` says how to report a vulnerability: privately, as a GitHub security advisory on the repository.
 
 ## Scheduled
-- Nightly: Clippy (host and guest) on macOS, live provider and registry tests (pulling the released components from ghcr.io), binary-size report, dependency audit.
+- Nightly: Clippy (host and guest) on macOS, live provider and registry tests (pulling the released components from ghcr.io), binary-size report (the size of the dist build, and a breakdown by crate of a release-profile build), dependency audit.
 
 ### Dependency audit
 `cargo deny --locked check advisories bans sources`, with `deny.toml`, on both workspaces' lock files: it fails on a known vulnerability, a yanked crate, an unmaintained direct dependency, a git dependency or a registry other than crates.io. An advisory is accepted only by an entry in `deny.toml` with its reason. The same command runs nightly, in the preflight of `make release` and in the release workflow's `verify` job, so a release is never the first to see it fail.
