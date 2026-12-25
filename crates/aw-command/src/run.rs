@@ -171,7 +171,7 @@ impl RunCommand {
             frontend.notice(Notice::Warning(crate::error::warning_text(warning)));
         }
         if prepared.lock_changed() {
-            lock.save(&lock_path)?;
+            lock.save(&lock_path, self.manifest.links())?;
             if pinned == 0 {
                 frontend.status(Status {
                     kind: StatusKind::Done,

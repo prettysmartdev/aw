@@ -2017,7 +2017,10 @@ fn manifest_undo_restores_the_previous_file_and_asks_when_that_widens() {
 /// Runs `aw add` for the file tools, writes `meanwhile` to the manifest while
 /// it asks what to grant them, and says yes.
 fn add_during(home: &TestHome, meanwhile: &str) -> Session {
-    home.write("aw.toml", &format!("{MANIFEST_HEADER}{}", hook("driver", "driver", "driver", "")));
+    home.write(
+        "aw.toml",
+        &format!("{MANIFEST_HEADER}{}", hook("driver", "driver", "driver", "")),
+    );
     let tools = aw_test::component("aw-tools-fs");
     let mut aw = spawn(home, &["add", tools.to_str().unwrap(), "--name", "files"]);
     expect(&mut aw, "Grant `files` read-write access to the current directory");
@@ -2041,7 +2044,10 @@ fn a_hook_is_added_to_the_manifest_as_it_is_after_the_questions() {
     let written = manifest(&home);
     let added = written.strip_prefix(&changed).expect("the change is kept as it is");
     assert!(added.contains("name = \"files\""), "{written}");
-    assert!(added.contains("fs = [{ host = \"{cwd}\", mode = \"rw\" }]"), "{written}");
+    assert!(
+        added.contains("fs = [{ host = \"{cwd}\", mode = \"rw\" }]"),
+        "{written}"
+    );
     let lock = std::fs::read_to_string(home.work_dir().join("aw.lock")).unwrap();
     assert!(lock.contains("hook = \"files\""), "{lock}");
 }
@@ -2064,26 +2070,44 @@ fn a_hook_whose_name_was_taken_during_the_questions_is_not_added() {
 
 #[test]
 fn edits_to_a_linked_manifest_change_the_file_it_leads_to() {
+    // Beside the link for one aw found, anywhere for one the user picked.
+    edit_and_undo_through_a_link("work/kept.toml", &[], true);
+    edit_and_undo_through_a_link("dotfiles/kept.toml", &["-m", "aw.toml"], true);
+}
+
+#[test]
+fn edits_to_a_found_manifest_replace_a_link_that_leaves_its_directory() {
+    edit_and_undo_through_a_link("dotfiles/kept.toml", &[], false);
+}
+
+/// Edits and undoes the edit of a manifest that is a link to `kept`, in the
+/// temporary directory, in a chat started with `args`: with `follows`, the
+/// link stays and `kept` is written, else the file replaces the link and
+/// `kept` stays as it was.
+fn edit_and_undo_through_a_link(kept: &str, args: &[&str], follows: bool) {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let home = TestHome::new();
     let fake = FakeAnthropic::start([]);
     example(&home, &fake, &manifest_tools());
     let running = manifest(&home);
     let link = home.work_dir().join("aw.toml");
-    let kept = home.work_dir().join("kept.toml");
+    let kept = home.root().join(kept);
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
     std::fs::rename(&link, &kept).unwrap();
     std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
     symlink(&kept, &link).unwrap();
     let assert_kept = |text: &str| {
-        assert_eq!(std::fs::read_link(&link).unwrap(), kept, "still a link");
-        assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
-        assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_link(&link).ok(), follows.then(|| kept.clone()));
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), text);
+        assert_eq!(link.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let kept_text = if follows { text } else { &running };
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), kept_text);
     };
     fake.push([
         Reply::tool_use("manifest_remove_hook", serde_json::json!({"hook": "fs"})),
         Reply::fixture("done"),
     ]);
-    let mut aw = chat(&home);
+    let mut aw = spawn(&home, args);
     expect(&mut aw, PROMPT);
     aw.send("you do not need files\r").unwrap();
     expect(&mut aw, "manifest reloaded: fs removed");

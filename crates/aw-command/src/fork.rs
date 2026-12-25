@@ -129,7 +129,7 @@ impl Reloader<'_> {
             .and_then(|()| file.sync_all())
             .map_err(failed)?;
         drop(file);
-        copy_lock.save(&fork_lock_path)?;
+        copy_lock.save(&fork_lock_path, self.running.links())?;
 
         let target = ManifestTarget {
             path: None,
