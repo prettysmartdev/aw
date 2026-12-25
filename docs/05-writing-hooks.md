@@ -204,7 +204,7 @@ impl Maths {
 }
 ```
 
-Add `schemars = "1"` to the crate's dependencies. A tools hook sees files only through its `fs` grants; `aw::fs::granted_dirs()` lists them, and `std::fs` works inside them.
+Add `schemars = "1"` to the crate's dependencies. A tools hook sees files only through its `fs` grants; `aw::fs::granted_dirs()` lists them, and `std::fs` works inside them. `aw::fs::normalize(path)` applies the `.` and `..` of a path without reading any file, so a message can name the path plainly; it follows no symbolic link and checks no grant, which aw enforces itself.
 
 A hook that needs more than text back, such as a status for the tool line, implements `aw::Tools` itself: `list` returns `ToolSpec::new::<Args>(name, description)` with the specs of `next.list()`, and `call` answers its own calls with `ToolResult::ok` or `ToolResult::error` and passes the rest to `next.call`. `ToolResult::with_status("exit 101")` sets the few words output hooks show beside the call; models never see them. `guest/components/aw-tools-shell` is one. A result's content is a list of parts: `ToolResult::new(id, parts)` takes text, blobs (images the model can see, as `aw-mcp` passes on) and `custom` data. A call that reaches the end of the stack fails with `invalid-input`.
 

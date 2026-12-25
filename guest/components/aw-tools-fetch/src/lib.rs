@@ -23,7 +23,7 @@ mod url;
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aw::http::{HttpError, Request};
@@ -610,16 +610,7 @@ impl Fetch {
         } else {
             Path::new(first).join(path)
         };
-        let mut target = PathBuf::new();
-        for part in joined.components() {
-            match part {
-                Component::ParentDir => {
-                    target.pop();
-                }
-                Component::CurDir => {}
-                other => target.push(other),
-            }
-        }
+        let target = aw::fs::normalize(joined);
         if !granted.iter().any(|dir| target.starts_with(dir)) {
             return Err(format!(
                 "{} is outside the directories this hook may write ({}); grant it, as in \

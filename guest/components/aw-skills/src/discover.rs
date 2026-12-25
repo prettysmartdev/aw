@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::frontmatter::{self, Frontmatter};
@@ -61,7 +61,7 @@ impl Found {
 pub fn roots(granted: &[String], dirs: &[String], trusted: &[String]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut push = |path: PathBuf| {
-        let path = normalize(&path);
+        let path = aw::fs::normalize(path);
         if !roots.contains(&path) {
             roots.push(path);
         }
@@ -85,12 +85,12 @@ pub fn roots(granted: &[String], dirs: &[String], trusted: &[String]) -> Vec<Pat
 /// an absolute entry counts: a relative one would name a place in every
 /// granted directory, the project included.
 pub fn is_trusted(path: &Path, trusted: &[String]) -> bool {
-    let path = normalize(path);
+    let path = aw::fs::normalize(path);
     trusted
         .iter()
         .map(Path::new)
         .filter(|dir| dir.is_absolute())
-        .any(|dir| path.starts_with(normalize(dir)))
+        .any(|dir| path.starts_with(aw::fs::normalize(dir)))
 }
 
 /// A parsed `SKILL.md`, kept while the file is unchanged.
@@ -257,7 +257,7 @@ fn walk(base: &Path, dir: &Path, depth: usize, max: usize, files: &mut Vec<Strin
 /// inside it. Refuses a path that leaves the directory, or passes through a
 /// symbolic link, which could lead out of it.
 pub fn inside(skill_dir: &Path, path: &str) -> Result<PathBuf, String> {
-    let joined = normalize(&skill_dir.join(path));
+    let joined = aw::fs::normalize(skill_dir.join(path));
     let relative = joined
         .strip_prefix(skill_dir)
         .map_err(|_| format!("{path} is outside the skill's directory, {}", skill_dir.display()))?;
@@ -271,21 +271,6 @@ pub fn inside(skill_dir: &Path, path: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(joined)
-}
-
-/// `path` with `.` and `..` resolved lexically.
-pub fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 fn dir_name(dir: &Path) -> String {
