@@ -1,0 +1,9 @@
+---
+source: crates/aw/tests/cli.rs
+expression: "transcript(&home, aw(&home).args(&args))"
+---
+exit: 2
+--- stdout
+--- stderr
+error[AW0500]: unknown flag `-p`
+help: run `aw check --help` to see what it takes

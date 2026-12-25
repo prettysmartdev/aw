@@ -535,7 +535,7 @@ A `[[plugin]]` entry names a directory that does not exist: `path` relative to t
 ## Usage
 
 ## AW0500
-The command line is invalid: an unknown command or flag, a flag without its value, a missing argument, or a value that is not one of the choices it takes. The error names what is wrong; run `aw --help`, or `aw <command> --help`, to see what each command takes.
+The command line is invalid: an unknown command or flag, a flag written before the command it belongs to, a flag without its value, a missing argument, or a value that is not one of the choices it takes. The error names what is wrong; run `aw --help`, or `aw <command> --help`, to see what each command takes.
 
 ## AW0501
 A hook asked the user something, such as whether a tool call may run, but aw is not running in a terminal: its input or output is piped. Run aw in a terminal, or use hooks that do not ask, such as a gate that allows the tools you trust.

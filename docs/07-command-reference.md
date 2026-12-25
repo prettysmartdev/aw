@@ -20,6 +20,8 @@ Run agents built from WebAssembly components.
 
 Bare `aw` runs `aw run`. `aw --help` and `aw <command> --help` show the same text in the terminal.
 
+The flags of `aw run`, those of your manifest's hooks included, may come before the word `run` or after it: `aw --add-dir ../api run work` is `aw run work --add-dir ../api`. Every other command takes its own flags after its name. A flag every command takes may come before the name or after it.
+
 ## Flags every command takes
 
 | Flag | Variable | Meaning |

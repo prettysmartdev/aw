@@ -189,6 +189,14 @@ fn errors_render_with_code_pointer_and_fix() {
             vec!["run"],
         ),
         ("bad_flag", agent(), vec!["run", "--frobnicate"]),
+        ("run_flag_before_check", agent(), vec!["-p", "x", "check"]),
+        ("flag_on_both_sides", agent(), vec!["-p", "x", "run", "-p", "y"]),
+        (
+            "global_flag_on_both_sides",
+            agent(),
+            vec!["-m", "a", "check", "-m", "b"],
+        ),
+        ("check_flag_before_check", agent(), vec!["--json", "check"]),
         ("named_not_found", agent(), vec!["run", "work"]),
     ];
     for (name, text, args) in cases {
@@ -281,6 +289,28 @@ fn manifests_are_selected_in_order() {
         named.join("default.lock").is_file(),
         "a named manifest keeps its lock beside it"
     );
+}
+
+/// `--whisper`, which only `work`'s manifest has, takes no value.
+#[test]
+fn a_hooks_switch_before_the_manifests_name_is_read_from_that_manifest() {
+    let home = TestHome::new();
+    let named = home.aw_home().join("manifests");
+    std::fs::create_dir_all(&named).unwrap();
+    let work = manifest(&[
+        hook("driver", "driver", "driver", ""),
+        hook("input", "input", "input", r#"config = { messages = '["hello"]' }"#),
+        hook("tone", "context", "settings", "settings.whisper = { flag = true }"),
+        hook("model", "model", "model", "config = { reply = 'from work' }"),
+        hook("output", "output", "output", ""),
+    ]);
+    std::fs::write(named.join("work.toml"), work).unwrap();
+    home.write("aw.toml", &agent());
+    for args in [&["run", "--whisper", "work"][..], &["--whisper", "run", "work"]] {
+        aw(&home).args(args).assert().success();
+        let trace = trace(&home.aw_home().join("state"));
+        assert_eq!(trace.lines().last().unwrap(), "assistant: from work", "{args:?}");
+    }
 }
 
 #[test]
