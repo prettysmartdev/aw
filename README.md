@@ -81,7 +81,7 @@ Components get no file access, network access, env vars or processes unless thei
 |---|---|---|
 | `driver` | runs the loop | `aw-driver-default` |
 | `input` | reads user turns | `aw-input-stdin`, `aw-openresponses` |
-| `context` | builds each model request | `aw-context-basic`, `aw-context-compact`, `aw-context-system`, `aw-openresponses` |
+| `context` | builds each model request | `aw-context-basic`, `aw-context-compact`, `aw-context-system`, `aw-openresponses`, `aw-journal` |
 | `model` | calls an LLM, streams events | `aw-model-anthropic`, `aw-model-openai`, `aw-model-retry`, `aw-journal` |
 | `tools` | lists and runs tools | `aw-tools-fs`, `aw-tools-shell`, `aw-mcp`, `aw-journal` |
 | `gate` | allows or denies tool calls | `aw-gate-ask` |

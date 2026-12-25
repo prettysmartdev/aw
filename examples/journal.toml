@@ -12,6 +12,11 @@
 # is examples/journal-service.rs; docs/10-journal-protocol.md is for writing
 # your own. It sees everything the model sees.
 #
+# To carry a finished run on in a new one, here or on another machine, add
+# `history = true` to the journal's config and number the runs of one
+# conversation in their tokens: "$id.1", then "$id.2", each with a prompt of
+# its own.
+#
 # The journal stands above the model and tools hooks, so it sees every call.
 # `allow-all` runs every tool call without asking, the shell's included.
 
