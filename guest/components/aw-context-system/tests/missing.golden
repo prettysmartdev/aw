@@ -1,0 +1,4 @@
+call prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
+  > context.prepare {"system":[],"messages":[{"role":"User","parts":[{"Text":"Hello"}]}],"tools":[],"params":[],"meta":[]}
+  < unchanged
+error {"Backend":"could not read the prompt file /work/AGENTS.md: it does not exist"}

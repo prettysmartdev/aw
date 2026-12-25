@@ -1,0 +1,6 @@
+# Without a grant there is no directory for a relative `file` to be in.
+config = { file = "AGENTS.md" }
+files = { "AGENTS.md" = "Use tabs.\n" }
+
+[[call]]
+prepare = { prompt = "Hello" }

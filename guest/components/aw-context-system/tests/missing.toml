@@ -1,0 +1,6 @@
+# A missing file fails the call, as `required` is true by default.
+config = { file = "AGENTS.md" }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }
+
+[[call]]
+prepare = { prompt = "Hello" }

@@ -1,0 +1,5 @@
+# `text` and `file` are not used together.
+config = { text = "You are terse.", file = "AGENTS.md" }
+
+[[call]]
+prepare = { prompt = "Hello" }

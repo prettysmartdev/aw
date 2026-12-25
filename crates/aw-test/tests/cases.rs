@@ -67,6 +67,9 @@ macro_rules! golden_cases {
 golden_cases! {
     context_basic ("aw-context-basic") { append, append_alone, append_blank, prepare },
     context_compact ("aw-context-compact") { short },
+    context_system ("aw-context-system") {
+        blank, file, missing, missing_optional, no_grant, no_prompt, outside, text, two_prompts, unusable_optional
+    },
     driver_default ("aw-driver-default") { error, tools, turn },
     gate_ask ("aw-gate-ask") { allow, ask, mode_allow_all, mode_allowlist, mode_allowlist_empty, mode_ask },
     input_stdin ("aw-input-stdin") { commands, next },

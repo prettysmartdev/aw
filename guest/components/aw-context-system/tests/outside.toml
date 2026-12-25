@@ -1,0 +1,6 @@
+# A file outside the granted directory names the grant that would allow it.
+config = { file = "/prompts/team.md" }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }
+
+[[call]]
+prepare = { prompt = "Hello" }

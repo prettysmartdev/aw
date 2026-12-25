@@ -1,0 +1,5 @@
+# White space alone adds nothing.
+config = { text = " \n" }
+
+[[call]]
+prepare = { prompt = "Hello", system = ["You are terse."] }

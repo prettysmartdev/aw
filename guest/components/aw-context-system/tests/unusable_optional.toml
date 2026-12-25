@@ -1,0 +1,11 @@
+# With `required = false` a file that is there but cannot be used, here a
+# directory, adds nothing and is logged once, not for each request.
+config = { file = "AGENTS.md", required = false }
+permissions = { fs = [{ host = "{cwd}", guest = "/work", mode = "ro" }] }
+files = { "AGENTS.md/README" = "" }
+
+[[call]]
+prepare = { prompt = "Hello", system = ["You are terse."] }
+
+[[call]]
+prepare = { prompt = "And again" }

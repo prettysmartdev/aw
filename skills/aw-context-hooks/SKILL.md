@@ -54,6 +54,7 @@ impl aw::Context for Project {
 ## Kind-specific guidance
 
 - Keep it deterministic and cheap: it runs before every model call.
+- For a prompt kept in a file, or a fixed one, write no hook: add aw's `aw:context-system@0.2` with `config = { file = "AGENTS.md" }` and a read-only `fs` grant of the file's directory, or with `config = { text = "…" }` and no grant. One entry per prompt; they come in manifest order, before the default prompt. The file is read for each request, so an edit needs no reload. `required = false` lets a missing file add nothing.
 - To summarise with a model, call `aw::model::complete` and point the hook's model calls at a cheaper stack with `uses = { model = "cheap" }` in the manifest.
 - Keep state across turns in `aw::State<T>`; its keys are the hook's own, so no prefix is needed.
 - Read the conversation with `aw::Conversation::load()`. To compact it for good, `aw::Conversation::replace` it: that needs `#[aw::hook(permissions(conversation = "write"))]` and the grant in the manifest.

@@ -16,7 +16,7 @@ A **hook** is one component instance in an agent, named in the manifest. Every s
 |---|---|---|
 | `driver` | runs the loop | `aw-driver-default` |
 | `input` | reads user turns and handles slash commands | `aw-input-stdin` |
-| `context` | builds each model request | `aw-context-basic`, `aw-context-compact` |
+| `context` | builds each model request | `aw-context-basic`, `aw-context-compact`, `aw-context-system` |
 | `model` | calls an LLM and streams its answer | `aw-model-anthropic`, `aw-model-openai`, `aw-model-retry` |
 | `tools` | lists and runs tools | `aw-tools-fs`, `aw-tools-shell`, `aw-mcp` |
 | `gate` | allows or denies each tool call | `aw-gate-ask` |
