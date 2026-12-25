@@ -8,7 +8,8 @@ mod settings;
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::{quote, quote_spanned};
+use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{
     Attribute, DeriveInput, Error, Expr, FnArg, ImplItem, ImplItemFn, ItemImpl, Lit, LitStr, Meta, Pat, PathArguments,
@@ -479,7 +480,10 @@ fn takes_next(method: &ImplItemFn) -> bool {
 /// - an optional final `progress: aw::Progress` receives the call's live
 ///   progress handle and stays out of the schema;
 /// - it returns a `Result` whose value and error implement `Display`: the
-///   value is the tool's result and the error a failed result the model reads.
+///   value is the tool's result and the error a failed result the model reads;
+/// - an optional `#[effect(pure)]`, `#[effect(idempotent)]` or
+///   `#[effect(once)]` says whether a call can be repeated, as `aw::Effect`
+///   describes. A tool without one counts as `once`.
 ///
 /// Calls whose arguments do not fit get a failed result naming the problem.
 /// The hook offers its tools on top of the tools below it, and passes calls
@@ -502,13 +506,15 @@ struct Tool {
     name: String,
     method: syn::Ident,
     description: String,
+    /// The variant of `aw::Effect` the method declares, if it does.
+    effect: Option<syn::Ident>,
     args: Option<Type>,
     progress: bool,
     is_async: bool,
     span: Span,
 }
 
-fn expand_tools(item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
+fn expand_tools(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
     if let Some(span) = args.setup_span.or(args.commands.as_ref().map(|(span, _)| *span)) {
         return Err(Error::new(span, "#[aw::tools] takes only `permissions(…)`"));
     }
@@ -526,7 +532,7 @@ fn expand_tools(item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
     }
     let tools = item
         .items
-        .iter()
+        .iter_mut()
         .filter_map(|item| match item {
             ImplItem::Fn(method) => Some(tool(method)),
             _ => None,
@@ -542,13 +548,17 @@ fn expand_tools(item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
         let Tool {
             name,
             description,
+            effect,
             args,
             span,
             ..
         } = tool;
+        let effect = effect
+            .as_ref()
+            .map(|effect| quote!(.with_effect(::aw::Effect::#effect)));
         match args {
-            Some(args) => quote_spanned!(*span=> ::aw::ToolSpec::new::<#args>(#name, #description)),
-            None => quote_spanned!(*span=> ::aw::ToolSpec::without_args(#name, #description)),
+            Some(args) => quote_spanned!(*span=> ::aw::ToolSpec::new::<#args>(#name, #description) #effect),
+            None => quote_spanned!(*span=> ::aw::ToolSpec::without_args(#name, #description) #effect),
         }
     });
     let arms = tools.iter().map(|tool| {
@@ -604,7 +614,40 @@ fn expand_tools(item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
     })
 }
 
-fn tool(method: &ImplItemFn) -> syn::Result<Tool> {
+/// Takes `#[effect(…)]` off a tool method: the variant of `aw::Effect` it
+/// names.
+fn take_effect(method: &mut ImplItemFn) -> syn::Result<Option<syn::Ident>> {
+    let mut effect = None;
+    let mut kept = Vec::new();
+    for attr in std::mem::take(&mut method.attrs) {
+        if !attr.path().is_ident("effect") {
+            kept.push(attr);
+            continue;
+        }
+        if effect.is_some() {
+            return Err(Error::new(
+                attr.span(),
+                "a tool has one effect: keep one `#[effect(…)]`",
+            ));
+        }
+        const USAGE: &str = "a tool's effect is one of `pure`, `idempotent` or `once`, as in `#[effect(pure)]`";
+        let word = attr
+            .parse_args_with(syn::Ident::parse_any)
+            .map_err(|_| Error::new(attr.span(), USAGE))?;
+        effect = Some(match word.to_string().as_str() {
+            "pure" => format_ident!("Pure"),
+            "idempotent" => format_ident!("Idempotent"),
+            "once" => format_ident!("Once"),
+            other => return Err(Error::new(word.span(), format!("`{other}` is not an effect: {USAGE}"))),
+        });
+    }
+    method.attrs = kept;
+    Ok(effect)
+}
+
+/// A tool method, with its `#[effect(…)]` removed.
+fn tool(method: &mut ImplItemFn) -> syn::Result<Tool> {
+    let effect = take_effect(method)?;
     let sig = &method.sig;
     let mut inputs = sig.inputs.iter();
     match inputs.next() {
@@ -655,6 +698,7 @@ fn tool(method: &ImplItemFn) -> syn::Result<Tool> {
         name: name.strip_prefix("r#").unwrap_or(&name).to_string(),
         method: sig.ident.clone(),
         description,
+        effect,
         args,
         progress,
         is_async: sig.asyncness.is_some(),
@@ -778,6 +822,63 @@ mod tests {
         for (input, message) in cases {
             let out = expand(expand_tools, input);
             assert!(out.contains(message), "{out}");
+        }
+    }
+
+    #[test]
+    fn an_effect_is_put_in_the_tools_spec_and_off_its_method() {
+        for (attribute, declared) in [
+            (quote!(#[effect(pure)]), Some("Pure")),
+            (quote!(#[effect(idempotent)]), Some("Idempotent")),
+            (quote!(#[effect(once)]), Some("Once")),
+            (quote!(), None),
+        ] {
+            let out = expand(
+                expand_tools,
+                quote! { impl Files { /// D.
+                #attribute fn f(&self) -> Result<(), E> {} } },
+            );
+            assert!(!out.starts_with("error"), "{out}");
+            assert!(!out.contains("# [effect"), "{out}");
+            match declared {
+                Some(effect) => assert!(
+                    out.contains(&format!(". with_effect (:: aw :: Effect :: {effect})")),
+                    "{out}"
+                ),
+                None => assert!(!out.contains("with_effect"), "{out}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_effect_is_one_of_three_words_given_once() {
+        let usage = "a tool's effect is one of `pure`, `idempotent` or `once`, as in `#[effect(pure)]`";
+        let cases = [
+            (
+                quote!(#[effect(retry)]),
+                format!("error: `retry` is not an effect: {usage}"),
+            ),
+            (
+                quote!(#[effect(Pure)]),
+                format!("error: `Pure` is not an effect: {usage}"),
+            ),
+            (quote!(#[effect]), format!("error: {usage}")),
+            (quote!(#[effect()]), format!("error: {usage}")),
+            (quote!(#[effect("pure")]), format!("error: {usage}")),
+            (quote!(#[effect(pure, once)]), format!("error: {usage}")),
+            (quote!(#[effect = "pure"]), format!("error: {usage}")),
+            (
+                quote!(#[effect(pure)] #[effect(once)]),
+                "error: a tool has one effect: keep one `#[effect(…)]`".to_string(),
+            ),
+        ];
+        for (attribute, message) in cases {
+            let out = expand(
+                expand_tools,
+                quote! { impl Files { /// D.
+                #attribute fn f(&self) -> Result<(), E> {} } },
+            );
+            assert_eq!(out, message);
         }
     }
 

@@ -411,6 +411,7 @@ mod tests {
             format!(r#"{{"$schema": "{MCP_SCHEMA}"}}"#),
             format!(r#"{{"$schema": "{MCP_SCHEMA}", "mcpServers": []}}"#),
             format!(r#"{{"$schema": "{MCP_SCHEMA}", "mcpServers": {{}}, "servers": {{}}}}"#),
+            format!(r#"{{"$schema": "{MCP_SCHEMA}", "mcpServers": {{"a": {{}}}}, "trust_hints": ["a"]}}"#),
             r#"{"$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json", "mcpServers": {}}"#.to_string(),
             r#"{"mcpServers": {}}"#.to_string(),
         ] {

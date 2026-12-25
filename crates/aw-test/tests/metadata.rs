@@ -1,15 +1,18 @@
 //! The `aw:metadata` of aw's default components, as `make guest` builds them
 //! with the SDK: the host reads every config declaration (no AW0316, no
 //! AW0320), each default is a value of its own type, and secrets are taken
-//! exactly where the component means them. A component built with an older
+//! exactly where the component means them. Every tool they offer declares its
+//! effect. A component built with an older
 //! SDK, whose structured keys are `json`, still loads, as `any` without
 //! secrets.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use aw_data::{ConfigPath, ConfigType, Shape, check_value};
+use std::path::Path;
+
+use aw_data::{ConfigPath, ConfigType, HookKind, Shape, check_value};
 use aw_engine::ComponentInfo;
-use aw_test::{component, fixture};
+use aw_test::{FakeMcp, Harness, component, fixture};
 
 const DEFAULTS: [&str; 18] = [
     "aw-context-basic",
@@ -120,6 +123,124 @@ fn default_components_take_secrets_exactly_where_they_mean_to() {
             ("cache-write", false)
         ]
     );
+}
+
+/// The tools `name` offers with `config` and `permissions` (TOML) in `dir`,
+/// each with the value of its `aw.effect`, if it declares one.
+async fn effects(name: &str, config: &str, permissions: &str, dir: &Path) -> Vec<(String, Option<String>)> {
+    let mut hook = Harness::load(component(name))
+        .unwrap()
+        .cache_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-cache"))
+        .with_config(config.parse().unwrap())
+        .with_permissions(permissions.parse().unwrap())
+        .work_dir(dir)
+        .start()
+        .await
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    let tools = hook.list().await.unwrap().unwrap();
+    tools
+        .into_iter()
+        .map(|tool| {
+            let effect = tool.ext.into_iter().find(|(key, _)| key == "aw.effect");
+            (tool.name, effect.map(|(_, value)| value))
+        })
+        .collect()
+}
+
+/// A component, its config and permissions (TOML), and the effect each of its
+/// tools declares.
+type EffectCase<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+#[test]
+fn every_tool_of_the_default_components_declares_its_effect() {
+    let mcp = FakeMcp::start();
+    let servers = format!("mcpServers = {{ web = {{ url = \"{}\" }} }}", mcp.url());
+    let web = format!("http = [\"{}\"]\nschemes = [\"http\"]", mcp.address());
+    let read = "fs = [{ host = '{cwd}', mode = 'ro' }]";
+    let write = "fs = [{ host = '{cwd}', mode = 'rw' }]";
+    let shell = format!("{write}\nprocess = ['sh', 'git']");
+    let cases: [EffectCase; 8] = [
+        (
+            "aw-mcp",
+            &servers,
+            &web,
+            &[("web__echo", "once"), ("web__fail", "once")],
+        ),
+        (
+            "aw-skills",
+            "",
+            read,
+            &[("skill_activate", "once"), ("skill_read", "pure")],
+        ),
+        ("aw-tools-fetch", "", write, &[("fetch", "pure"), ("download", "once")]),
+        (
+            "aw-tools-fetch",
+            "methods = ['GET', 'POST']",
+            write,
+            &[("fetch", "once"), ("download", "once")],
+        ),
+        (
+            "aw-tools-fs",
+            "",
+            write,
+            &[
+                ("read_file", "pure"),
+                ("write_file", "idempotent"),
+                ("list_dir", "pure"),
+                ("edit_file", "once"),
+                ("delete_file", "once"),
+            ],
+        ),
+        (
+            "aw-tools-manifest",
+            "",
+            "manifest = true",
+            &[
+                ("manifest_show", "once"),
+                ("manifest_available", "once"),
+                ("manifest_reference", "once"),
+                ("manifest_add_hook", "once"),
+                ("manifest_remove_hook", "once"),
+                ("manifest_set_config", "once"),
+                ("manifest_set_permissions", "once"),
+                ("manifest_set_limits", "once"),
+                ("manifest_move_hook", "once"),
+                ("manifest_bind", "once"),
+                ("manifest_preview", "once"),
+            ],
+        ),
+        ("aw-tools-shell", "", &shell, &[("shell", "once")]),
+        ("aw-tools-shell", "program = ['git']", &shell, &[("git", "once")]),
+    ];
+    // A new component with tools needs a case here.
+    for name in DEFAULTS {
+        let info = ComponentInfo::read(&component(name)).unwrap();
+        assert_eq!(
+            info.hooks.iter().any(|hook| hook.kind == HookKind::Tools),
+            cases.iter().any(|(case, ..)| *case == name),
+            "{name}: whether it offers tools, and whether this test lists them"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let skill = dir.path().join("skills/pdf");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: pdf\ndescription: Reads PDF files.\n---\nRun the extractor.\n",
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (name, config, permissions, expected) in cases {
+        let declared = runtime.block_on(effects(name, config, permissions, dir.path()));
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(tool, effect)| (tool.to_string(), Some(format!("\"{effect}\""))))
+            .collect();
+        assert_eq!(declared, expected, "{name} with `{config}`");
+    }
 }
 
 /// `fixture` with one more `aw:metadata` custom section holding `json`, as

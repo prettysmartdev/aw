@@ -76,8 +76,46 @@ pub struct ToolSpec {
     pub description: String,
     /// JSON Schema of the tool's arguments.
     pub input_schema: String,
-    /// Extensions, such as `mcp.annotations`.
+    /// Extensions, such as `mcp.annotations`. `aw.effect` holds the tool's
+    /// effect; see [`ToolSpec::effect`].
     pub ext: Ext,
+}
+
+/// Whether a call to a tool can be repeated: the value of `aw.effect` in
+/// [`ToolSpec::ext`], as `"pure"`, `"idempotent"` or `"once"`.
+///
+/// It tells a hook that has to decide about a call whose outcome is unknown,
+/// such as one that was running when aw was killed, whether running it again
+/// is safe. It is information the tool's author gives, never a grant: it
+/// changes no permission, and every call still goes through the gates.
+///
+/// In an `#[aw::tools]` block, `#[effect(pure)]`, `#[effect(idempotent)]` or
+/// `#[effect(once)]` on a method declares it. A spec built by hand takes it
+/// with [`ToolSpec::with_effect`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effect {
+    /// The call only reads: it changes nothing, so it can run any number of
+    /// times.
+    Pure,
+    /// The call changes something, and repeating it with the same arguments
+    /// changes nothing more, such as writing a whole file.
+    Idempotent,
+    /// Repeating the call may do its work twice, such as sending a message.
+    /// This is what a tool that declares nothing counts as.
+    #[default]
+    Once,
+}
+
+impl Effect {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pure => "pure",
+            Self::Idempotent => "idempotent",
+            Self::Once => "once",
+        }
+    }
 }
 
 /// A model a model hook offers, as `models` lists it.
@@ -722,6 +760,8 @@ const PROVIDER: &str = "aw.provider";
 const CONTEXT_WINDOW: &str = "aw.context-window";
 /// The extension of [`ModelInfo`] holding its prices.
 const PRICING: &str = "aw.pricing";
+/// The extension of [`ToolSpec`] holding the tool's effect.
+const EFFECT: &str = "aw.effect";
 /// The extension of [`Question`] holding the tool call a gate asks about.
 const TOOL_CALL: &str = "aw.tool-call";
 /// The extension of [`Question`] listing the keys that take effect only
@@ -1064,6 +1104,30 @@ impl ToolSpec {
         }
     }
 
+    /// The spec with the tool's effect, as extension `aw.effect`.
+    ///
+    /// ```
+    /// use aw::{Effect, ToolSpec};
+    ///
+    /// let spec = ToolSpec::without_args("time", "The current time.").with_effect(Effect::Pure);
+    /// assert_eq!(spec.effect(), Effect::Pure);
+    /// assert_eq!(aw::ext_get(&spec.ext, "aw.effect"), Some("\"pure\""));
+    /// ```
+    pub fn with_effect(mut self, effect: Effect) -> Self {
+        set_ext(&mut self.ext, EFFECT, json_string(effect.name()));
+        self
+    }
+
+    /// The tool's effect, from extension `aw.effect`: [`Effect::Once`] when
+    /// it is missing or not one this SDK knows.
+    pub fn effect(&self) -> Effect {
+        match ext_json::<String>(&self.ext, EFFECT).as_deref() {
+            Some("pure") => Effect::Pure,
+            Some("idempotent") => Effect::Idempotent,
+            _ => Effect::Once,
+        }
+    }
+
     /// The spec with extension `key` set to the JSON `value`.
     pub fn with_ext(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.ext.push((key.into(), value.into()));
@@ -1300,6 +1364,49 @@ mod tests {
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["properties"]["path"]["description"], "Where.");
         assert!(schema.get("$schema").is_none() && schema.get("title").is_none());
+    }
+
+    #[test]
+    fn a_tools_effect_round_trips() {
+        for (effect, json) in [
+            (Effect::Pure, r#""pure""#),
+            (Effect::Idempotent, r#""idempotent""#),
+            (Effect::Once, r#""once""#),
+        ] {
+            // Setting it again replaces it.
+            let spec = ToolSpec::without_args("t", "d")
+                .with_effect(Effect::Idempotent)
+                .with_effect(effect);
+            assert_eq!(spec.ext, [("aw.effect".to_string(), json.to_string())]);
+            assert_eq!(spec.effect(), effect);
+            // Serialized on its own, it is the value of the key.
+            assert_eq!(serde_json::to_string(&effect).unwrap(), json);
+            // It crosses the boundary to the host and back.
+            let sent = crate::bindings::types::ToolSpec::from(spec.clone());
+            assert_eq!(ToolSpec::from(sent), spec);
+        }
+    }
+
+    #[test]
+    fn a_missing_or_unknown_effect_is_once() {
+        let spec = ToolSpec::without_args("t", "d");
+        assert_eq!(spec.effect(), Effect::Once);
+        assert_eq!(Effect::default(), Effect::Once);
+        for value in [
+            r#""sometimes""#,
+            r#""Pure""#,
+            "pure",
+            r#"{"pure":null}"#,
+            r#"["pure"]"#,
+            "true",
+            "",
+        ] {
+            assert_eq!(
+                spec.clone().with_ext("aw.effect", value).effect(),
+                Effect::Once,
+                "{value}"
+            );
+        }
     }
 
     #[test]

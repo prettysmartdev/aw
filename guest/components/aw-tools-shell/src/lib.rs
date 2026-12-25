@@ -37,9 +37,9 @@
 use std::path::Path;
 use std::time::Instant;
 
-use aw::OutputStream;
 use aw::prelude::*;
 use aw::process::{Command, ExitStatus};
+use aw::{Effect, OutputStream};
 use futures::StreamExt;
 use futures::stream;
 use schemars::JsonSchema;
@@ -167,7 +167,8 @@ impl Tools for Shell {
             Runs::CommandLine(..) => ToolSpec::new::<Run>(&self.name, self.description()),
             Runs::Args(..) => ToolSpec::new::<RunArgs>(&self.name, self.description()),
         };
-        let mut tools = vec![spec];
+        // A command can do anything.
+        let mut tools = vec![spec.with_effect(Effect::Once)];
         tools.extend(next.list().await?);
         Ok(tools)
     }

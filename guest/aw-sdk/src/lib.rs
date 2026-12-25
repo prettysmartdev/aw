@@ -273,10 +273,27 @@ pub use aw_sdk_macros::hook;
 /// #[aw::tools]
 /// impl Clock {
 ///     /// Says which hour of the day it is in a time zone.
+///     #[effect(pure)]
 ///     fn hour(&self, zone: Zone, progress: aw::Progress) -> Result<String, String> {
 ///         progress.status("Checking the time");
 ///         let utc = 12;
 ///         Ok(format!("{}:00", (utc + i32::from(zone.offset)).rem_euclid(24)))
+///     }
+/// }
+/// ```
+///
+/// An effect is [`pure`](Effect::Pure), [`idempotent`](Effect::Idempotent) or
+/// [`once`](Effect::Once); any other word does not compile:
+///
+/// ```compile_fail
+/// # #[derive(serde::Deserialize)]
+/// # struct Clock;
+/// #[aw::tools]
+/// impl Clock {
+///     /// Says it is noon.
+///     #[effect(sometimes)]
+///     fn noon(&self) -> Result<String, String> {
+///         Ok("12:00".to_string())
 ///     }
 /// }
 /// ```
@@ -302,9 +319,9 @@ pub use state::State;
 pub use time::sleep;
 pub use tools::Tools;
 pub use types::{
-    Blob, CheckRequest, Choice, Custom, Deadline, Decision, Event, Ext, Message, ModelEvent, ModelInfo, OutputStream,
-    Part, Pricing, Question, Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall, ToolOutput,
-    ToolProgress, ToolRefusal, ToolResult, ToolRun, ToolSpec, ToolUpdate, Usage, ext_get,
+    Blob, CheckRequest, Choice, Custom, Deadline, Decision, Effect, Event, Ext, Message, ModelEvent, ModelInfo,
+    OutputStream, Part, Pricing, Question, Request, ResultPart, Role, StopReason, Thinking, ToolActivity, ToolCall,
+    ToolOutput, ToolProgress, ToolRefusal, ToolResult, ToolRun, ToolSpec, ToolUpdate, Usage, ext_get,
 };
 
 /// Runs `future` as a separate task of the component, for work that outlives

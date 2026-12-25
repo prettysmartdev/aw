@@ -15,6 +15,7 @@
 //! for reload. The host reports when it can take effect. The hook cannot
 //! change its own entry, or any entry that holds `manifest`.
 
+use aw::Effect;
 use aw::commands::Outcome;
 use aw::manifest::{
     self, AppliesAt, Class, Component, ConfigKey, Edit, HookReference, ManifestError, ManifestKey, Position, Summary,
@@ -190,6 +191,9 @@ impl Tools for ManifestTools {
                  approve it, without changing anything.",
             ),
         ];
+        // One effect for them all: an edit must not be made twice, and what
+        // the others answer changes with every edit.
+        tools = tools.into_iter().map(|tool| tool.with_effect(Effect::Once)).collect();
         tools.extend(next.list().await?);
         Ok(tools)
     }

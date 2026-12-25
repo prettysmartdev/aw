@@ -340,6 +340,7 @@ mod tests {
         let mut renamed = spec("ab", "c");
         renamed.name = "other".to_string();
         renamed.ext.push(("mcp.annotations".to_string(), "{}".to_string()));
+        let renamed = renamed.with_effect(aw::Effect::Pure);
         assert_eq!(spec_digest(Some(&renamed)), spec_digest(Some(&spec("ab", "c"))));
     }
 

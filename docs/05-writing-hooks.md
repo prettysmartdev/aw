@@ -208,6 +208,60 @@ Add `schemars = "1"` to the crate's dependencies. A tools hook sees files only t
 
 A hook that needs more than text back, such as a status for the tool line, implements `aw::Tools` itself: `list` returns `ToolSpec::new::<Args>(name, description)` with the specs of `next.list()`, and `call` answers its own calls with `ToolResult::ok` or `ToolResult::error` and passes the rest to `next.call`. `ToolResult::with_status("exit 101")` sets the few words output hooks show beside the call; models never see them. `guest/components/aw-tools-shell` is one. A result's content is a list of parts: `ToolResult::new(id, parts)` takes text, blobs (images the model can see, as `aw-mcp` passes on) and `custom` data. A call that reaches the end of the stack fails with `invalid-input`.
 
+### Saying whether a call can be repeated
+
+A tool can declare its **effect**, so that a hook which finds a call with an unknown outcome, such as one that was running when aw was killed, knows whether it can simply run again. Put `#[effect(…)]` on the method:
+
+```rust
+use std::path::PathBuf;
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+/// Keeps one page of notes in the first granted directory.
+#[derive(Deserialize)]
+struct Notes {}
+
+#[derive(Deserialize, JsonSchema)]
+struct Page {
+    /// The whole new text of the notes.
+    text: String,
+}
+
+#[aw::tools(permissions(fs = [{ mode = "rw" }]))]
+impl Notes {
+    /// Reads the notes.
+    #[effect(pure)]
+    fn read_notes(&self) -> Result<String, String> {
+        std::fs::read_to_string(self.file()?).map_err(|error| error.to_string())
+    }
+
+    /// Replaces the notes.
+    #[effect(idempotent)]
+    fn write_notes(&self, page: Page) -> Result<String, String> {
+        std::fs::write(self.file()?, page.text).map_err(|error| error.to_string())?;
+        Ok("saved".to_string())
+    }
+}
+
+impl Notes {
+    fn file(&self) -> Result<PathBuf, String> {
+        let dir = aw::fs::granted_dirs().into_iter().next().ok_or("no directory is granted")?;
+        Ok(PathBuf::from(dir).join("notes.md"))
+    }
+}
+```
+
+| Effect | The call | Example |
+|---|---|---|
+| `pure` | only reads | reading a file |
+| `idempotent` | changes something, and repeating it with the same arguments changes nothing more | writing a whole file |
+| `once` | may do its work twice when it is repeated | sending a message, running a command |
+
+A tool without the attribute counts as `once`, the safe answer; any other word is a compile error. Choose by the worst the tool can do with any arguments. A spec built by hand takes `ToolSpec::with_effect(aw::Effect::Pure)`, and `ToolSpec::effect()` reads it; middleware that changes another hook's specs keeps their `ext`, which holds it (`aw.effect`).
+
+An effect is information, never a grant. It changes no permission and no gate decision, and the default gate asks about a `pure` tool as about any other.
+
 ### Reporting progress
 
 A tool that takes a while can say what it is doing while it runs. Give a `#[aw::tools]` method a last parameter of type `aw::Progress` (after the arguments, if it has any; it is not part of the tool's schema), or, in your own `Tools::call`, take it with `call.progress()`:

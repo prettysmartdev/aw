@@ -26,6 +26,12 @@
 //! granted directory; without an `fs` grant it does not start. A server that is invalid or does not
 //! start is skipped with a warning; the others still work. A stdio server
 //! runs natively with your rights for as long as the hook.
+//!
+//! Every tool's effect (`aw.effect`) is `once`, whatever its server says of
+//! it in `readOnlyHint` and `idempotentHint`: MCP calls those hints
+//! untrusted. `trust_hints` names the servers whose hints count. It is read
+//! only from the hook's own config, never from an `mcp.json`, so a server
+//! cannot vouch for itself.
 
 mod client;
 mod plugin;
@@ -36,6 +42,7 @@ use std::collections::btree_map::Entry;
 use std::rc::Rc;
 use std::time::Duration;
 
+use aw::Effect;
 use aw::prelude::*;
 use futures::lock::Mutex;
 use serde::Deserialize;
@@ -65,6 +72,9 @@ struct Mcp {
     #[serde(default = "default_timeout_ms")]
     #[config(default = 60000)]
     timeout_ms: u64,
+    /// Names of the servers whose `readOnlyHint` and `idempotentHint` are believed, so that their tools count as `pure` or `idempotent`; the tools of every other server count as `once`.
+    #[serde(default)]
+    trust_hints: Vec<String>,
     /// The connected servers and their tools, once listed.
     #[serde(skip)]
     connected: Mutex<Option<Connected>>,
@@ -163,6 +173,7 @@ impl Mcp {
                     continue;
                 }
             };
+            let trusted = self.trust_hints.contains(&name);
             let index = connected.clients.len();
             connected.clients.push(Rc::new(Mutex::new(client)));
             for tool in tools {
@@ -175,7 +186,9 @@ impl Mcp {
                     );
                     continue;
                 }
-                let mut spec = ToolSpec::with_schema(offered.clone(), tool.description, tool.input_schema.to_string());
+                let effect = effect(trusted, tool.annotations.as_ref());
+                let mut spec = ToolSpec::with_schema(offered.clone(), tool.description, tool.input_schema.to_string())
+                    .with_effect(effect);
                 if let Some(annotations) = tool.annotations {
                     spec = spec.with_ext("mcp.annotations", annotations.to_string());
                 }
@@ -246,6 +259,19 @@ fn file_path(file: &str, granted: &[String]) -> Result<String, String> {
     Ok(format!("{}/{file}", first.trim_end_matches('/')))
 }
 
+/// The effect of a tool with `annotations`. Its server's hints count only
+/// when the hook's config trusts them.
+fn effect(trusted: bool, annotations: Option<&Value>) -> Effect {
+    let hint = |name: &str| trusted && annotations.and_then(|all| all.get(name)) == Some(&Value::Bool(true));
+    if hint("readOnlyHint") {
+        Effect::Pure
+    } else if hint("idempotentHint") {
+        Effect::Idempotent
+    } else {
+        Effect::Once
+    }
+}
+
 /// The name a tool is offered as: `<server>__<tool>`, with characters model
 /// APIs refuse replaced by `_`, cut to their limit.
 fn tool_name(server: &str, tool: &str) -> String {
@@ -271,6 +297,26 @@ mod tests {
         assert_eq!(tool_name("github", "search_issues"), "github__search_issues");
         assert_eq!(tool_name("my server", "get.thing"), "my_server__get_thing");
         assert_eq!(tool_name("s", &"x".repeat(100)).len(), MAX_NAME);
+    }
+
+    #[test]
+    fn only_a_trusted_servers_hints_say_what_a_tool_does() {
+        use serde_json::json;
+        for (annotations, trusted) in [
+            (json!({"readOnlyHint": true}), Effect::Pure),
+            (json!({"idempotentHint": true}), Effect::Idempotent),
+            (json!({"readOnlyHint": true, "idempotentHint": true}), Effect::Pure),
+            (
+                json!({"readOnlyHint": false, "idempotentHint": true}),
+                Effect::Idempotent,
+            ),
+            (json!({"readOnlyHint": "true", "idempotentHint": 1}), Effect::Once),
+            (json!({"destructiveHint": false}), Effect::Once),
+        ] {
+            assert_eq!(effect(true, Some(&annotations)), trusted, "{annotations}");
+            assert_eq!(effect(false, Some(&annotations)), Effect::Once, "{annotations}");
+        }
+        assert_eq!(effect(true, None), Effect::Once);
     }
 
     #[test]
