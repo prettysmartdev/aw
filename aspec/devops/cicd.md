@@ -10,7 +10,7 @@ The `ci` workflow runs these jobs, in parallel where it can:
 
 | Job | Runs on | What it does |
 |---|---|---|
-| `lint` | Linux | `make lint`: formatting, Clippy (host and guest), WIT, layers and skills checks, host doctests and the guest's native tests |
+| `lint` | Linux | `make lint`: `actionlint` on the workflows, formatting, Clippy (host and guest), WIT, layers and skills checks, host doctests and the guest's native tests |
 | `build (os)` | Linux, macOS | builds the guest components, checks `cargo xtask sync`, builds the host tests into a nextest archive (`make test-archive`) and uploads the archive, the components and their digests. It also counts the tests of the whole workspace, independently of the archive. On macOS it also runs the doctests and guest native tests that Linux runs in `lint`, so every test runs on both |
 | `test (os, k/N)` | Linux (3 shards), macOS (4 shards) | downloads the archive and runs one hash partition of it with `make test-shard SHARD=k/N`, counting the tests that passed |
 | `ci` | Linux | the one required check: fails unless every job above succeeded and each OS's shards together passed exactly the number of tests its build counted, so a lost or empty shard cannot pass |
@@ -25,12 +25,12 @@ Lint and build jobs restore a Rust cache (`Swatinem/rust-cache`) for the host an
 ### Dependency updates and review
 - Dependabot (`.github/dependabot.yml`) opens weekly pull requests for both Cargo workspaces and for the actions the workflows use; they pass `ci` like any change.
 - Every action a workflow uses, GitHub's own included, is pinned to a full commit SHA, with the version in a trailing comment (`uses: owner/action@<sha> # vX.Y.Z`), in every workflow: a tag can be moved upstream, a commit cannot. Dependabot raises the SHA and the comment together. A pull request that adds an action pins it the same way.
-- The tools the workflows install (`cargo-nextest`, `wasm-tools`, `cargo-deny`, `cargo-bloat`) are pinned to exact versions (`tool: name@version`), the same ones `make setup` installs. Dependabot does not raise these: `localdev.md` says where to.
+- The tools the workflows install (`cargo-nextest`, `wasm-tools`, `cargo-deny`, `cargo-bloat`) are pinned to exact versions (`tool: name@version`), the same ones `make setup` installs; `actionlint` is pinned in `scripts/install-actionlint.sh`, which both run. Dependabot does not raise these: `localdev.md` says where to.
 - `.github/CODEOWNERS` names the owner as reviewer of `.github/`, `scripts/`, `aspec/` and the published-components table (`crates/aw-data/src/published.rs`).
 - `SECURITY.md` says how to report a vulnerability: privately, as a GitHub security advisory on the repository.
 
 ## Scheduled
-- Nightly: Clippy (host and guest) on macOS, live provider and registry tests (pulling the released components from ghcr.io), binary-size report (the size of the dist build, and a breakdown by crate of a release-profile build), dependency audit.
+- Nightly: Clippy (host and guest) on macOS, pulling and inspecting the released components from ghcr.io, binary-size report (the size of the dist build, and a breakdown by crate of a release-profile build), dependency audit.
 
 ### Dependency audit
 `cargo deny --locked check advisories bans sources`, with `deny.toml`, on both workspaces' lock files: it fails on a known vulnerability, a yanked crate, an unmaintained direct dependency, a git dependency or a registry other than crates.io. An advisory is accepted only by an entry in `deny.toml` with its reason. The same command runs nightly, in the preflight of `make release` and in the release workflow's `verify` job, so a release is never the first to see it fail.

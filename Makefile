@@ -6,7 +6,8 @@ NEXTEST := $(shell command -v cargo-nextest 2>/dev/null)
 GUEST_HOST := $(shell cd guest && rustc -vV | sed -n 's/^host: //p')
 # Dev tools are pinned, so a new upstream release cannot change a build or a
 # check unseen. CI installs the same versions (`tool:` in .github/workflows/):
-# raise both together (aspec/devops/localdev.md).
+# raise both together (aspec/devops/localdev.md). actionlint is pinned in
+# scripts/install-actionlint.sh, which CI runs too.
 WASM_TOOLS_VERSION := 1.264.0
 NEXTEST_VERSION := 0.9.154
 CARGO_DENY_VERSION := 0.22.3
@@ -19,6 +20,7 @@ setup:
 	cd guest && rustup toolchain install
 	cargo install --locked wasm-tools@$(WASM_TOOLS_VERSION) \
 		cargo-nextest@$(NEXTEST_VERSION) cargo-deny@$(CARGO_DENY_VERSION)
+	scripts/install-actionlint.sh
 
 build:
 	cargo build -p aw
@@ -53,7 +55,11 @@ test-shard:
 
 lint: lint-static test-extra
 
+# actionlint runs shellcheck and pyflakes when it finds them. They are off, so
+# the result does not depend on what else a machine has installed.
 lint-static:
+	@command -v actionlint > /dev/null || { echo "actionlint is not installed, run: make setup" >&2; exit 1; }
+	actionlint -shellcheck= -pyflakes=
 	cargo fmt --all --check
 	cd guest && cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
