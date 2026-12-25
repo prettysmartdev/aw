@@ -156,9 +156,10 @@
 //! ```
 //!
 //! A message is written as in the `input` of a model call. A `tool-result`
-//! may have its `status` too. The list may be empty. It is read strictly:
-//! anything this version does not know, in a message or beside `messages`,
-//! refuses the whole history. A refusal may say why, as for `begin`. The
+//! may have its `status` too. The list may be empty. Other fields
+//! beside `messages` are ignored, but the messages are read strictly: a
+//! role, part or field in them that this version does not know refuses the
+//! whole history. A refusal may say why, as for `begin`. The
 //! request is sent once and never retried; when it fails, so does the turn,
 //! before the model is asked.
 //!

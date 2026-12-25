@@ -114,7 +114,7 @@ Asks for the conversation before this run. It has no body; the token says which 
 
 A message is written as in the `messages` of a model call: as in [`conversation.jsonl`](06-wit-interfaces.md#session-files), but with the bytes of a blob in it. A `tool-result` may have its `status`, which the model is not told. `{"messages": []}` says that nothing came before.
 
-aw reads the answer strictly: a message, part or field it does not know, also beside `messages`, refuses the whole history. Any other status refuses it too, with an `error` as [for a call](#refusing-a-call). The request is not sent again, and without its history the turn fails before the model is asked:
+Other fields beside `messages` are ignored. The messages themselves are read strictly: a role, part or field in them that aw does not know refuses the whole history. Any other status refuses it too, with an `error` as [for a call](#refusing-a-call). The request is not sent again, and without its history the turn fails before the model is asked:
 
 ```text
 the journal at https://journal.example/aw did not give the history: it answered HTTP 409: …

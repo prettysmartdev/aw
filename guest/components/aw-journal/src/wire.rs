@@ -54,9 +54,9 @@ struct ModelInput<'a> {
     meta: &'a [(String, String)],
 }
 
-/// The answer to a request for the history.
+/// The answer to a request for the history. Fields beside `messages` are
+/// ignored, as in the answer to `begin`; the messages are read strictly.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct History<'a> {
     messages: Vec<Message<'a>>,
 }
@@ -723,6 +723,9 @@ mod tests {
         let with_status = read_history(with_status.as_bytes()).unwrap();
         assert_eq!(text(begin_model("model/1", &Request::new(with_status))), body);
         assert_eq!(read_history(br#"{"messages":[]}"#), Ok(Vec::new()));
+        // What a service adds beside the messages is ignored.
+        let more = HISTORY.replacen(r#"{"messages""#, r#"{"run":{"n":[2]},"messages""#, 1);
+        assert_eq!(read_history(more.as_bytes()), Ok(messages));
     }
 
     #[test]
@@ -740,8 +743,7 @@ mod tests {
             (r#""data":"AQID""#, r#""sha256":"00""#, "unknown field `sha256`"),
             (r#"{"role":"user""#, r#"{"at":1,"role":"user""#, "unknown field `at`"),
             (r#""role":"user""#, r#""role":"system""#, "unknown variant `system`"),
-            (r#"{"messages""#, r#"{"next":"2","messages""#, "unknown field `next`"),
-            (r#"{"messages""#, r#"{"message""#, "unknown field `message`"),
+            (r#"{"messages""#, r#"{"message""#, "missing field `messages`"),
         ] {
             assert!(HISTORY.contains(from), "{from}");
             let error = read_history(HISTORY.replacen(from, to, 1).as_bytes()).unwrap_err();
