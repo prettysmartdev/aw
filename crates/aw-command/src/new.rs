@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use aw_data::manifest::{NewHook, SourceRef};
-use aw_data::{HookKind, ProcessEnv};
+use aw_data::{FileAction, HookKind, ProcessEnv};
 
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Status, StatusKind};
@@ -70,9 +70,9 @@ impl NewCommand {
         for (path, text) in &files {
             let path = self.dir.join(path);
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(AwError::io("create", parent))?;
+                std::fs::create_dir_all(parent).map_err(AwError::io(FileAction::Create, parent))?;
             }
-            std::fs::write(&path, text).map_err(AwError::io("write", &path))?;
+            std::fs::write(&path, text).map_err(AwError::io(FileAction::Write, &path))?;
         }
         let role = if self.middleware { "middleware" } else { "hook" };
         let world = format!("aw:worlds/{}", self.kind);

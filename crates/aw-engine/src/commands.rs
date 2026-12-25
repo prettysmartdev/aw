@@ -101,7 +101,6 @@ pub enum CommandError {
 
 /// What asked for a reload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ReloadTrigger {
     /// The manifest file or its lock changed on disk.
     Watcher,

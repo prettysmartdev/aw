@@ -269,6 +269,18 @@ mod tests {
     }
 
     #[test]
+    fn a_log_that_cannot_be_read_is_not_a_write_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("conversation.jsonl");
+        // A directory is there, and is no file aw can read.
+        std::fs::create_dir(&log).unwrap();
+        match ConversationStore::new(dir.path(), Vec::new()) {
+            Err(EngineError::Read { path, .. }) => assert_eq!(path, log),
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
     fn appends_after_a_replace_follow_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConversationStore::new(dir.path(), Vec::new()).unwrap();

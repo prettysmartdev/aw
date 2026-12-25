@@ -10,6 +10,7 @@ mod config_keys;
 mod defaults;
 mod digest;
 mod env;
+mod file_action;
 mod fs;
 mod home;
 pub mod layers;
@@ -46,6 +47,7 @@ pub use defaults::{
 };
 pub use digest::{Digest, InvalidDigest};
 pub use env::ProcessEnv;
+pub use file_action::FileAction;
 pub use fs::{create_owner_dir, create_private_dir, is_private_file, owner_only, write_atomic, write_atomic_private};
 pub use home::{AwHome, HomeError};
 pub use locate::{

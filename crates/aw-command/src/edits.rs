@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use aw_data::manifest::{Classification, Edit, ManifestHistory, ManifestLock, classify, edit};
-use aw_data::{Digest, HookOrigin, Lockfile, ResolvedManifest, SourceFile};
+use aw_data::{Digest, FileAction, HookOrigin, Lockfile, ResolvedManifest, SourceFile};
 use aw_engine::{
     AppliesAt, EditSummary, ManifestAnswer, ManifestCall, ManifestRefusal, ManifestRequest, ReloadTrigger,
 };
@@ -145,7 +145,7 @@ impl Reloader<'_> {
         let path = self.path();
         let text = std::fs::read_to_string(&path).map_err(|source| {
             Refused::Failed(AwError::Io {
-                action: "read",
+                action: FileAction::Read,
                 path: path.clone(),
                 source,
             })
@@ -210,7 +210,7 @@ impl Reloader<'_> {
         let path = self.path();
         let mut text = std::fs::read_to_string(&path).map_err(|source| {
             Refused::Failed(AwError::Io {
-                action: "read",
+                action: FileAction::Read,
                 path: path.clone(),
                 source,
             })
@@ -340,7 +340,7 @@ impl Reloader<'_> {
         let _lock = ManifestLock::try_acquire(&path)
             .map_err(|source| {
                 Refused::Failed(AwError::Io {
-                    action: "lock",
+                    action: FileAction::Lock,
                     path: path.clone(),
                     source,
                 })
@@ -351,7 +351,7 @@ impl Reloader<'_> {
         let history = ManifestHistory::new(self.running.paths().state_dir(), &path);
         let history_failed = |source| {
             Refused::Failed(AwError::Io {
-                action: "write",
+                action: FileAction::Write,
                 path: history.dir().to_path_buf(),
                 source,
             })
@@ -430,7 +430,7 @@ impl Reloader<'_> {
             Some(_) => None,
         };
         let written = aw_data::write_atomic(&path, text.as_bytes())
-            .map_err(AwError::io("write", &path))
+            .map_err(AwError::io(FileAction::Write, &path))
             .and_then(|()| match lock_changed {
                 true => lock.save(&lock_path).map_err(AwError::from),
                 false => Ok(()),

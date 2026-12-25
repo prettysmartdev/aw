@@ -22,7 +22,9 @@
 use std::collections::BTreeMap;
 
 use aw_data::manifest::{Class, classify};
-use aw_data::{Approved, AwHome, Defaults, Digest, HookKind, Lockfile, ProcessEnv, ResolvedManifest, TrustStore};
+use aw_data::{
+    Approved, AwHome, Defaults, Digest, FileAction, HookKind, Lockfile, ProcessEnv, ResolvedManifest, TrustStore,
+};
 
 use crate::error::{AwError, display_path};
 use crate::frontend::{Frontend, Status, StatusKind};
@@ -595,7 +597,7 @@ impl TrustCommand {
         if self.forget {
             let forgotten = store
                 .forget(path)
-                .map_err(AwError::io("remove the approval of", path))?;
+                .map_err(AwError::io(FileAction::RemoveApproval, path))?;
             return Ok(if forgotten {
                 frontend.status(said(
                     StatusKind::Done,
@@ -610,7 +612,7 @@ impl TrustCommand {
         let record = |now: &Approved| {
             store
                 .approve(path, now)
-                .map_err(AwError::io("record the approval of", path))
+                .map_err(AwError::io(FileAction::RecordApproval, path))
         };
         match assess(&self.env, &self.target, &self.defaults, &self.manifest, true)? {
             Standing::Chosen | Standing::Approved { update: None } => {

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use aw_data::session::{ConversationError, SessionRecordError};
 use aw_data::{
-    HomeError, HookKind, InvalidEndpoint, InvalidProgramStatus, LocateError, Location, LockError, ManifestError,
-    MetadataError, ProcessEnv, SettingError,
+    FileAction, HomeError, HookKind, InvalidEndpoint, InvalidProgramStatus, LocateError, Location, LockError,
+    ManifestError, MetadataError, ProcessEnv, SettingError,
 };
 use aw_engine::harness::HarnessError;
 use aw_engine::{
@@ -86,8 +86,8 @@ pub enum AwError {
     /// A file aw reads, writes or removes outside a session could not be.
     #[error("could not {action} {}", path.display())]
     Io {
-        /// What aw was doing: `read`, `write`, `create` or `remove`.
-        action: &'static str,
+        /// What aw was doing.
+        action: FileAction,
         /// The file or directory.
         path: PathBuf,
         /// The I/O error.
@@ -406,7 +406,7 @@ pub struct ReportLocation {
 
 impl AwError {
     /// A file error, for `map_err`.
-    pub(crate) fn io(action: &'static str, path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
+    pub(crate) fn io(action: FileAction, path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
         let path = path.into();
         move |source| AwError::Io { action, path, source }
     }
@@ -447,7 +447,10 @@ impl AwError {
                 HarnessError::Home(HomeError::NoHome) => ("AW0121", Usage),
                 HarnessError::Engine(error) => engine_code(error),
                 HarnessError::InvalidCase { .. } => ("AW0125", Usage),
-                HarnessError::Io { action: "read", .. } => ("AW0225", Runtime),
+                HarnessError::Io {
+                    action: FileAction::Read,
+                    ..
+                } => ("AW0225", Runtime),
                 HarnessError::Io { .. } => ("AW0205", Runtime),
             },
             AwError::Denied(denial) => match denial.capability {
@@ -464,7 +467,10 @@ impl AwError {
                 DeniedCapability::Stdio => ("AW0240", Runtime),
                 DeniedCapability::StdioUnavailable => ("AW0241", Runtime),
             },
-            AwError::Io { action: "read", .. } => ("AW0225", Runtime),
+            AwError::Io {
+                action: FileAction::Read,
+                ..
+            } => ("AW0225", Runtime),
             AwError::Io { .. } => ("AW0205", Runtime),
             AwError::ManifestExists { .. } => ("AW0122", Usage),
             AwError::MissingKey { .. } => ("AW0123", Usage),
@@ -493,7 +499,6 @@ impl AwError {
                 Rejection::Recreate { .. } => ("AW0227", Runtime),
                 Rejection::Command { .. } => ("AW0228", Runtime),
                 Rejection::Ambiguous { .. } => ("AW0229", Runtime),
-                _ => ("AW0228", Runtime),
             },
             AwError::ReloadRefused { .. } => ("AW0230", Runtime),
             AwError::ReloadFailed { .. } => ("AW0231", Runtime),
@@ -579,7 +584,7 @@ impl AwError {
                     "run the agent in stdio mode, where stdin and stdout are the hook's protocol:\naw -s".to_string()
                 }
             },
-            AwError::Io { action: "read", path, .. } => format!("check that {} exists and is readable", path.display()),
+            AwError::Io { action: FileAction::Read, path, .. } => format!("check that {} exists and is readable", path.display()),
             AwError::Io { path, .. } => format!("check that {} exists and is writable", dir_of(path)),
             AwError::ManifestExists { .. } => "edit it, or create another:\naw init --global <name>".to_string(),
             AwError::MissingKey { var, .. } => format!("set it, then run aw again:\nexport {var}=…"),
@@ -650,7 +655,6 @@ impl AwError {
                     "type it with the hook's name, or pick one for the bare name in the manifest:\n[aw.aliases]\n{command} = \"{}:{command}\"",
                     hooks.first().map_or("<hook>", String::as_str)
                 ),
-                _ => "see the session log".to_string(),
             },
             AwError::ReloadRefused { .. } => "restart aw to load the changed manifest".to_string(),
             AwError::ReloadFailed { cause } => {
@@ -1010,7 +1014,9 @@ fn harness_help(error: &HarnessError) -> Option<String> {
         HarnessError::Engine(error) => return engine_help(error),
         HarnessError::InvalidCase { .. } => "see the test case format in docs/05-writing-hooks.md".to_string(),
         HarnessError::Io {
-            action: "read", path, ..
+            action: FileAction::Read,
+            path,
+            ..
         } => format!("check that {} exists and is readable", path.display()),
         HarnessError::Io { path, .. } => format!("check that {} exists and is writable", dir_of(path)),
     };
@@ -2124,7 +2130,7 @@ mod tests {
             ),
             (
                 AwError::Io {
-                    action: "read",
+                    action: FileAction::Read,
                     path: path(),
                     source: io(),
                 },
@@ -2134,7 +2140,7 @@ mod tests {
             ),
             (
                 AwError::from(HarnessError::Io {
-                    action: "read",
+                    action: FileAction::Read,
                     path: path(),
                     source: io(),
                 }),
@@ -2250,7 +2256,7 @@ mod tests {
             ),
             (
                 AwError::Lock(LockError::Io {
-                    action: "write",
+                    action: FileAction::Write,
                     path: path(),
                     source: io(),
                 }),

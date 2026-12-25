@@ -5,6 +5,8 @@ use std::path::Path;
 use crate::hooks::{ModelEvent, StopReason};
 use serde::{Deserialize, Serialize};
 
+use aw_data::FileAction;
+
 use super::error::HarnessError;
 
 /// What a scripted model answers: one list of events per completion, in
@@ -45,7 +47,7 @@ impl Transcript {
 
     /// Reads a transcript file.
     pub fn load(path: &Path) -> Result<Self, HarnessError> {
-        let text = std::fs::read_to_string(path).map_err(HarnessError::io("read", path))?;
+        let text = std::fs::read_to_string(path).map_err(HarnessError::io(FileAction::Read, path))?;
         serde_json::from_str(&text).map_err(|error| HarnessError::InvalidCase {
             message: format!("the transcript is not valid: {error}"),
             location: aw_data::SourceFile::new(path, text.clone()).location(0..0),
@@ -55,11 +57,11 @@ impl Transcript {
     /// Writes the transcript as pretty JSON.
     pub fn save(&self, path: &Path) -> Result<(), HarnessError> {
         let text = serde_json::to_string_pretty(self).map_err(|error| HarnessError::Io {
-            action: "write",
+            action: FileAction::Write,
             path: path.to_path_buf(),
             source: std::io::Error::other(error),
         })?;
-        aw_data::write_atomic(path, format!("{text}\n").as_bytes()).map_err(HarnessError::io("write", path))
+        aw_data::write_atomic(path, format!("{text}\n").as_bytes()).map_err(HarnessError::io(FileAction::Write, path))
     }
 }
 

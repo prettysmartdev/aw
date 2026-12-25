@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use aw_data::manifest::{Edit, NewHook, SourceRef, validate_name};
 use aw_data::{
-    AwHome, HookKind, Lockfile, Manifest, ManifestError, ManifestLocator, ModelSetup, PathOverrides, PermissionRequest,
-    ProcessEnv, RolePaths, lock_path, merged_names,
+    AwHome, FileAction, HookKind, Lockfile, Manifest, ManifestError, ManifestLocator, ModelSetup, PathOverrides,
+    PermissionRequest, ProcessEnv, RolePaths, lock_path, merged_names,
 };
 use aw_engine::{ComponentInfo, EngineCatalog, ModelCatalog};
 
@@ -197,7 +197,7 @@ impl AddCommand {
             add_dirs: None,
         };
         let text = self.added(&manifest, &hook)?;
-        aw_data::write_atomic(&self.manifest, text.as_bytes()).map_err(AwError::io("write", &self.manifest))?;
+        aw_data::write_atomic(&self.manifest, text.as_bytes()).map_err(AwError::io(FileAction::Write, &self.manifest))?;
         let lock_path = lock_path(&self.manifest);
         let mut lock = Lockfile::load(&lock_path)?;
         lock.set(&hook.name, hook.source.written(), info.digest);

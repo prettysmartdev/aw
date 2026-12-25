@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use aw_data::manifest::ManifestHistory;
 use aw_data::manifest::{Class, Classification, HookDelta, classify};
-use aw_data::{Defaults, Lockfile, ProcessEnv, ResolvedManifest};
+use aw_data::{Defaults, FileAction, Lockfile, ProcessEnv, ResolvedManifest};
 use aw_engine::{
     Boundary, LockPolicy, Reconfigured, Reload, ReloadAnswer, ReloadTrigger, Runtime, TerminalError, TurnBoundary,
 };
@@ -644,12 +644,14 @@ impl<'r> Reloader<'r> {
             return;
         }
         let restored = aw_data::write_atomic(&path, text.as_bytes())
-            .map_err(AwError::io("write", &path))
+            .map_err(AwError::io(FileAction::Write, &path))
             .and_then(|()| match lock {
-                Some(bytes) => aw_data::write_atomic(&lock_path, bytes).map_err(AwError::io("write", &lock_path)),
+                Some(bytes) => {
+                    aw_data::write_atomic(&lock_path, bytes).map_err(AwError::io(FileAction::Write, &lock_path))
+                }
                 None => match std::fs::remove_file(&lock_path) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        Err(AwError::io("remove", &lock_path)(error))
+                        Err(AwError::io(FileAction::Remove, &lock_path)(error))
                     }
                     _ => Ok(()),
                 },
@@ -691,7 +693,6 @@ fn trigger_text(trigger: ReloadTrigger) -> &'static str {
         ReloadTrigger::Command => "/reload",
         ReloadTrigger::Signal => "SIGHUP",
         ReloadTrigger::Manifest => "hook edit",
-        _ => "reload",
     }
 }
 

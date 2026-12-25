@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use aw_data::manifest::{FsMode, NEW_MANIFEST_HEADER, NewHook, SourceRef};
 use aw_data::{
-    AwHome, Components, HookKind, ModelSetup, PathOverrides, PermissionRequest, ProcessEnv, STARTER_FILES,
+    AwHome, Components, FileAction, HookKind, ModelSetup, PathOverrides, PermissionRequest, ProcessEnv, STARTER_FILES,
     STARTER_MANIFEST, STARTER_MODELS,
 };
 use aw_engine::{ComponentInfo, EngineCatalog, ModelCatalog};
@@ -161,9 +161,9 @@ impl InitCommand {
         };
         let text = self.manifest(&choices)?;
         if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(AwError::io("create", dir))?;
+            std::fs::create_dir_all(dir).map_err(AwError::io(FileAction::Create, dir))?;
         }
-        aw_data::write_atomic(&self.path, text.as_bytes()).map_err(AwError::io("write", &self.path))?;
+        aw_data::write_atomic(&self.path, text.as_bytes()).map_err(AwError::io(FileAction::Write, &self.path))?;
         frontend.status(Status {
             kind: StatusKind::Done,
             subject: None,

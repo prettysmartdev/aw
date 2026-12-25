@@ -46,7 +46,6 @@ pub enum SessionEvent {
 /// the output stack and hooks' reads of the terminal. Hooks cannot report
 /// it themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Activity {
     /// The driver started a turn (`turn-start`).
     TurnStarted,
@@ -76,7 +75,6 @@ pub enum AskReason {
 
 /// Why a slash command, or the change it asked for, did not happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Rejection {
     /// A setting's name or value was refused; nothing changed.
     Setting(SettingError),
