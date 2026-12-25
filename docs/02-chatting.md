@@ -38,6 +38,28 @@ The flag works on `aw` and `aw run`, also with `-p`, piped input and `-s`. A rel
 
 The manifest decides which hooks get the directories, and whether they may write there: those with an `fs` grant of `{add-dir}` ([`permissions` and `limits`](03-manifests.md#permissions-and-limits)). When no hook has one, aw says so and does not start ([AW0162](08-error-reference.md#aw0162)). A manifest made by an older aw needs the line that error shows. The flag never changes what the manifest grants by itself: `--add-dir .` leaves a read-only current directory read-only. A directory above or below it is one you name, though, so with `mode = "rw"` for `{add-dir}`, `--add-dir ..` lets the agent write everywhere under the parent, the current directory included.
 
+### Keeping the agent's changes apart
+
+An agent that may [edit its own manifest](03-manifests.md#edits-from-the-agent) writes to the manifest it runs. With `--fork` it writes to a new one instead:
+
+```sh
+aw --fork                 # try things out without touching ./aw.toml
+AW_FORK=true aw run work  # the same with the variable
+```
+
+The first change the agent makes creates a fork, a named manifest in the aw home that starts as a copy of the one you run, and says so:
+
+```
+⑂ forked aw.toml as proj-fork-1; this session's changes go there
+↻ manifest reloaded: gh added to tools  hook edit
+```
+
+From then on the session runs the fork: later changes go to it, `/manifest undo` undoes them there, and edits to the original file no longer reach the session. The original is never written. aw asks about a change exactly as it does without `--fork`, and a change you decline makes no fork; neither does a session that changes nothing.
+
+When the chat ends, aw prints the fork's name below the session's id. `aw run proj-fork-1` runs it from any directory, `aw run proj-fork-1 --fork` branches from it into `proj-fork-2`, and `aw ls` shows what each fork was made from. See [Forks](03-manifests.md#forks) for what is in one.
+
+`--fork` works on `aw` and `aw run`, also with `-m`, `-p`, piped input and `-s`. `AW_FORK` takes `true` or `1`, and `false` or `0`.
+
 ## Typing
 
 | Key | Does |
@@ -310,7 +332,7 @@ With the default driver, the model is told the call was `[interrupted by the use
 
 When you stop a turn, or it fails, the messages still queued come back into the prompt, so nothing more is sent behind your back. The prompt holds what you had typed and not sent, then each queued message, oldest first, on a line of its own. Edit it as you like; Enter sends it all as one message. Messages the agent had already taken stay in the conversation and don't come back.
 
-When the chat ends, aw prints the session's id in one dim line. The session's state and log are under that id in the aw home (see [The aw home](07-command-reference.md#the-aw-home)).
+When the chat ends, aw prints the session's id in one dim line, and below it `fork <name>` if [`--fork`](#keeping-the-agents-changes-apart) made one. The session's state and log are under that id in the aw home (see [The aw home](07-command-reference.md#the-aw-home)).
 
 ## Resuming a session
 
