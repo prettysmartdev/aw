@@ -254,6 +254,11 @@ impl Server {
 
 /// Reads one request; `None` if the connection closed first.
 pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
+    read_request_and_bytes(reader).map(|(request, _)| request)
+}
+
+/// Reads one request, and the bytes of its body as they came.
+pub(crate) fn read_request_and_bytes(reader: &mut BufReader<TcpStream>) -> Option<(Request, Vec<u8>)> {
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let path = line.split_whitespace().nth(1)?.to_string();
@@ -275,11 +280,12 @@ pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request>
         .unwrap_or(0);
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
-    Some(Request {
+    let request = Request {
         path,
         headers,
         body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
-    })
+    };
+    Some((request, body))
 }
 
 /// Writes a whole response and closes the connection.

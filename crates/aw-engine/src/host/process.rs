@@ -1121,6 +1121,7 @@ mod tests {
             grants: Default::default(),
             limits: Default::default(),
             origin: aw_data::HookOrigin::Default,
+            replaces: false,
             written: Default::default(),
             settings: Default::default(),
         };

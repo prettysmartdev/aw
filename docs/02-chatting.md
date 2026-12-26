@@ -356,7 +356,7 @@ resumed session 0193f3c2-6b1e-7c40-9a51-2f0d8c7e4b19, 14 messages
 - The manifest is read as it is now, and approved as for a new session. If its driver is no longer the one the session last ran with, aw says so and goes on.
 - What you answered with "always" is kept with the session, and aw warns you of it, naming the gate that remembers: `this session has saved "always" approvals (gate); a new session starts without them`. The default gate uses those answers in approval mode `ask` only, so they do not apply to a run with `--approval allowlist` or `allow-all`.
 - Settings changed with a flag or in the chat are not kept: give the flags again.
-- If aw was killed during a turn, the conversation is there up to the last thing it recorded. The model is told that tool calls without a result were `not run: the session ended before this call finished`. aw neither runs them again nor sends your last message again. A call that was running may have done part of its work, so check before you ask for it again.
+- If aw was killed during a turn, the conversation is there up to the last thing it recorded. For each tool call without a result, the model is told `the session ended before this call finished. It may have taken effect. Check before you try it again.` aw neither runs them again nor sends your last message again. A call that was running may have done part of its work, so check before you ask for it again.
 
 One aw at a time runs a session: a second one is refused with [AW0221](08-error-reference.md#aw0221) and changes nothing. `--resume` also works with `-p`, piped input and `-s`. Sessions started by an aw from before `--resume` cannot be resumed.
 

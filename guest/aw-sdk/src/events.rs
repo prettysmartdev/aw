@@ -2,10 +2,14 @@
 //! hook renders it.
 
 use std::collections::VecDeque;
+use std::pin::pin;
+use std::time::Duration;
 
 use futures::channel::mpsc;
-use futures::{SinkExt, StreamExt};
-use wit_bindgen::{StreamReader, StreamWriter};
+use futures::future::{Either, select};
+use futures::stream::LocalBoxStream;
+use futures::{SinkExt, Stream, StreamExt};
+use wit_bindgen::{StreamReader, StreamResult, StreamWriter};
 
 use crate::Error;
 use crate::bindings::types as wit;
@@ -13,6 +17,10 @@ use crate::types::ModelEvent;
 
 /// How many events a channel holds before [`EventSender::send`] waits.
 const CHANNEL_BUFFER: usize = 16;
+
+/// How often the maker of events on demand checks that the reader is still
+/// there while the next event is not ready.
+const READER_CHECK: Duration = Duration::from_millis(100);
 
 /// The events of one completion, in order.
 ///
@@ -38,6 +46,7 @@ pub struct Events {
 enum Source {
     Stream(StreamReader<wit::ModelEvent>),
     Channel(mpsc::Receiver<ModelEvent>),
+    OnDemand(LocalBoxStream<'static, ModelEvent>),
     Done,
 }
 
@@ -88,6 +97,31 @@ impl Events {
         (EventSender(sender), events)
     }
 
+    /// Events made on demand: `events` is polled for the next one only once
+    /// the reader has taken the one before, and is dropped, with the work it
+    /// has under way, soon after the reader stops listening, also while no
+    /// event is ready. For middleware that acts between two events and must
+    /// not go on for a reader that has gone; [`Events::channel`] is simpler
+    /// where that does not matter.
+    ///
+    /// ```
+    /// use aw::{Events, ModelEvent, StopReason};
+    /// use futures::StreamExt;
+    ///
+    /// # futures::executor::block_on(async {
+    /// let words = futures::stream::iter(["one ", "two"]).map(|word| ModelEvent::TextDelta(word.into()));
+    /// let stop = futures::stream::once(async { ModelEvent::Stop(StopReason::EndTurn) });
+    /// let events = Events::on_demand(words.chain(stop));
+    /// assert_eq!(events.text().await.unwrap(), "one two");
+    /// # });
+    /// ```
+    pub fn on_demand(events: impl Stream<Item = ModelEvent> + 'static) -> Self {
+        Self {
+            buffered: VecDeque::new(),
+            source: Source::OnDemand(events.boxed_local()),
+        }
+    }
+
     /// The next event, or `None` when the completion has ended.
     pub async fn next(&mut self) -> Option<ModelEvent> {
         if let Some(event) = self.buffered.pop_front() {
@@ -96,6 +130,7 @@ impl Events {
         let event = match &mut self.source {
             Source::Stream(reader) => reader.next().await.map(Into::into),
             Source::Channel(receiver) => receiver.next().await,
+            Source::OnDemand(events) => events.next().await,
             Source::Done => None,
         };
         if event.is_none() {
@@ -168,14 +203,42 @@ impl Events {
         }
         let (mut writer, reader) = new_stream();
         crate::spawn(async move {
+            let on_demand = matches!(source, Source::OnDemand(_));
             let mut rest = Events { buffered, source };
-            while let Some(event) = rest.next().await {
+            loop {
+                let event = if on_demand {
+                    while_read(&mut writer, rest.next()).await.flatten()
+                } else {
+                    rest.next().await
+                };
+                let Some(event) = event else { return };
                 if writer.write_one(event.into()).await.is_some() {
                     return;
                 }
             }
         });
         reader
+    }
+}
+
+/// What `work` resolves to, or `None` once the reader of `writer` has gone.
+/// A write of nothing says whether it has.
+async fn while_read<T>(writer: &mut StreamWriter<wit::ModelEvent>, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = pin!(work);
+    loop {
+        let wait = pin!(crate::sleep(READER_CHECK));
+        if let Either::Left((done, _)) = select(work.as_mut(), wait).await {
+            return Some(done);
+        }
+        let mut check = pin!(writer.write(Vec::new()));
+        match select(work.as_mut(), check.as_mut()).await {
+            Either::Left((done, _)) => {
+                let gone = matches!(check.as_mut().cancel().0, StreamResult::Dropped);
+                return (!gone).then_some(done);
+            }
+            Either::Right(((StreamResult::Dropped, _), _)) => return None,
+            Either::Right(_) => {}
+        }
     }
 }
 
@@ -250,6 +313,24 @@ mod tests {
             drop(sender);
             assert_eq!(events.next().await, Some(ModelEvent::TextDelta("a".into())));
             assert_eq!(events.next().await, None);
+        });
+    }
+
+    #[test]
+    fn events_on_demand_are_made_one_at_a_time_and_dropped_with_the_reader() {
+        futures::executor::block_on(async {
+            let made = std::rc::Rc::new(std::cell::Cell::new(0));
+            let count = std::rc::Rc::clone(&made);
+            let mut events = Events::on_demand(futures::stream::iter(0..3).map(move |n| {
+                count.set(n + 1);
+                ModelEvent::TextDelta(n.to_string())
+            }));
+            assert_eq!(made.get(), 0);
+            assert_eq!(events.peek().await, Some(&ModelEvent::TextDelta("0".into())));
+            assert_eq!(events.next().await, Some(ModelEvent::TextDelta("0".into())));
+            assert_eq!(made.get(), 1);
+            drop(events);
+            assert_eq!(std::rc::Rc::strong_count(&made), 1);
         });
     }
 

@@ -13,7 +13,9 @@ aw-data.workspace = true
 aw-engine.workspace = true
 futures = "0.3"
 jsonschema = { version = "0.67", default-features = false }
-serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
@@ -21,6 +23,13 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 insta = { version = "1", features = ["filters"] }
 regex = "1"
 toml = "1.2"
+
+# The example service of docs/10-journal-protocol.md. It is a program of this
+# crate, which never ships, so CI builds and tests it, and `make test-archive`
+# takes it along for the end-to-end tests that start it.
+[[bin]]
+name = "journal-service"
+path = "../../examples/journal-service.rs"
 
 [lints]
 workspace = true

@@ -10,7 +10,7 @@ use aw_test::TestHome;
 
 /// How long one run of `aw` may take before it is killed and its test fails.
 /// The first run compiles every component; `aw test` builds a crate.
-const RUN_TIMEOUT: Duration = Duration::from_secs(240);
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// The `aw` binary with an empty environment: `AW_HOME` and `HOME` in the
 /// temporary directory, run from its working directory, killed after
@@ -23,9 +23,16 @@ pub fn aw(home: &TestHome) -> Command {
 
 /// [`aw`], without approving the working directory's `aw.toml` first.
 pub fn aw_untrusted(home: &TestHome) -> Command {
-    let mut command = Command::cargo_bin("aw").unwrap();
+    let mut command = Command::from_std(aw_process(home));
+    command.timeout(RUN_TIMEOUT);
     command
-        .timeout(RUN_TIMEOUT)
+}
+
+/// [`aw_untrusted`] for a test that starts `aw` and kills it itself: nothing
+/// else ends it.
+pub fn aw_process(home: &TestHome) -> std::process::Command {
+    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("aw"));
+    command
         .env_clear()
         .env("AW_HOME", home.aw_home())
         .env("HOME", home.user_home())

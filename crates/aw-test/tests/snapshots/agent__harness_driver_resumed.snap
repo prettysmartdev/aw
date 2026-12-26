@@ -9,5 +9,5 @@ call run
   < {"Ok":null}
   > output.notify "SessionEnd"
   < {"Ok":null}
-  conversation [{"role":"User","parts":[{"Text":"read both"}]},{"role":"Assistant","parts":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{}"}},{"ToolCall":{"id":"toolu_2","name":"read_file","arguments":"{}"}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_1","content":[{"Text":"buy milk"}],"is_error":false,"status":null,"ext":[]}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_2","content":[{"Text":"not run: the session ended before this call finished"}],"is_error":true,"status":null,"ext":[]}}]}]
+  conversation [{"role":"User","parts":[{"Text":"read both"}]},{"role":"Assistant","parts":[{"ToolCall":{"id":"toolu_1","name":"read_file","arguments":"{}"}},{"ToolCall":{"id":"toolu_2","name":"read_file","arguments":"{}"}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_1","content":[{"Text":"buy milk"}],"is_error":false,"status":null,"ext":[]}}]},{"role":"Tool","parts":[{"ToolResult":{"call_id":"toolu_2","content":[{"Text":"the session ended before this call finished. It may have taken effect. Check before you try it again."}],"is_error":true,"status":null,"ext":[]}}]}]
 ok null

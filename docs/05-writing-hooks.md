@@ -171,6 +171,26 @@ impl Gate for NoDelete {
 }
 ```
 
+A middleware sees only the calls that reach it: not those a hook above it answers itself, and only what a hook above it makes of the others. One that must see every call of its stack, such as a recorder, asks to stand first with `outermost`:
+
+```rust
+use aw::prelude::*;
+
+/// Logs every completion the agent asks for.
+#[derive(serde::Deserialize)]
+struct Watch;
+
+#[aw::hook(outermost)]
+impl Model for Watch {
+    async fn complete(&self, req: Request, next: &Next<Self>) -> aw::Result<Events> {
+        aw::log!(info, "a completion of {} messages", req.messages.len());
+        Ok(next.complete(req).await)
+    }
+}
+```
+
+`outermost` counts for the kind of its `impl` block, so a component of several kinds writes it on each block it means. It is a request only: aw never moves a hook, and `aw check` [warns](07-command-reference.md#output) when a manifest puts another hook above it. `#[aw::tools]` does not take it; a tools middleware implements `Tools` with `#[aw::hook(outermost)]`.
+
 ## Tools
 
 `#[aw::tools]` on an impl block turns each method into a tool. The doc comment is the tool's description and the argument type's JSON Schema (from `schemars`) is its input schema; field doc comments describe the fields. A method returns `Result<T, E>` where both display as text: `Ok` is the result the model sees, `Err` a failed result it can recover from. Calls to tools the hook does not have go down the stack.
@@ -405,7 +425,7 @@ async fn tune() -> Result<String, manifest::ManifestError> {
 
 ## Calling other hooks
 
-A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::tools::call(call)`, `aw::prompt::ask(question)`, `aw::output::notify(event)` and so on. A driver shows each completion with `aw::driver::render(events)`, which sends the events to the output stack while it assembles the message and returns a `Completion`: the message, its tool calls, the stop reason and usage, and whether it was cut short (`interrupted`). A completion is cut short when the user interrupts it, or when the model's events end without a `ModelEvent::Stop`; its message then holds what arrived, without the tool calls, which must not run. Output hooks only observe. Before it waits for its first message, a driver calls `aw::driver::close_dangling_calls()`, so that a session resumed after aw was killed during a turn goes on: it gives each tool call left without a result the error `not run: the session ended before this call finished`, runs nothing, and does nothing in any other session. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
+A hook can call the head of any kind's stack through the module of that kind: `aw::model::complete(req)`, `aw::tools::list()`, `aw::tools::call(call)`, `aw::prompt::ask(question)`, `aw::output::notify(event)` and so on. A driver shows each completion with `aw::driver::render(events)`, which sends the events to the output stack while it assembles the message and returns a `Completion`: the message, its tool calls, the stop reason and usage, and whether it was cut short (`interrupted`). A completion is cut short when the user interrupts it, or when the model's events end without a `ModelEvent::Stop`; its message then holds what arrived, without the tool calls, which must not run. Output hooks only observe. Before it waits for its first message, a driver calls `aw::driver::close_dangling_calls()`, so that a session resumed after aw was killed during a turn goes on: it gives each tool call left without a result the error `the session ended before this call finished. It may have taken effect. Check before you try it again.`, runs nothing, and does nothing in any other session. A driver is built from these calls; see `guest/components/aw-driver-default` for a complete one. The manifest's `uses` field picks which named stack a hook's calls go to.
 
 aw sends every `aw::tools::call` through the gates before a tool runs, so no hook asks the gates itself: a driver calls `aw::tools::call` and never `aw::gate::check`. When the call does not run, because the gates denied it, no gate allowed it, no tool of that name is listed or a gate's answer named another tool, it returns `Err(aw::Error::Denied(reason))`; a driver gives the model a refused result with that reason and reports `ToolActivity::Refused` to the output stack. `aw::tools::call` returns only the result and discards the call's progress. A driver runs the model's calls with `aw::driver::run_tool(call)` instead: it relays the call's progress (`ToolActivity::Progress`, at most every 100 ms) and reports `Refused` to the output stack, never to the conversation, and returns a `ToolOutcome`: `Ran(result)`, `Refused(reason)`, or `Interrupted { duration_ms }` when the user pressed Ctrl-C. The call is then already cancelled, and the driver records a result for it (`ToolResult::interrupted`) and ends the turn, as the default driver does. aw itself reports `ToolActivity::Started` once the gates allow a driver's call and `Finished` with the duration it measured, from after approval to the tool's return; a driver never reports either. An output hook receives a call's `Progress` only between its `Started` and `Finished`. Driver, input, context, model and tools hooks may call tools, and a call from any of them but the driver reaches the gates with the hook's name as `origin`. A gate, prompt or output hook that does not also implement `Tools` gets `Denied` for every call. `aw::gate::check` remains for a gate that wraps others. A driver built against an older `aw-sdk` that still calls `gate::check` keeps working, but the gates run twice for each call, asking the user twice when the gate asks: rebuild it without that call.
 

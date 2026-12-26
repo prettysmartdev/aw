@@ -73,6 +73,7 @@ golden_cases! {
     driver_default ("aw-driver-default") { error, tools, turn },
     gate_ask ("aw-gate-ask") { allow, ask, mode_allow_all, mode_allowlist, mode_allowlist_empty, mode_ask },
     input_stdin ("aw-input-stdin") { commands, next },
+    journal ("aw-journal") { denied },
     mcp ("aw-mcp") { skipped },
     model_anthropic ("aw-model-anthropic") { denied },
     model_openai ("aw-model-openai") { denied },

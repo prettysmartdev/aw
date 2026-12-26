@@ -1,0 +1,9 @@
+# Without an http grant for the service nothing runs: the journal cannot say
+# whether it may. Losing it around the tool call refuses the completion too.
+config = { url = "http://127.0.0.1:7071" }
+
+[[call]]
+call = { name = "read_file", arguments = '{"path":"notes.txt"}' }
+
+[[call]]
+complete = {}
