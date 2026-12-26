@@ -3589,6 +3589,8 @@ const CLOSED_TIMEOUT: Duration = Duration::from_secs(20);
 struct Window {
     session: Session,
     home: std::path::PathBuf,
+    /// Where aw keeps its sessions, with their logs.
+    sessions: std::path::PathBuf,
 }
 
 impl Window {
@@ -3619,6 +3621,7 @@ impl Window {
         Self {
             session,
             home: home.user_home(),
+            sessions: home.aw_home().join("state/sessions"),
         }
     }
 
@@ -3635,7 +3638,11 @@ impl Window {
     /// [`CLOSED_TIMEOUT`] it is killed, and the test fails.
     #[track_caller]
     fn close(self) -> i32 {
-        let Self { session, home } = self;
+        let Self {
+            session,
+            home,
+            sessions,
+        } = self;
         let pid = std::fs::read_to_string(home.join("aw-pid")).unwrap();
         // The session keeps the terminal's other side open until it is
         // dropped.
@@ -3647,12 +3654,36 @@ impl Window {
                 return code.parse().unwrap();
             }
             if Instant::now() > deadline {
+                let doing = doing(pid.trim(), &sessions);
                 let _ = std::process::Command::new("kill").args(["-9", pid.trim()]).status();
-                panic!("aw did not exit within {CLOSED_TIMEOUT:?} of its terminal closing; killed it");
+                panic!("aw did not exit within {CLOSED_TIMEOUT:?} of its terminal closing; killed it\n{doing}");
             }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// What the aw `pid` that does not end is doing, and the logs of its
+/// `sessions`: whether it is busy or waits and, where the system can sample
+/// a process (macOS), in which calls.
+fn doing(pid: &str, sessions: &std::path::Path) -> String {
+    let output = |program: &str, args: &[&str]| match std::process::Command::new(program).args(args).output() {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Err(_) => String::new(),
+    };
+    let mut doing = output("ps", &["-o", "pid,ppid,pgid,stat,%cpu,time", "-p", pid]);
+    let sample = output("sample", &[pid, "1", "-mayDie", "-file", "/dev/stdout"]);
+    doing.push_str(sample.split("Binary Images:").next().unwrap_or_default());
+    for session in std::fs::read_dir(sessions).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(session.path()).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.ends_with("log.jsonl") {
+                let log = std::fs::read(&path).unwrap_or_default();
+                doing.push_str(&format!("{}:\n{}\n", path.display(), tail(&log)));
+            }
+        }
+    }
+    doing
 }
 
 /// The only session as `aw --resume last` finds it, with one more message:

@@ -130,7 +130,14 @@ fn readline(
     // Without its terminal the line editor would read stdin as a file, or
     // report the end of input as Ctrl-D does.
     let failed = |error: ReadlineError| {
-        if crate::keys::closed() {
+        let gone = match &error {
+            ReadlineError::Io(error) => crate::keys::gone(error),
+            // Also what the line editor makes of an end of file.
+            #[cfg(unix)]
+            ReadlineError::Errno(errno) => crate::keys::gone(&(*errno).into()),
+            _ => false,
+        };
+        if gone || crate::keys::closed() {
             TerminalError::Closed
         } else {
             TerminalError::Io(error.to_string())

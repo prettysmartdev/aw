@@ -22,8 +22,12 @@ clap = { version = "4.6", default-features = false, features = ["std", "help", "
 
 [target.'cfg(unix)'.dependencies]
 # `tcflush` discards what was typed while nothing read the terminal; `poll`
-# tells that the terminal is gone.
+# and `tcgetattr` tell that the terminal is gone.
 rustix = { version = "1", features = ["event", "termios"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+# Pseudo-terminals for the tests to close.
+rustix = { version = "1", features = ["fs", "pty"] }
 
 [features]
 # A dev build (`make dev`): see aspec/devops/localdev.md.
