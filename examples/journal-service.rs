@@ -432,9 +432,15 @@ impl Run {
     /// last model call was asked, its answer, and a result for each tool
     /// call of that answer. One that has none stored gets a failed result:
     /// only this service knows whether the call began.
+    ///
+    /// A last model call without an answer is what the run was about to ask,
+    /// unless its conversation is only the beginning of one that has an
+    /// answer: that is a leftover, such as a `begin` that arrived late, and
+    /// the history would end too early with it.
     fn conversation(&self) -> serde_json::Result<Option<Vec<Value>>> {
         let read = |raw: &RawValue| serde_json::from_str::<Value>(raw.get());
-        let Some(at) = self.calls.iter().rposition(|call| call.begin.kind == Kind::Model) else {
+        let last = |call: &Call| call.begin.kind == Kind::Model && !self.is_left_over(call);
+        let Some(at) = self.calls.iter().rposition(last) else {
             return Ok(None);
         };
         let mut messages = self.messages(self.calls[at].asked.messages)?;
@@ -442,8 +448,14 @@ impl Run {
             return Ok(Some(messages));
         };
         let parts = answer_parts(&read(output)?);
+        // An id can come again, so only the calls that began after the answer
+        // was stored can be those it asked for.
+        let answered = self.calls[at].ended;
         let mut began = Vec::new();
-        for call in self.calls[at + 1..].iter().filter(|call| call.begin.kind == Kind::Tool) {
+        for call in &self.calls {
+            if call.begin.kind != Kind::Tool || Some(call.began) < answered {
+                continue;
+            }
             began.push((read(&call.begin.input)?["id"].take(), call.output.as_ref()));
         }
         let mut results = Vec::new();
@@ -468,6 +480,26 @@ impl Run {
             }
         }
         Ok(Some(messages))
+    }
+
+    /// Whether the model call `call` has no output, and its conversation is
+    /// the beginning of one that has.
+    fn is_left_over(&self, call: &Call) -> bool {
+        let mut others = self.calls.iter().filter(|other| other.begin.kind == Kind::Model);
+        call.output.is_none()
+            && others.any(|other| other.output.is_some() && self.begins(call.asked.messages, other.asked.messages))
+    }
+
+    /// Whether the conversation `whole` begins with all of `beginning`.
+    fn begins(&self, beginning: Hash, whole: Hash) -> bool {
+        let mut last = whole;
+        while last != beginning {
+            let Some(message) = self.messages.get(&last) else {
+                return false;
+            };
+            last = message.before;
+        }
+        true
     }
 
     /// Notes what `record` says, in memory.
@@ -1645,6 +1677,73 @@ mod tests {
                 failed("b", CUT_OFF),
             ]})
         );
+    }
+
+    /// An id that comes again is taken for the last answer only when its call
+    /// began after that was stored.
+    #[test]
+    fn a_history_has_the_results_of_the_last_answer() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let tool = |key: &str| {
+            let input = r#"{"id":"a","name":"t","arguments":{}}"#;
+            service.begin_as("trip.1", "tool", key, &json!("once"), input).unwrap();
+            let output = json!({"call-id": "a", "content": [{"type": "text", "text": key}], "is-error": false});
+            let end = json!({"kind": "tool", "key": key, "output": output}).to_string();
+            service
+                .answer("POST /v1/calls/end", Some("trip.1"), end.as_bytes())
+                .unwrap();
+        };
+        service.model_as("trip.1", "model/1", &[user("one")]).unwrap();
+        // It began while the model still thought, so another answer asked.
+        tool("a");
+        talks(&service, "trip.1", &[user("one")], &["a"]);
+        tool("a#2");
+        let messages = history(&service, "trip.2").unwrap();
+        assert_eq!(messages[2]["parts"][0]["content"][0]["text"], "a#2");
+    }
+
+    #[test]
+    fn a_leftover_begin_does_not_cut_a_history_short() {
+        let answer = json!({"role": "assistant", "parts": [{"type": "text", "text": "Let me look."}]});
+        let (one, two) = (user("one"), user("two"));
+        let whole = [one.clone(), two.clone(), answer.clone()];
+        let ends_with = |asked: &[&Value], expected: &[Value]| {
+            let directory = tempfile::tempdir().unwrap();
+            let service = service(&directory);
+            talks(&service, "trip.1", &[one.clone(), two.clone()], &[]);
+            for (at, texts) in asked.iter().enumerate() {
+                let key = format!("model/{}", at + 2);
+                service.model_as("trip.1", &key, texts.as_array().unwrap()).unwrap();
+            }
+            assert_eq!(history(&service, "trip.2").unwrap(), expected);
+        };
+        // The beginning of the answered one, the same, and both.
+        ends_with(&[&json!([one])], &whole);
+        ends_with(&[&json!([one, two])], &whole);
+        ends_with(&[&json!([one, two]), &json!([one])], &whole);
+        // What the run was about to ask stays, behind a leftover too.
+        let next = json!([one, two, answer, user("three")]);
+        ends_with(&[&next], next.as_array().unwrap());
+        ends_with(&[&next, &json!([one])], next.as_array().unwrap());
+        // Another conversation, such as a compacted one, is not a beginning.
+        let other = json!([user("summary")]);
+        ends_with(&[&other], other.as_array().unwrap());
+    }
+
+    /// The `begin` of a question the user took back arrives after that of the
+    /// next one, which is answered.
+    #[test]
+    fn a_late_begin_does_not_change_the_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let went_on = [user("one"), user("two")];
+        service.model_as("trip.1", "model/1", &went_on).unwrap();
+        service.model_as("trip.1", "model/1", &went_on[..1]).unwrap();
+        let events = r#"[{"type":"text-delta","text":"Yes."},{"type":"stop","reason":"end-turn"}]"#;
+        service.answered_as("trip.1", "model/1", &went_on, events).unwrap();
+        let answer = json!({"role": "assistant", "parts": [{"type": "text", "text": "Yes."}]});
+        assert_eq!(history(&service, "trip.2").unwrap(), [&went_on[..], &[answer]].concat());
     }
 
     #[test]
