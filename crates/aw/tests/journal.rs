@@ -1200,6 +1200,29 @@ fn inspect_shows_what_the_journal_takes_and_no_token() {
     inspect(&["--json"]);
 }
 
+#[test]
+fn check_refuses_a_list_of_plain_http_hosts() {
+    let home = TestHome::new();
+    example_file(&home, "journal.toml", &[], "");
+    let text = std::fs::read_to_string(home.work_dir().join("aw.toml")).unwrap();
+    let url = "url = \"http://127.0.0.1:7071\"";
+    assert!(text.contains(url));
+    let list = format!("{url}, plain_http_host = [\"journal.internal:7071\"]");
+    home.write("aw.toml", &text.replace(url, &list));
+    let output = aw(&home)
+        .args(["check", "-m", "aw.toml"])
+        .env("AW_CACHE_DIR", aw_test::shared_cache_dir())
+        .env("ANTHROPIC_API_KEY", "sk-test")
+        .env("JOURNAL_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success(), "{stderr}");
+    assert!(!stderr.contains(TOKEN), "{stderr}");
+    // Not what is said before it, which depends on the cache.
+    snapshot!("a_list_of_plain_http_hosts", &stderr[stderr.find("error[").unwrap()..]);
+}
+
 // ---- the protocol page
 
 /// Sends `body` to a function of `service` and returns the status and body

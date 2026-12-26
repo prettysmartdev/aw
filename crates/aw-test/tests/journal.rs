@@ -1385,6 +1385,14 @@ fn a_config_that_cannot_work_is_refused() {
             "`url` must start with `https://` or `http://`",
         ),
         (
+            "url = \"http://10.0.0.5:7071\"\ntoken = \"x\"\nplain_http_host = \"journal.internal:7071\"",
+            "`token` is not sent over plain `http` to another machine than `plain_http_host`, which is `journal.internal:7071`: use an `https` URL instead of `http://10.0.0.5:7071`, or name its host and port there",
+        ),
+        (
+            "url = \"http://127.0.0.1:7071\"\nplain_http_host = \"*:7071\"",
+            "`plain_http_host` must be exactly one host and port, such as `journal.internal:7071`: no scheme, path, user information, pattern or list",
+        ),
+        (
             "url = \"http://127.0.0.1:7071\"\nrecord = []",
             "`record` names nothing to record: use \"model\", \"tools\" or both",
         ),
@@ -1401,6 +1409,85 @@ fn a_config_that_cannot_work_is_refused() {
             assert!(error.contains(reason), "{error}");
         });
     }
+}
+
+/// The journal at `127.1`, which resolves to this machine but which the hook
+/// takes for another: it is no address it can parse, so it is a name like any
+/// other. The config has `plain_http_host` when `named`.
+fn elsewhere(journal: &FakeJournal, named: bool, permissions: &str) -> (String, Harness) {
+    let port = journal.address().rsplit_once(':').unwrap().1;
+    let address = format!("127.1:{port}");
+    let key = if named {
+        format!("plain_http_host = \"{address}\"")
+    } else {
+        String::new()
+    };
+    let permissions = permissions.replace("{address}", &address);
+    let harness = harness(&address, &key, vec![vec![stop()]]).with_permissions(permissions.parse().unwrap());
+    (address, harness)
+}
+
+const GRANTED: &str = "http = [\"{address}\"]\nschemes = [\"http\"]";
+
+#[test]
+fn the_token_goes_over_plain_http_to_the_host_that_is_named() {
+    let journal = FakeJournal::start();
+    block(async {
+        let (_, harness) = elsewhere(&journal, true, GRANTED);
+        let mut hook = harness.start().await.unwrap();
+        assert_eq!(complete(&mut hook).await, [stop()]);
+        assert_eq!(text(&call(&mut hook, "c1", "read").await.unwrap()), "buy milk");
+        let record = hook.record();
+        assert!(!record.contains(TOKEN), "{record}");
+    });
+    assert_eq!(journal.lines(), ["begin model/1", "end model/1", "begin c1", "end c1"]);
+    let bearer = format!("Bearer {TOKEN}");
+    for request in journal.requests() {
+        assert_eq!(request.authorization.as_ref(), Some(&bearer));
+    }
+}
+
+#[test]
+fn without_the_name_nothing_is_sent_there() {
+    let journal = FakeJournal::start();
+    block(async {
+        let (address, harness) = elsewhere(&journal, false, GRANTED);
+        let mut hook = harness.start().await.unwrap();
+        let error = format!("{:?}", complete(&mut hook).await);
+        let reason = format!(
+            "`token` is not sent over plain `http` to another machine: use an `https` URL instead of `http://{address}`"
+        );
+        assert!(error.contains(&reason), "{error}");
+        assert!(!error.contains(TOKEN) && !hook.record().contains(TOKEN), "{error}");
+    });
+    assert_eq!(journal.lines(), Vec::<String>::new());
+}
+
+/// Naming a host in the config grants nothing: the request still needs both
+/// permissions, which the host checks.
+#[test]
+fn a_named_host_still_needs_the_grants() {
+    let journal = FakeJournal::start();
+    for (permissions, denied) in [
+        ("", "was denied http: requests to {address}"),
+        ("http = [\"{address}\"]", "was denied http: requests to {address}"),
+        ("schemes = [\"http\"]", "was denied network access to {address}"),
+        (
+            "http = [\"127.0.0.1:7071\"]\nschemes = [\"http\"]",
+            "was denied network access to {address}",
+        ),
+    ] {
+        block(async {
+            let (address, harness) = elsewhere(&journal, true, permissions);
+            let mut hook = harness.start().await.unwrap();
+            let error = completion_error(&mut hook).await;
+            let denied = denied.replace("{address}", &address);
+            let record = hook.record();
+            assert!(record.contains(&denied), "{permissions}: {record}");
+            assert!(!error.contains(TOKEN) && !record.contains(TOKEN), "{error} {record}");
+        });
+    }
+    assert_eq!(journal.lines(), Vec::<String>::new());
 }
 
 // ---- the history, the hook alone
