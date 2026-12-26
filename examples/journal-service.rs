@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use serde_json::value::RawValue;
+use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 
 /// What the history says of a tool call that began and has no output: what
@@ -77,8 +77,8 @@ struct ModelInput {
     messages: Messages,
 }
 
-/// The conversation of a model call: messages an earlier call had, and new
-/// ones.
+/// The conversation of a model call: messages an earlier call or the history
+/// had, and new ones.
 #[derive(Deserialize)]
 struct Messages {
     base: Option<Base>,
@@ -106,8 +106,9 @@ enum Kind {
 enum Record {
     Begin(Begin),
     End(End),
-    /// The conversation before this run, as it was first given.
-    History(Vec<Value>),
+    /// The conversation before this run, as it was first given. Model calls
+    /// name these messages by their bytes, so the bytes are kept.
+    History(Vec<Box<RawValue>>),
     /// The tool call with this key was answered `unknown`.
     Unknown(String),
     /// A `system` or `tools` that came with a model call which was replayed.
@@ -132,9 +133,10 @@ impl From<io::Error> for Refusal {
     }
 }
 
-/// A message of a model call.
+/// A message of a model call or of the history.
 struct Message {
-    /// As it was sent, so a tool result the run has is a reference to it.
+    /// As it was sent, so a tool result the run has is a reference to it, or
+    /// as it was given.
     json: Box<RawValue>,
     /// Names the messages before it.
     before: Hash,
@@ -145,6 +147,14 @@ struct Message {
 /// The chain after a message names all messages up to it: 32 zero bytes for
 /// none.
 type Hash = [u8; 32];
+
+/// The message `json`, which follows the `count` messages that `before`
+/// names, and its own name.
+fn after(before: Hash, count: usize, json: Box<RawValue>) -> (Hash, Message) {
+    let name = digest(&[before, digest(json.get().as_bytes())].concat());
+    let count = count + 1;
+    (name, Message { json, before, count })
+}
 
 /// What a model call asks, by name: the run keeps each message, `system` and
 /// `tools` once, however many calls have it. A tool call has none.
@@ -179,8 +189,9 @@ struct Call {
 struct Run {
     path: PathBuf,
     calls: Vec<Call>,
-    history: Option<Vec<Value>>,
-    /// Every message of the model calls, by the chain after it. Each names
+    /// The last message of the conversation before it, once that was given.
+    history: Option<Hash>,
+    /// Every message of the history and the model calls, by the chain after it. Each names
     /// the one before it, so conversations share what they have in common,
     /// and none is ever replaced.
     messages: HashMap<Hash, Message>,
@@ -290,10 +301,9 @@ impl Run {
                     return Err(Refusal(409, error));
                 }
             }
-            let before = messages;
-            messages = digest(&[before, digest(json.get().as_bytes())].concat());
-            count += 1;
-            new.messages.push((messages, Message { json, before, count }));
+            let (name, message) = after(messages, count, json);
+            (messages, count) = (name, message.count);
+            new.messages.push((name, message));
         }
         if hex(&messages) != input.messages.sha256 {
             let error = format!("the conversation of call {key} is not the one its `sha256` names");
@@ -325,14 +335,24 @@ impl Run {
         }))
     }
 
-    /// The conversation that ends with the message `last`, with every tool
-    /// result in it.
-    fn messages(&self, mut last: Hash) -> serde_json::Result<Vec<Value>> {
+    /// The conversation that ends with the message `last`, as it was sent or
+    /// given.
+    fn written(&self, mut last: Hash) -> Vec<&RawValue> {
         let mut messages = Vec::new();
         // From the last one back to the first.
         while let Some(message) = self.messages.get(&last) {
             last = message.before;
-            let mut message = serde_json::from_str(message.json.get())?;
+            messages.push(&*message.json);
+        }
+        messages.reverse();
+        messages
+    }
+
+    /// The same, with every tool result in it.
+    fn messages(&self, last: Hash) -> serde_json::Result<Vec<Value>> {
+        let mut messages = Vec::new();
+        for json in self.written(last) {
+            let mut message = serde_json::from_str(json.get())?;
             for part in references(&mut message) {
                 let output = part["stored"].as_str().and_then(|stored| self.output(stored));
                 let mut result: Value = output
@@ -348,7 +368,6 @@ impl Run {
             }
             messages.push(message);
         }
-        messages.reverse();
         Ok(messages)
     }
 
@@ -449,7 +468,15 @@ impl Run {
                     self.calls[at].unknown = true;
                 }
             }
-            Record::History(messages) => self.history = Some(messages),
+            Record::History(given) => {
+                let (mut last, mut count) = (Hash::default(), 0);
+                for json in given {
+                    let (name, message) = after(last, count, json);
+                    (last, count) = (name, message.count);
+                    self.messages.insert(name, message);
+                }
+                self.history = Some(last);
+            }
             Record::Setup(json) => {
                 self.setups.insert(digest(json.get().as_bytes()), json);
             }
@@ -648,8 +675,8 @@ impl Service {
     }
 
     /// The conversation before `run`, which `token` names. It is kept with
-    /// the run the first time, so it stays the same when the run is started
-    /// again, whatever the run before it does.
+    /// the run the first time, so it stays the same to the byte when the run
+    /// or this service is started again, whatever the run before it does.
     fn history(&self, runs: &mut HashMap<String, Run>, run: &mut Run, token: &str) -> Result<String, Refusal> {
         if let (None, Some(before)) = (&run.history, carries_on(token)) {
             let (name, before) = self.take(runs, &before)?;
@@ -665,10 +692,12 @@ impl Service {
                 let missing = "the run before this one has no model call, so there is no conversation to carry on";
                 return Err(Refusal(409, missing.to_string()));
             };
-            run.save(Record::History(conversation))?;
+            let written = conversation.iter().map(to_raw_value).collect::<Result<_, _>>();
+            run.save(Record::History(written.map_err(io::Error::from)?))?;
         }
-        let messages = run.history.as_deref().unwrap_or_default();
-        Ok(serde_json::json!({ "messages": messages }).to_string())
+        let messages = run.written(run.history.unwrap_or_default());
+        let messages: Vec<&str> = messages.into_iter().map(RawValue::get).collect();
+        Ok(format!(r#"{{"messages":[{}]}}"#, messages.join(",")))
     }
 }
 
@@ -851,15 +880,24 @@ mod tests {
         /// Begins the model call `key` of the run `token` with `messages`,
         /// sent whole.
         fn model_as(&self, token: &str, key: &str, messages: &[Value]) -> Result<String, Refusal> {
+            self.model_on(token, key, messages, 0)
+        }
+
+        /// The same without its first `count` messages, which are named.
+        fn model_on(&self, token: &str, key: &str, messages: &[Value], count: usize) -> Result<String, Refusal> {
             let mut request = says(&[]);
             request["messages"] = json!(messages);
-            let input = input(&request, 0, true);
+            let input = input(&request, count, true);
             self.begin_as(token, "model", key, &Value::Null, &input.to_string())
         }
 
         /// The request of the model call `key`, put together again.
         fn request(&self, key: &str) -> Value {
-            let request = self.answer(&format!("GET /requests/{key}"), Some("t"), b"").unwrap();
+            self.request_as("t", key)
+        }
+
+        fn request_as(&self, token: &str, key: &str) -> Value {
+            let request = self.answer(&format!("GET /requests/{key}"), Some(token), b"").unwrap();
             serde_json::from_str(&request).unwrap()
         }
 
@@ -1487,6 +1525,71 @@ mod tests {
         assert_eq!(history(&first, "trip.2").unwrap(), [user("one")]);
         let second = service(&directory);
         assert_eq!(history(&second, "trip.2").unwrap(), [user("one")], "after a restart");
+    }
+
+    #[test]
+    fn a_history_is_given_in_the_same_bytes_after_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = service(&directory);
+        talks(&first, "trip.1", &[user("\u{e9} \"one\"\n")], &["a"]);
+        let input = r#"{"id":"a","name":"t","arguments":{}}"#;
+        first.begin_as("trip.1", "tool", "a", &json!("once"), input).unwrap();
+        let output = r#"{"call-id": "a", "content":[],"is-error":false,"more":0.10000000000000003}"#;
+        let end = format!(r#"{{"kind":"tool","key":"a","output":{output}}}"#);
+        first
+            .answer("POST /v1/calls/end", Some("trip.1"), end.as_bytes())
+            .unwrap();
+        let ask = |service: &Service| service.answer("GET /v1/history", Some("trip.2"), b"").unwrap();
+        let given = ask(&first);
+        assert_eq!(given.matches("role").count(), 3, "{given}");
+        assert_eq!(ask(&first), given);
+        assert_eq!(ask(&service(&directory)), given);
+        // What is kept is what was given, whatever would be written now.
+        let path = directory.path().join(format!("{}.jsonl", sha256(b"trip.2")));
+        let kept = std::fs::read_to_string(&path).unwrap();
+        let odd = kept.replacen(r#""parts":["#, r#""parts" : [ "#, 1);
+        assert_ne!(odd, kept);
+        std::fs::write(&path, odd).unwrap();
+        let odd = given.replacen(r#""parts":["#, r#""parts" : [ "#, 1);
+        assert_eq!(ask(&service(&directory)), odd);
+    }
+
+    #[test]
+    fn a_model_call_can_build_on_the_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = service(&directory);
+        let long = "x".repeat(10_000);
+        talks(&first, "trip.1", &[user(&long)], &[]);
+        let before = first.request_as("trip.1", "model/1")["messages"][0].clone();
+        assert_eq!(
+            first.model_on("trip.2", "model/1", &[before, user("two")], 1),
+            whole(),
+            "it was never given"
+        );
+        let mut all = history(&first, "trip.2").unwrap();
+        all.push(user("two"));
+        // One that was shortened after its first message.
+        let shorter = [all[0].clone(), user("three")];
+        for (key, messages, count) in [("model/1", &all[..], 2), ("model/2", &shorter, 1)] {
+            assert_eq!(first.model_on("trip.2", key, messages, count), run());
+            let end = json!({"kind": "model", "key": key, "output": []}).to_string();
+            first
+                .answer("POST /v1/calls/end", Some("trip.2"), end.as_bytes())
+                .unwrap();
+        }
+        for service in [&first, &service(&directory)] {
+            for (key, messages) in [("model/1", &all[..]), ("model/2", &shorter)] {
+                assert_eq!(service.request_as("trip.2", key)["messages"], json!(messages), "{key}");
+                // However a rerun splits the conversation.
+                assert_eq!(service.model_on("trip.2", key, messages, 1), replay("[]"), "{key}");
+                assert_eq!(service.model_as("trip.2", key, messages), replay("[]"), "{key}");
+            }
+            let other = refused("conversation of call model/1");
+            assert_eq!(service.model_on("trip.2", "model/1", &shorter, 1), other);
+        }
+        let path = directory.path().join(format!("{}.jsonl", sha256(b"trip.2")));
+        let kept = std::fs::read_to_string(path).unwrap();
+        assert_eq!(kept.matches(&long).count(), 1, "in the history only");
     }
 
     #[test]

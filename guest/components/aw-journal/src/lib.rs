@@ -79,8 +79,8 @@
 //! - `input_sha256` is the SHA-256, in lowercase hex, of the bytes of the
 //!   value of `input` exactly as they stand in this body. The same input
 //!   always gives the same bytes: no white space outside strings (but for
-//!   what the model wrote inside `arguments`), and fields in the order shown
-//!   here. A service that parses the body and writes `input` again may get
+//!   what the model wrote inside `arguments` and the service in the history),
+//!   and fields in the order shown here. A service that parses the body and writes `input` again may get
 //!   other bytes: it hashes the bytes it received. The hash of a model call
 //!   depends on what was left out, and on the system prompt, so a service
 //!   compares `messages.sha256` instead.
@@ -90,8 +90,9 @@
 //! - `base` is the beginning of the conversation that the service has: the
 //!   `count` messages whose chain is `sha256`. They are the first messages of
 //!   a model call this instance of the component had accepted, with `run` or
-//!   `replay`, whichever call that was: all of them or fewer. `null` when the
-//!   service has none of the messages.
+//!   `replay`, whichever call that was: all of them or fewer. Or they are the
+//!   first messages of the [history](#history) the service gave. `null` when
+//!   the service has none of the messages.
 //! - `new` has the messages after those. A message is written as in
 //!   `conversation.jsonl`, blobs aside (below), and without the `status` of
 //!   a `tool-result`: that is text for the user, which the model never sees,
@@ -101,20 +102,26 @@
 //!   `output` of that tool call, without its `status`. Of several calls with
 //!   that id and an equal result it is the first. One the service does not
 //!   have, as a hook changed it, tool calls are not recorded or the session
-//!   had another `url` or `token` then, has its content.
+//!   had another `url` or `token` then, has its content. So does one in a
+//!   message of the history, which is not of this run, whatever results this
+//!   run has: such a message is written in the bytes the service gave it in.
 //! - `sha256` names the whole conversation, and that in `base` the first
 //!   `count` messages. It is a chain: 32 zero bytes over no messages, and
 //!   with each message the SHA-256 of the chain before it and of the SHA-256
 //!   of the message's bytes as they stand in `new`, all raw bytes, written
-//!   in lowercase hex. It is the same however the conversation is split, so
-//!   it is what a service compares a rerun by.
+//!   in lowercase hex. The bytes of a message of the history are those that
+//!   stood in the service's answer, wherever the message is, so the service
+//!   hashes them exactly as it sent them. The chain is the same however the
+//!   conversation is split, so it is what a service compares a rerun by.
 //!
 //! What was accepted is kept in memory: the conversations of the last four
 //! calls, where a call takes the place of one it continues, so of a
 //! conversation that grows only the last call counts, and the last four
 //! values of `system` and of `tools`. So conversations that take turns each
-//! send only what is new. A new instance has none of it and sends everything
-//! once. A service that no longer has something answers `whole`, so it may
+//! send only what is new. The history is kept beside them for as long as the
+//! instance lives. A new instance has none of it: it asks for the history
+//! again before its first model call and sends everything after that once. A
+//! service that no longer has something answers `whole`, so it may
 //! forget at any time.
 //!
 //! The answer is any `2xx` status with one of these; other fields are
@@ -190,8 +197,9 @@
 //! there, which names a file the service does not have. The whole body is
 //! held in this component's memory, several times over while it is built, and
 //! so are the conversations of the last four accepted model calls, where a
-//! message that several have is held once. So results of tens of megabytes need a
-//! higher `limits.memory_mb`.
+//! message that several have is held once. The history is held twice, as its
+//! messages and as its text. So results of tens of megabytes need a higher
+//! `limits.memory_mb`.
 //!
 //! The service gives `output` back as it got it. It is read strictly: an
 //! output with an event, part or field this version does not know, or
@@ -207,8 +215,10 @@
 //!               {"role": "assistant", "parts": [{"type": "text", "text": "Buy milk."}]}]}
 //! ```
 //!
-//! A message is written as in the `input` of a model call. A `tool-result`
-//! may have its `status` too. The list may be empty. Other fields
+//! A message is written as in the `input` of a model call, but a
+//! `tool-result` always has its content, and may have its `status`. The order
+//! of the fields and the white space are up to the service. The list may be
+//! empty. Other fields
 //! beside `messages` are ignored, but the messages are read strictly: a
 //! role, part or field in them that this version does not know refuses the
 //! whole history. A refusal may say why, as for `begin`. The
@@ -231,14 +241,22 @@
 //!   always stands above the manifest's hooks.
 //! - They are asked for before the first request and kept by this instance
 //!   of the hook. A new instance, as after a reload, and a run that is
-//!   started again ask anew. So the service gives the same history as long
-//!   as the run lasts: the conversation before the run, without the calls
-//!   of the run itself. The model calls record it in their `input`, so a
-//!   history that changed makes a rerun differ.
+//!   started again ask anew, the first also when the request it gets was
+//!   prepared by the instance before it. So the service gives the same
+//!   history, byte for byte, as long as the run lasts: the conversation
+//!   before the run, without the calls of the run itself.
+//! - They are not sent back: the first model call names them as its `base`,
+//!   by the chain over their bytes. A history that changed therefore makes a
+//!   rerun differ, also when only its bytes did. A service that cannot find
+//!   that base answers `whole`, and gets the messages in the same bytes.
+//! - A message is one of the history as long as it is equal to one of them,
+//!   its `status` aside. One that a hook above changed is written by this
+//!   component like any other.
 //! - A tool call at the end of the history without a result gets a failed
 //!   one, which says what the model is told after an `unknown`: the call may
-//!   have taken effect. The service knows better which calls began, so it
-//!   should close them itself.
+//!   have taken effect. The service does not have that message, so it is sent
+//!   as a new one. The service knows better which calls began, so it should
+//!   close them itself.
 //!
 //! # Keys
 //!
@@ -294,6 +312,7 @@ use aw::prelude::*;
 use aw::{Effect, Error, Secret};
 use serde::{Deserialize, Serialize};
 
+use history::Earlier;
 use kept::Kept;
 use keys::{Ids, Position, Positions};
 use sent::Accepted;
@@ -356,8 +375,8 @@ struct Journal {
     service: Rc<Service>,
     record: BTreeSet<Record>,
     history: bool,
-    /// The messages from before this run, once the service gave them.
-    earlier: Rc<RefCell<Option<Rc<[Message]>>>>,
+    /// The conversation before this run, once the service gave it.
+    earlier: Rc<RefCell<Option<Earlier>>>,
     positions: Positions,
     ids: Ids,
     /// What the service has of the model calls it accepted, which the next
@@ -397,10 +416,11 @@ impl Context for Journal {
         if !self.history {
             return next.prepare(req).await;
         }
+        self.check_kept()?;
         // Asked for first, so that without it the hooks below do nothing.
         let earlier = self.earlier().await?;
         let mut req = next.prepare(req).await?;
-        req.messages.splice(0..0, earlier.iter().cloned());
+        req.messages.splice(0..0, earlier.messages().cloned());
         Ok(req)
     }
 }
@@ -460,17 +480,15 @@ impl Journal {
         Ok(())
     }
 
-    /// The messages from before this run, closed. They are asked for once.
-    async fn earlier(&self) -> aw::Result<Rc<[Message]>> {
-        self.check_kept()?;
+    /// The conversation before this run. It is asked for once.
+    async fn earlier(&self) -> aw::Result<Earlier> {
         if let Some(earlier) = &*self.earlier.borrow() {
             return Ok(earlier.clone());
         }
         let answer = self.service.history().await.map_err(Error::Backend)?;
-        let mut messages =
+        let given =
             wire::read_history(&answer).map_err(|reason| Error::Backend(self.service.unreadable_history(&reason)))?;
-        history::close(&mut messages);
-        let earlier: Rc<[Message]> = messages.into();
+        let earlier = Earlier::new(given);
         *self.earlier.borrow_mut() = Some(earlier.clone());
         Ok(earlier)
     }
@@ -554,7 +572,15 @@ impl Journal {
         let position = self.positions.take()?;
         let key = position.key();
         let not_begun = |reason: &str| Error::Backend(self.service.not_begun(reason));
-        let Asking { body, whole, call } = self.model_begin(&key, req)?;
+        // A new instance may get a request that one before it prepared, with
+        // the history in it. It has to know the bytes the service gave that
+        // in, or the conversation would have another name than in a rerun.
+        let earlier = if self.history {
+            Some(self.earlier().await?)
+        } else {
+            None
+        };
+        let Asking { body, whole, call } = self.model_begin(&key, req, earlier.as_ref())?;
         let mut begun = self.service.begin(body).await.map_err(Error::Backend)?;
         if matches!(begun, Begun::Whole) && !whole {
             let body = wire::begin_whole(&key, req, &call).map_err(|reason| not_begun(&reason))?;
@@ -580,10 +606,11 @@ impl Journal {
     }
 
     /// What asks about the completion of `req`.
-    fn model_begin(&self, key: &str, req: &Request) -> aw::Result<Asking> {
+    fn model_begin(&self, key: &str, req: &Request, earlier: Option<&Earlier>) -> aw::Result<Asking> {
+        let history = earlier.map(|earlier| &*earlier.given);
         let mut results = self.ids.results();
         let mut unread = Ok(());
-        let begin = wire::begin_model(key, req, &self.accepted, |id, digest| {
+        let begin = wire::begin_model(key, req, &self.accepted, history, |id, digest| {
             results.key(id, digest).unwrap_or_else(|error| {
                 unread = Err(error);
                 None

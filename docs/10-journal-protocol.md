@@ -67,7 +67,7 @@ Each model call has the whole conversation in it, with the system prompt and eve
 
 | Field | Holds |
 |---|---|
-| `base` | The beginning of the conversation, which you have from earlier calls: `count` messages, named by `sha256`. `null` when everything is in `new`. |
+| `base` | The beginning of the conversation, which you have from earlier calls or gave as the [history](#get-v1history): `count` messages, named by `sha256`. `null` when everything is in `new`. |
 | `new` | The messages after those, in order. |
 | `sha256` | The [chain](#the-chain) over all messages, those of `base` and the new ones. It names the whole conversation. |
 
@@ -81,7 +81,7 @@ The call above is the first of its run, so everything is in it. The next one, af
  "input_sha256": "5ff7c31be9903f51fb7b69ffbdc3bc3be0627c7d83d5657cc921756cdcd5845f"}
 ```
 
-The component leaves out only what was in a model call that this instance of the hook sent and you let through, with `run` or `replay`. Its base is the longest beginning that the conversation shares with one of those calls, and it does not say which: `base.sha256` names the messages, not a call. So:
+The component leaves out only what was in a model call that this instance of the hook sent and you let through, with `run` or `replay`, or in the history you gave it. Its base is the longest beginning that the conversation shares with one of those calls or the history, and it does not say which: `base.sha256` names the messages, not a call. So:
 
 - **A conversation that only grew** sends what was added to it.
 - **One that was compacted or edited** sends everything from the first message that differs. This call kept only the first message of the one before:
@@ -92,8 +92,9 @@ The component leaves out only what was in a model call that this instance of the
  "input_sha256": "341931628a7b0536eed547df0fe56dff1b475cde79172dad458ec79d5d0f3c4a"}
 ```
 
+- **A run that carries on a conversation** builds on the [history](#get-v1history) you gave it from its first call on. The history stays something to build on, however many calls came since.
 - **Conversations that take turns**, as when a hook asks a model for a summary between the driver's calls, each build on their own messages. The component remembers the last four conversations, and the last four values of `system` and of `tools`; what is older is sent again.
-- **The first call after the hook was started again** has everything in it: at the start of a run, on `aw --resume`, after a failure, or when its settings changed.
+- **The first call after the hook was started again** has everything in it: at the start of a run, on `aw --resume`, after a failure, or when its settings changed. With `history = true` the hook asks for the history again before that call and builds on it, so the call has everything but the history.
 - **A call that is asked again** under [the same key](#keys), after an answer that failed or was cut short, may ask something else, and the calls after it may still build on what it asked the first time.
 
 A message is written as in `conversation.jsonl`, with two differences. Images are [inline](#post-v1callsend). And a `tool-result` has no `status`: that is text for the user which the model never sees, and that of a replayed result says `replayed`, so with it a rerun would never have the conversation of the first run. The `output` of a tool call keeps its `status`.
@@ -102,13 +103,13 @@ A message is written as in `conversation.jsonl`, with two differences. Images ar
 
 A tool's result reached the service in the `end` of its call, so a `tool-result` in `new` names it instead of repeating it: `{"type":"tool-result","call-id":"toolu_01","stored":"toolu_01"}` stands for the `output` stored for the tool call with the key `stored`, without its `status`. When a call's id [came again](#keys), `stored` can be a key such as `toolu_01#2`, while `call-id` is still `toolu_01`. When several calls with one id had an equal result, `stored` is the first of them, so a rerun writes the same message.
 
-A `tool-result` is written out, with `content`, `is-error` and `ext` when that is not empty, when the service has no such output: a hook changed the result after the journal stored it, the outcome was `unknown`, `record` leaves tool calls out, or the session had another `url` or `token` when the result was stored.
+A `tool-result` is written out, with `content`, `is-error` and `ext` when that is not empty, when the service has no such output: a hook changed the result after the journal stored it, the outcome was `unknown`, `record` leaves tool calls out, or the session had another `url` or `token` when the result was stored. So is a result in the [history](#get-v1history), which is not an output of this run: where a message of the history has to be sent, it has its content, also when a call of this run had the same id and the same result.
 
 Keep every output for as long as the run may go on: [refuse](#refusing-a-call) a call that names one you do not have, for sending it whole would name it again.
 
 #### Asking for the whole call
 
-When you do not have the `base`, or a `system` or `tools` that is not in the body, answer `{"action": "whole"}`. The component then sends the `begin` once more: with the same key and the same `messages.sha256`, the `base` `null`, every message in `new`, and `system` and `tools`. Results you have are still only named. Decide that one as if it had been the first.
+When you do not have the `base`, or a `system` or `tools` that is not in the body, answer `{"action": "whole"}`. The component then sends the `begin` once more: with the same key and the same `messages.sha256`, the `base` `null`, every message in `new`, and `system` and `tools`. Results you have are still only named, and messages of the [history](#get-v1history) have the bytes you gave them in. Decide that one as if it had been the first.
 
 So you may drop messages, `system` and `tools` at any time, for example when they were only in memory and the service was started again, or to stay below a size. There is no time you have to keep them for: each costs one whole call when it is needed again.
 
@@ -119,9 +120,9 @@ A call that had everything in it already must not be answered with `whole`: it f
 `sha256` in `messages` and in `base` is a chain of hashes, so that both sides can tell cheaply that they mean the same messages:
 
 - Over no messages it is 32 zero bytes.
-- With each message it is the SHA-256 of 64 bytes: the chain before the message, and the SHA-256 of the message's bytes as they stand in `new`.
+- With each message it is the SHA-256 of 64 bytes: the chain before the message, and the SHA-256 of the message's bytes as they stand in `new`, or, for a message of the [history](#get-v1history), as they stood in your answer.
 
-Both are raw bytes while you calculate, and the result is written in lowercase hex. A message has no white space outside its strings and its fields in the order shown here, so the same message always has the same bytes, whichever call it came in. For the first call above, whose conversation is one message:
+Both are raw bytes while you calculate, and the result is written in lowercase hex. A message has no white space outside its strings and its fields in the order shown here, but for those of the history, which come back as you wrote them. So the same message always has the same bytes, whichever call it came in. For the first call above, whose conversation is one message:
 
 ```sh
 message='{"role":"user","parts":[{"type":"text","text":"what do my notes say?"}]}'
@@ -132,7 +133,7 @@ On `begin`, look for the messages that `base.sha256` names, go on from that valu
 
 #### What to store
 
-Keep each message once, under the chain after it, with the chain before it. That is a tree of all conversations of the run: from the chain after its last message, a conversation is read back to its beginning, with the stored outputs in place of the references. Keep each `system` and `tools` once, under its hash. For a model call, keep the three names it was asked with, `messages.sha256`, `system_sha256` and `tools_sha256`, and its `params` and `meta`.
+Keep each message once, under the chain after it, with the chain before it, and those of the [history](#get-v1history) in the same way. That is a tree of all conversations of the run: from the chain after its last message, a conversation is read back to its beginning, with the stored outputs in place of the references. Keep each `system` and `tools` once, under its hash. For a model call, keep the three names it was asked with, `messages.sha256`, `system_sha256` and `tools_sha256`, and its `params` and `meta`.
 
 What is kept under such a name never changes, so nothing in the tree is ever replaced, also when a key is given out again for another conversation. Add what came with every call you answer with `run` or `replay`: the next ones leave it out.
 
@@ -183,16 +184,24 @@ Asks for the conversation before this run. It has no body; the token says which 
 
 ```json
 {"messages": [
-  {"role": "user", "parts": [{"type": "text", "text": "what do my notes say?"}]},
-  {"role": "assistant", "parts": [
-    {"type": "text", "text": "Let me look."},
-    {"type": "tool-call", "id": "toolu_01", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}]},
-  {"role": "tool", "parts": [
-    {"type": "tool-result", "call-id": "toolu_01", "content": [{"type": "text", "text": "buy milk"}], "is-error": false}]},
-  {"role": "assistant", "parts": [{"type": "text", "text": "They say to buy milk."}]}]}
+  {"role":"user","parts":[{"type":"text","text":"what do my notes say?"}]},
+  {"role":"assistant","parts":[{"type":"text","text":"Let me look."},{"type":"tool-call","id":"toolu_01","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}]},
+  {"role":"tool","parts":[{"type":"tool-result","call-id":"toolu_01","content":[{"type":"text","text":"buy milk"}],"is-error":false}]},
+  {"role":"assistant","parts":[{"type":"text","text":"They say to buy milk."}]}
+]}
 ```
 
-A message is written as in the `messages` of a model call: as in [`conversation.jsonl`](06-wit-interfaces.md#session-files), but with the bytes of a blob in it. A `tool-result` may have its `status`, which the model is not told. `{"messages": []}` says that nothing came before.
+A message is written as in the `messages` of a model call: as in [`conversation.jsonl`](06-wit-interfaces.md#session-files), but with the bytes of a blob in it. A `tool-result` always has its content, not the name of [a stored result](#results-the-service-has), and may have its `status`, which the model is not told. The order of the fields and the white space are yours. `{"messages": []}` says that nothing came before.
+
+aw does not send the history back. The first model call of the run names it as its [base](#what-is-new-in-a-model-call) and has only the new prompt in `new`:
+
+```json
+{"kind": "model", "key": "model/1", "name": null, "effect": null,
+ "input": {"system":["You are a helpful assistant."],"system_sha256":"0e66e5597254e63726a912a331317c7674ba0913bbe5fd3af2150521145aaf62","messages":{"base":{"count":4,"sha256":"ad46da2590a95e782b785a0b3ca5cff92d98c446b51a23ca6c6be55cb3b5d027"},"new":[{"role":"user","parts":[{"type":"text","text":"Is the shop still open?"}]}],"sha256":"225b71e5f431d85126b25e72e54c6a132f4c315964c7234d874311274cbfaa08"},"tools":[{"name":"read_file","description":"Reads a file.","input-schema":"{\"type\":\"object\"}","ext":[["aw.effect","\"pure\""]]}],"tools_sha256":"eab6eefb265d53148a1970c57170851fee0accca1714f20b225e7928f72f7733","params":[["max-tokens","1024"]],"meta":[]},
+ "input_sha256": "551f58252aebeab7542f159931012ba2f3d418e76e508cf3c99cc6ea72e69d96"}
+```
+
+**Hash the history exactly as you sent it.** `count` and `sha256` name the first messages of your answer, and the [chain](#the-chain) goes over the bytes of each of them as they stood there: from its opening `{` to its closing `}`, whatever their form. So calculate it from the text you sent, not from messages you parsed and wrote again, and keep the messages where you keep those of the model calls. If you do not have them there, answer [`whole`](#asking-for-the-whole-call) as for any other base, and they come back in the same bytes.
 
 Other fields beside `messages` are ignored. The messages themselves are read strictly: a role, part or field in them that aw does not know refuses the whole history. Any other status refuses it too, with an `error` as [for a call](#refusing-a-call). The request is not sent again, and without its history the turn fails before the model is asked:
 
@@ -204,13 +213,13 @@ the history the journal at https://journal.example/aw gave cannot be read by thi
 What a service has to get right:
 
 - **The history of a run is the conversation before that run**, and never has the run's own messages: aw adds those itself, in every request.
-- **It stays the same while the run lasts, and when the run is started again.** The messages are part of the `input` of each model call, so with another history a rerun asks for something else. aw asks again when a killed run is restarted, and when the hook is started anew within a session. Fix the history when it is first asked for, also if the run before it goes on afterwards.
+- **It stays the same, byte for byte, while the run lasts and when the run is started again**, also after the service was. The model calls name it by its bytes, so with another history a rerun asks for something else, and so it does with the same messages in other bytes. aw asks again when a killed run is restarted, and when the hook is started anew within a session. Fix the history when it is first asked for, also if the run before it goes on afterwards, and store what you answered instead of putting it together again.
 - **Each tool call has its result**, or the model's provider may refuse the conversation. When the run before ended during its tool calls, close the unfinished ones yourself, since only the service knows which of them began. Give each a `tool-result` with `"is-error": true` and one of these texts:
   - for a call that began, "This call was cut off before its result was stored. It may have taken effect. Check before you try it again." The model is told the same after an `unknown`.
   - for a call that never began, "not run: the session ended before this call finished". Say so only of a run whose hook records its tool calls: with `record = ["model"]` you see no `begin` of any tool, so use the first text.
 
-  If the last assistant message still has tool calls without results, aw closes them in its requests, all with the first text, since each of them may have run.
-- **A long history is yours to shorten.** aw does not compact it, and sends it whole with every request to the model, so one that has outgrown the model's context fails each of them. When you shorten it, by leaving out old messages or putting a summary in their place, keep each tool call together with its result, or leave out both. The shortened history is then the one that stays the same for the run: shorten it before you first give it out, not again while the run lasts.
+  If the last assistant message still has tool calls without results, aw closes them in its requests, all with the first text, since each of them may have run. You did not give that message, so it is in the `new` of the first call.
+- **A long history is yours to shorten.** aw does not compact it, and every request to the model has it whole, so one that has outgrown the model's context fails each of them. When you shorten it, by leaving out old messages or putting a summary in their place, keep each tool call together with its result, or leave out both. The shortened history is then the one that stays the same for the run: shorten it before you first give it out, not again while the run lasts.
 
 Which run has which history is up to the service: the protocol says nothing about how runs belong together.
 
@@ -224,9 +233,10 @@ What crosses, and how often:
 | `system` and `tools` | once for each value |
 | what the user wrote, with its images | once, in the `new` of the first call that has it |
 | the result of a tool call, with its images | once, in its `end` |
+| the history, with its images | once, in your answer; again each time the run or the hook is started, and when you ask for the whole call |
 | the answer of a model | twice: as events in its `end`, and as a message in the next call's `new`, since the driver decides what message it makes of the events |
 
-A hook that was [started again](#what-is-new-in-a-model-call) sends the messages, `system` and `tools` once more, as it does when you [ask for the whole call](#asking-for-the-whole-call), and one that compacted or edited the messages sends them from the change on. The results the service has stay references. So a `begin` does not grow with the run, but one body can still be large: it holds a whole tool result, or a long conversation after a restart, with every image inline as base64. Allow for many megabytes, also in a proxy in front of the service. aw sets no limit of its own but the hook's memory, which holds a body several times over.
+A hook that was [started again](#what-is-new-in-a-model-call) sends the messages after the history, `system` and `tools` once more. When you [ask for the whole call](#asking-for-the-whole-call) it sends the history too, and a hook that compacted or edited the messages sends them from the change on. The results the service has stay references. So a `begin` does not grow with the run, but one body can still be large: it holds a whole tool result, or a long conversation after a restart, with every image inline as base64. Allow for many megabytes, also in a proxy in front of the service. aw sets no limit of its own but the hook's memory, which holds a body several times over.
 
 A `begin` refused as too large stops the run before the call. An `end` refused as too large comes too late for that: the call was made, but its result cannot be used, so the run cannot go on. For a tool call the journal then counts as lost, as after any `end` that [cannot be stored](#order). A restarted run meets the same limit, or an `unknown` call, so take what a `begin` let through.
 
@@ -241,7 +251,7 @@ Since model calls count from 1 in every session, two runs need two tokens. That 
 
 ## The hash of an input
 
-`input_sha256` is the SHA-256, in lowercase hex, of the bytes of the value of `input` as they stand in the body: from its opening `{` to its closing `}`, nothing around it. The component writes no white space between the parts of an input and keeps the fields in the order shown above, so the same input always has the same hash; `arguments` keep the white space the model wrote.
+`input_sha256` is the SHA-256, in lowercase hex, of the bytes of the value of `input` as they stand in the body: from its opening `{` to its closing `}`, nothing around it. The component writes no white space between the parts of an input, but for what is in a message of the [history](#get-v1history), and keeps the fields in the order shown above, so the same input always has the same hash; `arguments` keep the white space the model wrote.
 
 To check it, hash the bytes you received. A JSON library that parses `input` and writes it again may change them. For the tool call above:
 
@@ -320,7 +330,7 @@ The example also answers `401` without a token, `400` for a body or an `input` i
 
 ## What makes a run repeatable
 
-- **The same prompt and the same token**, or a new token that the service takes for the same run. With `history`, also the same history. A session that goes on with another `url` or `token`, as when it is resumed, is recorded there from then on: the first model call has the whole conversation, with the content of every result, and the keys count on from where they were. The calls before that are only in the first journal, so neither can restart the run.
+- **The same prompt and the same token**, or a new token that the service takes for the same run. With `history`, also the same history, to the byte. A session that goes on with another `url` or `token`, as when it is resumed, is recorded there from then on: the first model call has the whole conversation, with the content of every result, and the keys count on from where they were. The calls before that are only in the first journal, so neither can restart the run.
 - **The same version of aw and of `aw-journal`.** Another version may write an input in another way, or not know a part of a stored output.
 - **The same tools and model hooks.** The stored calls stand for what those hooks did.
 - **The workspace as the run left it.** The journal replays results, not their effects: a replayed `write_file` writes nothing. On the machine where the run was killed the files are still there. Whoever restarts a run elsewhere brings back the files that match the stored calls.
@@ -329,9 +339,9 @@ The system prompt and the date may differ. An answer that was not stored is aske
 
 ## The example service
 
-[`examples/journal-service.rs`](../examples/journal-service.rs) is a complete service in one file. It uses the standard library, `serde`, `serde_json` and `sha2`, and makes every decision on this page. aw's own tests kill agents and start them again with it. It keeps each run in a file named after the hash of its token, and writes every record to disk before it answers, so killing the service loses nothing it has acknowledged. The file has what was sent, so it grows with what is new. In memory it has the messages by their chain, and `system` and `tools` by their hash, which it reads from the file again when it starts. It forgets nothing, so it answers `whole` only for what it never had, as after its file was deleted. `GET /requests/model/3`, with the run's token, answers with the whole request of the call `model/3`, put together again: that is the example's own, not part of the protocol.
+[`examples/journal-service.rs`](../examples/journal-service.rs) is a complete service in one file. It uses the standard library, `serde`, `serde_json` and `sha2`, and makes every decision on this page. aw's own tests kill agents and start them again with it. It keeps each run in a file named after the hash of its token, and writes every record to disk before it answers, so killing the service loses nothing it has acknowledged. The file has what was sent, so it grows with what is new. In memory it has the messages, those of the history too, by their chain, and `system` and `tools` by their hash, which it reads from the file again when it starts. It forgets nothing, so it answers `whole` only for what it never had, as after its file was deleted. `GET /requests/model/3`, with the run's token, answers with the whole request of the call `model/3`, put together again: that is the example's own, not part of the protocol.
 
-Its rule for the history is in the token. A token that ends in `.` and a number above 1 names a run that carries on the run before it: `trip.2` carries on `trip.1`, and `trip.3` both, since the model calls of `trip.2` have its history in them. Any other token starts a new conversation, with an empty history. This is a choice of the example, not of the protocol. The history is what the last model call of the run before was asked, its stored answer, and a result for each tool call of that answer: the stored one, or else one of the [two texts](#get-v1history) for an unfinished call. It is kept with the new run when that first asks, so it no longer changes. A few things follow:
+Its rule for the history is in the token. A token that ends in `.` and a number above 1 names a run that carries on the run before it: `trip.2` carries on `trip.1`, and `trip.3` both, since the model calls of `trip.2` have its history in them. Any other token starts a new conversation, with an empty history. This is a choice of the example, not of the protocol. The history is what the last model call of the run before was asked, its stored answer, and a result for each tool call of that answer: the stored one, or else one of the [two texts](#get-v1history) for an unfinished call. It is written to the file of the new run when that first asks, and read from there afterwards, so it no longer changes by a byte. A few things follow:
 
 - Every run of a conversation needs `history = true`. One without it starts over, and so do those after it.
 - Every run needs its tool calls recorded, as by default. Of one with `record = ["model"]` the example would say that an unfinished call never ran.

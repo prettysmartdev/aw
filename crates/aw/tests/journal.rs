@@ -945,6 +945,78 @@ fn a_killed_run_that_carries_on_a_conversation_is_replayed() {
     assert_eq!(hashes[first.len()..], first[first.len() - 5..]);
 }
 
+/// The history crosses once, in the answer of the service: no model call has
+/// a message of the run before in it, also after a kill of `aw` and of the
+/// service, and the service still has the whole conversation.
+#[test]
+fn a_run_that_carries_on_a_conversation_does_not_send_it_back() {
+    let agent = first_run([shell("seq 1000 1999"), Reply::fixture("done")]);
+    agent.finished();
+    let before = agent.wire.lines().len();
+    let (mut agent, first) =
+        on_another_machine(agent, "t0k3n.2", [shell("echo two >> ledger"), Reply::fixture("done")]);
+    agent.killed("end toolu_09", When::After);
+    let calls = agent.wire.lines().split_off(before);
+    assert_eq!(
+        calls,
+        [
+            "history",
+            "begin model/1",
+            "end model/1",
+            "begin toolu_09",
+            "end toolu_09"
+        ]
+    );
+    let mut begins = agent.wire.begins();
+    let hashes = agent.wire.hashes();
+    // The service comes back with nothing but its files.
+    agent.service = Service::start(&first);
+    agent.wire = Wire::to(&agent.service);
+    manifest(&agent.home, &agent.fake, &agent.wire.address, HISTORY, "");
+    let ended = agent.finished();
+    assert!(ended.stderr.contains("ok (replayed, "), "{}", ended.stderr);
+    assert_eq!(agent.file("ledger"), "two\n", "the command ran once");
+    assert_eq!(agent.fake.requests().len(), 2, "no answered request came again");
+    assert_eq!(
+        agent.wire.lines(),
+        [
+            "history",
+            "begin model/1",
+            "begin toolu_09",
+            "begin model/2",
+            "end model/2"
+        ]
+    );
+    assert_eq!(agent.wire.hashes()[..2], hashes[hashes.len() - 2..]);
+
+    // The model call and the tool call of the killed run, and the rerun's.
+    let mut begins = begins.split_off(begins.len() - 2);
+    begins.extend(agent.wire.begins());
+    assert_eq!(begins.len(), 5);
+    for begin in &begins {
+        assert!(!begin.to_string().contains("1500\\n1501"), "{begin}");
+    }
+    for first in [&begins[0], &begins[2]] {
+        let messages = &first["input"]["messages"];
+        assert_eq!(messages["base"]["count"], 4);
+        let prompt = json!([{"role": "user", "parts": [{"type": "text", "text": "go"}]}]);
+        assert_eq!(messages["new"], prompt);
+    }
+
+    let (status, whole) = send_as(agent.token, &agent.service, "GET /requests/model/1", "");
+    assert_eq!(status, 200, "{whole}");
+    let whole: Value = serde_json::from_str(&whole).unwrap();
+    let messages = whole["messages"].as_array().unwrap();
+    let roles: Vec<&str> = messages
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant", "user"]);
+    let result = messages[2]["parts"][0]["content"][0]["text"].as_str().unwrap();
+    assert!(result.contains("1500\n1501"), "{result}");
+    assert_eq!(messages[3]["parts"][0]["text"], "Done.");
+}
+
 #[test]
 fn a_run_that_was_killed_for_good_is_carried_on_with_its_call_closed() {
     // Only the service can tell a call that began from one that did not.
@@ -1056,8 +1128,12 @@ fn post(service: &Service, function: &str, body: &str) -> (u16, String) {
 }
 
 fn send(service: &Service, function: &str, body: &str) -> (u16, String) {
+    send_as(TOKEN, service, function, body)
+}
+
+fn send_as(token: &str, service: &Service, function: &str, body: &str) -> (u16, String) {
     let request = format!(
-        "{function} HTTP/1.1\r\nauthorization: Bearer {TOKEN}\r\ncontent-length: {}\r\n\r\n{body}",
+        "{function} HTTP/1.1\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
     let answer = String::from_utf8(exchange(&service.address, request.as_bytes()).unwrap()).unwrap();
@@ -1072,7 +1148,9 @@ fn the_examples_of_the_protocol_page_are_what_a_service_takes() {
         .split("```json\n")
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
-        .filter(|body| body.contains("\"kind\""))
+        // The call that builds on the history belongs to another run: the
+        // tests of the hook have it.
+        .filter(|body| body.contains("\"kind\"") && !body.contains("\"count\":4"))
         .collect();
     let [first, tool, second, third, first_end, tool_end] = bodies[..] else {
         panic!("{bodies:?}");
