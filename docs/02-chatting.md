@@ -320,7 +320,7 @@ aw run -p "summarise notes.txt" --approval allowlist
 
 ## Stopping
 
-Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns.
+Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns. With the default driver, no request to the model starts after it, also when you press it at a question such as `Apply?` between two answers.
 
 Ctrl-C while a tool runs stops that call at once: aw kills the programs it started, and its line ends `✗ interrupted` with the time it ran:
 

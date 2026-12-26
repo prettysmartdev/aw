@@ -278,8 +278,8 @@ impl TestHome {
                 let mut manifest = manifest.clone();
                 let prepared = self.prepare(&runtime, &mut manifest).await?;
                 let mut builder = Session::builder(&runtime, &manifest, &prepared, env);
-                if let Some(terminal) = terminal {
-                    builder = builder.terminal(terminal);
+                if let Some(terminal) = &terminal {
+                    builder = builder.terminal(Arc::<ScriptedTerminal>::clone(terminal));
                 }
                 if let Some(id) = resume {
                     builder = builder.resume(id);
@@ -293,6 +293,7 @@ impl TestHome {
                         defaults,
                         manifest.clone(),
                         session.reloads(),
+                        terminal,
                     ));
                 }
                 session.run_with_frontend(&mut recorder).await

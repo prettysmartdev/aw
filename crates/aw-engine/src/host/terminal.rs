@@ -684,7 +684,12 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
 
     async fn interrupted(accessor: &Accessor<T, Self>) {
         let terminal = accessor.with(|mut access| Arc::clone(&access.get().services.terminal));
-        terminal.interrupted().await;
+        let interrupted = terminal.interrupted();
+        // Known at the first poll, so a hook can ask whether the turn was
+        // stopped without waiting.
+        if !terminal.turn_interrupted() {
+            interrupted.await;
+        }
     }
 }
 

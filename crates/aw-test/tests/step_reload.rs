@@ -181,6 +181,29 @@ fn the_default_driver_offers_a_tool_the_model_added_in_the_next_step_of_the_turn
 }
 
 #[test]
+fn ctrl_c_at_a_step_reload_ends_the_turn_without_asking_the_model_again() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        add_tool("toolu_01", "extra", "greet", "hello from extra"),
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let terminal = ScriptedTerminal::chat(["add a greeting tool", "go on"]).interrupt_at_reload();
+    let run = agent(&home, &fake, "", &terminal);
+
+    assert_eq!(run.offers.first(), Some(&offer(Boundary::Step, Offered::Interrupted)));
+    let sent: Vec<String> = fake.requests().iter().map(aw_test::Request::transcript).collect();
+    assert_eq!(sent.len(), 2, "one request per turn: {sent:#?}");
+    assert!(
+        sent[1].contains("tool_result") && sent[1].ends_with(r#"user: text "go on""#),
+        "the results of the stopped turn are kept: {}",
+        sent[1]
+    );
+    let screen = terminal.screen();
+    assert_eq!(screen.matches("interrupted").count(), 1, "{screen}");
+}
+
+#[test]
 fn with_reload_next_turn_the_default_driver_offers_the_new_tool_from_the_next_turn() {
     let home = TestHome::new();
     let fake = FakeAnthropic::start([

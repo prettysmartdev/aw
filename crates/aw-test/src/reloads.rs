@@ -18,6 +18,7 @@ use aw_engine::{
     ManifestRequest, Reconfigured, Reload, ReloadAnswer, ReloadTrigger, Runtime, TurnBoundary,
 };
 
+use crate::ScriptedTerminal;
 use crate::home::prepare;
 
 /// A reload the session offered its frontend at a boundary, and what came
@@ -41,6 +42,10 @@ pub enum Offered {
     Unchanged,
     /// The change may not apply at this step: it waits for the turn.
     Deferred,
+    /// The user pressed Ctrl-C when asked
+    /// ([`ScriptedTerminal::interrupt_at_reload`]): the session runs on as
+    /// it is, and its turn is interrupted.
+    Interrupted,
     /// The reload failed, with why.
     Failed(String),
 }
@@ -54,6 +59,8 @@ pub(crate) struct Editor {
     running: ResolvedManifest,
     pending: Option<ResolvedManifest>,
     boundary: Arc<TurnBoundary>,
+    /// Where the user presses Ctrl-C, if the session has a terminal.
+    terminal: Option<Arc<ScriptedTerminal>>,
     pub(crate) offers: Vec<Offer>,
 }
 
@@ -64,6 +71,7 @@ impl Editor {
         defaults: Defaults,
         running: ResolvedManifest,
         boundary: Arc<TurnBoundary>,
+        terminal: Option<Arc<ScriptedTerminal>>,
     ) -> Self {
         Self {
             runtime,
@@ -72,6 +80,7 @@ impl Editor {
             running,
             pending: None,
             boundary,
+            terminal,
             offers: Vec::new(),
         }
     }
@@ -117,7 +126,15 @@ impl Editor {
 
     /// Answers a reload offered at `boundary`.
     pub(crate) async fn reload(&mut self, trigger: ReloadTrigger, boundary: Boundary) -> ReloadAnswer {
-        let (outcome, answer) = self.answer(boundary).await;
+        let stopped = self
+            .terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.interrupted_at_reload());
+        let (outcome, answer) = if stopped {
+            (Offered::Interrupted, ReloadAnswer::Unchanged)
+        } else {
+            self.answer(boundary).await
+        };
         self.offers.push(Offer {
             trigger,
             boundary,

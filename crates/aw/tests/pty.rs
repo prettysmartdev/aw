@@ -1769,7 +1769,7 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
     expect(&mut aw, "Allow read_file?");
     expect(&mut aw, "path = \"notes.txt\"");
     home.write("aw.toml", &writable);
-    reload_at_a_step(&mut aw, &fake, "These changes widen what the agent can do");
+    let steps = reload_at_a_step(&mut aw, &fake, "These changes widen what the agent can do");
     answer(&mut aw, "Apply?", "\x03");
     expect(&mut aw, "manifest reload declined; the agent runs as before");
     let mut seen = Vec::new();
@@ -1780,6 +1780,7 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
         !output.contains("manifest reloaded") && !output.contains("Allow read_file?"),
         "{output}"
     );
+    assert_eq!(fake.requests().len(), steps, "the model is not asked again");
     // The watcher may have seen the change after the question was asked, and
     // the end of the chat is a turn boundary: leave it nothing to ask about.
     home.write("aw.toml", &running);
