@@ -18,6 +18,7 @@ use aw_test::{
     ScriptedTerminal, TestHome, Transcript, component, hook,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const TOKEN: &str = "t0k3n-of-this-run";
 const UNKNOWN: &str =
@@ -143,17 +144,22 @@ fn asked_for(journal: &FakeJournal) -> Vec<JournalRequest> {
     requests
 }
 
-/// What a model call builds on and what is new in it, in short: `model/1+2:
-/// user, tool` for two messages after the first two of `model/1`.
+/// How many messages a model call builds on and what is new in it, in short:
+/// `2+: user, tool` for two messages after the first two.
 fn delta(request: &JournalRequest) -> String {
     let messages = &request.body["input"]["messages"];
-    let base = match &messages["base"] {
-        Value::Null => "nothing".to_string(),
-        base => format!("{}+{}", base["key"].as_str().unwrap(), base["count"]),
-    };
+    let count = messages["base"]["count"].as_u64().unwrap_or_default();
+    assert_eq!(count == 0, messages["base"].is_null(), "{messages}");
     let new = messages["new"].as_array().unwrap();
     let roles: Vec<&str> = new.iter().map(|message| message["role"].as_str().unwrap()).collect();
-    format!("{base}: {}", roles.join(", "))
+    format!("{count}+: {}", roles.join(", "))
+}
+
+/// Whether a model call has the content of `system` and of `tools`.
+fn setup(request: &JournalRequest) -> (bool, bool) {
+    let input = &request.body["input"];
+    assert!(input["system_sha256"].is_string() && input["tools_sha256"].is_string());
+    (!input["system"].is_null(), !input["tools"].is_null())
 }
 
 fn deltas(journal: &FakeJournal) -> Vec<String> {
@@ -180,6 +186,11 @@ fn last_part(request: &JournalRequest) -> Value {
 
 fn reference(id: &str, key: &str) -> Value {
     json!({"type": "tool-result", "call-id": id, "stored": key})
+}
+
+fn sha256(text: &str) -> String {
+    let hash = Sha256::digest(text);
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn say(text: &str) -> ModelEvent {
@@ -300,8 +311,9 @@ fn a_completion_is_stored_with_its_stop_and_the_next_has_the_next_key() {
     assert_eq!(begin["effect"], Value::Null);
     assert_eq!(
         begin["input"],
-        json!({"system": ["Be brief."], "messages": {"base": null, "new": [], "sha256": "0".repeat(64)},
-               "tools": [], "params": [], "meta": []})
+        json!({"system": ["Be brief."], "system_sha256": sha256(r#"["Be brief."]"#),
+               "messages": {"base": null, "new": [], "sha256": "0".repeat(64)},
+               "tools": [], "tools_sha256": sha256("[]"), "params": [], "meta": []})
     );
     assert_eq!(
         journal.output("model/1").unwrap(),
@@ -453,6 +465,26 @@ fn a_tool_call_the_journal_does_not_accept_does_not_run_and_ends_the_run() {
             assert!(!record.contains(TOKEN), "{record}");
         });
     }
+}
+
+#[test]
+fn a_tool_call_has_nothing_to_send_whole() {
+    let journal = FakeJournal::start();
+    journal.script(|_| Some(JournalAnswer::whole()));
+    block(async {
+        let mut hook = start(&journal, "", Vec::new()).await;
+        assert_eq!(
+            call_error(&mut hook, "c1").await,
+            format!(
+                "the call did not run, because the journal at {} did not accept it: \
+                 it answered with the action `whole`, which this aw does not know",
+                journal.url()
+            )
+        );
+        assert_eq!(call_error(&mut hook, "c2").await, lost(&journal));
+        assert!(!hook.record().contains("> tools.call"));
+    });
+    assert_eq!(journal.lines(), ["begin c1"]);
 }
 
 #[test]
@@ -666,6 +698,12 @@ fn a_result_that_cannot_be_stored_is_not_passed_on() {
             "it answered HTTP 409: the call has another output",
             false,
         ),
+        // Nor would it when the token is not accepted any more.
+        (
+            JournalAnswer::refused(401, "another attempt has taken over"),
+            "it answered HTTP 401: another attempt has taken over",
+            false,
+        ),
         (slow, "it did not answer within 1500 ms", true),
     ] {
         let journal = FakeJournal::start();
@@ -834,15 +872,7 @@ fn a_model_call_sends_only_what_is_new() {
         ask(&mut hook, &messages).await;
         ask(&mut hook, &messages).await;
     });
-    assert_eq!(
-        deltas(&journal),
-        [
-            "nothing: user, user",
-            "model/1+2: tool",
-            "model/2+3: user",
-            "model/3+4: "
-        ]
-    );
+    assert_eq!(deltas(&journal), ["0+: user, user", "2+: tool", "3+: user", "4+: "]);
     let calls = asked_for(&journal);
     assert_eq!(last_part(&calls[1]), reference("c1", "c1"));
     // The service has all of it all the same.
@@ -881,12 +911,11 @@ fn a_conversation_that_was_changed_is_sent_from_the_change_on() {
     assert_eq!(
         deltas(&journal),
         [
-            "nothing: user, user, user",
-            "model/1+2: user, user",
-            "model/2+2: ",
-            // Only its system prompt and tools are the same.
-            "model/3+0: user, user",
-            "model/4+2: user",
+            "0+: user, user, user",
+            "2+: user, user",
+            "2+: ",
+            "0+: user, user",
+            "2+: user",
         ]
     );
     let calls = asked_for(&journal);
@@ -911,17 +940,14 @@ fn conversations_that_take_turns_each_send_only_what_is_new() {
     assert_eq!(
         deltas(&journal),
         [
-            "nothing: user",
-            "nothing: user",
-            "model/1+1: user",
-            "model/2+1: user",
-            "model/3+2: user",
-            "model/4+2: user",
-            "model/5+3: user",
-            "model/6+3: user",
+            "0+: user", "0+: user", "1+: user", "1+: user", "2+: user", "2+: user", "3+: user", "3+: user",
         ]
     );
     let calls = asked_for(&journal);
+    let first = |at: usize| (at < 2, at < 2);
+    for (at, call) in calls.iter().enumerate() {
+        assert_eq!(setup(call), first(at), "{}", call.key());
+    }
     assert_eq!(texts(&calls[6]), ["main 0", "main 1", "main 2", "main 3"]);
     assert_eq!(texts(&calls[7]), ["side 0", "side 1", "side 2", "side 3"]);
     assert_eq!(
@@ -941,6 +967,8 @@ fn the_system_prompt_and_the_tools_are_sent_when_they_change() {
         ("Be kind.", &read, false, false),
         ("Be kind.", &both, false, true),
         ("Be kind.", &both, false, false),
+        // It had both, though not together.
+        ("Be brief.", &both, false, false),
     ];
     block(async {
         let mut hook = start(&journal, "", vec![vec![stop()]; asks.len()]).await;
@@ -952,8 +980,7 @@ fn the_system_prompt_and_the_tools_are_sent_when_they_change() {
     });
     for (call, (system, tools, new_system, new_tools)) in asked_for(&journal).iter().zip(asks) {
         let input = call.body["input"].as_object().unwrap();
-        assert_eq!(input.contains_key("system"), new_system, "{}", call.key());
-        assert_eq!(input.contains_key("tools"), new_tools, "{}", call.key());
+        assert_eq!(setup(call), (new_system, new_tools), "{}", call.key());
         assert_eq!(call.system, json!([system]));
         assert_eq!(call.tools.as_array().unwrap().len(), tools.len());
         // These are always there.
@@ -961,7 +988,8 @@ fn the_system_prompt_and_the_tools_are_sent_when_they_change() {
     }
 }
 
-/// A base is a call the service let through, whatever came of it.
+/// What a call can build on is a call the service let through, whatever came
+/// of it.
 #[test]
 fn a_call_asked_again_builds_on_its_own_last_attempt() {
     let journal = FakeJournal::start();
@@ -972,25 +1000,165 @@ fn a_call_asked_again_builds_on_its_own_last_attempt() {
         ask(&mut hook, &[user("a")]).await;
         ask(&mut hook, &[user("a")]).await;
         ask(&mut hook, &[user("a"), user("b")]).await;
-        // One the service refuses is no base.
+        // One the service refuses is not in it.
         journal.script(|_| Some(JournalAnswer::refused(409, "no")));
-        let refused = ask(&mut hook, &[user("a"), user("b"), user("c")]).await;
+        let refused = ask_as(&mut hook, "Be kind.", &[], &[user("a"), user("b"), user("c")]).await;
         assert!(matches!(refused.as_slice(), [ModelEvent::Error(_)]), "{refused:?}");
         journal.script(|_| None);
-        ask(&mut hook, &[user("a"), user("b"), user("d")]).await;
+        ask_as(&mut hook, "Be kind.", &[], &[user("a"), user("b"), user("c")]).await;
     });
     let calls: Vec<String> = asked_for(&journal)
         .iter()
-        .map(|call| format!("{} on {}", call.key(), delta(call)))
+        .map(|call| format!("{} {} {:?}", call.key(), delta(call), setup(call)))
         .collect();
     assert_eq!(
         calls,
         [
-            "model/1 on nothing: user",
-            "model/1 on model/1+1: ",
-            "model/1 on model/1+1: user",
-            "model/2 on model/1+2: user",
-            "model/2 on model/1+2: user",
+            "model/1 0+: user (true, true)",
+            "model/1 1+:  (false, false)",
+            "model/1 1+: user (false, false)",
+            "model/2 2+: user (true, false)",
+            "model/2 2+: user (true, false)",
+        ]
+    );
+}
+
+/// A key is given out again when its answer broke off, also to another
+/// conversation. What it had asked before is still there to build on.
+#[test]
+fn a_conversation_goes_on_after_another_one_took_its_key() {
+    let journal = FakeJournal::start();
+    block(async {
+        let cut = vec![say("cut")];
+        let mut hook = start(&journal, "", vec![cut.clone(), cut, vec![stop()], vec![stop()]]).await;
+        ask_as(&mut hook, "Work.", &[], &[user("a"), user("b")]).await;
+        ask_as(&mut hook, "Sum up.", &[], &[user("x")]).await;
+        ask_as(&mut hook, "Work.", &[], &[user("a"), user("b"), user("c")]).await;
+        // On the beginning of a kept call.
+        ask_as(&mut hook, "Work.", &[], &[user("a"), user("d")]).await;
+    });
+    let calls = asked_for(&journal);
+    let keys: Vec<&str> = calls.iter().map(JournalRequest::key).collect();
+    assert_eq!(keys, ["model/1", "model/1", "model/1", "model/2"]);
+    assert_eq!(deltas(&journal), ["0+: user, user", "0+: user", "2+: user", "1+: user"]);
+    assert_eq!(texts(&calls[2]), ["a", "b", "c"]);
+    assert_eq!(texts(&calls[3]), ["a", "d"]);
+    assert_eq!(
+        (&calls[2].system, setup(&calls[2])),
+        (&json!(["Work."]), (false, false))
+    );
+}
+
+/// A `begin` nobody waits for any more can reach the service after the one
+/// that has its key now.
+#[test]
+fn a_begin_that_is_overtaken_builds_on_the_same_messages() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![say("cut")]; 4]).await;
+        ask(&mut hook, &[user("a")]).await;
+        // It is given up while the service thinks, and its key taken over.
+        journal.script(|request| {
+            let first = request.messages.len() == 2;
+            first.then(|| JournalAnswer::run().after(Duration::from_secs(1)))
+        });
+        let slow = [user("a"), user("b")];
+        let read = tokio::time::timeout(Duration::from_millis(500), ask(&mut hook, &slow)).await;
+        assert!(read.is_err());
+        ask(&mut hook, &[user("a"), user("x"), user("y")]).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        ask(&mut hook, &[user("a"), user("x"), user("y"), user("z")]).await;
+    });
+    assert_eq!(deltas(&journal), ["0+: user", "1+: user", "1+: user, user", "3+: user"]);
+}
+
+/// A service may forget what it had. It is sent the call whole, once, with
+/// the results it has still named, and what follows builds on that.
+#[test]
+fn a_call_the_service_cannot_put_together_is_sent_whole() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]; 4]).await;
+        let result = call(&mut hook, "c1", "read").await.unwrap();
+        let mut messages = vec![user("a"), told(&result)];
+        ask(&mut hook, &messages).await;
+        ask(&mut hook, &[user("side")]).await;
+        journal.forget();
+        for text in ["b", "c"] {
+            messages.push(user(text));
+            assert_eq!(ask(&mut hook, &messages).await, [stop()]);
+        }
+        assert_eq!(hook.record().matches("> model.complete").count(), 4);
+    });
+    let calls = asked_for(&journal);
+    let all: Vec<String> = calls[2..]
+        .iter()
+        .map(|call| format!("{} {} {:?}", call.key(), delta(call), setup(call)))
+        .collect();
+    assert_eq!(
+        all,
+        [
+            "model/3 2+: user (false, false)",
+            "model/3 0+: user, tool, user (true, true)",
+            "model/4 3+: user (false, false)",
+        ]
+    );
+    let sent = |at: usize| &calls[at].body["input"];
+    assert_eq!(sent(2)["messages"]["sha256"], sent(3)["messages"]["sha256"]);
+    assert_eq!(sent(2)["system_sha256"], sent(3)["system_sha256"]);
+    assert_eq!(sent(3)["messages"]["new"][1]["parts"][0], reference("c1", "c1"));
+}
+
+#[test]
+fn a_system_prompt_the_service_does_not_have_is_sent_with_the_whole_call() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]; 2]).await;
+        ask(&mut hook, &[user("a")]).await;
+        journal.forget();
+        // Nothing in common, so nothing but the two hashes is missing.
+        ask(&mut hook, &[user("b")]).await;
+    });
+    let calls = asked_for(&journal);
+    assert_eq!(deltas(&journal), ["0+: user", "0+: user", "0+: user"]);
+    assert_eq!([setup(&calls[1]), setup(&calls[2])], [(false, false), (true, true)]);
+}
+
+#[test]
+fn a_service_that_never_has_enough_fails_the_call() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]; 2]).await;
+        let failed = |journal: &FakeJournal| {
+            let error = format!(
+                "the call did not run, because the journal at {} did not accept it: \
+                 it asked for the whole of a call that it was sent whole",
+                journal.url()
+            );
+            [ModelEvent::Error(HookError::Backend(error))]
+        };
+        // The first call of an instance is whole already.
+        journal.script(|_| Some(JournalAnswer::whole()));
+        assert_eq!(ask(&mut hook, &[user("a")]).await, failed(&journal));
+        assert_eq!(journal.lines(), ["begin model/1"]);
+        journal.script(|_| None);
+        assert_eq!(ask(&mut hook, &[user("a")]).await, [stop()]);
+        journal.script(|_| Some(JournalAnswer::whole()));
+        assert_eq!(ask(&mut hook, &[user("a"), user("b")]).await, failed(&journal));
+        assert_eq!(hook.record().matches("> model.complete").count(), 1);
+        // It fails alone, and the next attempt has the same key.
+        journal.script(|_| None);
+        assert_eq!(ask(&mut hook, &[user("a"), user("b")]).await, [stop()]);
+    });
+    assert_eq!(
+        journal.lines()[1..],
+        [
+            "begin model/1",
+            "end model/1",
+            "begin model/2",
+            "begin model/2",
+            "begin model/2",
+            "end model/2"
         ]
     );
 }
@@ -1007,11 +1175,12 @@ fn a_replayed_call_can_be_a_base_and_a_replayed_result_is_named() {
         assert_eq!(result.status.as_deref(), Some("exit 0, replayed"));
         ask(&mut hook, &[user("a"), told(&result)]).await;
     });
-    assert_eq!(deltas(&journal), ["nothing: user", "model/1+1: tool"]);
+    assert_eq!(deltas(&journal), ["0+: user", "1+: tool"]);
     assert_eq!(last_part(&asked_for(&journal)[1]), reference("c1", "c1"));
 }
 
-/// Results with one id are told apart by what they say; one that a hook
+/// Results with one id are told apart by what they say, and of equal ones the
+/// first is named, whichever it was; one that a hook
 /// changed after the journal had it is sent as it is, like one the journal
 /// never had.
 #[test]
@@ -1029,7 +1198,9 @@ fn only_a_result_the_service_has_is_named() {
         let unknown = call(&mut hook, "gone", "read").await.unwrap();
         let mut changed = second.clone();
         changed.content = vec![ResultPart::Text("[cut]".into())];
-        for result in [&first, &second, &unknown, &changed] {
+        let third = call(&mut hook, "c", "read").await.unwrap();
+        assert_eq!(third, second);
+        for result in [&first, &third, &unknown, &changed] {
             ask(&mut hook, &[told(result)]).await;
         }
     });
@@ -1081,12 +1252,7 @@ fn a_new_instance_sends_the_conversation_once() {
     });
     assert_eq!(
         deltas(&journal),
-        [
-            "nothing: user, tool",
-            "model/1+2: user",
-            "nothing: user, tool, user, user",
-            "model/3+4: user"
-        ]
+        ["0+: user, tool", "2+: user", "0+: user, tool, user, user", "4+: user"]
     );
     let again = &asked_for(&journal)[2];
     assert_eq!(

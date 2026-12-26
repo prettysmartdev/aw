@@ -45,6 +45,11 @@ impl JournalAnswer {
         Self::Status(200, json!({"action": "unknown"}).to_string())
     }
 
+    /// `begin` of a model call: send it whole.
+    pub fn whole() -> Self {
+        Self::Status(200, json!({"action": "whole"}).to_string())
+    }
+
     /// `end`: the output is stored.
     pub fn stored() -> Self {
         Self::Status(204, String::new())
@@ -73,11 +78,12 @@ pub struct JournalRequest {
     /// How many bytes the body has.
     pub length: usize,
     /// The whole conversation of a model call's `begin`, put together from
-    /// the calls it builds on, with every stored tool result in place of the
-    /// reference to it. Empty for any other request.
+    /// what was sent before, with every stored tool result in place of the
+    /// reference to it. Empty for any other request, and for one that leaves
+    /// out what the service does not have.
     pub messages: Vec<Value>,
-    /// The `system` and `tools` of a model call's `begin`: those of its base
-    /// where it leaves them out. `null` for any other request.
+    /// The `system` and `tools` of a model call's `begin`, also where it has
+    /// only their hashes. `null` where there are no `messages`.
     pub system: Value,
     /// See [`system`](Self::system).
     pub tools: Value,
@@ -103,30 +109,36 @@ struct Service {
     script: Mutex<Arc<Script>>,
     requests: Mutex<Vec<JournalRequest>>,
     outputs: Mutex<HashMap<String, Value>>,
-    /// What each model call that may run or is replayed asks.
-    asked: Mutex<HashMap<String, Asked>>,
+    /// What the model calls that may run or are replayed ask.
+    known: Mutex<Known>,
+}
+
+/// What the service has of the model calls it let through.
+#[derive(Default)]
+struct Known {
+    /// Conversations and all their beginnings, by their chain.
+    conversations: HashMap<String, Vec<Value>>,
+    /// Each `system` and `tools`, by its hash.
+    setups: HashMap<String, Value>,
 }
 
 /// What a model call asks.
 #[derive(Clone, Default)]
 struct Asked {
-    system: Value,
-    tools: Value,
-    messages: Vec<Sent>,
-}
-
-/// A message as it was sent, and the chain up to it.
-#[derive(Clone)]
-struct Sent {
-    message: Value,
-    chain: Vec<u8>,
+    /// The hashes of `system` and `tools`, with their values.
+    setups: [(String, Value); 2],
+    messages: Vec<Value>,
+    /// The chains after the new messages, and how many messages each is of.
+    chains: Vec<(String, usize)>,
 }
 
 /// A journal service on loopback. By itself it stores each output `end`
 /// gives it, answers a `begin` it has an output for with that output, and
 /// every other with `run`. A `begin` whose `input_sha256` is not the hash of
-/// its `input` is refused with `400`, and whatever a test scripts, one whose
-/// request cannot be put together or has another chain with `409`.
+/// its `input` is refused with `400`. Whatever a test scripts, a model call
+/// that leaves out what the service does not have is answered with `whole`,
+/// one with the key of a result that is not stored with `409`, and one with a
+/// wrong chain or hash with `400`.
 ///
 /// ```no_run
 /// use aw_test::{FakeJournal, JournalAnswer};
@@ -150,7 +162,7 @@ impl FakeJournal {
             script: Mutex::new(Arc::new(|_: &JournalRequest| None)),
             requests: Mutex::default(),
             outputs: Mutex::default(),
-            asked: Mutex::default(),
+            known: Mutex::default(),
         });
         let shared = Arc::clone(&service);
         serve(listener, move |stream| shared.serve(stream));
@@ -171,7 +183,13 @@ impl FakeJournal {
 
     /// The output stored for the call `key`.
     pub fn output(&self, key: &str) -> Option<Value> {
-        self.service.outputs.lock().unwrap().get(key).cloned()
+        self.service.output(key)
+    }
+
+    /// Forgets the conversations, system prompts and tools of the model calls
+    /// so far, but no output.
+    pub fn forget(&self) {
+        *self.service.known.lock().unwrap() = Known::default();
     }
 
     /// `127.0.0.1:<port>`.
@@ -203,10 +221,11 @@ impl Service {
         };
         let asked = self.asked(&received.body, &bytes);
         let whole = asked.clone().unwrap_or_default();
+        let [(_, system), (_, tools)] = whole.setups;
         let request = JournalRequest {
-            system: whole.system,
-            tools: whole.tools,
-            messages: whole.messages.iter().map(|sent| self.told(&sent.message)).collect(),
+            system,
+            tools,
+            messages: whole.messages.iter().map(|message| self.told(message)).collect(),
             length: bytes.len(),
             function: received.path.trim_start_matches("/v1/calls/").to_string(),
             authorization: received.header("authorization").map(str::to_string),
@@ -216,7 +235,7 @@ impl Service {
         self.requests.lock().unwrap().push(request.clone());
         let script = Arc::clone(&self.script.lock().unwrap());
         let mut answer = match (&asked, script(&request)) {
-            (Err(error), _) => JournalAnswer::refused(409, error),
+            (Err(answer), _) => answer.clone(),
             (_, Some(answer)) => answer,
             (_, None) => self.usual(&request, &bytes),
         };
@@ -228,7 +247,11 @@ impl Service {
             && ["run", "replay"].contains(&action(body).as_str())
             && request.body["kind"] == "model"
         {
-            self.asked.lock().unwrap().insert(request.key().to_string(), asked);
+            let mut known = self.known.lock().unwrap();
+            for (chain, count) in asked.chains {
+                known.conversations.insert(chain, asked.messages[..count].to_vec());
+            }
+            known.setups.extend(asked.setups);
         }
         let mut stream = stream;
         // The hook may have stopped waiting: that is no failure here.
@@ -239,16 +262,19 @@ impl Service {
         };
     }
 
-    /// What a model call's `begin` asks, or why that cannot be told.
-    fn asked(&self, body: &Value, bytes: &[u8]) -> Result<Asked, String> {
+    /// What a model call's `begin` asks, or the answer when that cannot be
+    /// told.
+    fn asked(&self, body: &Value, bytes: &[u8]) -> Result<Asked, JournalAnswer> {
         #[derive(Deserialize)]
         struct Begin {
             input: Input,
         }
         #[derive(Deserialize)]
         struct Input {
-            system: Option<Value>,
-            tools: Option<Value>,
+            system: Option<Box<RawValue>>,
+            system_sha256: String,
+            tools: Option<Box<RawValue>>,
+            tools_sha256: String,
             messages: Messages,
         }
         #[derive(Deserialize)]
@@ -259,45 +285,67 @@ impl Service {
         }
         #[derive(Deserialize)]
         struct Base {
-            key: String,
             count: usize,
             sha256: String,
         }
         if body["kind"] != "model" || body["input"].is_null() {
             return Ok(Asked::default());
         }
-        let Begin { input } = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-        let mut asked = Asked::default();
-        if let Some(Base { key, count, sha256 }) = input.messages.base {
-            let known = self.asked.lock().unwrap();
-            asked = known.get(&key).ok_or("the base is not known")?.clone();
-            if count > asked.messages.len() {
-                return Err("the base is shorter".to_string());
+        let wrong = |error: String| JournalAnswer::refused(400, &error);
+        let parse = |json: &RawValue| serde_json::from_str(json.get()).map_err(|error| wrong(error.to_string()));
+        let Begin { input } = serde_json::from_slice(bytes).map_err(|error| wrong(error.to_string()))?;
+        let known = self.known.lock().unwrap();
+        let setup = |value: Option<Box<RawValue>>, hash: String| {
+            let value = match value {
+                Some(value) if hex(&Sha256::digest(value.get())) != hash => {
+                    return Err(wrong("the hash of `system` or `tools` is another one".to_string()));
+                }
+                Some(value) => parse(&value)?,
+                None => known.setups.get(&hash).ok_or_else(JournalAnswer::whole)?.clone(),
+            };
+            Ok((hash, value))
+        };
+        let setups = [
+            setup(input.system, input.system_sha256)?,
+            setup(input.tools, input.tools_sha256)?,
+        ];
+        let mut chain = vec![0; 32];
+        let mut messages = Vec::new();
+        if let Some(Base { count, sha256 }) = input.messages.base {
+            let had = known.conversations.get(&sha256).filter(|had| had.len() == count);
+            messages = had.ok_or_else(JournalAnswer::whole)?.clone();
+            chain = unhex(&sha256);
+        }
+        let mut chains = Vec::new();
+        for json in input.messages.new {
+            let message: Value = parse(&json)?;
+            for part in message["parts"].as_array().into_iter().flatten() {
+                if let Some(key) = part["stored"].as_str()
+                    && self.output(key).is_none()
+                {
+                    return Err(JournalAnswer::refused(
+                        409,
+                        &format!("there is no result of call {key}"),
+                    ));
+                }
             }
-            asked.messages.truncate(count);
-            if chain(&asked.messages) != sha256 {
-                return Err("the base is another one".to_string());
-            }
-        } else if input.system.is_none() || input.tools.is_none() {
-            return Err("it has no base, and no `system` or `tools`".to_string());
+            messages.push(message);
+            chain.extend(Sha256::digest(json.get()));
+            chain = Sha256::digest(&chain).to_vec();
+            chains.push((hex(&chain), messages.len()));
         }
-        asked.system = input.system.unwrap_or(asked.system);
-        asked.tools = input.tools.unwrap_or(asked.tools);
-        let all = &mut asked.messages;
-        for message in input.messages.new {
-            let mut hash = Sha256::new();
-            hash.update(all.last().map_or(vec![0; 32], |sent: &Sent| sent.chain.clone()));
-            hash.update(Sha256::digest(message.get()));
-            all.push(Sent {
-                message: serde_json::from_str(message.get()).map_err(|error| error.to_string())?,
-                chain: hash.finalize().to_vec(),
-            });
+        if hex(&chain) != input.messages.sha256 {
+            return Err(wrong("the chain is another one".to_string()));
         }
-        if chain(all) == input.messages.sha256 {
-            Ok(asked)
-        } else {
-            Err("the chain is another one".to_string())
-        }
+        Ok(Asked {
+            setups,
+            messages,
+            chains,
+        })
+    }
+
+    fn output(&self, key: &str) -> Option<Value> {
+        self.outputs.lock().unwrap().get(key).cloned()
     }
 
     /// `message` with the stored results its references name.
@@ -351,11 +399,13 @@ fn hash_matches(body: &Value, bytes: &[u8]) -> bool {
     body["input_sha256"] == hex(&Sha256::digest(&bytes[start..end]))
 }
 
-/// The chain over all of `messages`, in hex.
-fn chain(messages: &[Sent]) -> String {
-    messages.last().map_or("0".repeat(64), |sent| hex(&sent.chain))
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    let digits = text.as_bytes().chunks(2);
+    digits
+        .map(|two| u8::from_str_radix(std::str::from_utf8(two).unwrap(), 16).unwrap())
+        .collect()
 }

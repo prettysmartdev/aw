@@ -1,10 +1,15 @@
-//! What the service has of the last model calls it accepted, so that the next
-//! one sends only what is new, and the chain that names their messages.
+//! What the service has of the model calls it accepted, so that the next one
+//! sends only what is new, and the chain that names their messages.
+//!
+//! The messages themselves are kept, not only their hashes: to find what a
+//! call has in common with an earlier one by hash, all of its messages would
+//! have to be written and hashed again each time, which is the cost this
+//! avoids. Calls share the messages they have in common.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aw::{Message, Part, Request, ToolSpec};
+use aw::{Message, Part, ToolSpec};
 use sha2::{Digest, Sha256};
 
 /// The chain over some messages: 32 zero bytes over none, and with each
@@ -33,93 +38,116 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// A message of a model call.
 struct Sent {
     message: Message,
+    /// For each tool result in it, the key of the stored result it was named
+    /// by. It is written that way again, so that it stays the same message.
+    stored: Vec<Option<String>>,
     /// The chain up to this message, as it was written.
     chain: Chain,
 }
 
-/// How many calls [`Accepted`] keeps: conversations that take turns in one
-/// session each find their own last call among them.
+/// How many conversations, and how many values of `system` and `tools`,
+/// [`Accepted`] keeps: conversations that take turns in one session each find
+/// their own among them.
 const KEPT: usize = 4;
 
-/// The last model calls the service accepted from this instance, the most
-/// recent first.
+/// What the service has of the model calls of this instance it accepted. The
+/// most recent is first.
 #[derive(Default)]
-pub(crate) struct Accepted(RefCell<Vec<Rc<ModelCall>>>);
+pub(crate) struct Accepted {
+    calls: RefCell<Vec<ModelCall>>,
+    system: Values<Vec<String>>,
+    tools: Values<Vec<ToolSpec>>,
+}
 
-/// What a model call is written against: the first `count` messages of
-/// `call`, its `system` and its `tools`.
-pub(crate) struct Base {
-    pub(crate) call: Rc<ModelCall>,
-    pub(crate) count: usize,
+/// The last values of `system` or `tools`.
+type Values<T> = RefCell<Vec<Rc<Named<T>>>>;
+
+/// A `system` or `tools`, and the SHA-256 of what it is written as.
+pub(crate) struct Named<T> {
+    pub(crate) value: T,
+    pub(crate) sha256: String,
 }
 
 impl Accepted {
-    /// The base for the call `key` of `req`: the call it has the most first
-    /// messages in common with, the most recent of several. None when it has
-    /// nothing in common with that one, `system` and `tools` included.
-    pub(crate) fn base(&self, key: &str, req: &Request) -> Option<Base> {
-        let mut calls = self.0.borrow_mut();
-        let shared = calls.iter().rev().map(|call| (call.shared_with(&req.messages), call));
-        let best = shared.max_by_key(|(count, _)| *count);
-        let base = best.map(|(count, call)| Base {
-            call: Rc::clone(call),
-            count,
-        });
-        // From when this call is sent, the service may have it under `key` in
-        // place of the one before, so no other call builds on that any more.
-        calls.retain(|call| call.key != key);
-        base.filter(|base| base.count > 0 || base.call.system == req.system || base.call.tools == req.tools)
+    /// The first of `messages`, as many as one accepted call began with.
+    pub(crate) fn base(&self, messages: &[Message]) -> Conversation {
+        let calls = self.calls.borrow();
+        let shared = calls.iter().map(|call| (call.messages.shared_with(messages), call));
+        let longest = shared.max_by_key(|(count, _)| *count);
+        let sent = longest.map(|(count, call)| call.messages.0.iter().take(count).cloned());
+        Conversation(sent.into_iter().flatten().collect())
     }
 
-    /// Notes that the service accepted `call`.
+    pub(crate) fn system(&self, system: &[String]) -> Option<Rc<Named<Vec<String>>>> {
+        self.system.borrow().iter().find(|named| named.value == system).cloned()
+    }
+
+    pub(crate) fn tools(&self, tools: &[ToolSpec]) -> Option<Rc<Named<Vec<ToolSpec>>>> {
+        self.tools.borrow().iter().find(|named| named.value == tools).cloned()
+    }
+
+    /// Notes that the service accepted `call`. It takes the place of the
+    /// calls it continues, whose messages it has too.
     pub(crate) fn add(&self, call: ModelCall) {
-        let mut calls = self.0.borrow_mut();
-        calls.retain(|kept| kept.key != call.key);
-        calls.insert(0, Rc::new(call));
+        keep(&self.system, &call.system);
+        keep(&self.tools, &call.tools);
+        let mut calls = self.calls.borrow_mut();
+        calls.retain(|kept| !call.messages.continues(&kept.messages));
+        calls.insert(0, call);
         calls.truncate(KEPT);
     }
 }
 
-/// What the model call `key` asks. Calls share the messages one took from
-/// the other.
-pub(crate) struct ModelCall {
-    key: String,
-    pub(crate) system: Vec<String>,
-    pub(crate) tools: Vec<ToolSpec>,
-    messages: Vec<Rc<Sent>>,
+/// Puts `named` first among `values`.
+fn keep<T>(values: &Values<T>, named: &Rc<Named<T>>) {
+    let mut values = values.borrow_mut();
+    values.retain(|kept| kept.sha256 != named.sha256);
+    values.insert(0, Rc::clone(named));
+    values.truncate(KEPT);
 }
 
-impl ModelCall {
-    /// The call `key` of `req`, with only the messages of `base` yet.
-    pub(crate) fn after(key: &str, req: &Request, base: Option<&Base>) -> Self {
-        let shared = base.map(|base| base.call.messages.iter().take(base.count));
-        Self {
-            key: key.to_string(),
-            system: req.system.clone(),
-            tools: req.tools.clone(),
-            messages: shared.into_iter().flatten().cloned().collect(),
-        }
+/// What a model call asks, as far as a later one can leave it out.
+pub(crate) struct ModelCall {
+    pub(crate) system: Rc<Named<Vec<String>>>,
+    pub(crate) tools: Rc<Named<Vec<ToolSpec>>>,
+    pub(crate) messages: Conversation,
+}
+
+/// The messages of a model call.
+pub(crate) struct Conversation(Vec<Rc<Sent>>);
+
+impl Conversation {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
     }
 
-    pub(crate) fn key(&self) -> &str {
-        &self.key
+    /// Each message, with the keys of the stored results in it.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Message, &[Option<String>])> {
+        self.0.iter().map(|sent| (&sent.message, sent.stored.as_slice()))
     }
 
     /// The chain over all messages.
     pub(crate) fn chain(&self) -> Chain {
-        self.messages.last().map(|sent| sent.chain).unwrap_or_default()
+        self.0.last().map(|sent| sent.chain).unwrap_or_default()
     }
 
-    /// Adds `message`, which is written as `bytes`.
-    pub(crate) fn push(&mut self, message: &Message, bytes: &[u8]) {
+    /// Adds `message`, which is written as `bytes`, with a reference to each
+    /// of `stored`.
+    pub(crate) fn push(&mut self, message: &Message, stored: Vec<Option<String>>, bytes: &[u8]) {
         let chain = self.chain().then(bytes);
         let message = message.clone();
-        self.messages.push(Rc::new(Sent { message, chain }));
+        self.0.push(Rc::new(Sent { message, stored, chain }));
+    }
+
+    /// Whether it begins with all of `other`.
+    fn continues(&self, other: &Self) -> bool {
+        let last = other.len().checked_sub(1);
+        last.is_none_or(|last| self.0.get(last).is_some_and(|sent| sent.chain == other.chain()))
     }
 
     /// How many of the first messages are also the first of `messages`.
     fn shared_with(&self, messages: &[Message]) -> usize {
-        let pairs = self.messages.iter().zip(messages);
+        let pairs = self.0.iter().zip(messages);
         pairs.take_while(|(sent, message)| same(&sent.message, message)).count()
     }
 }
@@ -162,10 +190,10 @@ mod tests {
         );
     }
 
-    fn conversation(messages: &[Message]) -> ModelCall {
-        let mut all = ModelCall::after("model/1", &Request::new(Vec::new()), None);
+    fn conversation(messages: &[Message]) -> Conversation {
+        let mut all = Conversation(Vec::new());
         for message in messages {
-            all.push(message, b"x");
+            all.push(message, Vec::new(), format!("{message:?}").as_bytes());
         }
         all
     }
@@ -203,54 +231,78 @@ mod tests {
         }
     }
 
-    /// The base of the call `key` with these messages and `system`, as
-    /// `model/1+2`. The call counts as accepted, unless it is `refused`.
-    fn ask(calls: &Accepted, key: &str, texts: &[&str], system: &str, refused: bool) -> String {
-        let req = Request::new(texts.iter().copied().map(Message::user).collect())
-            .with_system(system)
-            .with_tool(ToolSpec::without_args(system, "A tool."));
-        let base = calls.base(key, &req);
-        let mut asked = ModelCall::after(key, &req, base.as_ref());
-        for message in req.messages.iter().skip(asked.messages.len()) {
-            asked.push(message, b"x");
-        }
-        if !refused {
-            calls.add(asked);
-        }
-        base.map_or("nothing".to_string(), |base| {
-            format!("{}+{}", base.call.key, base.count)
-        })
+    fn users(texts: &[&str]) -> Vec<Message> {
+        texts.iter().copied().map(Message::user).collect()
     }
 
-    #[test]
-    fn the_base_is_the_kept_call_with_the_most_in_common() {
-        let calls = Accepted::default();
-        let mut number = 0;
-        let mut next = |texts: &[&str], system: &str| {
-            number += 1;
-            ask(&calls, &format!("model/{number}"), texts, system, false)
+    fn accept(calls: &Accepted, texts: &[&str], system: &str) {
+        let named = |value: Vec<String>| Named {
+            value,
+            sha256: system.to_string(),
         };
-        assert_eq!(next(&["a"], "s"), "nothing");
-        assert_eq!(next(&["x"], "t"), "nothing", "nor `system` or `tools`");
-        assert_eq!(next(&["a", "b"], "s"), "model/1+1");
-        assert_eq!(next(&["x", "y"], "t"), "model/2+1");
-        assert_eq!(next(&["a", "c"], "s"), "model/3+1", "the most recent of two");
-        assert_eq!(next(&["z"], "s"), "model/5+0", "for its `system` and `tools`");
-        // Kept are 3 to 6.
-        assert_eq!(next(&["x"], "t"), "model/4+1");
-        assert_eq!(next(&["a", "b"], "s"), "model/5+1", "the third is gone");
+        calls.add(ModelCall {
+            system: Rc::new(named(vec![system.to_string()])),
+            tools: Rc::new(Named {
+                value: Vec::new(),
+                sha256: String::new(),
+            }),
+            messages: conversation(&users(texts)),
+        });
     }
 
-    /// The service replaces what it has for a key when the call is asked
-    /// again, so nothing else may build on what it had.
     #[test]
-    fn a_call_asked_again_is_a_base_for_itself_only() {
+    fn the_base_is_the_longest_beginning_of_a_kept_call() {
         let calls = Accepted::default();
-        ask(&calls, "model/1", &["a"], "s", false);
-        ask(&calls, "model/2", &["a", "b", "c"], "s", false);
-        assert_eq!(ask(&calls, "model/2", &["a", "b", "d"], "s", true), "model/2+2");
-        assert_eq!(ask(&calls, "model/3", &["a", "b", "c"], "s", true), "model/1+1");
-        assert_eq!(ask(&calls, "model/2", &["a", "b", "d"], "s", false), "model/1+1");
-        assert_eq!(ask(&calls, "model/3", &["a", "b", "c"], "s", true), "model/2+2");
+        let base = |texts: &[&str]| {
+            let base = calls.base(&users(texts));
+            assert_eq!(base.chain(), conversation(&users(&texts[..base.len()])).chain());
+            base.len()
+        };
+        assert_eq!(base(&["a"]), 0);
+        accept(&calls, &["a", "b", "c"], "s");
+        accept(&calls, &["x"], "s");
+        assert_eq!(base(&["a", "b", "d"]), 2);
+        assert_eq!(base(&["a", "b", "c", "d"]), 3);
+        assert_eq!(base(&["x", "y"]), 1);
+        assert_eq!(base(&["z"]), 0);
+    }
+
+    /// Of a conversation that grows, only the last call is kept, so it does
+    /// not push the others out.
+    #[test]
+    fn a_call_takes_the_place_of_those_it_continues() {
+        let calls = Accepted::default();
+        accept(&calls, &["side"], "s");
+        let mut main = Vec::new();
+        for _ in 0..10 {
+            main.push("main");
+            accept(&calls, &main, "s");
+        }
+        // The same once more, one that was cut, and none at all.
+        accept(&calls, &main, "s");
+        assert_eq!(calls.calls.borrow().len(), 2);
+        accept(&calls, &main[..5], "s");
+        accept(&calls, &[], "s");
+        assert_eq!(calls.calls.borrow().len(), 4);
+        assert_eq!(calls.base(&users(&main)).len(), 10);
+        assert_eq!(calls.base(&users(&["side"])).len(), 1);
+        for other in ["1", "2", "3", "4"] {
+            accept(&calls, &[other], "s");
+        }
+        assert_eq!(calls.calls.borrow().len(), KEPT);
+        assert_eq!(calls.base(&users(&["side"])).len(), 0, "a fifth pushes the first out");
+    }
+
+    #[test]
+    fn the_last_values_of_the_system_prompt_are_kept() {
+        let calls = Accepted::default();
+        let has = |system: &str| calls.system(&[system.to_string()]).map(|named| named.sha256.clone());
+        for system in ["1", "2", "3", "4", "1", "5"] {
+            assert!(system == "1" || has(system).is_none());
+            accept(&calls, &["a"], system);
+            assert_eq!(has(system).as_deref(), Some(system));
+        }
+        assert_eq!(has("2"), None);
+        assert!(["3", "4", "1", "5"].into_iter().all(|system| has(system).is_some()));
     }
 }
