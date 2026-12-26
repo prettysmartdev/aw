@@ -114,8 +114,13 @@
 //! The answer is `204`, or any `2xx`, once the output is stored; its body is
 //! not read. Any other answer, or none, is retried with the same body, after
 //! 50 ms, then twice as long each time up to a second, while `timeout_ms`
-//! lasts in all. So the service may see the same `end` twice, and accepts
-//! it.
+//! lasts in all. One try waits for a third of `timeout_ms` at most, and is
+//! then given up and followed by the next in the same way, so a try that
+//! hangs does not use up the time of the others. So the service may see the
+//! same `end` twice, and accepts it. It keeps the first output it stored: an
+//! `end` with another one, or for a call it answered `unknown`, is refused,
+//! and the run that sent it stops, since another attempt has taken its
+//! place.
 //!
 //! The output of a tool call is its `tool-result`, with `ext` when it is not
 //! empty. A call that failed without a result is stored as the failed result
@@ -147,9 +152,10 @@
 //! They are the same each time the same run is started.
 //!
 //! - A model call is `model/<n>`, its position in the session, from 1. A
-//!   position is used up once its completion is stored or replayed. One that
-//!   failed or was cut short is given out again, so the next attempt has the
-//!   same key. Calls in flight at once get the lowest positions that are
+//!   position is used up once its completion is replayed or its first `end`
+//!   is sent: from then on the service may have it, also when no answer
+//!   said so. One that failed or was cut short is given out again, so the
+//!   next attempt has the same key. Calls in flight at once get the lowest positions that are
 //!   free, in the order they arrive: a run that makes model calls at once
 //!   has the same keys only if they arrive in the same order.
 //! - A tool call is its `id`, which a replayed completion repeats. The n-th
@@ -158,23 +164,29 @@
 //! # Order
 //!
 //! - Nothing acts on a result that is not stored. A tool's result is
-//!   returned, and the `stop` of a completion passed on, only after `end`
-//!   was acknowledged. The events before the `stop` pass as they arrive.
+//!   returned only after `end` was acknowledged, and so are the `stop` of a
+//!   completion and its events from the first `tool-call` on: a driver may
+//!   make a call as soon as it reads it. The events before those, such as
+//!   text and thinking, pass as they arrive.
 //! - `end` is sent for a model call only when its stream ended with a
-//!   `stop`. One that failed or was cut short is passed on as it is.
+//!   `stop`. One that failed or was cut short is passed on as it is, with
+//!   the events that were held back.
 //! - A call the caller drops, as on Ctrl-C, is dropped here and below, and
 //!   no `end` is sent.
 //! - When `begin` or `end` of a tool call fails, every later call is
 //!   refused, model and tool, without asking the service: the driver shows
 //!   the model a failed tool call and goes on, and a run without its journal
-//!   must stop. A failure around a model call ends that completion with an
+//!   must stop. The same holds when this component itself fails, say over
+//!   its memory limit, or aw is killed, while a tool call runs: the next
+//!   instance, also that of a resumed session, finds a note of it. A failure around a model call ends that completion with an
 //!   error, which ends the turn.
 
+mod kept;
 mod keys;
 mod service;
 mod wire;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
@@ -182,6 +194,7 @@ use aw::prelude::*;
 use aw::{Effect, Error, Secret};
 use serde::{Deserialize, Serialize};
 
+use kept::Kept;
 use keys::{Position, Positions};
 use service::{Begun, Service};
 
@@ -189,10 +202,6 @@ use service::{Begun, Service};
 /// outcome nobody knows.
 const UNKNOWN: &str =
     "This call was cut off before its result was stored. It may have taken effect. Check before you try it again.";
-
-/// Set once the journal was lost around a tool call. It is state, so a new
-/// instance keeps refusing.
-const LOST: aw::State<bool> = aw::State::new("lost");
 
 /// The hook's config, as the manifest gives it.
 #[derive(Deserialize, aw::Config)]
@@ -242,8 +251,7 @@ struct Journal {
     positions: Positions,
     /// The effect of each tool the hooks below listed last.
     effects: Rc<RefCell<BTreeMap<String, Effect>>>,
-    /// Whether the journal was lost, also when that could not be stored.
-    lost: Rc<Cell<bool>>,
+    kept: Kept,
 }
 
 impl TryFrom<Config> for Journal {
@@ -258,7 +266,7 @@ impl TryFrom<Config> for Journal {
             record: config.record,
             positions: Positions::default(),
             effects: Rc::default(),
-            lost: Rc::default(),
+            kept: Kept::default(),
         })
     }
 }
@@ -300,10 +308,7 @@ impl Tools for Journal {
         self.tool(call, next).await.unwrap_or_else(|failure| {
             // The driver shows the model this error and goes on, so the
             // calls after it are what stops the run.
-            self.lost.set(true);
-            if let Err(error) = LOST.set(&true) {
-                aw::log!(warn, "could not note that the journal was lost: {error}");
-            }
+            self.kept.lose();
             Err(Error::Backend(failure))
         })
     }
@@ -312,7 +317,7 @@ impl Tools for Journal {
 impl Journal {
     /// Fails once the journal was lost around a tool call.
     fn check_kept(&self) -> aw::Result<()> {
-        if self.lost.get() || LOST.get()?.unwrap_or_default() {
+        if self.kept.is_lost()? {
             return Err(Error::Backend(format!(
                 "the journal at {} was lost during an earlier tool call, so this run cannot go on; start it again",
                 self.service.url()
@@ -354,6 +359,11 @@ impl Journal {
                 return Ok(Ok(result));
             }
         }
+        // Until the result is stored, this instance failing loses the journal.
+        let running = self
+            .kept
+            .run()
+            .map_err(|error| format!("the call did not run: {error}"))?;
         let id = call.id.clone();
         let outcome = next.call(call).await;
         let end = match &outcome {
@@ -365,11 +375,14 @@ impl Journal {
             Err(reason) => Err(reason),
         };
         stored.map_err(|reason| {
+            // Before `running` is dropped, which would clear the note.
+            self.kept.lose();
             format!(
                 "the tool ran, but its result could not be stored in the journal at {}, so it is not passed on: {reason}",
                 self.service.url()
             )
         })?;
+        drop(running);
         Ok(outcome)
     }
 
@@ -395,17 +408,16 @@ impl Journal {
 
     /// Stores a completion that ended with a `stop`.
     async fn end(&self, position: Position, events: &[ModelEvent]) -> aw::Result<()> {
-        let stored = match wire::end_model(&position.key(), events) {
-            Ok(end) => self.service.end(end).await,
-            Err(reason) => Err(reason),
-        };
-        stored.map_err(|reason| {
+        let unstored = |reason| {
             Error::Backend(format!(
                 "the model answered, but its answer could not be stored in the journal at {}, so the run cannot act on it: {reason}",
                 self.service.url()
             ))
-        })?;
-        position.used()
+        };
+        let end = wire::end_model(&position.key(), events).map_err(unstored)?;
+        // Before it is sent: the service may store it and the answer be lost.
+        position.used()?;
+        self.service.end(end).await.map_err(unstored)
     }
 }
 
@@ -432,7 +444,8 @@ enum Step {
         position: Position,
         /// Every event so far.
         seen: Vec<ModelEvent>,
-        /// How many of `seen` were passed on: all before the `stop`.
+        /// How many of `seen` were passed on: all before the first
+        /// `tool-call`, or the `stop` without one.
         passed: usize,
     },
     /// Only these are left.
@@ -463,7 +476,8 @@ impl Completing {
                     // stored.
                     Some(error @ ModelEvent::Error(_)) => Step::Finish(seen.drain(passed..).chain([error]).collect()),
                     Some(event) => {
-                        let hold = passed < seen.len() || matches!(event, ModelEvent::Stop(_));
+                        let hold =
+                            passed < seen.len() || matches!(event, ModelEvent::ToolCall(_) | ModelEvent::Stop(_));
                         seen.push(event.clone());
                         if !hold {
                             passed += 1;
@@ -480,7 +494,9 @@ impl Completing {
                         return Some((event, self));
                     }
                     // Cut short: nothing is stored.
-                    None if passed == seen.len() => return None,
+                    None if !seen.iter().any(|event| matches!(event, ModelEvent::Stop(_))) => {
+                        Step::Finish(seen.drain(passed..).collect())
+                    }
                     None => match self.journal.end(position, &seen).await {
                         Ok(()) => Step::Finish(seen.drain(passed..).collect()),
                         Err(error) => Step::Finish(VecDeque::from([ModelEvent::Error(error)])),

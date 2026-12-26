@@ -232,11 +232,17 @@ impl Agent {
 
     /// Runs `aw -p <prompt>` to its end, killed when `cut` says so.
     fn prompt(&self, prompt: &str, cut: Option<(&str, When)>) -> Ended {
+        self.run(&["-p", prompt], cut)
+    }
+
+    /// Runs `aw` with `args` to its end, killed when `cut` says so.
+    fn run(&self, args: &[&str], cut: Option<(&str, When)>) -> Ended {
         self.home.trust();
         let (stdout, stderr) = (self.home.root().join("stdout"), self.home.root().join("stderr"));
         let mut command = aw_process(&self.home);
         command
-            .args(["-p", prompt, "--approval", "allow-all"])
+            .args(args)
+            .args(["--approval", "allow-all"])
             .env("AW_CACHE_DIR", aw_test::shared_cache_dir())
             .env("ANTHROPIC_API_KEY", "sk-test")
             .env("JOURNAL_TOKEN", TOKEN)
@@ -292,7 +298,12 @@ impl Agent {
 
     /// Runs `prompt`, which fails, and returns the error and its fix.
     fn failed(&self, prompt: &str) -> String {
-        let ended = self.prompt(prompt, None);
+        self.stopped(&["-p", prompt])
+    }
+
+    /// Runs `aw` with `args`, which fails, and returns the error and its fix.
+    fn stopped(&self, args: &[&str]) -> String {
+        let ended = self.run(args, None);
         assert_eq!(ended.status.code(), Some(1), "{}", ended.stderr);
         assert_eq!(ended.stdout, "");
         let at = ended
@@ -556,6 +567,22 @@ fn a_late_result_of_a_killed_run_does_not_change_what_the_new_one_was_told() {
     let hashes = agent.wire.hashes();
     assert_eq!(hashes[hashes.len() - 3..], first[first.len() - 3..]);
     assert_eq!(agent.fake.requests().len(), 2);
+}
+
+/// The session's own call has no result in the journal, so carrying it on
+/// would leave a gap. The run is started again instead.
+#[test]
+fn a_session_killed_during_a_tool_call_cannot_be_resumed() {
+    let agent = Agent::new(two_steps());
+    agent.killed("end toolu_09", When::Before);
+    let asked = agent.wire.lines().len();
+    let error = agent.stopped(&["--resume", "last", "-p", "go on"]);
+    assert!(
+        error.contains("was lost during an earlier tool call, so this run cannot go on; start it again"),
+        "{error}"
+    );
+    assert_eq!(agent.wire.lines().len(), asked);
+    assert_eq!(agent.fake.requests().len(), 1);
 }
 
 // ---- a rerun that differs

@@ -82,7 +82,8 @@ impl Position {
         format!("model/{}", self.number)
     }
 
-    /// Notes that the position's completion is stored or replayed.
+    /// Notes that the position's completion is replayed, or may be stored
+    /// from now on.
     pub(crate) fn used(self) -> aw::Result<()> {
         USED.update(|used| used.mark(self.number))
     }
