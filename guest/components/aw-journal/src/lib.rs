@@ -40,11 +40,13 @@
 //!
 //! ```json
 //! {"kind": "model", "key": "model/2", "name": null, "effect": null,
-//!  "input": {"messages": {"base": {"key": "model/1", "count": 1, "sha256": "…"},
+//!  "input": {"system_sha256": "…",
+//!            "messages": {"base": {"count": 1, "sha256": "…"},
 //!                         "new": [{"role": "assistant", "parts": [{"type": "tool-call", "id": "toolu_01", …}]},
 //!                                 {"role": "tool", "parts": [{"type": "tool-result", "call-id": "toolu_01",
 //!                                                             "stored": "toolu_01"}]}],
 //!                         "sha256": "…"},
+//!            "tools_sha256": "…",
 //!            "params": [["max-tokens", "1024"]],
 //!            "meta": []},
 //!  "input_sha256": "…"}
@@ -64,44 +66,42 @@
 //!   JSON the model wrote, or a string with its text when that is not valid
 //!   JSON.
 //! - `input` of a model call is the `request` of `aw:hooks/types` with its
-//!   WIT names, but only what is new against an earlier call, its base:
-//!   `messages` has the new messages (below), and `system` and `tools` are
-//!   left out when they equal those of the base, which may have left them
-//!   out itself. Without a base both are there, before and after `messages`:
-//!   `"system": ["You are …"]` and `"tools": [{"name": "read_file",
-//!   "description": "…", "input-schema": "{\"type\":\"object\"}", "ext":
-//!   [["aw.effect", "\"pure\""]]}]`. `params` and `meta` are always whole.
-//!   `input-schema` and the values of `params`, `meta` and `ext` are strings,
-//!   as in WIT, also where they hold JSON.
+//!   WIT names, but only what is new: `messages` has the messages the service
+//!   does not have (below), and `system` and `tools` are left out when they
+//!   are those of an earlier call. Whole they are `"system": ["You are …"]`,
+//!   before its hash, and `"tools": [{"name": "read_file", "description":
+//!   "…", "input-schema": "{\"type\":\"object\"}", "ext": [["aw.effect",
+//!   "\"pure\""]]}]`, before theirs. `system_sha256` and `tools_sha256` are
+//!   always there: the SHA-256, in lowercase hex, of the bytes of the two as
+//!   they stand in a body that has them. `params` and `meta` are always
+//!   whole. `input-schema` and the values of `params`, `meta` and `ext` are
+//!   strings, as in WIT, also where they hold JSON.
 //! - `input_sha256` is the SHA-256, in lowercase hex, of the bytes of the
 //!   value of `input` exactly as they stand in this body. The same input
 //!   always gives the same bytes: no white space outside strings (but for
 //!   what the model wrote inside `arguments`), and fields in the order shown
 //!   here. A service that parses the body and writes `input` again may get
 //!   other bytes: it hashes the bytes it received. The hash of a model call
-//!   depends on how its conversation was split, and on the system prompt, so
-//!   a service compares `messages.sha256` instead.
+//!   depends on what was left out, and on the system prompt, so a service
+//!   compares `messages.sha256` instead.
 //!
 //! `messages` of a model call:
 //!
-//! - `base` names an earlier model call of the run and how many of its first
-//!   messages this call starts with. It is one of the last four calls this
-//!   instance of the component had accepted, with `run` or `replay`: the one
-//!   with the most first messages in common, and the most recent of several.
-//!   So two conversations that take turns each build on their own. It is
-//!   `null` when that call has no message, `system` or `tools` in common with
-//!   this one; `count` can be 0 with a base. A new instance has no base, so it
-//!   sends everything once. The base may be the call's own key, when the call
-//!   is asked again after it failed: then it means what the service has for
-//!   that key until now.
+//! - `base` is the beginning of the conversation that the service has: the
+//!   `count` messages whose chain is `sha256`. They are the first messages of
+//!   a model call this instance of the component had accepted, with `run` or
+//!   `replay`, whichever call that was: all of them or fewer. `null` when the
+//!   service has none of the messages.
 //! - `new` has the messages after those. A message is written as in
 //!   `conversation.jsonl`, blobs aside (below), and without the `status` of
 //!   a `tool-result`: that is text for the user, which the model never sees,
 //!   and that of a replayed result says `replayed`, so a rerun would never
 //!   have the conversation of the first run. A `tool-result` the service has
 //!   is `{"type": "tool-result", "call-id": "…", "stored": "<key>"}`: the
-//!   `output` of that tool call, without its `status`. One it does not have,
-//!   as a hook changed it or tool calls are not recorded, has its content.
+//!   `output` of that tool call, without its `status`. Of several calls with
+//!   that id and an equal result it is the first. One the service does not
+//!   have, as a hook changed it, tool calls are not recorded or the session
+//!   had another `url` or `token` then, has its content.
 //! - `sha256` names the whole conversation, and that in `base` the first
 //!   `count` messages. It is a chain: 32 zero bytes over no messages, and
 //!   with each message the SHA-256 of the chain before it and of the SHA-256
@@ -109,11 +109,13 @@
 //!   in lowercase hex. It is the same however the conversation is split, so
 //!   it is what a service compares a rerun by.
 //!
-//! What a base has is what the service was last sent for its key, also in a
-//! `begin` it answered with `replay`: a rerun may have another `system`.
-//!
-//! A service that does not have the base, or comes to another chain, refuses
-//! the call. This component never sends the conversation whole instead.
+//! What was accepted is kept in memory: the conversations of the last four
+//! calls, where a call takes the place of one it continues, so of a
+//! conversation that grows only the last call counts, and the last four
+//! values of `system` and of `tools`. So conversations that take turns each
+//! send only what is new. A new instance has none of it and sends everything
+//! once. A service that no longer has something answers `whole`, so it may
+//! forget at any time.
 //!
 //! The answer is any `2xx` status with one of these; other fields are
 //! ignored:
@@ -124,16 +126,21 @@
 //! - `{"action": "unknown"}`, for tool calls only: the call began earlier and
 //!   nobody knows how it ended. It does not run, and the model is told so.
 //!   No `end` follows, so the service gives the same answer each time.
+//! - `{"action": "whole"}`, for model calls only: the service does not have
+//!   the `base`, or a `system` or `tools` that was left out. The component
+//!   sends the `begin` once more, with the same key and conversation, the
+//!   `base` `null`, and `system` and `tools`; stored results are still named.
+//!   To a `begin` that had all of that already, `whole` is a refusal.
 //!
 //! Any other status refuses the call, such as `409` for a rerun that asks
 //! for something else under this key. The body may say why, as `{"error":
 //! "…"}`; the user, and for a tool call the model, sees that text. `begin`
-//! is sent once and never retried. The service decides: this component never
-//! compares inputs with those of an earlier run or judges effects. A model
-//! call that began and has no output changed nothing, so the service answers
-//! `run`, also when its input differs from the first time: a later attempt in
-//! the same run has the same key, and may have another prompt after an
-//! interrupted one.
+//! is never sent again after a failure. The service decides: this component
+//! never compares inputs with those of an earlier run or judges effects. A
+//! model call that began and has no output changed nothing, so the service
+//! answers `run`, also when its input differs from the first time: a later
+//! attempt in the same run has the same key, and may have another prompt
+//! after an interrupted one.
 //!
 //! ## `POST {url}/v1/calls/end`: this call finished
 //!
@@ -152,16 +159,16 @@
 //! ```
 //!
 //! The answer is `204`, or any `2xx`, once the output is stored; its body is
-//! not read. `409` refuses the output for good, and the component stops at
-//! once. Any other answer, or none, is retried with the same body, after
-//! 50 ms, then twice as long each time up to a second, while `timeout_ms`
-//! lasts in all. One try waits for a third of `timeout_ms` at most, and is
-//! then given up and followed by the next in the same way, so a try that
-//! hangs does not use up the time of the others. So the service may see the
-//! same `end` twice, and accepts it. It keeps the first output it stored: an
-//! `end` with another one, or for a call it answered `unknown`, is refused
-//! with `409`, and the run that sent it stops, since another attempt has
-//! taken its place.
+//! not read. `409` refuses the output for good, and `401` the token, so the
+//! component stops at once. Any other answer, or none, is retried with the
+//! same body, after 50 ms, then twice as long each time up to a second,
+//! while `timeout_ms` lasts in all. One try waits for a third of
+//! `timeout_ms` at most, and is then given up and followed by the next in
+//! the same way, so a try that hangs does not use up the time of the others.
+//! So the service may see the same `end` twice, and accepts it. It keeps the
+//! first output it stored: an `end` with another one, or for a call it
+//! answered `unknown`, is refused with `409`, and the run that sent it
+//! stops, since another attempt has taken its place.
 //!
 //! The output of a tool call is its `tool-result`, with `ext` when it is not
 //! empty. A call that failed without a result is stored as the failed result
@@ -182,8 +189,8 @@
 //! "image/png", "data": "<base64>"}`: `conversation.jsonl` has a `sha256`
 //! there, which names a file the service does not have. The whole body is
 //! held in this component's memory, several times over while it is built, and
-//! so is what the last four accepted model calls asked, where a message one
-//! took from another is held once. So results of tens of megabytes need a
+//! so are the conversations of the last four accepted model calls, where a
+//! message that several have is held once. So results of tens of megabytes need a
 //! higher `limits.memory_mb`.
 //!
 //! The service gives `output` back as it got it. It is read strictly: an
@@ -288,9 +295,10 @@ use aw::{Effect, Error, Secret};
 use serde::{Deserialize, Serialize};
 
 use kept::Kept;
-use keys::{Ids, Position, Positions, Results};
+use keys::{Ids, Position, Positions};
 use sent::Accepted;
 use service::{Begun, Service};
+use wire::Asking;
 
 /// What the model is told of a call that began in an earlier run, or may
 /// have, and whose outcome nobody knows.
@@ -352,8 +360,8 @@ struct Journal {
     earlier: Rc<RefCell<Option<Rc<[Message]>>>>,
     positions: Positions,
     ids: Ids,
-    /// The last model calls the service accepted, which the next one is
-    /// written against. A new instance has none.
+    /// What the service has of the model calls it accepted, which the next
+    /// one leaves out. A new instance has none.
     accepted: Rc<Accepted>,
     /// The effect of each tool the hooks below listed last.
     effects: Rc<RefCell<BTreeMap<String, Effect>>>,
@@ -367,13 +375,14 @@ impl TryFrom<Config> for Journal {
         if config.record.is_empty() {
             return Err("`record` names nothing to record: use \"model\", \"tools\" or both".to_string());
         }
+        let service = Service::new(&config.url, config.token, config.timeout_ms)?;
         Ok(Self {
-            service: Rc::new(Service::new(&config.url, config.token, config.timeout_ms)?),
+            ids: Ids::new(&service.tag()),
+            service: Rc::new(service),
             record: config.record,
             history: config.history,
             earlier: Rc::default(),
             positions: Positions::default(),
-            ids: Ids::default(),
             accepted: Rc::default(),
             effects: Rc::default(),
             kept: Kept::default(),
@@ -493,6 +502,7 @@ impl Journal {
         let begin = wire::begin_tool(&key, &call, effect).map_err(|reason| self.service.not_begun(&reason))?;
         match self.service.begin(begin).await? {
             Begun::Run => {}
+            Begun::Whole => return Err(self.service.not_begun(&service::not_known("whole"))),
             Begun::Unknown => {
                 numbered.over(None).map_err(not_run)?;
                 return Ok(Ok(ToolResult::error(&call.id, UNKNOWN)));
@@ -543,18 +553,24 @@ impl Journal {
     async fn begin(&self, req: &Request) -> aw::Result<Asked> {
         let position = self.positions.take()?;
         let key = position.key();
-        let (begin, asked) = self.model_begin(&key, req)?;
-        let begun = self.service.begin(begin).await.map_err(Error::Backend)?;
-        if !matches!(begun, Begun::Unknown) {
-            self.accepted.add(asked);
+        let not_begun = |reason: &str| Error::Backend(self.service.not_begun(reason));
+        let Asking { body, whole, call } = self.model_begin(&key, req)?;
+        let mut begun = self.service.begin(body).await.map_err(Error::Backend)?;
+        if matches!(begun, Begun::Whole) && !whole {
+            let body = wire::begin_whole(&key, req, &call).map_err(|reason| not_begun(&reason))?;
+            begun = self.service.begin(body).await.map_err(Error::Backend)?;
         }
         match begun {
-            Begun::Run => Ok(Asked::Run(position)),
-            Begun::Unknown => Err(Error::Backend(
-                self.service
-                    .not_begun("it answered `unknown`, which is an answer for tool calls only"),
+            Begun::Run => {
+                self.accepted.add(call);
+                Ok(Asked::Run(position))
+            }
+            Begun::Whole => Err(not_begun("it asked for the whole of a call that it was sent whole")),
+            Begun::Unknown => Err(not_begun(
+                "it answered `unknown`, which is an answer for tool calls only",
             )),
             Begun::Replay(output) => {
+                self.accepted.add(call);
                 let events = wire::read_events(output.get())
                     .map_err(|reason| Error::Backend(self.service.unreadable(&key, &reason)))?;
                 position.used()?;
@@ -563,13 +579,11 @@ impl Journal {
         }
     }
 
-    /// The body that asks about the completion of `req`, and what the service
-    /// has once it accepts it.
-    fn model_begin(&self, key: &str, req: &Request) -> aw::Result<(Vec<u8>, sent::ModelCall)> {
-        let base = self.accepted.base(key, req);
-        let mut results = Results::default();
+    /// What asks about the completion of `req`.
+    fn model_begin(&self, key: &str, req: &Request) -> aw::Result<Asking> {
+        let mut results = self.ids.results();
         let mut unread = Ok(());
-        let begin = wire::begin_model(key, req, base.as_ref(), |id, digest| {
+        let begin = wire::begin_model(key, req, &self.accepted, |id, digest| {
             results.key(id, digest).unwrap_or_else(|error| {
                 unread = Err(error);
                 None

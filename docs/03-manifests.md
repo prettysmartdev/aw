@@ -284,10 +284,10 @@ The service sees everything the model sees, so it is as sensitive as the convers
 - **A session killed during a tool call cannot be resumed.** Its journal has no result for that call, so with [`aw --resume`](07-command-reference.md#aw-run) the hook refuses every call. Start an `aw -p` run again instead, and a chat as a new session with a new token.
 - **End the old process before you start a run again elsewhere.** The service keeps the first result it gets for each call, so the attempts cannot overwrite each other, but it cannot stop a tool that is already running.
 - **Files are not restored.** A replayed `write_file` writes nothing. Restart where the files are as the killed run left them.
-- **Keep `url` and `token` for the whole session.** Later calls build on what the service was sent before, so another service, or another run of the same one, refuses them. For a new task, start a new session.
+- **Another `url` or `token` in the middle of a session**, as when you resume it, starts a second journal. It gets the whole conversation with the next model call, and the calls from then on. The earlier calls are only in the first one, so neither can restart the run.
 - **`record`** with only one kind keeps a record, but a restart needs both: a model that is asked again gives its tool calls new ids, so none of the stored ones match.
 - **The token** goes only over `https`, or to this machine: aw refuses a plain `http` `url` on another machine when `token` is set. It appears in no message or log.
-- **Large results.** The hook holds a call's whole input and output in memory, several times over while it sends them. With results of tens of megabytes, raise its [`limits.memory_mb`](04-capabilities-and-limits.md). It also keeps what the last four model calls asked, so that each model call sends the service only what is new: a tool's result goes there once.
+- **Large results.** The hook holds a call's whole input and output in memory, several times over while it sends them. With results of tens of megabytes, raise its [`limits.memory_mb`](04-capabilities-and-limits.md). It also keeps the last four conversations it sent, so that each model call sends the service only what is new: a tool's result goes there once.
 
 #### Carrying a conversation on
 

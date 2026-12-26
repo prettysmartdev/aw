@@ -1,5 +1,5 @@
-//! The service, over HTTP: `begin` and the history once, `end` until it is
-//! acknowledged.
+//! The service, over HTTP: a `begin` and a request for the history are never
+//! sent again after a failure, an `end` until it is acknowledged.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 
 use aw::Secret;
 use aw::http;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 use futures::future::{Either, select};
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
 /// The wait before the second try of an `end`; it doubles for each try after
 /// that, up to [`LONGEST_WAIT`].
@@ -21,9 +24,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(1);
 /// share of it.
 const HANGING_TRIES: u32 = 3;
 
-/// The status that refuses an `end` for good: the service has another output
-/// for the call, or gave it up, and asking again would change nothing.
-const CONFLICT: u16 = 409;
+/// The statuses that refuse an `end` for good, as asking again would change
+/// nothing: the service does not take the token (401), or has another output
+/// for the call or gave it up (409).
+const FINAL: [u16; 2] = [401, 409];
 
 /// The most of a refusal's body that is read, in bytes, and of its `error`
 /// that is shown, in characters.
@@ -43,6 +47,8 @@ pub(crate) enum Begun {
     Run,
     Replay(Box<RawValue>),
     Unknown,
+    /// It does not have what a model call builds on.
+    Whole,
 }
 
 /// Why a request got no usable answer, as the end of a sentence about the
@@ -76,6 +82,21 @@ impl Service {
 
     pub(crate) fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Names the service and the run, by the `url` and the `token`, without
+    /// giving either away: 16 bytes of a SHA-256, in base64. The hook's state
+    /// has it beside what holds for that service only.
+    pub(crate) fn tag(&self) -> String {
+        let mut hash = Sha256::new_with_prefix("aw-journal service tag, version 1\0");
+        hash.update(&self.url);
+        if let Some(token) = &self.token {
+            // No header can carry a zero byte, so the two cannot run together.
+            hash.update("\0");
+            hash.update(token.expose());
+        }
+        let hash = hash.finalize();
+        STANDARD_NO_PAD.encode(hash.get(..16).unwrap_or_default())
     }
 
     /// The error for a call that did not run because of `reason`.
@@ -130,8 +151,8 @@ impl Service {
     }
 
     /// Stores an output, trying again while the timeout lasts, unless the
-    /// service refuses the output itself with a [`CONFLICT`]. The error is
-    /// why the last try that got an answer failed.
+    /// service refuses it for [good](FINAL). The error is why the last try
+    /// that got an answer failed.
     pub(crate) async fn end(&self, body: Vec<u8>) -> Result<(), String> {
         let started = Instant::now();
         let share = self.timeout / HANGING_TRIES;
@@ -144,7 +165,7 @@ impl Service {
             }
             match self.within(left.min(share), self.post("end", body.clone())).await {
                 Ok(_) => return Ok(()),
-                Err(refused @ Failure::Refused(CONFLICT, _)) => return Err(refused.to_string()),
+                Err(Failure::Refused(status, reason)) if FINAL.contains(&status) => return Err(reason),
                 // An answer to an earlier try says more.
                 Err(Failure::Late(_)) => {}
                 Err(failure) => last = failure,
@@ -236,14 +257,20 @@ fn read_answer(body: &[u8]) -> Result<Begun, String> {
     match action.as_str() {
         "run" => Ok(Begun::Run),
         "unknown" => Ok(Begun::Unknown),
+        "whole" => Ok(Begun::Whole),
         "replay" => output
             .map(Begun::Replay)
             .ok_or_else(|| "it answered `replay` without an `output`".to_string()),
-        other => Err(format!(
-            "it answered with the action `{}`, which this aw does not know",
-            other.escape_debug()
-        )),
+        other => Err(not_known(other)),
     }
+}
+
+/// Why an answer with this `action` is refused.
+pub(crate) fn not_known(action: &str) -> String {
+    format!(
+        "it answered with the action `{}`, which this aw does not know",
+        action.escape_debug()
+    )
 }
 
 /// Checks that `url` is one the protocol's paths can be added to and that a
@@ -322,6 +349,25 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_is_that_of_one_url_and_token() {
+        let tag = |url: &str, token: Option<&str>| {
+            let token = token.map(|token| Secret::new(token.to_string()));
+            Service::new(url, token, 1).ok().unwrap().tag()
+        };
+        // printf 'aw-journal service tag, version 1\0https://h\0t' | openssl dgst -sha256 -binary | head -c 16 | base64
+        assert_eq!(tag("https://h", Some("t")), "2P8pZ2cAcajGovZiDucz4A");
+        assert_eq!(tag("https://h/", Some("t")), tag("https://h", Some("t")));
+        let tags = [
+            tag("https://h", Some("t")),
+            tag("https://h", Some("u")),
+            tag("https://h", Some("")),
+            tag("https://h", None),
+            tag("https://ht", None),
+        ];
+        assert_eq!(std::collections::BTreeSet::from(tags).len(), 5);
+    }
+
+    #[test]
     fn a_refusal_shows_the_services_reason_without_the_token() {
         let token = Secret::new("t0k3n".to_string());
         let said = |body: &str| refusal(409, body.as_bytes(), Some(&token));
@@ -342,6 +388,7 @@ mod tests {
     fn answers_are_read_or_refused() {
         assert!(matches!(read_answer(br#"{"action":"run","later":1}"#), Ok(Begun::Run)));
         assert!(matches!(read_answer(br#"{"action":"unknown"}"#), Ok(Begun::Unknown)));
+        assert!(matches!(read_answer(br#"{"action":"whole"}"#), Ok(Begun::Whole)));
         assert!(
             matches!(read_answer(br#"{"output": [1],"action":"replay"}"#), Ok(Begun::Replay(output)) if output.get() == "[1]")
         );

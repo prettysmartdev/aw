@@ -16,7 +16,7 @@ mod common;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,6 +43,11 @@ struct Service {
 
 impl Service {
     fn start(home: &TestHome) -> Self {
+        Self::start_in(home, &home.root().join("journal"))
+    }
+
+    /// The same, with its runs in `directory`.
+    fn start_in(home: &TestHome, directory: &Path) -> Self {
         // Beside `aw`, wherever cargo or the test archive put it.
         let aw = assert_cmd::cargo::cargo_bin("aw");
         let program = aw.with_file_name(format!("journal-service{}", std::env::consts::EXE_SUFFIX));
@@ -53,7 +58,7 @@ impl Service {
         );
         let log = home.root().join("service.log");
         let mut process = Command::new(program)
-            .arg(home.root().join("journal"))
+            .arg(directory)
             .arg("127.0.0.1:0")
             .stdout(Stdio::piped())
             .stderr(File::create(&log).unwrap())
@@ -266,6 +271,11 @@ impl Agent {
 
     /// Runs `aw` with `args` to its end, killed when `cut` says so.
     fn run(&self, args: &[&str], cut: Option<(&str, When)>) -> Ended {
+        self.run_as(self.token, args, cut)
+    }
+
+    /// The same, with this token.
+    fn run_as(&self, token: &str, args: &[&str], cut: Option<(&str, When)>) -> Ended {
         self.home.trust();
         let (stdout, stderr) = (self.home.root().join("stdout"), self.home.root().join("stderr"));
         let mut command = aw_process(&self.home);
@@ -274,7 +284,7 @@ impl Agent {
             .args(["--approval", "allow-all"])
             .env("AW_CACHE_DIR", aw_test::shared_cache_dir())
             .env("ANTHROPIC_API_KEY", "sk-test")
-            .env("JOURNAL_TOKEN", self.token)
+            .env("JOURNAL_TOKEN", token)
             .env("PATH", std::env::var_os("PATH").unwrap())
             .stdin(Stdio::null())
             .stdout(File::create(&stdout).unwrap())
@@ -306,7 +316,7 @@ impl Agent {
             stdout: std::fs::read_to_string(stdout).unwrap(),
             stderr: std::fs::read_to_string(stderr).unwrap(),
         };
-        assert!(!ended.stderr.contains(self.token), "{}", ended.stderr);
+        assert!(!ended.stderr.contains(token), "{}", ended.stderr);
         ended
     }
 
@@ -591,6 +601,56 @@ fn a_resumed_session_sends_its_conversation_once_and_no_result_again() {
         new[2]["parts"][0],
         json!({"type": "tool-result", "call-id": "toolu_09", "stored": "toolu_09"})
     );
+}
+
+/// Another service, or another run of the same one, has none of the results
+/// of the session it is asked to go on with, so they are sent to it.
+#[test]
+fn a_session_resumed_with_another_journal_sends_its_results_again() {
+    let done = || Reply::fixture("done");
+    let agent = Agent::new([shell("seq 1000 1999"), done(), done(), shell("seq 2000 2999"), done()]);
+    agent.finished();
+    let go_on = |token: &str| {
+        let before = agent.wire.begins().len();
+        let ended = agent.run_as(token, &["--resume", "last", "-p", "go on"], None);
+        assert!(ended.status.success(), "{}", ended.stderr);
+        agent.wire.begins().split_off(before)
+    };
+    let part = |begin: &Value, at: usize| {
+        let messages = &begin["input"]["messages"];
+        assert_eq!(messages["base"], Value::Null);
+        messages["new"][at]["parts"][0].clone()
+    };
+    let begins = go_on("another-token");
+    assert_eq!(begins[0]["key"], "model/3");
+    let first = part(&begins[0], 2);
+    assert!(
+        first["content"][0]["text"].as_str().unwrap().contains("1500\n1501"),
+        "{first}"
+    );
+
+    // Another service, with the first token again.
+    let root = agent.home.root().join("second");
+    let service = Service::start_in(&agent.home, &root);
+    let wire = Wire::to(&service);
+    manifest(&agent.home, &agent.fake, &wire.address, "", "");
+    let agent = Agent { service, wire, ..agent };
+    let ended = agent.run(&["--resume", "last", "-p", "go on"], None);
+    assert!(ended.status.success(), "{}", ended.stderr);
+    let begins = agent.wire.begins();
+    let keys: Vec<&str> = begins.iter().map(|begin| begin["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, ["model/4", "toolu_09#2", "model/5"]);
+    assert_eq!(part(&begins[0], 2), first);
+    // What this service has is named, and only that.
+    let new = &begins[2]["input"]["messages"]["new"];
+    assert_eq!(new[1]["parts"][0]["stored"], "toolu_09#2", "{new}");
+    // Nothing the hook keeps on disk gives the token away.
+    let state = Command::new("grep")
+        .args(["-r", "-l", TOKEN])
+        .arg(agent.home.root())
+        .output()
+        .unwrap();
+    assert_eq!((state.status.code(), state.stdout.as_slice()), (Some(1), &b""[..]));
 }
 
 // ---- killed during a call
@@ -1019,6 +1079,10 @@ fn the_examples_of_the_protocol_page_are_what_a_service_takes() {
     };
     let home = TestHome::new();
     let service = Service::start(&home);
+    // It has nothing yet to build on.
+    let whole = (200, r#"{"action":"whole"}"#.to_string());
+    assert!(page.contains(&whole.1.replace(':', ": ")));
+    assert_eq!(post(&service, "begin", second), whole);
     let ends = ["model/2", "model/3"].map(|key| format!(r#"{{"kind":"model","key":"{key}","output":[]}}"#));
     for (begin, end) in [
         (first, first_end),
