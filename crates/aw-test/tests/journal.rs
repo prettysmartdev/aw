@@ -438,6 +438,14 @@ fn refusals() -> Vec<(JournalAnswer, &'static str)> {
             JournalAnswer::refused(403, &format!("{TOKEN} has expired")),
             "it answered HTTP 403: <redacted> has expired",
         ),
+        (
+            answer(&json!({"action": TOKEN}).to_string()),
+            "it answered with the action `<redacted>`, which this aw does not know",
+        ),
+        (
+            answer(&json!({"action": ["run"], "output": null}).to_string()),
+            "its answer cannot be read: invalid type: sequence, expected a string at line 1 column 10",
+        ),
     ]
 }
 
@@ -576,6 +584,20 @@ fn a_stored_output_this_aw_does_not_know_is_refused_whole() {
             "{error}"
         );
         assert_eq!(call_error(&mut hook, "c2").await, lost(&journal));
+    });
+}
+
+#[test]
+fn a_stored_output_that_repeats_the_token_does_not_show_it() {
+    let journal = FakeJournal::start();
+    journal.store("model/1", json!([{"type": TOKEN}]));
+    journal.store("c1", json!({"call-id": "c1", "content": [{"type": TOKEN}]}));
+    block(async {
+        let mut hook = start(&journal, "", Vec::new()).await;
+        for error in [completion_error(&mut hook).await, call_error(&mut hook, "c1").await] {
+            assert!(error.contains("unknown variant `<redacted>`"), "{error}");
+        }
+        assert!(!hook.record().contains(TOKEN));
     });
 }
 
