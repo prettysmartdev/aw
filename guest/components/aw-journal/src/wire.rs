@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 
-use crate::sent::{Accepted, Conversation, ModelCall, Named, Written, hex};
+use crate::sent::{Accepted, Chain, Conversation, ModelCall, Named, Written, hex};
 
 /// Values of the SDK's open types that this version has no JSON for.
 const NOT_KNOWN: &str = "it holds data of a kind this version of the journal does not know";
@@ -39,6 +39,10 @@ struct Begin<'a> {
 struct End<'a, T> {
     kind: Kind,
     key: &'a str,
+    /// The chain over the messages a model call was asked with. A tool call
+    /// has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    messages_sha256: Option<&'a str>,
     output: T,
 }
 
@@ -182,11 +186,11 @@ impl Told {
     }
 }
 
-/// Finds the key of the stored result that a tool result equals, by its call
-/// id and what the model is told.
-trait Stored: FnMut(&str, &Told) -> Result<Option<String>, String> {}
+/// Finds the key of the stored result that a tool result equals, by the result
+/// and what the model is told of it.
+trait Stored: FnMut(&ToolResult, &Told) -> Result<Option<String>, String> {}
 
-impl<F: FnMut(&str, &Told) -> Result<Option<String>, String>> Stored for F {}
+impl<F: FnMut(&ToolResult, &Told) -> Result<Option<String>, String>> Stored for F {}
 
 /// Hashes what is written to it.
 struct Hashing(Sha256);
@@ -350,13 +354,20 @@ pub(crate) fn begin_model(
     for added in req.messages.iter().skip(messages.len()) {
         // A message of the history stays that also where it is not part of a
         // base, and its results are never named: they are not of this run. So
-        // it has the same bytes at any time.
+        // it has the same bytes at any time. Nor is a result named that is
+        // equal to one of them: when a hook changed the message around it,
+        // nothing tells the two apart, and whether this run has such a result
+        // depends on when the message is written.
         let (json, written) = match history.and_then(|history| history.given(added)) {
             Some(given) => ((*given).to_owned(), Written::Given(given)),
             None => {
                 let mut named = Vec::new();
-                let json = message(added, &mut |id: &str, told: &Told| {
-                    let key = stored(id, &told.digest()?);
+                let json = message(added, &mut |result: &ToolResult, told: &Told| {
+                    let key = if history.is_some_and(|history| history.has_result(result)) {
+                        None
+                    } else {
+                        stored(&result.call_id, &told.digest()?)
+                    };
                     named.push(key.clone());
                     Ok(key)
                 })?;
@@ -398,7 +409,9 @@ fn written(messages: &Conversation) -> Result<Vec<Box<RawValue>>, String> {
     let again = |(sent, written): (&aw::Message, &Written)| match written {
         Written::Here(stored) => {
             let mut stored = stored.iter();
-            message(sent, &mut |_: &str, _: &Told| Ok(stored.next().cloned().flatten()))
+            message(sent, &mut |_: &ToolResult, _: &Told| {
+                Ok(stored.next().cloned().flatten())
+            })
         }
         Written::Given(json) => Ok((**json).to_owned()),
     };
@@ -476,6 +489,7 @@ pub(crate) fn end_tool(key: &str, result: &ToolResult) -> Result<(Vec<u8>, Strin
     let end = End {
         kind: Kind::Tool,
         key,
+        messages_sha256: None,
         output: outcome(result)?,
     };
     let body = write(&end)?;
@@ -483,11 +497,13 @@ pub(crate) fn end_tool(key: &str, result: &ToolResult) -> Result<(Vec<u8>, Strin
     Ok((body, digest))
 }
 
-/// The body of `end` for a model call.
-pub(crate) fn end_model(key: &str, events: &[ModelEvent]) -> Result<Vec<u8>, String> {
+/// The body of `end` for a model call that was asked with the conversation
+/// `asked` names.
+pub(crate) fn end_model(key: &str, asked: Chain, events: &[ModelEvent]) -> Result<Vec<u8>, String> {
     write(&End {
         kind: Kind::Model,
         key,
+        messages_sha256: Some(&asked.hex()),
         output: events.iter().map(event).collect::<Result<Vec<_>, _>>()?,
     })
 }
@@ -615,7 +631,7 @@ fn part<'a>(part: &'a aw::Part, stored: &mut impl Stored) -> Result<Part<'a>, St
         aw::Part::ToolCall(asked) => Part::ToolCall(call(asked)),
         aw::Part::ToolResult(result) => {
             let told = Told::from(outcome(result)?);
-            match stored(&result.call_id, &told)? {
+            match stored(result, &told)? {
                 Some(stored) => Part::Stored(Reference {
                     call_id: &result.call_id,
                     stored,
@@ -1016,7 +1032,7 @@ mod tests {
         ] {
             events.push(ModelEvent::Stop(reason));
         }
-        let stored = output(end_model("model/1", &events));
+        let stored = output(end_model("model/1", Chain::default(), &events));
         assert_eq!(
             stored,
             concat!(
@@ -1029,8 +1045,23 @@ mod tests {
         );
         assert_eq!(read_events(&stored), Ok(events));
         assert_eq!(
-            end_model("model/1", &[ModelEvent::Error(aw::Error::Unsupported)]),
+            end_model(
+                "model/1",
+                Chain::default(),
+                &[ModelEvent::Error(aw::Error::Unsupported)]
+            ),
             Err(NOT_KNOWN.to_string())
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_model_call_names_the_conversation_it_was_asked_with() {
+        let (begun, call) = first("model/1", &says(&["a"]));
+        let end = text(end_model("model/1", call.messages.chain(), &[]));
+        let asked = messages(&begun)["sha256"].clone();
+        assert_eq!(
+            end,
+            format!(r#"{{"kind":"model","key":"model/1","messages_sha256":{asked},"output":[]}}"#)
         );
     }
 

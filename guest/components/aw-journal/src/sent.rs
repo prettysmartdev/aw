@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aw::{Message, Part, ToolSpec};
+use aw::{Message, Part, ToolResult, ToolSpec};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
@@ -148,6 +148,12 @@ impl Conversation {
         })
     }
 
+    /// Whether one of the messages has a result equal to `result`.
+    pub(crate) fn has_result(&self, result: &ToolResult) -> bool {
+        let mut parts = self.0.iter().flat_map(|sent| &sent.message.parts);
+        parts.any(|part| matches!(part, Part::ToolResult(other) if same_result(other, result)))
+    }
+
     /// The chain over all messages.
     pub(crate) fn chain(&self) -> Chain {
         self.0.last().map(|sent| sent.chain).unwrap_or_default()
@@ -182,19 +188,20 @@ fn same(one: &Message, other: &Message) -> bool {
     one.role == other.role
         && one.parts.len() == other.parts.len()
         && one.parts.iter().zip(&other.parts).all(|pair| match pair {
-            (Part::ToolResult(one), Part::ToolResult(other)) => {
-                one.call_id == other.call_id
-                    && one.is_error == other.is_error
-                    && one.ext == other.ext
-                    && one.content == other.content
-            }
+            (Part::ToolResult(one), Part::ToolResult(other)) => same_result(one, other),
             (one, other) => one == other,
         })
 }
 
+fn same_result(one: &ToolResult, other: &ToolResult) -> bool {
+    one.call_id == other.call_id
+        && one.is_error == other.is_error
+        && one.ext == other.ext
+        && one.content == other.content
+}
+
 #[cfg(test)]
 mod tests {
-    use aw::ToolResult;
     use serde_json::value::to_raw_value;
 
     use super::*;

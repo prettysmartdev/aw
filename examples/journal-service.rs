@@ -63,6 +63,10 @@ struct Begin {
 struct End {
     kind: Kind,
     key: String,
+    /// The conversation a model call answers: `messages.sha256` of its
+    /// `begin`. A tool call has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    messages_sha256: Option<String>,
     output: Box<RawValue>,
 }
 
@@ -173,9 +177,14 @@ struct New {
 }
 
 struct Call {
-    /// The latest attempt that was let through to run.
+    /// The attempt that the output answers. Without an output, the last to
+    /// arrive of those that were let through to run.
     begin: Begin,
     asked: Asked,
+    /// The other attempts of a model call, the last with each conversation:
+    /// its output may be the answer to any of them, since a `begin` can
+    /// arrive after the one that took its place.
+    others: Vec<(Begin, Asked)>,
     /// Which record of the run its first attempt was.
     began: usize,
     output: Option<Box<RawValue>>,
@@ -201,6 +210,35 @@ struct Run {
     records: usize,
 }
 
+impl Call {
+    /// Notes another attempt, which asks `asked`.
+    fn ask(&mut self, begin: Begin, asked: Asked) {
+        let before = (
+            std::mem::replace(&mut self.begin, begin),
+            std::mem::replace(&mut self.asked, asked),
+        );
+        self.others.push(before);
+        let messages = self.asked.messages;
+        self.others.retain(|(_, other)| other.messages != messages);
+    }
+
+    /// Notes the output, which answers the conversation `messages`.
+    fn answer(&mut self, messages: Option<Hash>, output: Box<RawValue>) {
+        let named = |(_, other): &(Begin, Asked)| Some(other.messages) == messages;
+        if let Some(at) = self.others.iter().position(named) {
+            let (begin, asked) = self.others.remove(at);
+            self.ask(begin, asked);
+        }
+        self.output = Some(output);
+    }
+
+    /// Whether an attempt asked with the conversation `messages`.
+    fn was_asked(&self, messages: Hash) -> bool {
+        let mut others = self.others.iter();
+        self.asked.messages == messages || others.any(|(_, other)| other.messages == messages)
+    }
+}
+
 impl Run {
     /// Decides whether the call `begin`, which asks `asked`, may run.
     fn decide(&self, begin: &Begin, asked: &Asked) -> Result<Answer, Refusal> {
@@ -210,7 +248,7 @@ impl Run {
         let call = &self.calls[at];
         match (begin.kind, &call.output) {
             // A model call without an output changed nothing. Its next
-            // attempt may ask something else, and replaces it.
+            // attempt may ask something else.
             (Kind::Model, None) => Ok(Answer::Run),
             (Kind::Model, Some(output)) => {
                 // However each was split, an equal chain is an equal
@@ -292,7 +330,16 @@ impl Run {
             return Ok(None);
         };
         for json in input.messages.new {
-            for stored in references(&mut value(&json)?) {
+            let (name, message) = after(messages, count, json);
+            (messages, count) = (name, message.count);
+            new.messages.push((name, message));
+        }
+        if hex(&messages) != input.messages.sha256 {
+            let error = format!("the conversation of call {key} is not the one its `sha256` names");
+            return Err(Refusal(400, error));
+        }
+        for (_, message) in &new.messages {
+            for stored in references(&mut value(&message.json)?) {
                 let stored = stored["stored"].as_str().unwrap_or_default();
                 if self.output(stored).is_none() {
                     let error = format!(
@@ -301,13 +348,6 @@ impl Run {
                     return Err(Refusal(409, error));
                 }
             }
-            let (name, message) = after(messages, count, json);
-            (messages, count) = (name, message.count);
-            new.messages.push((name, message));
-        }
-        if hex(&messages) != input.messages.sha256 {
-            let error = format!("the conversation of call {key} is not the one its `sha256` names");
-            return Err(Refusal(400, error));
         }
         let asked = Asked {
             messages,
@@ -392,9 +432,15 @@ impl Run {
     /// last model call was asked, its answer, and a result for each tool
     /// call of that answer. One that has none stored gets a failed result:
     /// only this service knows whether the call began.
+    ///
+    /// A last model call without an answer is what the run was about to ask,
+    /// unless its conversation is only the beginning of one that has an
+    /// answer: that is a leftover, such as a `begin` that arrived late, and
+    /// the history would end too early with it.
     fn conversation(&self) -> serde_json::Result<Option<Vec<Value>>> {
         let read = |raw: &RawValue| serde_json::from_str::<Value>(raw.get());
-        let Some(at) = self.calls.iter().rposition(|call| call.begin.kind == Kind::Model) else {
+        let last = |call: &Call| call.begin.kind == Kind::Model && !self.is_left_over(call);
+        let Some(at) = self.calls.iter().rposition(last) else {
             return Ok(None);
         };
         let mut messages = self.messages(self.calls[at].asked.messages)?;
@@ -402,8 +448,14 @@ impl Run {
             return Ok(Some(messages));
         };
         let parts = answer_parts(&read(output)?);
+        // An id can come again, so only the calls that began after the answer
+        // was stored can be those it asked for.
+        let answered = self.calls[at].ended;
         let mut began = Vec::new();
-        for call in self.calls[at + 1..].iter().filter(|call| call.begin.kind == Kind::Tool) {
+        for call in &self.calls {
+            if call.begin.kind != Kind::Tool || Some(call.began) < answered {
+                continue;
+            }
             began.push((read(&call.begin.input)?["id"].take(), call.output.as_ref()));
         }
         let mut results = Vec::new();
@@ -430,6 +482,26 @@ impl Run {
         Ok(Some(messages))
     }
 
+    /// Whether the model call `call` has no output, and its conversation is
+    /// the beginning of one that has.
+    fn is_left_over(&self, call: &Call) -> bool {
+        let mut others = self.calls.iter().filter(|other| other.begin.kind == Kind::Model);
+        call.output.is_none()
+            && others.any(|other| other.output.is_some() && self.begins(call.asked.messages, other.asked.messages))
+    }
+
+    /// Whether the conversation `whole` begins with all of `beginning`.
+    fn begins(&self, beginning: Hash, whole: Hash) -> bool {
+        let mut last = whole;
+        while last != beginning {
+            let Some(message) = self.messages.get(&last) else {
+                return false;
+            };
+            last = message.before;
+        }
+        true
+    }
+
     /// Notes what `record` says, in memory.
     fn note(&mut self, record: Record) -> Result<(), Refusal> {
         let number = self.records;
@@ -443,13 +515,11 @@ impl Run {
                 self.messages.extend(new.messages);
                 self.setups.extend(new.setups);
                 match self.position(begin.kind, &begin.key) {
-                    Some(at) => {
-                        self.calls[at].begin = begin;
-                        self.calls[at].asked = asked;
-                    }
+                    Some(at) => self.calls[at].ask(begin, asked),
                     None => self.calls.push(Call {
                         begin,
                         asked,
+                        others: Vec::new(),
                         began: number,
                         output: None,
                         ended: None,
@@ -459,7 +529,8 @@ impl Run {
             }
             Record::End(end) => {
                 if let Some(at) = self.position(end.kind, &end.key) {
-                    self.calls[at].output = Some(end.output);
+                    let messages = end.messages_sha256.as_deref().and_then(unhex);
+                    self.calls[at].answer(messages, end.output);
                     self.calls[at].ended = Some(number);
                 }
             }
@@ -753,6 +824,18 @@ fn end(run: &mut Run, body: &[u8]) -> Result<String, Refusal> {
         let error = format!("call {} was already given up as `unknown` in this run", ended.key);
         return Err(Refusal(409, error));
     }
+    if ended.kind == Kind::Model {
+        let Some(messages) = &ended.messages_sha256 else {
+            let error = "the `end` of a model call has no `messages_sha256`";
+            return Err(Refusal(400, error.to_string()));
+        };
+        // Not whether it is the last one asked: a `begin` that aw gave up on
+        // can arrive after the one that went on.
+        if !unhex(messages).is_some_and(|messages| call.was_asked(messages)) {
+            let error = format!("call {} was never asked with this conversation in this run", ended.key);
+            return Err(Refusal(409, error));
+        }
+    }
     match &call.output {
         None => run.save(Record::End(ended))?,
         // `end` is sent again when its answer was lost.
@@ -909,6 +992,19 @@ mod tests {
             let body = format!(r#"{{"kind":"{kind}","key":"{key}","output":{output}}}"#);
             self.answer("POST /v1/calls/end", Some("t"), body.as_bytes())
         }
+
+        /// Ends the model call `key`, which was asked with `request`.
+        fn answered(&self, key: &str, request: &Value, output: &str) -> Result<String, Refusal> {
+            self.answered_as("t", key, request["messages"].as_array().unwrap(), output)
+        }
+
+        /// The same for the call `key` of the run `token`, which was asked
+        /// with `messages`.
+        fn answered_as(&self, token: &str, key: &str, messages: &[Value], output: &str) -> Result<String, Refusal> {
+            let messages = chain_of(messages);
+            let body = format!(r#"{{"kind":"model","key":"{key}","messages_sha256":"{messages}","output":{output}}}"#);
+            self.answer("POST /v1/calls/end", Some(token), body.as_bytes())
+        }
     }
 
     /// The `input` that asks for `request`, without its first `count`
@@ -1021,7 +1117,7 @@ mod tests {
         let service = service(&directory);
         let recorded = request("Be brief.", "a.txt");
         assert_eq!(service.model("model/1", &recorded), run());
-        service.end("model", "model/1", "[]").unwrap();
+        service.answered("model/1", &recorded, "[]").unwrap();
         for same in [recorded, request("Be kind.", "a.txt")] {
             assert_eq!(service.model("model/1", &same), replay("[]"));
         }
@@ -1039,11 +1135,71 @@ mod tests {
         let (first, second) = (request("", "a.txt"), request("", "b.txt"));
         assert_eq!(service.model("model/1", &first), run());
         assert_eq!(service.model("model/1", &second), run());
-        service.end("model", "model/1", "[]").unwrap();
+        service.answered("model/1", &second, "[]").unwrap();
         assert_eq!(service.model("model/1", &second), replay("[]"));
         assert_eq!(
             service.model("model/1", &first),
             refused("conversation of call model/1")
+        );
+    }
+
+    /// A `begin` that aw gave up on can arrive after that of the call that
+    /// took its key.
+    #[test]
+    fn an_output_is_stored_with_the_conversation_it_answers() {
+        let given_up = asks("Work.", "read", &["a", "b"]);
+        let went_on = asks("Rest.", "none", &["a", "b", "c"]);
+        for restarted in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut service = service(&directory);
+            let restart = || Service {
+                directory: directory.path().to_path_buf(),
+                runs: Mutex::default(),
+            };
+            assert_eq!(service.model("model/1", &went_on), run());
+            assert_eq!(service.model("model/1", &given_up), run());
+            assert_eq!(service.request("model/1"), given_up, "the last to arrive");
+            if restarted {
+                service = restart();
+            }
+            assert_eq!(service.answered("model/1", &went_on, "[1]"), Ok(String::new()));
+            if restarted {
+                service = restart();
+            }
+            assert_eq!(service.request("model/1"), went_on);
+            assert_eq!(service.model("model/1", &went_on), replay("[1]"));
+            let differs = refused("conversation of call model/1");
+            assert_eq!(service.model("model/1", &given_up), differs);
+            // The answer to the other one is another output.
+            let another = Err(Refusal(
+                409,
+                "call model/1 already has another output in this run".to_string(),
+            ));
+            assert_eq!(service.answered("model/1", &given_up, "[2]"), another);
+            assert_eq!(service.answered("model/1", &went_on, "[1]"), Ok(String::new()));
+            assert_eq!(service.request("model/1"), went_on);
+        }
+    }
+
+    #[test]
+    fn an_output_for_a_conversation_never_asked_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let (asked, other) = (says(&["a"]), says(&["b"]));
+        service.model("model/1", &asked).unwrap();
+        service.model("model/2", &other).unwrap();
+        let never = Err(Refusal(
+            409,
+            "call model/1 was never asked with this conversation in this run".to_string(),
+        ));
+        assert_eq!(service.answered("model/1", &other, "[]"), never);
+        assert_eq!(service.model("model/1", &asked), run(), "nothing was stored");
+        service.answered("model/1", &asked, "[]").unwrap();
+        assert_eq!(service.answered("model/1", &other, "[]"), never);
+        let unnamed = "the `end` of a model call has no `messages_sha256`";
+        assert_eq!(
+            service.end("model", "model/2", "[]"),
+            Err(Refusal(400, unnamed.to_string()))
         );
     }
 
@@ -1067,7 +1223,7 @@ mod tests {
                 None => first.model(key, request),
             };
             assert_eq!(begun, run(), "{key}");
-            first.end("model", key, "[]").unwrap();
+            first.answered(key, request, "[]").unwrap();
         }
         for service in [&first, &service(&directory)] {
             for (key, request, _) in &calls {
@@ -1141,7 +1297,7 @@ mod tests {
         let first = service(&directory);
         let recorded = asks("It is Monday.", "read", &["a"]);
         first.model("model/1", &recorded).unwrap();
-        first.end("model", "model/1", "[]").unwrap();
+        first.answered("model/1", &recorded, "[]").unwrap();
         let path = directory.path().join(format!("{}.jsonl", sha256(b"t")));
         let mut kept = Vec::new();
         for _ in 0..2 {
@@ -1215,6 +1371,11 @@ mod tests {
         assert_eq!(first.model("model/1", &named), missing);
         first.tool("c#2", "once").unwrap();
         assert_eq!(first.model("model/1", &named), missing, "it has not ended");
+        // One that does not come to its own hash is that first of all.
+        let mut wrong = input(&named, 0, true);
+        wrong["messages"]["sha256"] = chain_of(&[]).into();
+        let refusal = first.begin_as("t", "model", "model/1", &Value::Null, &wrong.to_string());
+        assert_eq!(refusal.unwrap_err().0, 400);
         let output = r#"{"call-id":"c","content":[{"type":"text","text":"ok"}],"is-error":false,"status":"exit 0","ext":[["k","1"]]}"#;
         first.end("tool", "c#2", output).unwrap();
         assert_eq!(first.model("model/1", &named), run());
@@ -1263,8 +1424,9 @@ mod tests {
                 assert_eq!(first.tool(key, effect), run());
             }
             // A model call changes nothing.
-            first.model("model/2", &request("", "a.txt")).unwrap();
-            first.end("model", "model/2", "[]").unwrap();
+            let asked = request("", "a.txt");
+            first.model("model/2", &asked).unwrap();
+            first.answered("model/2", &asked, "[]").unwrap();
             assert_eq!(first.tool("write", "idempotent"), run());
             first.end("tool", "edit", "1").unwrap();
             let second = service(&directory);
@@ -1310,10 +1472,14 @@ mod tests {
             assert_eq!(service.model("model/1", &asked), run());
             assert_eq!(service.tool("read", "pure"), run());
         }
-        for (kind, key) in [("model", "model/1"), ("tool", "read")] {
-            assert_eq!(service.end(kind, key, r#"["new"]"#), Ok(String::new()));
-            assert_eq!(service.end(kind, key, r#"["old"]"#), other(key));
-            assert_eq!(service.end(kind, key, r#"["new"]"#), Ok(String::new()), "sent again");
+        for key in ["model/1", "read"] {
+            let end = |output| match key {
+                "read" => service.end("tool", key, output),
+                _ => service.answered(key, &asked, output),
+            };
+            assert_eq!(end(r#"["new"]"#), Ok(String::new()));
+            assert_eq!(end(r#"["old"]"#), other(key));
+            assert_eq!(end(r#"["new"]"#), Ok(String::new()), "sent again");
         }
         assert_eq!(service.model("model/1", &asked), replay(r#"["new"]"#));
         assert_eq!(service.tool("read", "pure"), replay(r#"["new"]"#));
@@ -1418,9 +1584,8 @@ mod tests {
             events.push(json!({"type": "tool-call", "id": id, "name": "t", "arguments": "{}"}));
         }
         events.push(json!({"type": "stop", "reason": "end-turn"}));
-        let body = json!({"kind": "model", "key": "model/1", "output": events}).to_string();
         service
-            .answer("POST /v1/calls/end", Some(token), body.as_bytes())
+            .answered_as(token, "model/1", messages, &json!(events).to_string())
             .unwrap();
     }
 
@@ -1514,6 +1679,73 @@ mod tests {
         );
     }
 
+    /// An id that comes again is taken for the last answer only when its call
+    /// began after that was stored.
+    #[test]
+    fn a_history_has_the_results_of_the_last_answer() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let tool = |key: &str| {
+            let input = r#"{"id":"a","name":"t","arguments":{}}"#;
+            service.begin_as("trip.1", "tool", key, &json!("once"), input).unwrap();
+            let output = json!({"call-id": "a", "content": [{"type": "text", "text": key}], "is-error": false});
+            let end = json!({"kind": "tool", "key": key, "output": output}).to_string();
+            service
+                .answer("POST /v1/calls/end", Some("trip.1"), end.as_bytes())
+                .unwrap();
+        };
+        service.model_as("trip.1", "model/1", &[user("one")]).unwrap();
+        // It began while the model still thought, so another answer asked.
+        tool("a");
+        talks(&service, "trip.1", &[user("one")], &["a"]);
+        tool("a#2");
+        let messages = history(&service, "trip.2").unwrap();
+        assert_eq!(messages[2]["parts"][0]["content"][0]["text"], "a#2");
+    }
+
+    #[test]
+    fn a_leftover_begin_does_not_cut_a_history_short() {
+        let answer = json!({"role": "assistant", "parts": [{"type": "text", "text": "Let me look."}]});
+        let (one, two) = (user("one"), user("two"));
+        let whole = [one.clone(), two.clone(), answer.clone()];
+        let ends_with = |asked: &[&Value], expected: &[Value]| {
+            let directory = tempfile::tempdir().unwrap();
+            let service = service(&directory);
+            talks(&service, "trip.1", &[one.clone(), two.clone()], &[]);
+            for (at, texts) in asked.iter().enumerate() {
+                let key = format!("model/{}", at + 2);
+                service.model_as("trip.1", &key, texts.as_array().unwrap()).unwrap();
+            }
+            assert_eq!(history(&service, "trip.2").unwrap(), expected);
+        };
+        // The beginning of the answered one, the same, and both.
+        ends_with(&[&json!([one])], &whole);
+        ends_with(&[&json!([one, two])], &whole);
+        ends_with(&[&json!([one, two]), &json!([one])], &whole);
+        // What the run was about to ask stays, behind a leftover too.
+        let next = json!([one, two, answer, user("three")]);
+        ends_with(&[&next], next.as_array().unwrap());
+        ends_with(&[&next, &json!([one])], next.as_array().unwrap());
+        // Another conversation, such as a compacted one, is not a beginning.
+        let other = json!([user("summary")]);
+        ends_with(&[&other], other.as_array().unwrap());
+    }
+
+    /// The `begin` of a question the user took back arrives after that of the
+    /// next one, which is answered.
+    #[test]
+    fn a_late_begin_does_not_change_the_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let went_on = [user("one"), user("two")];
+        service.model_as("trip.1", "model/1", &went_on).unwrap();
+        service.model_as("trip.1", "model/1", &went_on[..1]).unwrap();
+        let events = r#"[{"type":"text-delta","text":"Yes."},{"type":"stop","reason":"end-turn"}]"#;
+        service.answered_as("trip.1", "model/1", &went_on, events).unwrap();
+        let answer = json!({"role": "assistant", "parts": [{"type": "text", "text": "Yes."}]});
+        assert_eq!(history(&service, "trip.2").unwrap(), [&went_on[..], &[answer]].concat());
+    }
+
     #[test]
     fn a_history_stays_as_it_was_first_given() {
         let directory = tempfile::tempdir().unwrap();
@@ -1572,10 +1804,7 @@ mod tests {
         let shorter = [all[0].clone(), user("three")];
         for (key, messages, count) in [("model/1", &all[..], 2), ("model/2", &shorter, 1)] {
             assert_eq!(first.model_on("trip.2", key, messages, count), run());
-            let end = json!({"kind": "model", "key": key, "output": []}).to_string();
-            first
-                .answer("POST /v1/calls/end", Some("trip.2"), end.as_bytes())
-                .unwrap();
+            first.answered_as("trip.2", key, messages, "[]").unwrap();
         }
         for service in [&first, &service(&directory)] {
             for (key, messages) in [("model/1", &all[..]), ("model/2", &shorter)] {

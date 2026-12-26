@@ -1121,6 +1121,45 @@ fn a_begin_that_is_overtaken_builds_on_the_same_messages() {
     assert_eq!(deltas(&journal), ["0+: user", "1+: user", "1+: user, user", "3+: user"]);
 }
 
+/// The service stores an answer with the question it names, since the last
+/// `begin` to reach it need not be the one that went on.
+#[test]
+fn the_end_of_a_model_call_names_the_conversation_it_answers() {
+    let journal = FakeJournal::start();
+    // The first one is given up after the timeout, before the service has it.
+    journal.script(|request| {
+        let given_up = request.messages.len() == 1;
+        given_up.then(|| JournalAnswer::run().after(Duration::from_millis(2500)))
+    });
+    let (given_up, went_on) = ([user("a")], [user("a"), user("b")]);
+    block(async {
+        let mut hook = start(&journal, "timeout_ms = 1500", vec![vec![say("To b."), stop()]; 2]).await;
+        let failed = ask(&mut hook, &given_up).await;
+        assert!(matches!(failed.as_slice(), [ModelEvent::Error(_)]), "{failed:?}");
+        ask(&mut hook, &went_on).await;
+        call(&mut hook, "c1", "read").await.unwrap();
+        ask(&mut hook, &[user("a"), user("b"), user("c")]).await;
+    });
+    let requests = journal.requests();
+    assert_eq!(
+        journal.lines(),
+        [
+            "begin model/1",
+            "begin model/1",
+            "end model/1",
+            "begin c1",
+            "end c1",
+            "begin model/2",
+            "end model/2"
+        ]
+    );
+    let asked = |at: usize| &requests[at].body["input"]["messages"]["sha256"];
+    assert_ne!(asked(0), asked(1));
+    assert_eq!(&requests[2].body["messages_sha256"], asked(1));
+    assert_eq!(&requests[6].body["messages_sha256"], asked(5));
+    assert_eq!(requests[4].body.get("messages_sha256"), None, "of a tool call");
+}
+
 /// A service may forget what it had. It is sent the call whole, once, with
 /// the results it has still named, and what follows builds on that.
 #[test]
@@ -1839,6 +1878,68 @@ fn a_result_in_the_history_is_never_named() {
     let new = &calls[2].body["input"]["messages"]["new"];
     assert_eq!(new[1]["parts"][0], result);
     assert_eq!(new[2]["parts"][0], reference("c2", "c2"));
+}
+
+/// A hook changed one result in a message of the history, so the message is
+/// this component's to write. The other result in it is equal to one this run
+/// has as well, which a new instance knows and the first did not.
+#[test]
+fn a_new_instance_writes_a_changed_history_as_the_first_did() {
+    let journal = FakeJournal::start();
+    let result = |id: &str, text: &str| json!({"type": "tool-result", "call-id": id, "content": [{"type": "text", "text": text}], "is-error": false});
+    journal.set_history(json!([{"role": "tool", "parts": [result("c1", "buy milk"), result("old", "long")]}]));
+    // The hook fails over a stored answer, once.
+    let large = json!([{"type": "text-delta", "text": "x".repeat(12 * 1024 * 1024)}]);
+    let first = std::sync::atomic::AtomicBool::new(true);
+    journal.script(move |request| {
+        let fails = request.line() == "begin model/3" && first.swap(false, std::sync::atomic::Ordering::SeqCst);
+        fails.then(|| JournalAnswer::replay(large.clone()))
+    });
+    let changed = |mut messages: Vec<Message>| {
+        let [_, Part::ToolResult(old)] = messages[0].parts.as_mut_slice() else {
+            panic!("{messages:?}");
+        };
+        old.content = vec![ResultPart::Text("short".into())];
+        messages
+    };
+    block(async {
+        for fails in [true, false] {
+            let mut hook = harness(journal.address(), "history = true", vec![vec![stop()]; 3])
+                .with_limits("memory_mb = 16".parse().unwrap())
+                .start()
+                .await
+                .unwrap();
+            let mut messages = changed(prepare(&mut hook).await.unwrap().messages);
+            ask(&mut hook, &messages).await;
+            messages.push(told(&call(&mut hook, "c1", "read").await.unwrap()));
+            messages.push(told(&call(&mut hook, "c2", "read").await.unwrap()));
+            ask(&mut hook, &messages).await;
+            messages.push(user("a"));
+            if fails {
+                assert_eq!(ask(&mut hook, &messages).await, [], "{}", hook.record());
+            }
+            assert_eq!(ask(&mut hook, &messages).await, [stop()]);
+        }
+    });
+    let calls = asked_for(&journal);
+    let keys: Vec<&str> = calls.iter().map(JournalRequest::key).collect();
+    let [one, two, three] = ["model/1", "model/2", "model/3"];
+    assert_eq!(keys, [one, two, three, three, one, two, three]);
+    // The new instance sent the message again.
+    assert_eq!(delta(&calls[3]), "0+: tool, user, tool, tool, user");
+    let new = &calls[3].body["input"]["messages"]["new"];
+    assert_eq!(
+        new[0]["parts"],
+        json!([result("c1", "buy milk"), result("old", "short")])
+    );
+    assert_eq!(
+        new[2]["parts"][0],
+        result("c1", "buy milk"),
+        "equal to that in the history"
+    );
+    assert_eq!(new[3]["parts"][0], reference("c2", "c2"));
+    let sha256 = |at: usize| &calls[at].body["input"]["messages"]["sha256"];
+    assert_eq!([sha256(0), sha256(1), sha256(3)], [sha256(4), sha256(5), sha256(6)]);
 }
 
 #[test]
