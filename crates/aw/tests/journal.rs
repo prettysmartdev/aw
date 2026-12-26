@@ -31,7 +31,8 @@ const TOKEN: &str = "t0k3n-of-this-run";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What the model is told of a call whose outcome nobody knows.
-const UNKNOWN: &str = "This call was cut off before its result was stored";
+const UNKNOWN: &str =
+    "This call was cut off before its result was stored. It may have taken effect. Check before you try it again.";
 
 /// `examples/journal-service.rs` as a process, killed when dropped.
 struct Service {
@@ -780,20 +781,25 @@ fn a_killed_run_that_carries_on_a_conversation_is_replayed() {
 
 #[test]
 fn a_run_that_was_killed_for_good_is_carried_on_with_its_call_closed() {
-    let agent = first_run([shell("echo one >> ledger")]);
-    agent.killed("end toolu_09", When::Before);
-    let (agent, _first) = on_another_machine(agent, "t0k3n.2", [Reply::fixture("done")]);
-    agent.finished();
-    assert_eq!(
-        conversations(&agent),
-        [[
-            "user: text \"go\"",
-            "assistant: tool_use shell {\"command\":\"echo one >> ledger\"}",
-            "user: tool_result error \"not run: the session ended before this call finished\"",
-            "user: text \"go\"",
-        ]]
-    );
-    assert_eq!(agent.file("ledger"), "", "the command did not run here");
+    // Only the service can tell a call that began from one that did not.
+    let not_run = "not run: the session ended before this call finished";
+    for (line, ran, told) in [("end toolu_09", "one\n", UNKNOWN), ("begin toolu_09", "", not_run)] {
+        let agent = first_run([shell("echo one >> ledger")]);
+        agent.killed(line, When::Before);
+        assert_eq!(agent.file("ledger"), ran);
+        let (agent, _first) = on_another_machine(agent, "t0k3n.2", [Reply::fixture("done")]);
+        agent.finished();
+        assert_eq!(
+            conversations(&agent),
+            [[
+                "user: text \"go\"",
+                "assistant: tool_use shell {\"command\":\"echo one >> ledger\"}",
+                &format!("user: tool_result error \"{told}\""),
+                "user: text \"go\"",
+            ]]
+        );
+        assert_eq!(agent.file("ledger"), "", "the command did not run here");
+    }
 }
 
 #[test]

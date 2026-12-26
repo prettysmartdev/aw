@@ -188,8 +188,10 @@
 //!   as the run lasts: the conversation before the run, without the calls
 //!   of the run itself. The model calls record it in their `input`, so a
 //!   history that changed makes a rerun differ.
-//! - A tool call at the end of the history without a result gets the failed
-//!   result that `aw --resume` gives it.
+//! - A tool call at the end of the history without a result gets a failed
+//!   one, which says what the model is told after an `unknown`: the call may
+//!   have taken effect. The service knows better which calls began, so it
+//!   should close them itself.
 //!
 //! # Keys
 //!
@@ -244,8 +246,8 @@ use kept::Kept;
 use keys::{Position, Positions};
 use service::{Begun, Service};
 
-/// What the model is told of a call that began in an earlier run and whose
-/// outcome nobody knows.
+/// What the model is told of a call that began in an earlier run, or may
+/// have, and whose outcome nobody knows.
 const UNKNOWN: &str =
     "This call was cut off before its result was stored. It may have taken effect. Check before you try it again.";
 

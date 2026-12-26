@@ -862,7 +862,7 @@ fn an_empty_history_adds_nothing() {
 }
 
 #[test]
-fn unfinished_tool_calls_at_the_end_of_the_history_are_closed() {
+fn tool_calls_the_service_left_unfinished_are_closed() {
     let journal = FakeJournal::start();
     let call = |id: &str| json!({"type": "tool-call", "id": id, "name": "read", "arguments": "{}"});
     journal.set_history(json!([
@@ -879,7 +879,7 @@ fn unfinished_tool_calls_at_the_end_of_the_history_are_closed() {
             panic!("{messages:?}");
         };
         assert_eq!((result.call_id.as_str(), result.is_error), ("b", true));
-        assert_eq!(text(result), "not run: the session ended before this call finished");
+        assert_eq!(text(result), UNKNOWN);
         assert_eq!(messages[4], said(Role::User, "now"));
     });
 }

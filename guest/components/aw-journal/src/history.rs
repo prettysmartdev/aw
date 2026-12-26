@@ -3,14 +3,14 @@
 
 use aw::{Message, Part, Role, ToolResult};
 
-/// What a tool call at the end of the history is answered with when it has
-/// no result: what `aw::driver::close_dangling_calls` gives it in a session
-/// carried on with `aw --resume`.
-const UNFINISHED: &str = "not run: the session ended before this call finished";
+use crate::UNKNOWN;
 
 /// Adds a result for each call of the last assistant message that has none,
 /// when nothing but tool results follows that message. Model providers
 /// refuse a conversation in which a tool call has no result.
+///
+/// The service should have done so: it knows which of the calls began. Here
+/// each of them may have, so the model is told to check.
 pub(crate) fn close(messages: &mut Vec<Message>) {
     let unfinished = unfinished(messages);
     if !unfinished.is_empty() {
@@ -34,7 +34,7 @@ fn unfinished(messages: &[Message]) -> Vec<ToolResult> {
         .parts
         .iter()
         .filter_map(|part| match part {
-            Part::ToolCall(call) if !answered(&call.id) => Some(ToolResult::error(&call.id, UNFINISHED)),
+            Part::ToolCall(call) if !answered(&call.id) => Some(ToolResult::error(&call.id, UNKNOWN)),
             _ => None,
         })
         .collect()
@@ -66,7 +66,7 @@ mod tests {
     #[test]
     fn unfinished_calls_at_the_end_get_a_failed_result() {
         let failed = |ids: &[&str]| {
-            let results = ids.iter().map(|id| ToolResult::error(*id, UNFINISHED));
+            let results = ids.iter().map(|id| ToolResult::error(*id, UNKNOWN));
             vec![Message::tool_results(results.collect::<Vec<_>>())]
         };
         let user = Message::user("go");

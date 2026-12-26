@@ -129,7 +129,11 @@ What a service has to get right:
 
 - **The history of a run is the conversation before that run**, and never has the run's own messages: aw adds those itself, in every request.
 - **It stays the same while the run lasts, and when the run is started again.** The messages are part of the `input` of each model call, so with another history a rerun asks for something else. aw asks again when a killed run is restarted, and when the hook is started anew within a session. Fix the history when it is first asked for, also if the run before it goes on afterwards.
-- **An unfinished end is fine.** When the last assistant message has tool calls without results, aw adds failed ones to its requests, as `aw --resume` does. Anywhere else each tool call needs its result, or the model's provider may refuse the conversation.
+- **Each tool call has its result**, or the model's provider may refuse the conversation. When the run before ended during its tool calls, close the unfinished ones yourself, since only the service knows which of them began. Give each a `tool-result` with `"is-error": true` and one of these texts:
+  - for a call that began, "This call was cut off before its result was stored. It may have taken effect. Check before you try it again." The model is told the same after an `unknown`.
+  - for a call that never began, "not run: the session ended before this call finished". Say so only of a run whose hook records its tool calls: with `record = ["model"]` you see no `begin` of any tool, so use the first text.
+
+  If the last assistant message still has tool calls without results, aw closes them in its requests, all with the first text, since each of them may have run.
 
 Which run has which history is up to the service: the protocol says nothing about how runs belong together.
 
@@ -232,9 +236,10 @@ The system prompt and the date may differ. An answer that was not stored is aske
 
 [`examples/journal-service.rs`](../examples/journal-service.rs) is a complete service in one file. It uses the standard library, `serde`, `serde_json` and `sha2`, and makes every decision on this page. aw's own tests kill agents and start them again with it. It keeps each run in a file named after the hash of its token, and writes every record to disk before it answers, so killing the service loses nothing it has acknowledged.
 
-Its rule for the history is in the token. A token that ends in `.` and a number above 1 names a run that carries on the run before it: `trip.2` carries on `trip.1`, and `trip.3` both, since the model calls of `trip.2` have its history in them. Any other token starts a new conversation, with an empty history. This is a choice of the example, not of the protocol. The history is what the last model call of the run before was asked, its stored answer, and the stored results of the tools that answer called. It is kept with the new run when that first asks, so it no longer changes. A few things follow:
+Its rule for the history is in the token. A token that ends in `.` and a number above 1 names a run that carries on the run before it: `trip.2` carries on `trip.1`, and `trip.3` both, since the model calls of `trip.2` have its history in them. Any other token starts a new conversation, with an empty history. This is a choice of the example, not of the protocol. The history is what the last model call of the run before was asked, its stored answer, and a result for each tool call of that answer: the stored one, or else one of the [two texts](#get-v1history) for an unfinished call. It is kept with the new run when that first asks, so it no longer changes. A few things follow:
 
 - Every run of a conversation needs `history = true`. One without it starts over, and so do those after it.
+- Every run needs its tool calls recorded, as by default. Of one with `record = ["model"]` the example would say that an unfinished call never ran.
 - Let a run end before you start the next. If it was cut off, the next one carries on from what was stored.
 - A run whose predecessor has no model call is answered `409`, since a number too high is more likely a mistake than a new conversation.
 - The example does not tell the agent's own model calls from those another hook makes, such as the summary of `aw-context-compact`. If the last call of a run is one of these, the next run carries on from that.

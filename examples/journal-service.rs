@@ -31,6 +31,15 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
+/// What the history says of a tool call that began and has no output: what
+/// aw tells the model of a call answered `unknown`.
+const CUT_OFF: &str =
+    "This call was cut off before its result was stored. It may have taken effect. Check before you try it again.";
+
+/// What the history says of a tool call that never began. That holds only
+/// for a run whose hook records tool calls, as it does by default.
+const NOT_RUN: &str = "not run: the session ended before this call finished";
+
 /// The body of `begin`. Fields it does not name are ignored: a later aw may
 /// send more. A `RawValue` keeps the bytes as they came.
 #[derive(Serialize, Deserialize)]
@@ -167,8 +176,9 @@ impl Run {
     }
 
     /// The conversation so far, with the history it started from: what the
-    /// last model call was asked, its answer, and the results of the tools
-    /// that answer called. aw closes the calls that have no result.
+    /// last model call was asked, its answer, and a result for each tool
+    /// call of that answer. One that has none stored gets a failed result:
+    /// only this service knows whether the call began.
     fn conversation(&self) -> serde_json::Result<Option<Vec<Value>>> {
         let read = |raw: &RawValue| serde_json::from_str::<Value>(raw.get());
         let Some(at) = self.calls.iter().rposition(|call| call.begin.kind == Kind::Model) else {
@@ -181,20 +191,25 @@ impl Run {
             return Ok(Some(messages));
         };
         let parts = answer_parts(&read(output)?);
-        let asked = |id: &Value| {
-            parts
-                .iter()
-                .any(|part| part["type"] == "tool-call" && part["id"] == *id)
-        };
-        let mut results = Vec::new();
+        let mut began = Vec::new();
         for call in self.calls[at + 1..].iter().filter(|call| call.begin.kind == Kind::Tool) {
-            if let Some(output) = &call.output
-                && asked(&read(&call.begin.input)?["id"])
-            {
-                let mut result = read(output)?;
-                result["type"] = "tool-result".into();
-                results.push(result);
-            }
+            began.push((read(&call.begin.input)?["id"].take(), call.output.as_ref()));
+        }
+        let mut results = Vec::new();
+        for asked in parts.iter().filter(|part| part["type"] == "tool-call") {
+            let id = &asked["id"];
+            // Taken out, since an answer may use an id twice.
+            let call = began
+                .iter()
+                .position(|(began, _)| began == id)
+                .map(|at| began.remove(at));
+            let mut result = match call {
+                Some((_, Some(output))) => read(output)?,
+                Some((_, None)) => failed(id, CUT_OFF),
+                None => failed(id, NOT_RUN),
+            };
+            result["type"] = "tool-result".into();
+            results.push(result);
         }
         for (role, parts) in [("assistant", parts), ("tool", results)] {
             if !parts.is_empty() {
@@ -285,6 +300,11 @@ impl Run {
 /// no value here, such as the number `1e999`.
 fn json(raw: &RawValue) -> Result<Value, Refusal> {
     serde_json::from_str(raw.get()).map_err(|error| Refusal(400, format!("the `input` cannot be read: {error}")))
+}
+
+/// The output of a failed tool call, `id`, that says `text`.
+fn failed(id: &Value, text: &str) -> Value {
+    serde_json::json!({"call-id": id, "content": [{"type": "text", "text": text}], "is-error": true})
 }
 
 /// The parts of the assistant message a model call's `events` make: the
@@ -906,15 +926,15 @@ mod tests {
     }
 
     #[test]
-    fn a_history_has_the_results_there_are() {
+    fn a_history_has_a_result_for_each_call() {
         let directory = tempfile::tempdir().unwrap();
         let service = service(&directory);
-        asks(&service, "trip.1", &[user("one")], &["a", "b"]);
+        asks(&service, "trip.1", &[user("one")], &["never", "a", "b", "b"]);
         let result = json!({"call-id": "b", "content": [], "is-error": false, "status": null});
-        for (key, id) in [("a", "a"), ("b#2", "b"), ("x", "x")] {
+        for (key, id) in [("b#2", "b"), ("a", "a"), ("b#3", "b"), ("x", "x")] {
             let input = json!({"id": id, "name": "t", "arguments": {}}).to_string();
             service.begin_as("trip.1", "tool", key, &json!("once"), &input).unwrap();
-            if id != "a" {
+            if key != "a" && key != "b#3" {
                 let end = json!({"kind": "tool", "key": key, "output": result}).to_string();
                 service
                     .answer("POST /v1/calls/end", Some("trip.1"), end.as_bytes())
@@ -923,12 +943,20 @@ mod tests {
         }
         let messages = history(&service, "trip.2").unwrap();
         assert_eq!(messages.len(), 3);
-        assert_eq!(messages[1]["parts"].as_array().unwrap().len(), 3);
-        // Not of `x`, which the answer did not ask for.
+        assert_eq!(messages[1]["parts"].as_array().unwrap().len(), 5);
+        let failed = |id: &str, text: &str| {
+            let content = json!([{"type": "text", "text": text}]);
+            json!({"type": "tool-result", "call-id": id, "content": content, "is-error": true})
+        };
+        // In the order of the calls, and none of `x`, which the answer did
+        // not ask for.
         assert_eq!(
             messages[2],
             json!({"role": "tool", "parts": [
-                {"type": "tool-result", "call-id": "b", "content": [], "is-error": false, "status": null}
+                failed("never", NOT_RUN),
+                failed("a", CUT_OFF),
+                {"type": "tool-result", "call-id": "b", "content": [], "is-error": false, "status": null},
+                failed("b", CUT_OFF),
             ]})
         );
     }
