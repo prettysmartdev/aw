@@ -129,13 +129,33 @@ impl Wire {
         requests.iter().map(|(line, _)| line.clone()).collect()
     }
 
-    /// The line of each `begin` so far, with its `input_sha256`.
-    fn hashes(&self) -> Vec<String> {
+    /// The body of each `begin` so far.
+    fn begins(&self) -> Vec<Value> {
         let requests = self.board.requests.lock().unwrap();
         let begins = requests.iter().filter(|(line, _)| line.starts_with("begin "));
+        begins.map(|(_, body)| body.clone()).collect()
+    }
+
+    /// The keys of the model calls so far that have `part` in their input.
+    fn sending(&self, part: &str) -> Vec<String> {
+        let mut begins = self.begins();
+        begins.retain(|begin| begin["kind"] == "model" && !begin["input"][part].is_null());
         begins
-            .map(|(line, body)| format!("{line} {}", body["input_sha256"]))
+            .iter()
+            .map(|begin| begin["key"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    /// The key of each `begin` so far, with the hash a rerun has again: that
+    /// of the conversation of a model call, or of the input of a tool call.
+    fn hashes(&self) -> Vec<String> {
+        let hash = |begin: &Value| match begin["kind"].as_str() {
+            Some("model") => begin["input"]["messages"]["sha256"].to_string(),
+            _ => begin["input_sha256"].to_string(),
+        };
+        let begins = self.begins();
+        let lines = begins.iter().map(|begin| format!("{} {}", begin["key"], hash(begin)));
+        lines.collect()
     }
 }
 
@@ -491,6 +511,88 @@ fn a_rerun_asks_with_the_same_inputs() {
     assert_eq!(agent.wire.hashes()[first.len()..], first);
 }
 
+/// A long run sends each thing once: what a model call sends stays as small
+/// as at the start, a tool's result is in the `end` of its call only, and the
+/// service still has every request whole.
+#[test]
+fn a_long_run_sends_what_is_new() {
+    const STEPS: usize = 12;
+    // Each prints a thousand numbers of its own.
+    let steps = (1..=STEPS).map(|step| shell(&format!("seq {step}000 {step}999")));
+    let agent = Agent::new(steps.chain([Reply::fixture("done")]));
+    let middle = |step: usize| format!("{step}500\\n{step}501");
+    // Also in a rerun, whose results are replayed.
+    for run in 0..2 {
+        let before = agent.wire.lines().len();
+        agent.finished();
+        let requests = agent.wire.board.requests.lock().unwrap()[before..].to_vec();
+        let models: Vec<usize> = requests
+            .iter()
+            .filter(|(line, _)| line.starts_with("begin model/"))
+            .map(|(_, body)| body.to_string().len())
+            .collect();
+        assert_eq!(models.len(), STEPS + 1);
+        // A key such as `toolu_09#12` is longer than the first.
+        assert!(models[STEPS] < models[1] + 20, "{models:?}");
+        for step in 1..=STEPS {
+            let having: Vec<&str> = requests
+                .iter()
+                .filter(|(_, body)| body.to_string().contains(&middle(step)))
+                .map(|(line, _)| line.as_str())
+                .collect();
+            let key = if step == 1 { String::new() } else { format!("#{step}") };
+            let expected = if run == 0 {
+                vec![format!("end toolu_09{key}")]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(having, expected);
+        }
+    }
+    let hashes = agent.wire.hashes();
+    assert_eq!(hashes[..hashes.len() / 2], hashes[hashes.len() / 2..]);
+    for part in ["system", "tools"] {
+        assert_eq!(agent.wire.sending(part), ["model/1", "model/1"], "once in each run");
+    }
+    assert_eq!(agent.fake.requests().len(), STEPS + 1);
+
+    let (status, last) = send(&agent.service, &format!("GET /requests/model/{}", STEPS + 1), "");
+    assert_eq!(status, 200, "{last}");
+    let last: Value = serde_json::from_str(&last).unwrap();
+    // The prompt, and an answer and a result for each step.
+    assert_eq!(last["messages"].as_array().unwrap().len(), 1 + 2 * STEPS);
+    assert_eq!(
+        last["tools"].as_array().unwrap()[0]["name"].as_str().map(str::is_empty),
+        Some(false)
+    );
+    let entry = std::fs::read_dir(agent.home.root().join("journal")).unwrap().next();
+    let kept = std::fs::read_to_string(entry.unwrap().unwrap().path()).unwrap();
+    for step in 1..=STEPS {
+        assert!(last.to_string().contains(&middle(step)), "step {step}");
+        assert_eq!(kept.matches(&middle(step)).count(), 1, "step {step}");
+    }
+}
+
+/// A resumed session has a new instance of the hook, which sends the
+/// conversation once, and still names the results the service has.
+#[test]
+fn a_resumed_session_sends_its_conversation_once_and_no_result_again() {
+    let done = || Reply::fixture("done");
+    let agent = Agent::new([shell("seq 1000 1999"), done(), done()]);
+    agent.finished();
+    let ended = agent.run(&["--resume", "last", "-p", "go on"], None);
+    assert!(ended.status.success(), "{}", ended.stderr);
+    let begins = agent.wire.begins();
+    let messages = &begins.last().unwrap()["input"]["messages"];
+    assert_eq!(messages["base"], Value::Null);
+    let new = messages["new"].as_array().unwrap();
+    assert_eq!(new.len(), 5, "{messages}");
+    assert_eq!(
+        new[2]["parts"][0],
+        json!({"type": "tool-result", "call-id": "toolu_09", "stored": "toolu_09"})
+    );
+}
+
 // ---- killed during a call
 
 /// Kills a run while its first call, to `call`, is under way, restarts it and
@@ -624,6 +726,10 @@ fn a_run_that_edits_its_own_system_prompt_is_replayed() {
         log, "model/1: `system` differs from the recorded call; replaying it\n",
         "only the first answer was asked for with the old prompt"
     );
+    // The first run sent the prompt again once it had changed, the second
+    // started with the new one.
+    assert_eq!(agent.wire.sending("system"), ["model/1", "model/2", "model/1"]);
+    assert_eq!(agent.wire.sending("tools"), ["model/1", "model/1"]);
 }
 
 #[test]
@@ -909,8 +1015,12 @@ fn check_refuses_a_list_of_plain_http_hosts() {
 /// Sends `body` to a function of `service` and returns the status and body
 /// of its answer.
 fn post(service: &Service, function: &str, body: &str) -> (u16, String) {
+    send(service, &format!("POST /v1/calls/{function}"), body)
+}
+
+fn send(service: &Service, function: &str, body: &str) -> (u16, String) {
     let request = format!(
-        "POST /v1/calls/{function} HTTP/1.1\r\nauthorization: Bearer {TOKEN}\r\ncontent-length: {}\r\n\r\n{body}",
+        "{function} HTTP/1.1\r\nauthorization: Bearer {TOKEN}\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
     let answer = String::from_utf8(exchange(&service.address, request.as_bytes()).unwrap()).unwrap();
@@ -927,12 +1037,18 @@ fn the_examples_of_the_protocol_page_are_what_a_service_takes() {
         .map(|rest| rest.split("```").next().unwrap())
         .filter(|body| body.contains("\"kind\""))
         .collect();
-    let [model, tool, model_end, tool_end] = bodies[..] else {
+    let [first, tool, second, third, first_end, tool_end] = bodies[..] else {
         panic!("{bodies:?}");
     };
     let home = TestHome::new();
     let service = Service::start(&home);
-    for (begin, end) in [(model, model_end), (tool, tool_end)] {
+    let ends = ["model/2", "model/3"].map(|key| format!(r#"{{"kind":"model","key":"{key}","output":[]}}"#));
+    for (begin, end) in [
+        (first, first_end),
+        (tool, tool_end),
+        (second, &ends[0]),
+        (third, &ends[1]),
+    ] {
         let run = (200, r#"{"action":"run"}"#.to_string());
         assert_eq!(post(&service, "begin", begin), run);
         assert_eq!(post(&service, "end", end), (204, String::new()));
@@ -941,4 +1057,7 @@ fn the_examples_of_the_protocol_page_are_what_a_service_takes() {
         let value = |text: &str| serde_json::from_str::<Value>(text).unwrap();
         assert_eq!(value(&replay)["output"], value(end)["output"]);
     }
+    let (_, request) = send(&service, "GET /requests/model/2", "");
+    let request: Value = serde_json::from_str(&request).unwrap();
+    assert_eq!(request["messages"][2]["parts"][0]["content"][0]["text"], "buy milk");
 }
