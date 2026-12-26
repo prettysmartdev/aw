@@ -28,8 +28,8 @@ Asks whether a call may run. For a model call:
 
 ```json
 {"kind": "model", "key": "model/1", "name": null, "effect": null,
- "input": {"system":["You are a helpful assistant."],"messages":[{"role":"user","parts":[{"type":"text","text":"what do my notes say?"}]}],"tools":[{"name":"read_file","description":"Reads a file.","input-schema":"{\"type\":\"object\"}","ext":[["aw.effect","\"pure\""]]}],"params":[["max-tokens","1024"]],"meta":[]},
- "input_sha256": "d27c137767590962eb65db2f3ae3a4bb774db86cb0b98a31a48c51b6b9b3da7f"}
+ "input": {"system":["You are a helpful assistant."],"messages":{"base":null,"new":[{"role":"user","parts":[{"type":"text","text":"what do my notes say?"}]}],"sha256":"6aef83c3d51ebf8dbb14ceb6376602c5c6127a3b8fb67a58dfb368212d42526d"},"tools":[{"name":"read_file","description":"Reads a file.","input-schema":"{\"type\":\"object\"}","ext":[["aw.effect","\"pure\""]]}],"params":[["max-tokens","1024"]],"meta":[]},
+ "input_sha256": "20e72a7e86ac427468aa345da42446f90f10153ff9830ba0d2c90eae55aa3ab5"}
 ```
 
 For a tool call:
@@ -46,7 +46,7 @@ Every field is always there.
 |---|---|
 | `name` | The tool's name. For a model call, the request's `model` parameter, or `null` without one, as with aw's own hooks: there the model is a setting of the model hook, and the stored `usage` event names it. |
 | `effect` | The [effect](05-writing-hooks.md#saying-whether-a-call-can-be-repeated) the tool declares: `"pure"`, `"idempotent"` or `"once"`. A tool that declares none is `"once"`. `null` for a model call. |
-| `input` | For a tool call, its `id`, `name` and `arguments`: the JSON the model wrote, or a string with the text when that is not valid JSON. For a model call, the whole request, with the names of [`aw:hooks/types`](06-wit-interfaces.md). `input-schema` and the values in `params`, `meta` and `ext` are strings, also where they hold JSON. A `tool-result` in `messages` has no `status`: that is text for the user which the model never sees, and that of a replayed result says `replayed`, so with it a rerun would never have the input of the first run. The `output` of a tool call keeps its `status`. |
+| `input` | For a tool call, its `id`, `name` and `arguments`: the JSON the model wrote, or a string with the text when that is not valid JSON. For a model call, the request, with the names of [`aw:hooks/types`](06-wit-interfaces.md): `system`, `tools`, `params` and `meta` whole, and in `messages` [what is new in the conversation](#the-conversation-of-a-model-call). `input-schema` and the values in `params`, `meta` and `ext` are strings, also where they hold JSON. |
 | `input_sha256` | The [hash of `input`](#the-hash-of-an-input). |
 
 The answer is any `2xx` status with one of these bodies. Other fields are ignored.
@@ -58,6 +58,68 @@ The answer is any `2xx` status with one of these bodies. Other fields are ignore
 | `{"action": "unknown"}` | For tool calls only. Does not make the call, and tells the model: "This call was cut off before its result was stored. It may have taken effect. Check before you try it again." No `end` follows, so note the answer and give the same one each time. |
 
 Any other status [refuses](#refusing-a-call) the call.
+
+### The conversation of a model call
+
+Each model call has the whole conversation in it, so sent as it is it would cross again and again, and a long run would send many times what it says. `input.messages` says instead what the conversation has in common with an earlier call, and what is new:
+
+| Field | Holds |
+|---|---|
+| `base` | An earlier model call and how much of its conversation this one starts with: the first `count` messages of the call `key`. `null` when everything is in `new`. |
+| `new` | The messages after those, in order. |
+| `sha256` | The [chain](#the-chain) over all messages, those of `base` and the new ones. It names the whole conversation. |
+
+The call above is the first of its run, so it has no base. The next one, after the tool call, adds the model's answer and the tool's result:
+
+```json
+{"kind": "model", "key": "model/2", "name": null, "effect": null,
+ "input": {"system":["You are a helpful assistant."],"messages":{"base":{"key":"model/1","count":1,"sha256":"6aef83c3d51ebf8dbb14ceb6376602c5c6127a3b8fb67a58dfb368212d42526d"},"new":[{"role":"assistant","parts":[{"type":"text","text":"Let me look."},{"type":"tool-call","id":"toolu_01","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}]},{"role":"tool","parts":[{"type":"tool-result","call-id":"toolu_01","stored":"toolu_01"}]}],"sha256":"cc237fe3ffcab1c8c83c4a3eb67fbc23088f7154ce335caec8e567c60781b2f3"},"tools":[{"name":"read_file","description":"Reads a file.","input-schema":"{\"type\":\"object\"}","ext":[["aw.effect","\"pure\""]]}],"params":[["max-tokens","1024"]],"meta":[]},
+ "input_sha256": "e07057d2d6f0fa803d76b2695b762c27c787cd44cf2cf6b6c0a791d8f5d6024a"}
+```
+
+The base is the last model call of the session that the service let through, with `run` or `replay`, and `count` is as large as it can be. So:
+
+- **A conversation that only grew** sends what was added to it.
+- **One that was compacted or edited** sends everything from the first message that differs. This call kept only the first message of the one before:
+
+```json
+{"kind": "model", "key": "model/3", "name": null, "effect": null,
+ "input": {"system":["You are a helpful assistant."],"messages":{"base":{"key":"model/2","count":1,"sha256":"6aef83c3d51ebf8dbb14ceb6376602c5c6127a3b8fb67a58dfb368212d42526d"},"new":[{"role":"user","parts":[{"type":"text","text":"Summary so far: the notes say \"buy milk\"."}]}],"sha256":"6f16038bd10bd0bfe18439592f9aa7d5863635607e71ff49ea547a9021721d67"},"tools":[{"name":"read_file","description":"Reads a file.","input-schema":"{\"type\":\"object\"}","ext":[["aw.effect","\"pure\""]]}],"params":[["max-tokens","1024"]],"meta":[]},
+ "input_sha256": "3ebf0425382e35026faf20a167d1dfad1fe80edf60130e83828e811e961474b5"}
+```
+
+- **One that has nothing in common** with the call before it has the base `null`, and so has the first call after the hook was started again: at the start of a run, on `aw --resume`, after a failure, or when its settings changed. It sends its whole conversation once.
+- **A call that is asked again** under [the same key](#keys), after an answer that failed or was cut short, may name its own key as its base. That means the conversation the service has for that key now. Take what the base names before you replace it.
+
+A message is written as in `conversation.jsonl`, with two differences. Images are [inline](#post-v1callsend). And a `tool-result` has no `status`: that is text for the user which the model never sees, and that of a replayed result says `replayed`, so with it a rerun would never have the conversation of the first run. The `output` of a tool call keeps its `status`.
+
+#### Results the service has
+
+A tool's result reached the service in the `end` of its call, so a `tool-result` in `new` names it instead of repeating it: `{"type":"tool-result","call-id":"toolu_01","stored":"toolu_01"}` stands for the `output` stored for the tool call with the key `stored`, without its `status`. When a call's id [came again](#keys), `stored` is a key such as `toolu_01#2`, and `call-id` still `toolu_01`.
+
+A `tool-result` is written out, with `content`, `is-error` and `ext` when that is not empty, when the service has no such output: a hook changed the result after the journal stored it, the outcome was `unknown`, or `record` leaves tool calls out.
+
+The component does not ask whether the service still has a base or an output. Keep them for as long as the run may go on, and [refuse](#refusing-a-call) a call that names one you do not have: there is no way to ask for the whole conversation.
+
+#### The chain
+
+`sha256` in `messages` and in `base` is a chain of hashes, so that both sides can tell cheaply that they mean the same messages:
+
+- Over no messages it is 32 zero bytes.
+- With each message it is the SHA-256 of 64 bytes: the chain before the message, and the SHA-256 of the message's bytes as they stand in `new`.
+
+Both are raw bytes while you calculate, and the result is written in lowercase hex. A message has no white space outside its strings and its fields in the order shown here, so the same message always has the same bytes, whichever call it came in. For the first call above, whose conversation is one message:
+
+```sh
+message='{"role":"user","parts":[{"type":"text","text":"what do my notes say?"}]}'
+{ head -c 32 /dev/zero; printf '%s' "$message" | openssl dgst -sha256 -binary; } | openssl dgst -sha256
+```
+
+So a service keeps, for each model call, the chain after each message. On `begin` it checks that the chain after `count` messages of the call `base` names is `base.sha256`, goes on from there over the bytes of each message in `new`, and checks that it ends at `messages.sha256`. What does not match it refuses with `409`.
+
+#### What to store
+
+To be able to say what the model was asked, store each `input` as it came. A call's conversation is then the first `count` messages of its base, which are found in the same way, and its own `new`, with the stored outputs in place of the references. Since a call that is asked again replaces its earlier attempt, while another call may have built on that, resolve a base when the call begins, not later: the example keeps a list of its messages for each call, and lets the lists share them.
 
 ### `POST /v1/calls/end`
 
@@ -102,7 +164,18 @@ Give `output` back exactly as it came. aw reads it strictly: an output with an e
 
 ### How large a body can get
 
-The `begin` of a model call carries the whole conversation so far, with every image inline as base64, and there is one for each model call. So the bodies grow with the run: allow for many megabytes, also in a proxy in front of the service. aw sets no limit of its own but the hook's memory, which holds a body several times over.
+What crosses, and how often:
+
+| What | Crosses |
+|---|---|
+| `system`, `tools`, `params` and `meta` | with each model call |
+| what the user wrote, with its images | once, in the `new` of the first call that has it |
+| the result of a tool call, with its images | once, in its `end` |
+| the answer of a model | twice: as events in its `end`, and as a message in the next call's `new`, since the driver decides what message it makes of the events |
+
+A hook that was [started again](#the-conversation-of-a-model-call) sends the messages once more, and one that compacted or edited those from the change on. The results the service has stay references. So a `begin` does not grow with the run, but one body can still be large: it holds a whole tool result, or a long conversation after a restart, with every image inline as base64. Allow for many megabytes, also in a proxy in front of the service. aw sets no limit of its own but the hook's memory, which holds a body several times over.
+
+The base is always the model call before. Where two conversations take turns in one session, as when a hook asks a model something of its own between the driver's calls, each call that follows one of the other conversation sends its own from the first message that differs.
 
 A `begin` refused as too large stops the run before the call. An `end` refused as too large comes too late for that: the call was made, but its result cannot be used, so the run cannot go on. For a tool call the journal then counts as lost, as after any `end` that [cannot be stored](#order). A restarted run meets the same limit, or an `unknown` call, so take what a `begin` let through.
 
@@ -111,7 +184,7 @@ A `begin` refused as too large stops the run before the call. An `end` refused a
 Keys are the same each time the same run is started.
 
 - A model call is `model/<n>`: its position in the session, from 1. A position is used up once its answer is replayed or its first `end` is sent, also if no acknowledgement comes: the service may have stored it. When a model call fails or is cut short before that, the next one has the same key, and may have another input.
-- A tool call has the `id` the model gave it, which a replayed answer repeats. When an id comes again in a session, the second call is `<id>#2`, the third `<id>#3`, and so on.
+- A tool call has the `id` the model gave it, which a replayed answer repeats. When an id comes again in a session, the second call is `<id>#2`, the third `<id>#3`, and so on. Only when aw ends or the component fails before a call is over does the next call with that id in the same session have the same key again.
 
 Since model calls count from 1 in every session, two runs need two tokens.
 
@@ -125,7 +198,7 @@ To check it, hash the bytes you received. A JSON library that parses `input` and
 printf '%s' '{"id":"toolu_01","name":"read_file","arguments":{"path":"notes.txt"}}' | sha256sum
 ```
 
-An equal hash means an equal input. A different one does not mean that a rerun asks for something else: the hash of a model call also changes with the system prompt, the tools and the parameters. To allow for those, [compare the parts](#comparing-a-rerun).
+An equal hash means an equal input. For a tool call, the input is the same in every run that asks for the same. For a model call, a different hash does not mean that a rerun asks for something else: it covers `messages` as they were split, so it depends on where the base was, and it changes with the system prompt, the tools and the parameters. Compare a model call by [the hash of its conversation](#comparing-a-rerun).
 
 ## Order
 
@@ -171,7 +244,7 @@ Neither stops a tool that is already running. The journal can refuse the call's 
 A rerun reaches the same calls only if it asks for the same things. A service that replays without looking would answer a new question with an old answer, so compare before you replay:
 
 - **For a tool call**, the `name` and the `arguments`, also when the first one has no output.
-- **For a model call**, `input.messages`: the conversation, with the tool calls and results in it.
+- **For a model call**, `input.messages.sha256`: it is equal exactly when the conversation is, with the tool calls and results in it, however each of the two was split into a base and new messages. Do not compare `input_sha256` or `messages` itself.
 - **Allow the rest of a model call to differ**: `system`, `tools`, `params` and `meta`. A system prompt can hold the date, or come from a file that the run itself has edited since. The stored answer still belongs to the conversation; log the difference and replay it.
 
 ### Refusing a call
@@ -184,11 +257,11 @@ Answer with any status that is not `2xx`, and say why in the body:
 
 The user sees the status and the text, and for a tool call the model does too, so name the call. The call does not run. A refused model call ends the turn, and with it an `aw -p` run. After a refused tool call the component refuses every later call of the session without asking the service, so the run stops there as well.
 
-The example answers `401` without a token, `400` for a body or an `input` it cannot read and for a wrong hash, `409` for a rerun that differs and for an `end` whose call never began, has another output or was answered `unknown`, and `500` when it cannot write. An `input` you cannot parse cannot be compared either, so refuse it: JSON may be well formed and still hold a number such as `1e999` that your library does not take.
+The example answers `401` without a token, `400` for a body or an `input` it cannot read and for a wrong `input_sha256`, `409` for a rerun that differs, for a conversation whose base, chain or references do not match what it has, and for an `end` whose call never began, has another output or was answered `unknown`, and `500` when it cannot write. An `input` you cannot parse cannot be compared either, so refuse it: JSON may be well formed and still hold a number such as `1e999` that your library does not take.
 
 ## What makes a run repeatable
 
-- **The same prompt and the same token**, or a new token that the service takes for the same run.
+- **The same prompt and the same token**, or a new token that the service takes for the same run. Do not change `url` or `token` while a session runs: its model calls name results that only the first service has.
 - **The same version of aw and of `aw-journal`.** Another version may write an input in another way, or not know a part of a stored output.
 - **The same tools and model hooks.** The stored calls stand for what those hooks did.
 - **The workspace as the run left it.** The journal replays results, not their effects: a replayed `write_file` writes nothing. On the machine where the run was killed the files are still there. Whoever restarts a run elsewhere brings back the files that match the stored calls.
@@ -197,7 +270,7 @@ The system prompt and the date may differ. An answer that was not stored is aske
 
 ## The example service
 
-[`examples/journal-service.rs`](../examples/journal-service.rs) is a complete service in one file. It uses the standard library, `serde`, `serde_json` and `sha2`, and makes every decision on this page. aw's own tests kill agents and start them again with it. It keeps each run in a file named after the hash of its token, and writes every record to disk before it answers, so killing the service loses nothing it has acknowledged.
+[`examples/journal-service.rs`](../examples/journal-service.rs) is a complete service in one file. It uses the standard library, `serde`, `serde_json` and `sha2`, and makes every decision on this page. aw's own tests kill agents and start them again with it. It keeps each run in a file named after the hash of its token, and writes every record to disk before it answers, so killing the service loses nothing it has acknowledged. The file has what was sent, so it grows with what is new. `GET /requests/model/3`, with the run's token, answers with the whole request of the call `model/3`, put together again: that is the example's own, not part of the protocol.
 
 It is an example, not a product: any token starts a run, nothing is ever deleted, and it speaks plain `http`, so keep it on this machine. Before other people can reach a service, it has to know which tokens it gave out.
 

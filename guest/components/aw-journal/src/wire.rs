@@ -2,12 +2,16 @@
 //! shapes of `conversation.jsonl`, with blobs inline. Writing gives the same
 //! bytes for the same value; reading refuses anything it does not know.
 
+use std::io;
+
 use aw::{Effect, ModelEvent, Request, ToolResult};
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::engine::general_purpose::{STANDARD as BASE64, STANDARD_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
+
+use crate::sent::{Conversation, hex};
 
 /// Values of the SDK's open types that this version has no JSON for.
 const NOT_KNOWN: &str = "it holds data of a kind this version of the journal does not know";
@@ -46,10 +50,29 @@ struct ToolInput<'a> {
 #[derive(Serialize)]
 struct ModelInput<'a> {
     system: &'a [String],
-    messages: Vec<Message<'a>>,
+    messages: Messages<'a>,
     tools: Vec<Spec<'a>>,
     params: &'a [(String, String)],
     meta: &'a [(String, String)],
+}
+
+/// The conversation of a model call, without what the service has.
+#[derive(Serialize)]
+struct Messages<'a> {
+    base: Option<Base<'a>>,
+    /// The messages after those of `base`.
+    new: Vec<Box<RawValue>>,
+    /// The chain over all of them.
+    sha256: String,
+}
+
+/// The first `count` messages of the call `key`, over which the chain is
+/// `sha256`.
+#[derive(Serialize)]
+struct Base<'a> {
+    key: &'a str,
+    count: usize,
+    sha256: String,
 }
 
 #[derive(Serialize)]
@@ -79,12 +102,21 @@ struct Spec<'a> {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum Part<'a> {
-    Text { text: &'a str },
+    Text {
+        text: &'a str,
+    },
     ToolCall(Call),
     ToolResult(Told),
+    #[serde(rename = "tool-result")]
+    Stored(Reference<'a>),
     Blob(Blob),
-    Thinking { text: &'a str, signature: Option<&'a str> },
-    RedactedThinking { data: &'a str },
+    Thinking {
+        text: &'a str,
+        signature: Option<&'a str>,
+    },
+    RedactedThinking {
+        data: &'a str,
+    },
     Custom(Custom),
 }
 
@@ -108,14 +140,49 @@ struct Told {
     ext: Vec<(String, String)>,
 }
 
-impl From<Outcome> for Told {
-    fn from(outcome: Outcome) -> Self {
-        Self {
-            call_id: outcome.call_id,
-            content: outcome.content,
-            is_error: outcome.is_error,
-            ext: outcome.ext,
-        }
+/// A `tool-result` in a model call that the service has: the output stored
+/// for the tool call `stored`, without its `status`.
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+struct Reference<'a> {
+    call_id: &'a str,
+    stored: String,
+}
+
+impl Told {
+    /// The SHA-256 of the result as the model is told it, in base64: equal
+    /// for the result of a tool call and that part of a conversation.
+    fn digest(&self) -> Result<String, String> {
+        let mut hash = Hashing(Sha256::new());
+        serde_json::to_writer(&mut hash, self).map_err(unwritten)?;
+        Ok(STANDARD_NO_PAD.encode(hash.0.finalize()))
+    }
+}
+
+/// Hashes what is written to it.
+struct Hashing(Sha256);
+
+impl io::Write for Hashing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Outcome {
+    /// What the model is told of it, and its `status`.
+    fn split(self) -> (Told, Option<String>) {
+        let told = Told {
+            call_id: self.call_id,
+            content: self.content,
+            is_error: self.is_error,
+            ext: self.ext,
+        };
+        (told, self.status)
     }
 }
 
@@ -226,11 +293,36 @@ pub(crate) fn begin_tool(key: &str, call: &aw::ToolCall, effect: Effect) -> Resu
     begin(Kind::Tool, key, Some(&call.name), Some(effect), &input)
 }
 
-/// The body of `begin` for the completion of `req`.
-pub(crate) fn begin_model(key: &str, req: &Request) -> Result<Vec<u8>, String> {
+/// The body of `begin` for the completion of `req`, and the conversation it
+/// has the service know. The messages it starts with in common with `base`
+/// are left out. `stored` finds the tool call whose stored result is the one
+/// of the call with this id and digest.
+pub(crate) fn begin_model(
+    key: &str,
+    req: &Request,
+    base: Option<&Conversation>,
+    mut stored: impl FnMut(&str, &str) -> Option<String>,
+) -> Result<(Vec<u8>, Conversation), String> {
+    let count = base.map_or(0, |base| base.shared_with(&req.messages));
+    let mut all = Conversation::after(key, base, count);
+    let base = base.filter(|_| count > 0).map(|base| Base {
+        key: base.key(),
+        count,
+        sha256: all.chain().hex(),
+    });
+    let mut new = Vec::new();
+    for added in req.messages.iter().skip(count) {
+        let written = to_raw_value(&message(added, &mut stored)?).map_err(unwritten)?;
+        all.push(added, written.get().as_bytes());
+        new.push(written);
+    }
     let input = ModelInput {
         system: &req.system,
-        messages: req.messages.iter().map(message).collect::<Result<_, _>>()?,
+        messages: Messages {
+            base,
+            new,
+            sha256: all.chain().hex(),
+        },
         tools: req
             .tools
             .iter()
@@ -244,7 +336,8 @@ pub(crate) fn begin_model(key: &str, req: &Request) -> Result<Vec<u8>, String> {
         params: &req.params,
         meta: &req.meta,
     };
-    begin(Kind::Model, key, req.param("model"), None, &input)
+    let body = begin(Kind::Model, key, req.param("model"), None, &input)?;
+    Ok((body, all))
 }
 
 fn begin(
@@ -266,13 +359,16 @@ fn begin(
     })
 }
 
-/// The body of `end` for a tool call.
-pub(crate) fn end_tool(key: &str, result: &ToolResult) -> Result<Vec<u8>, String> {
-    write(&End {
+/// The body of `end` for a tool call, and the digest of its result.
+pub(crate) fn end_tool(key: &str, result: &ToolResult) -> Result<(Vec<u8>, String), String> {
+    let end = End {
         kind: Kind::Tool,
         key,
         output: outcome(result)?,
-    })
+    };
+    let body = write(&end)?;
+    let (told, _) = end.output.split();
+    Ok((body, told.digest()?))
 }
 
 /// The body of `end` for a model call.
@@ -284,9 +380,11 @@ pub(crate) fn end_model(key: &str, events: &[ModelEvent]) -> Result<Vec<u8>, Str
     })
 }
 
-/// The tool result a stored `output` is.
-pub(crate) fn read_result(output: &str) -> Result<ToolResult, String> {
+/// The tool result a stored `output` is, and its digest.
+pub(crate) fn read_result(output: &str) -> Result<(ToolResult, String), String> {
     let stored: Outcome = serde_json::from_str(output).map_err(|error| error.to_string())?;
+    let (stored, status) = stored.split();
+    let digest = stored.digest()?;
     let parts = stored
         .content
         .into_iter()
@@ -298,9 +396,9 @@ pub(crate) fn read_result(output: &str) -> Result<ToolResult, String> {
         .collect();
     let mut result = ToolResult::new(stored.call_id, parts);
     result.is_error = stored.is_error;
-    result.status = stored.status;
+    result.status = status;
     result.ext = stored.ext;
-    Ok(result)
+    Ok((result, digest))
 }
 
 /// The model's events a stored `output` is.
@@ -338,22 +436,38 @@ pub(crate) fn read_events(output: &str) -> Result<Vec<ModelEvent>, String> {
         .collect())
 }
 
-fn message(message: &aw::Message) -> Result<Message<'_>, String> {
+fn message<'a>(
+    message: &'a aw::Message,
+    stored: &mut impl FnMut(&str, &str) -> Option<String>,
+) -> Result<Message<'a>, String> {
     let role = match message.role {
         aw::Role::User => Role::User,
         aw::Role::Assistant => Role::Assistant,
         aw::Role::Tool => Role::Tool,
         _ => return Err(NOT_KNOWN.to_string()),
     };
-    let parts = message.parts.iter().map(part).collect::<Result<_, _>>()?;
+    let parts = message
+        .parts
+        .iter()
+        .map(|each| part(each, stored))
+        .collect::<Result<_, _>>()?;
     Ok(Message { role, parts })
 }
 
-fn part(part: &aw::Part) -> Result<Part<'_>, String> {
+fn part<'a>(part: &'a aw::Part, stored: &mut impl FnMut(&str, &str) -> Option<String>) -> Result<Part<'a>, String> {
     Ok(match part {
         aw::Part::Text(text) => Part::Text { text },
         aw::Part::ToolCall(asked) => Part::ToolCall(call(asked)),
-        aw::Part::ToolResult(result) => Part::ToolResult(outcome(result)?.into()),
+        aw::Part::ToolResult(result) => {
+            let (told, _) = outcome(result)?.split();
+            match stored(&result.call_id, &told.digest()?) {
+                Some(stored) => Part::Stored(Reference {
+                    call_id: &result.call_id,
+                    stored,
+                }),
+                None => Part::ToolResult(told),
+            }
+        }
         aw::Part::Blob(data) => Part::Blob(blob(data)),
         aw::Part::Thinking(thinking) => Part::Thinking {
             text: &thinking.text,
@@ -452,7 +566,7 @@ fn unwritten(error: serde_json::Error) -> String {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    hex(&Sha256::digest(bytes))
 }
 
 #[cfg(test)]
@@ -463,6 +577,17 @@ mod tests {
 
     fn text(body: Result<Vec<u8>, String>) -> String {
         String::from_utf8(body.unwrap()).unwrap()
+    }
+
+    /// The `begin` of a call whose service has no result.
+    fn begin(key: &str, req: &Request, base: Option<&Conversation>) -> (String, Conversation) {
+        let (body, all) = begin_model(key, req, base, |_, _| None).unwrap();
+        (text(Ok(body)), all)
+    }
+
+    /// The parsed `input.messages` of `body`.
+    fn messages(body: &str) -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(body).unwrap()["input"]["messages"].clone()
     }
 
     /// Checks `input_sha256` against the bytes of `input` in `body`, and
@@ -547,22 +672,88 @@ mod tests {
         .with_param("max-tokens", "5")
         .with_meta("aw.purpose", "\"title\"");
         let expected = concat!(
-            r#"{"kind":"model","key":"model/1","name":null,"effect":null,"input":{"system":["Be brief."],"messages":["#,
+            r#"{"kind":"model","key":"model/1","name":null,"effect":null,"input":{"system":["Be brief."],"messages":{"base":null,"new":["#,
             r#"{"role":"user","parts":[{"type":"text","text":"hi"}]},"#,
             r#"{"role":"assistant","parts":[{"type":"thinking","text":"hm","signature":"sig"},{"type":"redacted-thinking","data":"enc"},{"type":"tool-call","id":"c1","name":"t","arguments":"{\"a\":1}"}]},"#,
             r#"{"role":"tool","parts":[{"type":"tool-result","call-id":"c1","content":[{"type":"text","text":"ok"},{"type":"blob","mime":"image/png","data":"AQID"},{"type":"custom","custom-type":"a.b","data":"7"}],"is-error":false,"ext":[["x.y","true"]]}]},"#,
-            r#"{"role":"user","parts":[{"type":"blob","mime":"image/gif","data":"/w=="},{"type":"custom","custom-type":"c.d","data":"{}"}]}],"#,
+            r#"{"role":"user","parts":[{"type":"blob","mime":"image/gif","data":"/w=="},{"type":"custom","custom-type":"c.d","data":"{}"}]}],"sha256":"CHAIN"},"#,
             r#""tools":[{"name":"t","description":"Does it.","input-schema":"{\"type\":\"object\",\"properties\":{}}","ext":[["aw.effect","\"pure\""]]},{"name":"u","description":"Undoes it.","input-schema":"{\"type\":\"object\",\"properties\":{}}"}],"#,
             r#""params":[["max-tokens","5"]],"meta":[["aw.purpose","\"title\""]]}}"#,
         );
-        let body = text(begin_model("model/1", &req));
-        assert_eq!(without_hash(&body), expected);
-        assert_eq!(text(begin_model("model/1", &req)), body);
+        let (body, all) = begin("model/1", &req, None);
+        assert_eq!(without_hash(&body), expected.replace("CHAIN", &all.chain().hex()));
+        assert_eq!(begin("model/1", &req, None).0, body);
         let mut rerun = req.clone();
         rerun.messages[2] = SdkMessage::tool_results([replayed]);
-        assert_eq!(text(begin_model("model/1", &rerun)), body, "a status changes nothing");
-        let named = text(begin_model("model/1", &req.with_param("model", "m-1")));
+        assert_eq!(begin("model/1", &rerun, None).0, body, "a status changes nothing");
+        let named = begin("model/1", &req.with_param("model", "m-1"), None).0;
         assert!(named.contains(r#""name":"m-1""#), "{named}");
+    }
+
+    fn says(texts: &[&str]) -> Request {
+        Request::new(texts.iter().copied().map(SdkMessage::user).collect())
+    }
+
+    #[test]
+    fn a_call_is_written_against_the_one_before_it() {
+        let user = |text: &str| serde_json::json!({"role": "user", "parts": [{"type": "text", "text": text}]});
+        let first = begin("model/1", &says(&["a", "b"]), None).1;
+        for (key, texts, count, new) in [
+            // Appended to, the same, cut, changed in the middle.
+            ("model/2", &["a", "b", "c"][..], 2, vec![user("c")]),
+            ("model/1", &["a", "b"], 2, vec![]),
+            ("model/2", &["a"], 1, vec![]),
+            ("model/2", &["a", "x", "b"], 1, vec![user("x"), user("b")]),
+        ] {
+            let (body, _) = begin(key, &says(texts), Some(&first));
+            let (whole, all) = begin(key, &says(texts), None);
+            let common = begin("model/1", &says(&texts[..count]), None).1;
+            assert_eq!(
+                messages(&body),
+                serde_json::json!({
+                    "base": {"key": "model/1", "count": count, "sha256": common.chain().hex()},
+                    "new": new,
+                    "sha256": all.chain().hex(),
+                }),
+                "{texts:?}"
+            );
+            assert_eq!(
+                messages(&whole)["sha256"],
+                messages(&body)["sha256"],
+                "however it is split"
+            );
+        }
+        for texts in [&["x", "b"][..], &[]] {
+            let (body, _) = begin("model/2", &says(texts), Some(&first));
+            assert_eq!(body, begin("model/2", &says(texts), None).0, "nothing in common");
+        }
+        assert_eq!(
+            messages(&begin("model/1", &says(&[]), None).0),
+            serde_json::json!({"base": null, "new": [], "sha256": "0".repeat(64)})
+        );
+    }
+
+    #[test]
+    fn a_result_the_service_has_is_named_and_not_repeated() {
+        let result = ToolResult::new("c1", vec![SdkResultPart::Text("ok".into())]).with_ext("k", "1");
+        let (_, digest) = end_tool("c1#2", &result.clone().with_status("exit 0")).unwrap();
+        let written = |result: ToolResult| {
+            let req = Request::new(vec![SdkMessage::tool_results([result])]);
+            let (body, _) = begin_model("model/2", &req, None, |id, asked| {
+                (id == "c1" && asked == digest).then(|| "c1#2".to_string())
+            })
+            .unwrap();
+            messages(&text(Ok(body)))["new"][0]["parts"][0].to_string()
+        };
+        let named = r#"{"type":"tool-result","call-id":"c1","stored":"c1#2"}"#;
+        assert_eq!(written(result.clone().with_status("exit 0, replayed")), named);
+        let mut failed = result.clone();
+        failed.is_error = true;
+        let mut other = result.clone();
+        other.call_id = "c2".into();
+        for changed in [failed, other, result.with_ext("l", "2"), ToolResult::error("c1", "no")] {
+            assert!(written(changed).contains(r#""content":["#));
+        }
     }
 
     fn output(body: Result<Vec<u8>, String>) -> String {
@@ -617,12 +808,13 @@ mod tests {
     #[test]
     fn every_result_round_trips() {
         let plain = ToolResult::error("c", "no");
-        let stored = output(end_tool("c", &plain));
+        let stored = output(end_tool("c", &plain).map(|(body, _)| body));
         assert_eq!(
             stored,
             r#"{"call-id":"c","content":[{"type":"text","text":"no"}],"is-error":true,"status":null}"#
         );
-        assert_eq!(read_result(&stored), Ok(plain));
+        let (_, digest) = end_tool("c", &plain).unwrap();
+        assert_eq!(read_result(&stored), Ok((plain, digest)));
         let rich = ToolResult::new(
             "c",
             vec![
@@ -632,7 +824,8 @@ mod tests {
         )
         .with_status("exit 0")
         .with_ext("k", "2");
-        assert_eq!(read_result(&output(end_tool("c", &rich))), Ok(rich));
+        let (body, digest) = end_tool("c", &rich).unwrap();
+        assert_eq!(read_result(&output(Ok(body))), Ok((rich, digest)));
     }
 
     #[test]
