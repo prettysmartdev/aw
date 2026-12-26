@@ -133,7 +133,7 @@ On `begin`, look for the messages that `base.sha256` names, go on from that valu
 
 #### What to store
 
-Keep each message once, under the chain after it, with the chain before it. That is a tree of all conversations of the run: from the chain after its last message, a conversation is read back to its beginning, with the stored outputs in place of the references. Keep each `system` and `tools` once, under its hash. For a model call, keep the three names it was asked with, `messages.sha256`, `system_sha256` and `tools_sha256`, and its `params` and `meta`.
+Keep each message once, under the chain after it, with the chain before it. That is a tree of all conversations of the run: from the chain after its last message, a conversation is read back to its beginning, with the stored outputs in place of the references. Keep each `system` and `tools` once, under its hash. For a model call, keep the three names it was asked with, `messages.sha256`, `system_sha256` and `tools_sha256`, and its `params` and `meta`. Until it has an output, keep them for each conversation the call was asked with: [its `end` says](#post-v1callsend) which one it answers, and from then on that is the one the call is recorded with.
 
 What is kept under such a name never changes, so nothing in the tree is ever replaced, also when a key is given out again for another conversation. Add what came with every call you answer with `run` or `replay`: the next ones leave it out.
 
@@ -143,6 +143,7 @@ Gives the service the output of a call that finished. For the model call above:
 
 ```json
 {"kind": "model", "key": "model/1",
+ "messages_sha256": "6aef83c3d51ebf8dbb14ceb6376602c5c6127a3b8fb67a58dfb368212d42526d",
  "output": [{"type": "text-delta", "text": "Let me look."},
             {"type": "tool-call", "id": "toolu_01", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"},
             {"type": "usage", "input-tokens": 412, "output-tokens": 38, "cache-read-tokens": null,
@@ -159,6 +160,8 @@ For the tool call:
 ```
 
 Answer `204`, or any `2xx`, once the output is stored, and not before: aw acts on the result as soon as it has the answer. The body of the answer is not read.
+
+**The `end` of a model call names the conversation it answers**, in `messages_sha256`: the `messages.sha256` of its `begin`. The `end` of a tool call has no such field. Store the output with that conversation, also when another `begin` with the same key came later. A `begin` can arrive late, after aw gave up on it and asked something else, and two runs can share a token by mistake, so the last one to arrive is not always the one that went on. Refuse an `end` with `409` when the call was never asked with that conversation, but not because another was asked since: that would stop a healthy run.
 
 **The first output stays.** When a call already has an output, answer the same one with success, since `end` can [come again](#order), and refuse a different one with `409`. Refuse any `end` for a call you answered `unknown` with `409` too: the model was already told that nobody knows how it ended. Such an `end` comes from [another attempt](#two-attempts-at-once) of the run.
 
@@ -261,7 +264,7 @@ Neither stops a tool that is already running. The journal can refuse the call's 
 A rerun reaches the same calls only if it asks for the same things. A service that replays without looking would answer a new question with an old answer, so compare before you replay:
 
 - **For a tool call**, the `name` and the `arguments`, also when the first one has no output.
-- **For a model call**, `input.messages.sha256`: it is equal exactly when the conversation is, with the tool calls and results in it, however each of the two was split into a base and new messages. Do not compare `input_sha256` or `messages` itself.
+- **For a model call**, `input.messages.sha256`, with that of the conversation [its output answers](#post-v1callsend): it is equal exactly when the conversation is, with the tool calls and results in it, however each of the two was split into a base and new messages. Do not compare `input_sha256` or `messages` itself.
 - **Allow the rest of a model call to differ**: `system`, `tools`, `params` and `meta`. Compare the first two by `system_sha256` and `tools_sha256`. A system prompt can hold the date, or come from a file that the run itself has edited since. The stored answer still belongs to the conversation; log the difference and replay it. The conversation itself can differ for that reason in one case: `aw-context-compact` above a hook whose system prompt changed since, such as `aw-context-system` with an `AGENTS.md` the run edited, measures the prompt too, so a rerun can compact at another point. Its calls then ask for something else, and are refused. The user [avoids it](03-manifests.md#restarting-a-killed-run) by the order of the two hooks.
 
 ### Refusing a call
@@ -282,7 +285,7 @@ What to answer to a model call that does not fit what you have:
 | names a result in `stored` that you do not have, or is a rerun that asks for something else | `409`, with the key |
 | does not come to its `messages.sha256`, or has a `system` or `tools` that is not what its hash says | `400` |
 
-The example also answers `401` without a token, `400` for a body or an `input` it cannot read and for a wrong `input_sha256`, `409` for an `end` whose call never began, has another output or was answered `unknown`, and `500` when it cannot write. An `input` you cannot parse cannot be compared either, so refuse it: JSON may be well formed and still hold a number such as `1e999` that your library does not take.
+The example also answers `401` without a token, `400` for a body or an `input` it cannot read, for a wrong `input_sha256` and for the `end` of a model call without `messages_sha256`, `409` for an `end` whose call never began, was never asked with the conversation it names, has another output or was answered `unknown`, and `500` when it cannot write. An `input` you cannot parse cannot be compared either, so refuse it: JSON may be well formed and still hold a number such as `1e999` that your library does not take.
 
 ## What makes a run repeatable
 

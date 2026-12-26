@@ -109,6 +109,9 @@ struct Service {
     script: Mutex<Arc<Script>>,
     requests: Mutex<Vec<JournalRequest>>,
     outputs: Mutex<HashMap<String, Value>>,
+    /// The conversations each model call that may run was asked with, by its
+    /// key.
+    asked: Mutex<HashMap<String, Vec<Value>>>,
     /// What the model calls that may run or are replayed ask.
     known: Mutex<Known>,
 }
@@ -138,7 +141,9 @@ struct Asked {
 /// its `input` is refused with `400`. Whatever a test scripts, a model call
 /// that leaves out what the service does not have is answered with `whole`,
 /// one with the key of a result that is not stored with `409`, and one with a
-/// wrong chain or hash with `400`.
+/// wrong chain or hash with `400`. An `end` a test does not script is refused
+/// with `409` when it names a conversation its model call was not asked with,
+/// and with `400` when it names one for a tool call.
 ///
 /// ```no_run
 /// use aw_test::{FakeJournal, JournalAnswer};
@@ -162,6 +167,7 @@ impl FakeJournal {
             script: Mutex::new(Arc::new(|_: &JournalRequest| None)),
             requests: Mutex::default(),
             outputs: Mutex::default(),
+            asked: Mutex::default(),
             known: Mutex::default(),
         });
         let shared = Arc::clone(&service);
@@ -247,6 +253,11 @@ impl Service {
             && ["run", "replay"].contains(&action(body).as_str())
             && request.body["kind"] == "model"
         {
+            if action(body) == "run" {
+                let mut calls = self.asked.lock().unwrap();
+                let messages = request.body["input"]["messages"]["sha256"].clone();
+                calls.entry(request.key().to_string()).or_default().push(messages);
+            }
             let mut known = self.known.lock().unwrap();
             for (chain, count) in asked.chains {
                 known.conversations.insert(chain, asked.messages[..count].to_vec());
@@ -363,6 +374,14 @@ impl Service {
         message
     }
 
+    /// Whether the model call that ends with `request` was asked with the
+    /// conversation it names.
+    fn was_asked(&self, request: &JournalRequest) -> bool {
+        let calls = self.asked.lock().unwrap();
+        let asked = calls.get(request.key());
+        asked.is_some_and(|asked| asked.contains(&request.body["messages_sha256"]))
+    }
+
     fn usual(&self, request: &JournalRequest, bytes: &[u8]) -> JournalAnswer {
         let mut outputs = self.outputs.lock().unwrap();
         match request.function.as_str() {
@@ -373,6 +392,13 @@ impl Service {
                 Some(output) => JournalAnswer::replay(output.clone()),
                 None => JournalAnswer::run(),
             },
+            "end" if request.body["kind"] == "tool" && request.body.get("messages_sha256").is_some() => {
+                JournalAnswer::refused(400, "a tool call has no conversation")
+            }
+            "end" if request.body["kind"] == "model" && !self.was_asked(request) => {
+                let error = format!("call {} was never asked with this conversation", request.key());
+                JournalAnswer::refused(409, &error)
+            }
             "end" => {
                 outputs.insert(request.key().to_string(), request.body["output"].clone());
                 JournalAnswer::stored()

@@ -148,7 +148,7 @@
 //! ```
 //!
 //! ```json
-//! {"kind": "model", "key": "model/1",
+//! {"kind": "model", "key": "model/1", "messages_sha256": "…",
 //!  "output": [{"type": "text-delta", "text": "Hello."},
 //!             {"type": "usage", "input-tokens": 12, "output-tokens": 3, "cache-read-tokens": null,
 //!              "cache-write-tokens": null, "model": "m-1", "cost-usd": null, "reasoning-tokens": null},
@@ -166,6 +166,13 @@
 //! first output it stored: an `end` with another one, or for a call it
 //! answered `unknown`, is refused with `409`, and the run that sent it
 //! stops, since another attempt has taken its place.
+//!
+//! `messages_sha256`, for a model call only, names the conversation it
+//! answers: the `messages.sha256` of its `begin`. A key can be asked with
+//! more than one, and a `begin` this component gave up on can reach the
+//! service after the one that took its place, so the service stores the
+//! output with the conversation named here, not with the last to arrive. It
+//! refuses with `409` one the call was never asked with.
 //!
 //! The output of a tool call is its `tool-result`, with `ext` when it is not
 //! empty. A call that failed without a result is stored as the failed result
@@ -256,7 +263,7 @@ use serde::{Deserialize, Serialize};
 
 use kept::Kept;
 use keys::{Ids, Position, Positions};
-use sent::Accepted;
+use sent::{Accepted, Chain};
 use service::{Begun, Service};
 use wire::Asking;
 
@@ -485,8 +492,9 @@ impl Journal {
         }
         match begun {
             Begun::Run => {
+                let asked = call.messages.chain();
                 self.accepted.add(call);
-                Ok(Asked::Run(position))
+                Ok(Asked::Run(position, asked))
             }
             Begun::Whole => Err(not_begun("it asked for the whole of a call that it was sent whole")),
             Begun::Unknown => Err(not_begun(
@@ -516,15 +524,16 @@ impl Journal {
         begin.map_err(|reason| Error::Backend(self.service.not_begun(&reason)))
     }
 
-    /// Stores a completion that ended with a `stop`.
-    async fn end(&self, position: Position, events: &[ModelEvent]) -> aw::Result<()> {
+    /// Stores a completion of the conversation `asked` names that ended with
+    /// a `stop`.
+    async fn end(&self, position: Position, asked: Chain, events: &[ModelEvent]) -> aw::Result<()> {
         let unstored = |reason| {
             Error::Backend(format!(
                 "the model answered, but its answer could not be stored in the journal at {}, so the run cannot act on it: {reason}",
                 self.service.url()
             ))
         };
-        let end = wire::end_model(&position.key(), events).map_err(unstored)?;
+        let end = wire::end_model(&position.key(), asked, events).map_err(unstored)?;
         // Before it is sent: the service may store it and the answer be lost.
         position.used()?;
         self.service.end(end).await.map_err(unstored)
@@ -533,7 +542,8 @@ impl Journal {
 
 /// The service's answer for a model call that may go on.
 enum Asked {
-    Run(Position),
+    /// With the chain over its messages.
+    Run(Position, Chain),
     Replay(Vec<ModelEvent>),
 }
 
@@ -552,6 +562,8 @@ enum Step {
     Run {
         events: Events,
         position: Position,
+        /// Names the conversation it answers.
+        asked: Chain,
         /// Every event so far.
         seen: Vec<ModelEvent>,
         /// How many of `seen` were passed on: all before the first
@@ -567,9 +579,10 @@ impl Completing {
         loop {
             self.step = match self.step {
                 Step::Begin(req) => match self.journal.begin(&req).await {
-                    Ok(Asked::Run(position)) => Step::Run {
+                    Ok(Asked::Run(position, asked)) => Step::Run {
                         events: aw::model::complete(req).await,
                         position,
+                        asked,
                         seen: Vec::new(),
                         passed: 0,
                     },
@@ -579,6 +592,7 @@ impl Completing {
                 Step::Run {
                     mut events,
                     position,
+                    asked,
                     mut seen,
                     mut passed,
                 } => match events.next().await {
@@ -595,6 +609,7 @@ impl Completing {
                         self.step = Step::Run {
                             events,
                             position,
+                            asked,
                             seen,
                             passed,
                         };
@@ -605,7 +620,7 @@ impl Completing {
                     }
                     // Cut short: the same.
                     None if !seen.iter().any(|event| matches!(event, ModelEvent::Stop(_))) => return None,
-                    None => match self.journal.end(position, &seen).await {
+                    None => match self.journal.end(position, asked, &seen).await {
                         Ok(()) => Step::Finish(seen.drain(passed..).collect()),
                         Err(error) => Step::Finish(VecDeque::from([ModelEvent::Error(error)])),
                     },
