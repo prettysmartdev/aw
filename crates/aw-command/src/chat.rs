@@ -486,10 +486,10 @@ struct Queue {
     reading: bool,
     /// Whether the terminal is gone: no turn input starts again.
     closed: bool,
-    /// How many reads returned a queued line without reading, and how many
-    /// [`ChatTurns::on`] saw.
-    instant_reads: u64,
-    instant_seen: u64,
+    /// The input hook's reads [`ChatTurns::on`] has yet to see, oldest
+    /// first: whether each returned a queued line without reading. A line
+    /// queued since changes nothing about them.
+    reads: VecDeque<bool>,
     /// How many turns started, and how many starts [`ChatTurns::on`] saw:
     /// the session's events arrive after the calls that count here.
     turns_started: u64,
@@ -620,26 +620,18 @@ impl Shared {
         }
     }
 
-    /// Whether the read the engine reported is answered from the queue: a
-    /// turn starts straight from it, so aw does not wait for the user.
-    fn reads_from_queue(&self) -> bool {
-        let mut queue = self.queue();
-        if queue.instant_reads > queue.instant_seen {
-            queue.instant_seen += 1;
-            return true;
-        }
-        // The read was reported before it began.
-        if queue.next_is_queued() {
-            queue.instant_seen += 1;
-            return true;
-        }
-        false
+    /// Whether the read the engine reported was answered from the queue: a
+    /// turn starts straight from it, so aw does not wait for the user. The
+    /// engine reports a read once it is settled.
+    fn read_from_queue(&self) -> bool {
+        self.queue().reads.pop_front().unwrap_or(false)
     }
 
-    /// Whether the next read returns a queued line at once.
-    fn will_read_from_queue(&self) -> bool {
+    /// Whether the read after the turn whose end was reported returns a
+    /// queued line at once: as it did, or as it would now.
+    fn next_reads_from_queue(&self) -> bool {
         let queue = self.queue();
-        queue.next_is_queued() || queue.instant_reads > queue.instant_seen
+        queue.reads.front().copied().unwrap_or_else(|| queue.next_is_queued())
     }
 
     /// The session reported the start of a turn.
@@ -723,9 +715,9 @@ impl ChatTurns {
             Activity::TurnStarted => self.0.turn_seen(),
             // Turn lifecycle callbacks arrive synchronously through
             // Terminal, before reads can race these presentation events.
-            Activity::Reading => return !self.0.reads_from_queue(),
+            Activity::Reading => return !self.0.read_from_queue(),
             // The next turn starts straight from the queue.
-            Activity::TurnEnded => return !self.0.will_read_from_queue(),
+            Activity::TurnEnded => return !self.0.next_reads_from_queue(),
             _ => {}
         }
         true
@@ -984,7 +976,7 @@ impl Terminal for ChatTerminal {
                 // Sent during the turn, or the message the chat starts
                 // with: returned without reading, and the suggestion, made
                 // for a read, is dropped.
-                queue.instant_reads += 1;
+                queue.reads.push_back(true);
                 let shown = queue.shown();
                 self.console.taken(&prompt, vec![line.clone()]);
                 self.console.queued(shown);
@@ -995,7 +987,11 @@ impl Terminal for ChatTerminal {
                 suggestion.map_or(LineStart::Empty, LineStart::Suggested)
             }
         };
-        self.shared.queue().reading = true;
+        {
+            let mut queue = self.shared.queue();
+            queue.reads.push_back(false);
+            queue.reading = true;
+        }
         let reading = Reading(Arc::clone(&self.shared));
         let console = Arc::clone(&self.console);
         let input = Arc::clone(&self.input);
@@ -1516,6 +1512,7 @@ mod tests {
         });
         let terminal = ChatTerminal::new(script.clone(), interrupts.clone(), None);
         assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("first".into())));
+        assert!(terminal.turns().on(Activity::Reading));
         terminal.turn_started();
         assert!(terminal.turns().on(Activity::TurnStarted));
         (script, terminal, interrupts)
@@ -1670,16 +1667,42 @@ mod tests {
         sink(&script).submit("a".into());
         sink(&script).submit("b".into());
         assert!(!turns.on(Activity::TurnEnded), "the next turn starts from the queue");
-        // Reported before the read begins, and after.
-        assert!(!turns.on(Activity::Reading));
         block_on(terminal.read_line("> ".into())).unwrap();
+        assert!(!turns.on(Activity::Reading));
         block_on(terminal.read_line("> ".into())).unwrap();
         assert!(!turns.on(Activity::TurnEnded), "the queued read can precede its events");
         assert!(!turns.on(Activity::Reading));
+        block_on(terminal.read_line("> ".into())).unwrap();
         assert!(
             turns.on(Activity::Reading),
             "with nothing queued, aw waits for the user"
         );
+    }
+
+    #[test]
+    fn a_line_queued_after_a_read_began_does_not_change_what_the_read_did() {
+        let (script, terminal) = chat(vec![line("first"), line("typed")]);
+        let turns = terminal.turns();
+        block_on(terminal.read_line("> ".into())).unwrap();
+        terminal.turn_started();
+        // The first read waited for the user; its event arrives only once a
+        // line is queued in the turn it started.
+        sink(&script).submit("a".into());
+        assert!(turns.on(Activity::Reading), "aw was idle");
+        assert!(turns.on(Activity::TurnStarted));
+        // So did the read after the turn, with its queued line taken by the
+        // driver and another one sent before the events arrive.
+        assert_eq!(terminal.take_queued(1), ["a"]);
+        block_on(terminal.read_line("> ".into())).unwrap();
+        terminal.turn_started();
+        sink(&script).submit("b".into());
+        assert!(turns.on(Activity::TurnEnded), "the turn is done");
+        assert!(turns.on(Activity::Reading));
+        assert!(turns.on(Activity::TurnStarted));
+        // The turn that starts from the queue stays working.
+        block_on(terminal.read_line("> ".into())).unwrap();
+        assert!(!turns.on(Activity::TurnEnded));
+        assert!(!turns.on(Activity::Reading));
     }
 
     #[test]
@@ -1724,31 +1747,24 @@ mod tests {
     #[test]
     fn a_chat_that_starts_with_a_message_is_working_before_it_is_ever_idle() {
         use crate::terminal_state::{StateMachine, TerminalState};
-        // The read is reported before it begins, or after.
-        for read_first in [false, true] {
-            let (_, terminal) = chat(vec![]);
-            terminal.start_with("fix it".into());
-            let turns = terminal.turns();
-            let mut machine = StateMachine::default();
-            let mut states = Vec::new();
-            let mut report = |activity| {
-                if turns.on(activity) {
-                    states.extend(machine.on(activity));
-                }
-            };
-            if read_first {
-                block_on(terminal.read_line("> ".into())).unwrap();
+        let (_, terminal) = chat(vec![]);
+        terminal.start_with("fix it".into());
+        let turns = terminal.turns();
+        let mut machine = StateMachine::default();
+        let mut states = Vec::new();
+        let mut report = |activity| {
+            if turns.on(activity) {
+                states.extend(machine.on(activity));
             }
-            report(Activity::Reading);
-            if !read_first {
-                block_on(terminal.read_line("> ".into())).unwrap();
-            }
-            terminal.turn_started();
-            report(Activity::TurnStarted);
-            report(Activity::TurnEnded);
-            report(Activity::Reading);
-            assert_eq!(states, [TerminalState::Working, TerminalState::Finished]);
-        }
+        };
+        block_on(terminal.read_line("> ".into())).unwrap();
+        report(Activity::Reading);
+        terminal.turn_started();
+        report(Activity::TurnStarted);
+        report(Activity::TurnEnded);
+        block_on(terminal.read_line("> ".into())).unwrap();
+        report(Activity::Reading);
+        assert_eq!(states, [TerminalState::Working, TerminalState::Finished]);
     }
 
     #[test]
@@ -1834,8 +1850,8 @@ mod tests {
         let turns = terminal.turns();
         let mut machine = StateMachine::default();
         terminal.shared.submit("hello".into());
-        assert_eq!(told(&turns, &mut machine, Activity::Reading), None);
         assert_eq!(block_on(terminal.read_line("> ".into())), Ok(Some("hello".into())));
+        assert_eq!(told(&turns, &mut machine, Activity::Reading), None);
         terminal.turn_started();
         assert_eq!(
             told(&turns, &mut machine, Activity::TurnStarted),
@@ -1855,10 +1871,9 @@ mod tests {
         let mut machine = StateMachine::default();
         machine.on(Activity::TurnStarted);
         sink(&script).submit("second".into());
-        for activity in [Activity::TurnEnded, Activity::Reading] {
-            assert_eq!(told(&turns, &mut machine, activity), None, "{activity:?}");
-        }
+        assert_eq!(told(&turns, &mut machine, Activity::TurnEnded), None);
         block_on(terminal.read_line("> ".into())).unwrap();
+        assert_eq!(told(&turns, &mut machine, Activity::Reading), None);
         terminal.turn_started();
         assert_eq!(told(&turns, &mut machine, Activity::TurnStarted), None);
         // Nothing is queued now; Ctrl-C stops this one.
