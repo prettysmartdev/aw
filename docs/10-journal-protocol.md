@@ -134,6 +134,7 @@ What a service has to get right:
   - for a call that never began, "not run: the session ended before this call finished". Say so only of a run whose hook records its tool calls: with `record = ["model"]` you see no `begin` of any tool, so use the first text.
 
   If the last assistant message still has tool calls without results, aw closes them in its requests, all with the first text, since each of them may have run.
+- **A long history is yours to shorten.** aw does not compact it, and sends it whole with every request to the model, so one that has outgrown the model's context fails each of them. When you shorten it, by leaving out old messages or putting a summary in their place, keep each tool call together with its result, or leave out both. The shortened history is then the one that stays the same for the run: shorten it before you first give it out, not again while the run lasts.
 
 Which run has which history is up to the service: the protocol says nothing about how runs belong together.
 
@@ -243,6 +244,7 @@ Its rule for the history is in the token. A token that ends in `.` and a number 
 - Let a run end before you start the next. If it was cut off, the next one carries on from what was stored.
 - A run whose predecessor has no model call is answered `409`, since a number too high is more likely a mistake than a new conversation.
 - The example does not tell the agent's own model calls from those another hook makes, such as the summary of `aw-context-compact`. If the last call of a run is one of these, the next run carries on from that.
+- It never shortens a history, so a conversation can outgrow the model's context.
 
 It is an example, not a product: any token starts a run, nothing is ever deleted, and it speaks plain `http`, so keep it on this machine. Before other people can reach a service, it has to know which tokens it gave out.
 
