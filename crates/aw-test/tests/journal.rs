@@ -578,18 +578,20 @@ fn a_hook_that_fails_during_a_tool_call_ends_the_run() {
 #[test]
 fn a_result_that_cannot_be_stored_is_not_passed_on() {
     let slow = JournalAnswer::stored().after(Duration::from_secs(5));
-    for (answer, reason) in [
+    for (answer, reason, again) in [
         (
             JournalAnswer::refused(500, "disk full"),
             "it answered HTTP 500: disk full",
+            true,
         ),
         // The replacement of this run stored another output, or was told that
-        // nobody knows how the call ended.
+        // nobody knows how the call ended. Asking again would change nothing.
         (
             JournalAnswer::refused(409, "the call has another output"),
             "it answered HTTP 409: the call has another output",
+            false,
         ),
-        (slow, "it did not answer within 1500 ms"),
+        (slow, "it did not answer within 1500 ms", true),
     ] {
         let journal = FakeJournal::start();
         journal.script(move |request| (request.function == "end").then(|| answer.clone()));
@@ -618,33 +620,46 @@ fn a_result_that_cannot_be_stored_is_not_passed_on() {
                     journal.url()
                 )
             );
-            assert!(started.elapsed() >= Duration::from_millis(1500));
+            assert_eq!(started.elapsed() >= Duration::from_millis(1500), again, "{reason}");
             assert_eq!(call_error(&mut hook, "c2").await, lost(&journal));
             assert_eq!(completion_error(&mut hook).await, lost(&journal));
         });
+        let ends = journal.lines().iter().filter(|line| line.starts_with("end ")).count();
+        assert_eq!(ends > 3, again, "{reason}: {ends} tries for 3 calls");
     }
 }
 
 #[test]
-fn a_completion_that_failed_or_was_cut_short_is_passed_on_and_not_stored() {
+fn a_completion_that_failed_or_was_cut_short_is_passed_on_without_its_tool_calls_and_not_stored() {
     let journal = FakeJournal::start();
     let overloaded = ModelEvent::Error(HookError::Unavailable("overloaded".into()));
-    let failed = vec![say("Hel"), overloaded.clone()];
-    let failed_late = vec![say("Hello."), stop(), overloaded.clone()];
-    let cut = vec![say("Hel")];
-    // A tool call and what follows it are held back, but not lost.
     let used = ModelEvent::ToolCall(asked("c1", "read"));
-    let failed_after_a_call = vec![say("Look."), used.clone(), say("ing"), overloaded.clone()];
-    let cut_after_a_call = vec![say("Look."), used, say("ing")];
-    let whole = vec![say("Hello."), stop()];
-    let all = [failed, failed_late, cut, failed_after_a_call, cut_after_a_call, whole];
+    let hello = || say("Hello.");
+    // What the model says, and what comes through: nothing from the first
+    // tool call or the stop on, for a driver may act on it at once.
+    let all = [
+        (vec![hello(), overloaded.clone()], vec![hello(), overloaded.clone()]),
+        (
+            vec![hello(), stop(), overloaded.clone()],
+            vec![hello(), overloaded.clone()],
+        ),
+        (
+            vec![hello(), used.clone(), say("ing"), overloaded.clone()],
+            vec![hello(), overloaded.clone()],
+        ),
+        (vec![used.clone(), overloaded.clone()], vec![overloaded]),
+        (vec![hello()], vec![hello()]),
+        (vec![hello(), used, say("ing")], vec![hello()]),
+        (vec![hello(), stop()], vec![hello(), stop()]),
+    ];
     block(async {
-        let mut hook = start(&journal, "", all.to_vec()).await;
-        for expected in all {
-            assert_eq!(complete(&mut hook).await, expected);
+        let said = all.iter().map(|(said, _)| said.clone()).collect();
+        let mut hook = start(&journal, "", said).await;
+        for (said, expected) in &all {
+            assert_eq!(complete(&mut hook).await, *expected, "{said:?}");
         }
     });
-    let mut lines = vec!["begin model/1"; 6];
+    let mut lines = vec!["begin model/1"; all.len()];
     lines.push("end model/1");
     assert_eq!(journal.lines(), lines);
 }

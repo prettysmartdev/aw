@@ -112,15 +112,16 @@
 //! ```
 //!
 //! The answer is `204`, or any `2xx`, once the output is stored; its body is
-//! not read. Any other answer, or none, is retried with the same body, after
+//! not read. `409` refuses the output for good, and the component stops at
+//! once. Any other answer, or none, is retried with the same body, after
 //! 50 ms, then twice as long each time up to a second, while `timeout_ms`
 //! lasts in all. One try waits for a third of `timeout_ms` at most, and is
 //! then given up and followed by the next in the same way, so a try that
 //! hangs does not use up the time of the others. So the service may see the
 //! same `end` twice, and accepts it. It keeps the first output it stored: an
-//! `end` with another one, or for a call it answered `unknown`, is refused,
-//! and the run that sent it stops, since another attempt has taken its
-//! place.
+//! `end` with another one, or for a call it answered `unknown`, is refused
+//! with `409`, and the run that sent it stops, since another attempt has
+//! taken its place.
 //!
 //! The output of a tool call is its `tool-result`, with `ext` when it is not
 //! empty. A call that failed without a result is stored as the failed result
@@ -169,8 +170,9 @@
 //!   make a call as soon as it reads it. The events before those, such as
 //!   text and thinking, pass as they arrive.
 //! - `end` is sent for a model call only when its stream ended with a
-//!   `stop`. One that failed or was cut short is passed on as it is, with
-//!   the events that were held back.
+//!   `stop`. One that failed or was cut short is passed on without the
+//!   events that were held back, so nobody makes a tool call of an answer
+//!   the service does not have.
 //! - A call the caller drops, as on Ctrl-C, is dropped here and below, and
 //!   no `end` is sent.
 //! - When `begin` or `end` of a tool call fails, every later call is
@@ -472,9 +474,9 @@ impl Completing {
                     mut seen,
                     mut passed,
                 } => match events.next().await {
-                    // It failed: what was held back goes on, and nothing is
-                    // stored.
-                    Some(error @ ModelEvent::Error(_)) => Step::Finish(seen.drain(passed..).chain([error]).collect()),
+                    // It failed: nothing is stored, and what was held back
+                    // is dropped, so that nothing acts on it.
+                    Some(error @ ModelEvent::Error(_)) => Step::Finish(VecDeque::from([error])),
                     Some(event) => {
                         let hold =
                             passed < seen.len() || matches!(event, ModelEvent::ToolCall(_) | ModelEvent::Stop(_));
@@ -493,10 +495,8 @@ impl Completing {
                         }
                         return Some((event, self));
                     }
-                    // Cut short: nothing is stored.
-                    None if !seen.iter().any(|event| matches!(event, ModelEvent::Stop(_))) => {
-                        Step::Finish(seen.drain(passed..).collect())
-                    }
+                    // Cut short: the same.
+                    None if !seen.iter().any(|event| matches!(event, ModelEvent::Stop(_))) => return None,
                     None => match self.journal.end(position, &seen).await {
                         Ok(()) => Step::Finish(seen.drain(passed..).collect()),
                         Err(error) => Step::Finish(VecDeque::from([ModelEvent::Error(error)])),
