@@ -195,9 +195,9 @@ Give `output` back exactly as it came. aw reads it strictly: an output with an e
 
 You store an output before you answer its `end`, with one exception. You may answer the `end` of a tool call before its output is stored, for example while a snapshot is being pushed, if you give each attempt [a token of its own](#two-attempts-at-once) and keep to all of this:
 
-- Until the output is stored, hold the answer to any `end` of a model call and to any `begin` of a tool call that is not `pure`.
+- Until the output is stored, hold the answer to any `end` of a model call and to any `begin` of a tool call that is not `pure`. Answer the rest at once, also a `begin` of a model call that names the output in `stored`: you have it, though not yet on disk.
 - Store outputs in the order you answered them, and nothing that came later before them.
-- If storing fails, or the service stops first, that attempt is over: refuse every later request with its token with `401`, also after the service was started again.
+- If storing fails, or the service stops first, that attempt is over: note each attempt on disk before you first answer it, and refuse every later request with its token with `401`, also after the service was started again.
 - The run is finished only when everything is stored, not when aw ends.
 
 Set the hook's `timeout_ms` above the longest time storing can take: the answers you hold count against it.
