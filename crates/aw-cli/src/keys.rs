@@ -47,8 +47,10 @@ fn ended() -> bool {
 /// of them says different things over time: closing a window hangs the
 /// terminal up, which `poll` reports. On macOS the end of the shell that
 /// leads the terminal's session then revokes it, or does so first. Nothing
-/// can be asked of a revoked terminal: `poll` calls it invalid, and it has
-/// no modes.
+/// can be asked of a revoked terminal: it has no modes. `poll` calls it
+/// invalid, but macOS says that of an open terminal too when stdin is
+/// `/dev/tty` (`aw < /dev/tty`), which its `poll` does not support. So
+/// "invalid" alone says nothing, and the modes decide.
 #[cfg(unix)]
 mod terminal {
     use std::os::fd::AsFd;
@@ -61,7 +63,7 @@ mod terminal {
     }
 
     pub(super) fn says_gone(waiting: PollFlags) -> bool {
-        waiting.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL)
+        waiting.intersects(PollFlags::HUP | PollFlags::ERR)
     }
 
     /// Whether a read would return no bytes. Only in raw mode does that mean
@@ -193,9 +195,11 @@ mod tests {
         // As a revoked terminal on macOS, whatever `poll` says of it.
         let (nothing, _writer) = std::io::pipe().unwrap();
         assert!(terminal::closed(&nothing));
-        for gone in [PollFlags::HUP, PollFlags::ERR, PollFlags::NVAL] {
+        for gone in [PollFlags::HUP, PollFlags::ERR] {
             assert!(terminal::says_gone(PollFlags::IN | gone), "{gone:?}");
         }
+        // What `poll` says of an open `/dev/tty` on macOS.
+        assert!(!terminal::says_gone(PollFlags::NVAL));
         assert!(!terminal::says_gone(PollFlags::IN));
         assert!(!terminal::says_gone(PollFlags::empty()));
     }

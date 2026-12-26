@@ -3803,3 +3803,32 @@ fn closing_the_terminal_at_a_setup_picker_ends_aw_with_nothing_saved() {
     assert_eq!(aw.close(), 1, "AW0226");
     assert!(!home.aw_home().join("manifests").exists());
 }
+
+#[test]
+fn a_chat_with_stdin_from_dev_tty_is_not_taken_for_one_whose_terminal_is_closed() {
+    // As a git hook or an install script starts aw. macOS' `poll` calls this
+    // open terminal invalid.
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    home.trust();
+    home.write("notes.txt", "notes\n");
+    let aw = command_untrusted(&home, &[], &[]);
+    let mut shell = std::process::Command::new("/bin/sh");
+    shell
+        .args(["-c", r#"exec "$0" < /dev/tty"#])
+        .arg(aw.get_program())
+        .env_clear()
+        .envs(aw.get_envs().filter_map(|(name, value)| Some((name, value?))))
+        .current_dir(home.work_dir());
+    let mut aw = Session::spawn(shell).unwrap();
+    aw.set_expect_timeout(Some(EXPECT_TIMEOUT));
+    expect(&mut aw, PROMPT);
+    aw.send("read my notes\r").unwrap();
+    answer(&mut aw, "Allow read_file?", "y");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+    assert_eq!(fake.requests().len(), 2);
+}
