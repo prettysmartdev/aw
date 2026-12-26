@@ -82,8 +82,8 @@ Components get no file access, network access, env vars or processes unless thei
 | `driver` | runs the loop | `aw-driver-default` |
 | `input` | reads user turns | `aw-input-stdin`, `aw-openresponses` |
 | `context` | builds each model request | `aw-context-basic`, `aw-context-compact`, `aw-context-system`, `aw-openresponses` |
-| `model` | calls an LLM, streams events | `aw-model-anthropic`, `aw-model-openai`, `aw-model-retry` |
-| `tools` | lists and runs tools | `aw-tools-fs`, `aw-tools-shell`, `aw-mcp` |
+| `model` | calls an LLM, streams events | `aw-model-anthropic`, `aw-model-openai`, `aw-model-retry`, `aw-journal` |
+| `tools` | lists and runs tools | `aw-tools-fs`, `aw-tools-shell`, `aw-mcp`, `aw-journal` |
 | `gate` | allows or denies tool calls | `aw-gate-ask` |
 | `prompt` | asks the user yes/no and choice questions | `aw-output-cli`, `aw-openresponses` |
 | `output` | shows the stream and the session's events: turns, tool calls, errors | `aw-output-cli`, `aw-openresponses` |
@@ -155,6 +155,7 @@ The [documentation](docs/contents.md) is a set of guides to read in order:
 8. [Command reference](docs/07-command-reference.md)
 9. [Error reference](docs/08-error-reference.md)
 10. [How aw compares](docs/09-comparisons.md)
+11. [The journal protocol](docs/10-journal-protocol.md)
 
 ## Project status
 

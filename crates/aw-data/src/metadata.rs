@@ -6,7 +6,7 @@ use std::fmt;
 use serde::Deserialize;
 
 use crate::config_keys::{ConfigKeyDecl, parse_config};
-use crate::manifest::{ConversationAccess, FsMode, HttpGrant, MAX_STATUS_LINES};
+use crate::manifest::{ConversationAccess, FsMode, HookKind, HttpGrant, MAX_STATUS_LINES};
 use crate::resolve::Grants;
 use crate::settings::{SettingDecl, parse_settings};
 use crate::setup::{CommandDecl, ModelSetup, RawCommand, RawSetup};
@@ -42,6 +42,11 @@ pub struct ComponentMetadata {
     /// The config keys the component reads, each once; none when it does
     /// not declare them, and then its config is not checked.
     pub config: Option<Vec<ConfigKeyDecl>>,
+    /// The kinds in whose stacks the component asks to stand above every
+    /// other hook, in kind order, each once. A hint `aw check` warns about
+    /// when a manifest does not follow it: it grants, moves and refuses
+    /// nothing.
+    pub outermost: Vec<HookKind>,
 }
 
 /// One capability a component asks for.
@@ -162,6 +167,8 @@ struct RawMetadata {
     settings: Vec<serde_json::Value>,
     #[serde(default)]
     config: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    outermost: Vec<String>,
 }
 
 /// `"requires": [">=0.2"]`, as `docs/06-wit-interfaces.md` defines it, or one requirement as a
@@ -276,9 +283,22 @@ impl ComponentMetadata {
                 if let Some(config) = raw.config {
                     parse_config(config, metadata.config.get_or_insert_with(Vec::new))?;
                 }
+                for kind in raw.outermost {
+                    let kind = kind.parse().map_err(|_| {
+                        MetadataError::Invalid(format!(
+                            "`outermost` names `{}`, which is not a hook kind",
+                            crate::visible(&kind)
+                        ))
+                    })?;
+                    if !metadata.outermost.contains(&kind) {
+                        metadata.outermost.push(kind);
+                    }
+                }
             }
         }
         crate::settings::check_against_config(&metadata)?;
+        // The linker decides the order of the sections.
+        metadata.outermost.sort();
         Ok(metadata)
     }
 
@@ -523,6 +543,23 @@ mod tests {
     }
 
     #[test]
+    fn outermost_kinds_merge_in_kind_order_without_duplicates() {
+        let sections = [
+            br#"{"aw":1,"outermost":["tools"]}{"aw":1,"outermost":["model","tools"]}"#.as_slice(),
+            br#"{"permissions":{"env":["LANG"]}}{"outermost":["model"]}"#.as_slice(),
+        ];
+        let metadata = ComponentMetadata::parse(sections).unwrap();
+        assert_eq!(metadata.outermost, [HookKind::Model, HookKind::Tools]);
+        assert_eq!(
+            metadata.permissions,
+            [PermissionRequest::Env("LANG".into())],
+            "it asks for no permission"
+        );
+        let without = ComponentMetadata::parse([br#"{"aw":1}"#.as_slice()]).unwrap();
+        assert!(without.outermost.is_empty());
+    }
+
+    #[test]
     fn invalid_sections_say_why() {
         let error = |text: &str| ComponentMetadata::parse([text.as_bytes()]).unwrap_err().to_string();
         assert!(error("{").contains("aw:metadata"));
@@ -537,6 +574,12 @@ mod tests {
             error(r#"{"permissions":{"env":["NOT A NAME"]}}"#).contains("not an environment variable name"),
             "named like the manifest's env grants"
         );
+        assert_eq!(
+            error(r#"{"outermost":["model","modle"]}"#),
+            "its `aw:metadata` section is invalid: `outermost` names `modle`, which is not a hook kind"
+        );
+        assert!(error(r#"{"outermost":["commands"]}"#).contains("`commands`, which is not a hook kind"));
+        assert!(error(r#"{"outermost":"model"}"#).contains("expected a sequence"));
         assert_eq!(ComponentMetadata::parse([]), Ok(ComponentMetadata::default()));
     }
 

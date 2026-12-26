@@ -59,7 +59,7 @@ A release is prepared, then run with one command.
 8. **Tag** the squash commit on `main` `vX.Y.Z` (annotated) and push the tag, after checking that its tree is the release branch's. The release branch itself is not an ancestor of `main` afterwards; delete it with `git branch -D`.
 9. **Follow `.github/workflows/release.yml`**, which the tag starts. It builds only from the tagged source:
    1. `verify`: the versions, the notes, that the tagged commit is on `main` (a tag on any other commit fails here, before anything is built), the dependency audit, and that every pinned component is public at its digest.
-   2. `binaries`: static `aw` for Linux (musl) and macOS on x86_64 and aarch64 with the `dist` profile (and `awpkg`, planned, #9). `aw-test` and its fake programs never ship.
+   2. `binaries`: static `aw` for Linux (musl) and macOS on x86_64 and aarch64 with the `dist` profile (and `awpkg`, planned, #9). `aw-test` and its programs, the fakes and the example journal service, never ship.
    3. `promote`: tags every component `x.y`, which `aw init` writes as `aw:<name>@x.y`. Tags on ghcr.io can move, so it resolves each `x.y.z` to its manifest digest, checks that manifest's one wasm layer against the table, and puts `x.y` on the digest, not on the tag.
    4. `smoke`: on Linux x86_64 and aarch64 and macOS aarch64, checks an archive, sets up an agent in an empty aw home and pulls every component anonymously.
    5. `attest`: makes a GitHub build-provenance attestation for every archive (`actions/attest-build-provenance`), before the release is public. The job holds `id-token: write` and `attestations: write` and nothing else.

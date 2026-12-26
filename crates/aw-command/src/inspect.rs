@@ -92,6 +92,9 @@ pub struct Inspection {
     pub setup: Vec<String>,
     /// Its setup presets, field by field, in the same order.
     pub setup_presets: Vec<SetupPreset>,
+    /// The kinds in whose stacks it asks to stand above every other hook,
+    /// in kind order.
+    pub outermost: Vec<String>,
     /// The tools it offers, listed without config or grants: empty when it
     /// is no tools hook or offers none, none when it could not list them.
     pub tools: Option<Vec<InspectedTool>>,
@@ -290,6 +293,9 @@ impl Inspection {
         if !self.setup.is_empty() {
             fields.push(("setup", self.setup.join("; ")));
         }
+        if !self.outermost.is_empty() {
+            fields.push(("outermost", self.outermost.join(", ")));
+        }
         fields
     }
 }
@@ -371,6 +377,7 @@ impl InspectCommand {
                 .iter()
                 .map(|preset| SetupPreset::of(preset, &self.env))
                 .collect(),
+            outermost: info.metadata.outermost.iter().map(ToString::to_string).collect(),
             tools,
             settings: info
                 .metadata

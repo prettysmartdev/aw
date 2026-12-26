@@ -136,6 +136,9 @@ pub struct ResolvedHook {
     pub limits: Limits,
     /// Whether the hook comes from the manifest or the defaults.
     pub origin: HookOrigin,
+    /// Whether its entry says `replace = true`, so it stands in the place
+    /// of the hook it replaces and not where the entry is written.
+    pub replaces: bool,
     /// Where `stack` and `uses` are written, for errors.
     pub written: WrittenAt,
     /// How the manifest exposes the hook's settings, by key.
@@ -857,6 +860,7 @@ impl ResolvedManifestBuilder<'_> {
                 call_timeout_ms: entry.limits.call_timeout_ms.unwrap_or(defaults.call_timeout_ms),
             },
             origin: HookOrigin::Manifest(entry.location.clone()),
+            replaces: entry.replace,
             written: WrittenAt {
                 stack: entry.stack_location.clone(),
                 uses: Some(entry.uses_location.clone().unwrap_or_else(|| entry.location.clone())),
@@ -1042,6 +1046,7 @@ impl ResolvedManifestBuilder<'_> {
                 grants,
                 limits: Limits::default(),
                 origin: origin.clone(),
+                replaces: false,
                 written: WrittenAt::default(),
                 settings: BTreeMap::new(),
             })
@@ -1344,6 +1349,7 @@ fn from_default(default: &DefaultHook) -> ResolvedHook {
         },
         limits: Limits::default(),
         origin: HookOrigin::Default,
+        replaces: false,
         written: WrittenAt::default(),
         settings: BTreeMap::new(),
     }

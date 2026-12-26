@@ -6,6 +6,8 @@
 //! with `activity = "true"` that each call started and finished.
 //! With `parallel = "true"` it runs a step's tool calls all at once instead
 //! of one after another, as a driver may.
+//! With `eager = "true"` it makes each tool call as soon as its event arrives,
+//! while the completion still streams, as a driver may.
 //! It never asks the gates: the host does, for every tool call. After each
 //! step's tool results it takes the user messages waiting in the input stack
 //! (`input.take-waiting`) into the turn, each traced as `waiting: <text>`.
@@ -86,21 +88,24 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
         };
         let request = context::prepare(request).await?;
         trace.push(format!("system: {}", request.system.join(" | ")));
-        let events = model::complete(request).await.collect().await;
+        let eager = config("eager").as_deref() == Some("true");
+        let mut stream = model::complete(request).await;
+        let (mut events, mut early) = (Vec::new(), Vec::new());
+        while let Some(event) = stream.next().await {
+            if let (true, ModelEvent::ToolCall(call)) = (eager, &event) {
+                early.push(answer(call.clone()).await);
+            }
+            events.push(event);
+        }
         let (message, calls) = render(events).await?;
         trace.push(format!("assistant: {}", text(&message)));
         messages.push(message);
         if calls.is_empty() {
             return Ok(());
         }
-        // The host asks the gates; a denied call is `denied`.
-        let answer = |call: ToolCall| async move {
-            match call_tool(&call).await {
-                Ok(result) => result,
-                Err(error) => error_result(&call, &describe_error(&error)),
-            }
-        };
-        let results = if config("parallel").as_deref() == Some("true") {
+        let results = if eager {
+            early
+        } else if config("parallel").as_deref() == Some("true") {
             join_all(calls.iter().cloned().map(answer).collect()).await
         } else {
             let mut results = Vec::new();
@@ -120,6 +125,15 @@ async fn run_turn(messages: &mut Vec<Message>, trace: &mut Trace) -> Result<(), 
             trace.push(format!("waiting: {}", text(&message)));
             messages.push(message);
         }
+    }
+}
+
+/// The result of `call`, also when it failed. The host asks the gates; a
+/// denied call is `denied`.
+async fn answer(call: ToolCall) -> ToolResult {
+    match call_tool(&call).await {
+        Ok(result) => result,
+        Err(error) => error_result(&call, &describe_error(&error)),
     }
 }
 

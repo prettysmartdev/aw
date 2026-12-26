@@ -75,4 +75,4 @@ In short: aw is a local CLI harness in which every step of the agent loop is a W
 | Grants | Per-hook manifest grants | Per-component `spin.toml` declarations |
 | Runs on | The terminal | HTTP triggers locally, on the edge, or on Kubernetes |
 
-[← Error reference](08-error-reference.md) · [Back to contents](contents.md)
+[← Error reference](08-error-reference.md) · [Back to contents](contents.md) · [Next: The journal protocol →](10-journal-protocol.md)

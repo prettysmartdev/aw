@@ -14,13 +14,14 @@ use aw_data::{ConfigPath, ConfigType, HookKind, Shape, check_value};
 use aw_engine::ComponentInfo;
 use aw_test::{FakeMcp, Harness, component, fixture};
 
-const DEFAULTS: [&str; 18] = [
+const DEFAULTS: [&str; 19] = [
     "aw-context-basic",
     "aw-context-compact",
     "aw-context-system",
     "aw-driver-default",
     "aw-gate-ask",
     "aw-input-stdin",
+    "aw-journal",
     "aw-mcp",
     "aw-model-anthropic",
     "aw-model-openai",
@@ -86,8 +87,17 @@ fn default_components_take_secrets_exactly_where_they_mean_to() {
     assert_eq!(positions("aw-model-anthropic"), ["api_key"]);
     assert_eq!(positions("aw-model-openai"), ["api_key"]);
     assert_eq!(positions("aw-mcp"), ["mcpServers.*.**"]);
+    assert_eq!(positions("aw-journal"), ["token"]);
     for name in DEFAULTS {
-        if !["aw-tools-fetch", "aw-model-anthropic", "aw-model-openai", "aw-mcp"].contains(&name) {
+        if ![
+            "aw-tools-fetch",
+            "aw-model-anthropic",
+            "aw-model-openai",
+            "aw-mcp",
+            "aw-journal",
+        ]
+        .contains(&name)
+        {
             assert_eq!(positions(name), Vec::<String>::new(), "{name} takes no secret");
         }
     }
@@ -159,7 +169,9 @@ fn every_tool_of_the_default_components_declares_its_effect() {
     let read = "fs = [{ host = '{cwd}', mode = 'ro' }]";
     let write = "fs = [{ host = '{cwd}', mode = 'rw' }]";
     let shell = format!("{write}\nprocess = ['sh', 'git']");
-    let cases: [EffectCase; 8] = [
+    let cases: [EffectCase; 9] = [
+        // It passes on the tools below it and has none of its own.
+        ("aw-journal", "url = 'http://127.0.0.1:1'", "", &[]),
         (
             "aw-mcp",
             &servers,
