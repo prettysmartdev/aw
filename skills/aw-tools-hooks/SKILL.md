@@ -158,6 +158,7 @@ impl Tests {
 
 ## Kind-specific guidance
 
+- A middleware that must see every call of the stack asks to stand first in it with `#[aw::hook(outermost)]` on its `impl aw::Tools` (`#[aw::tools]` does not take it). It moves nothing: `aw check` warns when a manifest puts another hook above it.
 - Name tools `snake_case`, describe them in one sentence the model can act on, and make every argument field's doc comment say what a valid value is.
 - Files: request `fs = [{ mode = "rw" }]`, without a `guest` path, so the hook sees the granted directory at its host path, the one the shell uses; inside the component `std::fs` works under the granted paths, and `aw::fs::granted_dirs()` lists them. Resolve relative paths against the first one, apply `.` and `..` with `aw::fs::normalize(path)` (it works on the text alone, follows no symbolic link and checks no grant: aw enforces the grants), report absolute paths, and refuse `..` escapes.
 - Return failures the model can fix (bad path, missing file) as `Err` text, not `aw::Error`; keep `aw::Error` for failures of the hook itself.

@@ -1,0 +1,11 @@
+---
+source: crates/aw/tests/journal.rs
+expression: "&text[start..end]"
+---
+  config
+    url  a string  required  Where the service listens, such as `http://[REGISTRY]`. Its host and port must be granted in `permissions.http`.
+    token  a string or a secret { env = "NAME" }  secret  A secret sent as `Authorization: Bearer` with every request, which also tells the service which run this is. It needs an `https` URL, or one on this machine.
+      e.g. token = { env = "NAME" }
+    record  a list, each item one of "model", "tools"  [default: ["model", "tools"]]  Which calls are recorded and replayed; the others pass through.
+      e.g. record = ["model", "tools"]
+    timeout_ms  a whole number  [default: 30000]  How long the service has to answer a request, in milliseconds, retries included.

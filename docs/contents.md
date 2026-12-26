@@ -26,7 +26,8 @@ Start with [Getting started](00-getting-started.md). The guides then follow in o
 ## More
 
 10. [How aw compares](09-comparisons.md) with similar WebAssembly agent projects.
-11. [Release notes](releases/): what each release changed.
-12. [Blog](blog/): posts about each release.
+11. [The journal protocol](10-journal-protocol.md): write the service that records an agent's calls and lets a killed run start again.
+12. [Release notes](releases/): what each release changed.
+13. [Blog](blog/): posts about each release.
 
 Contributing to aw? See [`AGENTS.md`](../AGENTS.md) and the authoritative specs in [`aspec/`](../aspec/).

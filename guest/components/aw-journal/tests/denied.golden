@@ -1,0 +1,7 @@
+call call {"id":"call-1","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}
+  > tools.list
+  < []
+  denied: hook `hook` was denied http: requests to 127.0.0.1:7071
+error {"Backend":"the call did not run, because the journal at http://127.0.0.1:7071 did not accept it: network access to 127.0.0.1:7071 was not granted"}
+call complete {"system":[],"messages":[{"role":"User","parts":[{"Text":""}]}],"tools":[],"params":[],"meta":[]}
+ok [{"Error":{"Backend":"the journal at http://127.0.0.1:7071 was lost during an earlier tool call, so this run cannot go on; start it again"}}]

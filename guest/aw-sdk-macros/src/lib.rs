@@ -53,6 +53,12 @@ const KINDS: [&str; 8] = [
 /// On an input hook, `commands(name = "summary", …)` names the slash
 /// commands it dispatches, without the `/`, for help and completion.
 ///
+/// `outermost` says that the hook asks to stand above every other hook of
+/// this kind's stack, because it must see every call of the stack, also
+/// those another middleware makes or answers itself. It moves nothing:
+/// `aw check` warns when a manifest puts another hook above it. A component
+/// with several kinds writes it on the `impl` of each kind it means.
+///
 /// The examples are on `aw::hook`, where they compile against the SDK.
 #[proc_macro_attribute]
 pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -107,7 +113,7 @@ fn expand_hook(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
         }
     }
     let self_ty = &item.self_ty;
-    let metadata = args.metadata();
+    let metadata = args.metadata(&kind.to_string().to_lowercase());
     Ok(quote! {
         #item
         ::aw::__export!(#kind, #self_ty);
@@ -515,7 +521,8 @@ struct Tool {
 }
 
 fn expand_tools(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
-    if let Some(span) = args.setup_span.or(args.commands.as_ref().map(|(span, _)| *span)) {
+    let commands = args.commands.as_ref().map(|(span, _)| *span);
+    if let Some(span) = args.setup_span.or(commands).or(args.outermost) {
         return Err(Error::new(span, "#[aw::tools] takes only `permissions(…)`"));
     }
     if let Some((path, _)) = &item.trait_ {
@@ -590,7 +597,7 @@ fn expand_tools(mut item: ItemImpl, args: &Args) -> syn::Result<TokenStream2> {
         }
     });
     let self_ty = &item.self_ty;
-    let metadata = args.metadata();
+    let metadata = args.metadata("tools");
     Ok(quote! {
         #item
         #metadata
@@ -780,6 +787,23 @@ mod tests {
             quote! { commands(help = "Help") },
             quote! { impl Files {} },
         );
+        assert!(
+            out.starts_with("error: #[aw::tools] takes only `permissions(…)`"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn outermost_declares_the_kind_of_its_impl() {
+        let model = quote! { impl aw::Model for Mine { async fn complete(&self, req: Request, next: &Next<Self>) -> aw::Result<Events> { todo!() } } };
+        let tools = quote! { impl Tools for Mine {} };
+        for (item, kind) in [(model, "model"), (tools, "tools")] {
+            let out = expand_with(expand_hook, quote! { outermost }, item.clone());
+            let json = format!(r#"{{\"aw\":1,\"outermost\":[\"{kind}\"]}}"#);
+            assert!(out.contains(&json), "{out}");
+            assert!(!expand(expand_hook, item).contains("outermost"));
+        }
+        let out = expand_with(expand_tools, quote! { outermost }, quote! { impl Files {} });
         assert!(
             out.starts_with("error: #[aw::tools] takes only `permissions(…)`"),
             "{out}"

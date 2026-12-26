@@ -140,6 +140,14 @@ An input component may carry `commands`: the slash commands its input hook answe
 {"commands": [{"name": "help", "summary": "list these commands"}, {"name": "quit", "summary": "end the chat"}]}
 ```
 
+A component may carry `outermost`: the hook kinds in whose stacks it asks to stand above every other hook, because it needs to see every call of the stack:
+
+```json
+{"outermost": ["model", "tools"]}
+```
+
+It grants, moves and refuses nothing. `aw check` warns when a manifest puts another hook above it in such a stack, and `aw inspect` shows the list. Lists in several objects are merged. A kind the hook does not join has no effect; a name that is no hook kind is [AW0309](08-error-reference.md#aw0309).
+
 Any component may carry `settings`: config keys users may change with a flag, such as `--model`, or during a session, with `/set <hook>.<key>` or a command such as `/model`:
 
 ```json

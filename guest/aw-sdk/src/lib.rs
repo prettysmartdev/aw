@@ -239,6 +239,26 @@ pub use aw_sdk_macros::commands;
 /// }
 /// ```
 ///
+/// A middleware that must see every call of its stack asks to be the
+/// `outermost` of it, which `aw check` warns about when a manifest puts
+/// another hook above it:
+///
+/// ```
+/// use aw::prelude::*;
+///
+/// /// Logs every completion.
+/// #[derive(serde::Deserialize)]
+/// struct Watch;
+///
+/// #[aw::hook(outermost)]
+/// impl Model for Watch {
+///     async fn complete(&self, req: Request, next: &Next<Self>) -> aw::Result<Events> {
+///         aw::log!(info, "a completion of {} messages", req.messages.len());
+///         Ok(next.complete(req).await)
+///     }
+/// }
+/// ```
+///
 /// A hook that asks for nothing:
 ///
 /// ```

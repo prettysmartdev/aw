@@ -1,6 +1,6 @@
 //! The arguments of `#[aw::hook]` and `#[aw::tools]`, and the `aw:metadata`
-//! custom section they become: `permissions(…)`, `setup(…)` and
-//! `commands(…)`.
+//! custom section they become: `permissions(…)`, `setup(…)`,
+//! `commands(…)` and `outermost`.
 
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
@@ -11,7 +11,7 @@ use syn::{Error, Ident, Lit, LitStr, Token, bracketed, parenthesized};
 use crate::permissions::{Permissions, env, http, quote_json, strings};
 
 /// The arguments: any of `permissions(…)`, `setup(…)` (repeatable, model
-/// hooks) and `commands(…)` (input hooks), separated by commas.
+/// hooks), `commands(…)` (input hooks) and `outermost`, separated by commas.
 #[derive(Default)]
 pub(crate) struct Args {
     pub(crate) permissions: Option<Permissions>,
@@ -19,6 +19,9 @@ pub(crate) struct Args {
     pub(crate) commands: Option<(Span, Vec<(String, String)>)>,
     /// Where `setup(…)` is first written, for errors.
     pub(crate) setup_span: Option<Span>,
+    /// Where `outermost` is written: the hook asks to stand above every
+    /// other hook of its stack.
+    pub(crate) outermost: Option<Span>,
 }
 
 /// One `setup(…)` preset: how `aw init` and `aw add` set the model hook up
@@ -40,8 +43,7 @@ struct Endpoint {
     env: Option<String>,
 }
 
-const EXPECTED: &str =
-    "expected `permissions(…)`, `setup(…)` or `commands(…)`, as in `permissions(http = [\"api.example.com:443\"])`";
+const EXPECTED: &str = "expected `permissions(…)`, `setup(…)`, `commands(…)` or `outermost`, as in `permissions(http = [\"api.example.com:443\"])`";
 
 impl Parse for Args {
     fn parse(input: ParseStream) -> syn::Result<Self> {
@@ -75,6 +77,11 @@ impl Parse for Args {
                     }
                     parenthesized!(content in input);
                     args.commands = Some((key.span(), commands(&content)?));
+                }
+                "outermost" => {
+                    if args.outermost.replace(key.span()).is_some() {
+                        return Err(Error::new(key.span(), "`outermost` is given twice"));
+                    }
                 }
                 _ => return Err(Error::new(key.span(), EXPECTED)),
             }
@@ -355,10 +362,11 @@ impl Setup {
 
 impl Args {
     /// `{"aw":1,…}`, as `docs/06-wit-interfaces.md` defines the `aw:metadata` section: format
-    /// version 1, then `requires`, `permissions`, `setup` and `commands`,
-    /// each only when given.
-    pub(crate) fn json(&self) -> Option<String> {
-        if self.permissions.is_none() && self.setup.is_empty() && self.commands.is_none() {
+    /// version 1, then `requires`, `permissions`, `setup`, `commands` and
+    /// `outermost`, each only when given. `kind` is the hook's kind, as
+    /// manifests write it.
+    pub(crate) fn json(&self, kind: &str) -> Option<String> {
+        if self.permissions.is_none() && self.setup.is_empty() && self.commands.is_none() && self.outermost.is_none() {
             return None;
         }
         let mut json = String::from("{\"aw\":1");
@@ -381,15 +389,18 @@ impl Args {
                 .collect();
             json.push_str(&format!(",\"commands\":[{}]", commands.join(",")));
         }
+        if self.outermost.is_some() {
+            json.push_str(&format!(",\"outermost\":[{}]", quote_json(kind)));
+        }
         json.push('}');
         Some(json)
     }
 
-    /// The custom section holding the metadata, if there is any. It is only
-    /// emitted for WebAssembly, where custom sections are what the host
-    /// reads.
-    pub(crate) fn metadata(&self) -> TokenStream2 {
-        self.json().map(section).unwrap_or_default()
+    /// The custom section holding the metadata of a hook of `kind`, if there
+    /// is any. It is only emitted for WebAssembly, where custom sections are
+    /// what the host reads.
+    pub(crate) fn metadata(&self, kind: &str) -> TokenStream2 {
+        self.json(kind).map(section).unwrap_or_default()
     }
 
     /// Every model the setup presets name, first seen first.
@@ -452,20 +463,25 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            args.json().unwrap(),
+            args.json("model").unwrap(),
             r#"{"aw":1,"requires":[">=0.2","<0.9"],"permissions":{"http":["api.example.com:443"],"env":["LANG"],"fs":[{"mode":"rw"},{"guest":"/docs","mode":"ro"}],"process":["git","/usr/bin/env"],"conversation":"write","status":2,"terminal":true}}"#
         );
         let spelled = parse(quote! { permissions(terminal = true) }).unwrap();
-        assert!(spelled.json().unwrap().ends_with(r#""terminal":true}}"#));
+        assert!(spelled.json("model").unwrap().ends_with(r#""terminal":true}}"#));
         let manifest = parse(quote! { permissions(manifest) }).unwrap();
-        assert!(manifest.json().unwrap().ends_with(r#""manifest":true}}"#));
+        assert!(manifest.json("model").unwrap().ends_with(r#""manifest":true}}"#));
         let suggest = parse(quote! { permissions(terminal, suggest) }).unwrap();
-        assert!(suggest.json().unwrap().ends_with(r#""terminal":true,"suggest":true}}"#));
+        assert!(
+            suggest
+                .json("model")
+                .unwrap()
+                .ends_with(r#""terminal":true,"suggest":true}}"#)
+        );
         let stdio = parse(quote! { permissions(stdio) }).unwrap();
-        assert!(stdio.json().unwrap().ends_with(r#""stdio":true}}"#));
+        assert!(stdio.json("model").unwrap().ends_with(r#""stdio":true}}"#));
         let off = parse(quote! { permissions(terminal = false, http = []) }).unwrap();
-        assert!(!off.json().unwrap().contains("terminal"));
-        assert!(parse(TokenStream2::new()).unwrap().metadata().is_empty());
+        assert!(!off.json("model").unwrap().contains("terminal"));
+        assert!(parse(TokenStream2::new()).unwrap().metadata("model").is_empty());
     }
 
     #[test]
@@ -490,7 +506,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            args.json().unwrap(),
+            args.json("model").unwrap(),
             concat!(
                 r#"{"aw":1,"setup":["#,
                 r#"{"id":"local","label":"Local server","model":"model","models":["small","large"],"#,
@@ -507,8 +523,20 @@ mod tests {
     fn commands_become_json() {
         let args = parse(quote! { commands(help = "List the commands", "clear-all" = "Start over") }).unwrap();
         assert_eq!(
-            args.json().unwrap(),
+            args.json("model").unwrap(),
             r#"{"aw":1,"commands":[{"name":"help","summary":"List the commands"},{"name":"clear-all","summary":"Start over"}]}"#
+        );
+    }
+
+    #[test]
+    fn outermost_names_the_hooks_kind() {
+        let args = parse(quote! { outermost }).unwrap();
+        assert_eq!(args.json("tools").unwrap(), r#"{"aw":1,"outermost":["tools"]}"#);
+        assert!(!args.metadata("tools").is_empty());
+        let both = parse(quote! { permissions(env = ["LANG"]), outermost, }).unwrap();
+        assert_eq!(
+            both.json("model").unwrap(),
+            r#"{"aw":1,"permissions":{"http":[],"env":["LANG"],"fs":[],"process":[]},"outermost":["model"]}"#
         );
     }
 
@@ -517,8 +545,10 @@ mod tests {
         for (tokens, message) in [
             (
                 quote! { perms(http = []) },
-                "expected `permissions(…)`, `setup(…)` or `commands(…)`",
+                "expected `permissions(…)`, `setup(…)`, `commands(…)` or `outermost`",
             ),
+            (quote! { outermost, outermost }, "`outermost` is given twice"),
+            (quote! { outermost(model) }, "expected `,`"),
             (quote! { permissions(http = ["example.com"]) }, "`host:port`"),
             (quote! { permissions(env = ["1X"]) }, "environment variable"),
             (quote! { permissions(fs = [{ guest = "work" }]) }, "absolute"),
