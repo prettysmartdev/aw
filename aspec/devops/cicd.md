@@ -19,6 +19,8 @@ Each OS starts its shards when its own build finishes, so Linux never waits for 
 
 The count is of every test in the workspace, so a test marked `#[ignore]` fails `ci`: no test is skipped on a pull request. The workflow's token is read-only (`contents: read`). The archive, components and counts handed from job to job are kept for one day; after that, re-run all jobs rather than one.
 
+Builds also retain their independently listed full test inventory, and shards retain raw libtest JSON results even when a test fails. Each checkout verifies and prints its exact source and tree; those identities accompany the inventories and results, so the final counts can be reconciled independently of the check's conclusion.
+
 ### Caching
 Lint and build jobs restore a Rust cache (`Swatinem/rust-cache`) for the host and guest workspaces. Only runs on `main` save it, so pull requests read the cache and never write it. The two workspaces share one target directory, which the action prunes with one workspace's packages at a time, so it is given that directory for the host only: the saved cache keeps the host's dependencies (Wasmtime and the rest) and those the guest shares with it, and the guest's other dependencies are rebuilt. Shards have no Rust cache. A change to `Cargo.lock` misses the cache and rebuilds dependencies, which are optimised in test builds (`testing.md`), so that run is slower.
 
