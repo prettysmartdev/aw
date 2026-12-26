@@ -1613,6 +1613,8 @@ fn a_tool_call_is_noted_before_the_service_hears_of_it() {
     );
 }
 
+/// The chat goes on, and the next call with the same id has another key: the
+/// service may have noted the first.
 #[test]
 fn a_tool_call_interrupted_while_the_service_is_asked_is_over() {
     let journal = FakeJournal::start();
@@ -1620,8 +1622,12 @@ fn a_tool_call_interrupted_while_the_service_is_asked_is_over() {
         (request.line() == "begin toolu_09").then(|| JournalAnswer::run().after(Duration::from_secs(3)))
     });
     let home = TestHome::new();
-    let fake = FakeAnthropic::start([shell("touch ran.txt")]);
-    let terminal = ScriptedTerminal::chat(["go"]).color(false);
+    let fake = FakeAnthropic::start([
+        shell("touch first.txt"),
+        shell("touch second.txt"),
+        Reply::fixture("done"),
+    ]);
+    let terminal = ScriptedTerminal::chat(["go", "go on"]).color(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
             wait_until("the service was never asked", || {
@@ -1631,9 +1637,22 @@ fn a_tool_call_interrupted_while_the_service_is_asked_is_over() {
         });
         agent(&home, &journal, &fake, &terminal).outcome();
     });
-    // The service may have noted the call, so its key is not used again.
-    assert_eq!(noted(&home.aw_home()), (false, vec![false]));
-    assert!(!home.work_dir().join("ran.txt").exists());
+    let lines = journal.lines();
+    assert_eq!(
+        lines[2..],
+        [
+            "begin toolu_09",
+            "begin model/2",
+            "end model/2",
+            "begin toolu_09#2",
+            "end toolu_09#2",
+            "begin model/3",
+            "end model/3"
+        ]
+    );
+    assert_eq!(noted(&home.aw_home()), (false, vec![false, true]));
+    assert!(!home.work_dir().join("first.txt").exists());
+    assert!(home.work_dir().join("second.txt").exists());
 }
 
 #[test]
