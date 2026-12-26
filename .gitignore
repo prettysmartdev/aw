@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # Pending insta snapshots
 *.snap.new
+
+# Python tooling tests
+__pycache__/

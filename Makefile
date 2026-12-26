@@ -41,6 +41,7 @@ endif
 # These tests aren't in the nextest archive. Make runs this prerequisite
 # just once when check requests both lint and test.
 test-extra:
+	python3 -m unittest discover -s scripts -p 'test_*.py'
 	cargo test --workspace --doc
 	cd guest && cargo test --target $(GUEST_HOST) --workspace
 

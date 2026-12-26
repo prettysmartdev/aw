@@ -32,6 +32,10 @@ Lint and build jobs restore a Rust cache (`Swatinem/rust-cache`) for the host an
 ## Scheduled
 - Nightly: Clippy (host and guest) on macOS, pulling and inspecting the released components from ghcr.io, binary-size report (the size of the dist build, and a breakdown by crate of a release-profile build), dependency audit.
 
+The registry check selects GitHub's latest public stable release and reads the component inventory, version and pinned digests from that tag's exact commit. It inspects every released component at both its patch and major.minor tags with the current host, requiring both to match the release's digest. Components added on main are checked after they ship; a missing pin, missing package, access error or digest mismatch fails the check. Offline regression tests for this selection run in `make test-extra` on both platforms.
+
+For validation before a pull request, dispatch `nightly` on the candidate branch with `validate_ci: true`. This also calls the complete `ci` workflow, including every build, shard and strict workspace count gate, at the dispatch's source. The input defaults to false and schedules keep their existing jobs. CI uses its own concurrency group so the reusable call cannot cancel its Nightly caller.
+
 ### Dependency audit
 `cargo deny --locked check advisories bans sources`, with `deny.toml`, on both workspaces' lock files: it fails on a known vulnerability, a yanked crate, an unmaintained direct dependency, a git dependency or a registry other than crates.io. An advisory is accepted only by an entry in `deny.toml` with its reason. The same command runs nightly, in the preflight of `make release` and in the release workflow's `verify` job, so a release is never the first to see it fail.
 
