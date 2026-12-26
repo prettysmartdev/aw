@@ -12,7 +12,7 @@ publish = false
 aw-data.workspace = true
 aw-engine.workspace = true
 futures = "0.3"
-jsonschema = { version = "0.33", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
