@@ -330,16 +330,6 @@ impl Service {
         let mut chains = Vec::new();
         for json in input.messages.new {
             let message: Value = parse(&json)?;
-            for part in message["parts"].as_array().into_iter().flatten() {
-                if let Some(key) = part["stored"].as_str()
-                    && self.output(key).is_none()
-                {
-                    return Err(JournalAnswer::refused(
-                        409,
-                        &format!("there is no result of call {key}"),
-                    ));
-                }
-            }
             messages.push(message);
             chain.extend(Sha256::digest(json.get()));
             chain = Sha256::digest(&chain).to_vec();
@@ -347,6 +337,15 @@ impl Service {
         }
         if hex(&chain) != input.messages.sha256 {
             return Err(wrong("the chain is another one".to_string()));
+        }
+        let new = messages.iter().skip(messages.len() - chains.len());
+        for part in new.flat_map(|message| message["parts"].as_array()).flatten() {
+            if let Some(key) = part["stored"].as_str()
+                && self.output(key).is_none()
+            {
+                let error = format!("there is no result of call {key}");
+                return Err(JournalAnswer::refused(409, &error));
+            }
         }
         Ok(Asked {
             setups,

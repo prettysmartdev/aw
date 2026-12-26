@@ -304,15 +304,6 @@ impl Run {
             return Ok(None);
         };
         for json in input.messages.new {
-            for stored in references(&mut value(&json)?) {
-                let stored = stored["stored"].as_str().unwrap_or_default();
-                if self.output(stored).is_none() {
-                    let error = format!(
-                        "the conversation of call {key} has the result of call {stored}, which is not stored in this run"
-                    );
-                    return Err(Refusal(409, error));
-                }
-            }
             let before = messages;
             messages = digest(&[before, digest(json.get().as_bytes())].concat());
             count += 1;
@@ -321,6 +312,17 @@ impl Run {
         if hex(&messages) != input.messages.sha256 {
             let error = format!("the conversation of call {key} is not the one its `sha256` names");
             return Err(Refusal(400, error));
+        }
+        for (_, message) in &new.messages {
+            for stored in references(&mut value(&message.json)?) {
+                let stored = stored["stored"].as_str().unwrap_or_default();
+                if self.output(stored).is_none() {
+                    let error = format!(
+                        "the conversation of call {key} has the result of call {stored}, which is not stored in this run"
+                    );
+                    return Err(Refusal(409, error));
+                }
+            }
         }
         let asked = Asked {
             messages,
@@ -1132,6 +1134,11 @@ mod tests {
         assert_eq!(first.model("model/1", &named), missing);
         first.tool("c#2", "once").unwrap();
         assert_eq!(first.model("model/1", &named), missing, "it has not ended");
+        // One that does not come to its own hash is that first of all.
+        let mut wrong = input(&named, 0, true);
+        wrong["messages"]["sha256"] = chain_of(&[]).into();
+        let refusal = first.begin_as("t", "model", "model/1", &Value::Null, &wrong.to_string());
+        assert_eq!(refusal.unwrap_err().0, 400);
         let output = r#"{"call-id":"c","content":[{"type":"text","text":"ok"}],"is-error":false,"status":"exit 0","ext":[["k","1"]]}"#;
         first.end("tool", "c#2", output).unwrap();
         assert_eq!(first.model("model/1", &named), run());
