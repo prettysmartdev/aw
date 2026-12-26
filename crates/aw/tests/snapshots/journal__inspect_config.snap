@@ -8,4 +8,5 @@ expression: "&text[start..end]"
       e.g. token = { env = "NAME" }
     record  a list, each item one of "model", "tools"  [default: ["model", "tools"]]  Which calls are recorded and replayed; the others pass through.
       e.g. record = ["model", "tools"]
+    history  true or false  [default: false]  Whether each request to the model starts with the messages the service has from before this run, ahead of this session's own.
     timeout_ms  a whole number  [default: 30000]  How long the service has to answer a request, in milliseconds, retries included.

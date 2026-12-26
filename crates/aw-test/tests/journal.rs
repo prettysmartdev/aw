@@ -104,14 +104,20 @@ async fn ask(hook: &mut Running, messages: &[Message]) -> Vec<ModelEvent> {
 
 /// The same, with this system prompt and these tools.
 async fn ask_as(hook: &mut Running, system: &str, tools: &[ToolSpec], messages: &[Message]) -> Vec<ModelEvent> {
-    let request = Request {
-        system: vec![system.into()],
-        messages: messages.to_vec(),
-        tools: tools.to_vec(),
+    let mut request = request(messages.to_vec());
+    request.system = vec![system.into()];
+    request.tools = tools.to_vec();
+    hook.complete(request).await.unwrap()
+}
+
+fn request(messages: Vec<Message>) -> Request {
+    Request {
+        system: vec!["Be brief.".into()],
+        messages,
+        tools: Vec::new(),
         params: Vec::new(),
         meta: Vec::new(),
-    };
-    hook.complete(request).await.unwrap()
+    }
 }
 
 /// The message of the `backend` error a completion consists of.
@@ -1397,6 +1403,567 @@ fn a_config_that_cannot_work_is_refused() {
     }
 }
 
+// ---- the history, the hook alone
+
+fn said(role: Role, text: &str) -> Message {
+    Message {
+        role,
+        parts: vec![Part::Text(text.into())],
+    }
+}
+
+/// What the hook makes of a request with the message `now`.
+async fn prepare(hook: &mut Running) -> Result<Request, HookError> {
+    hook.prepare(request(vec![said(Role::User, "now")])).await.unwrap()
+}
+
+/// The message of the `backend` error a request fails with.
+async fn prepare_error(hook: &mut Running) -> String {
+    match prepare(hook).await.unwrap_err() {
+        HookError::Backend(message) => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The history most tests use: a question and its answer.
+fn earlier() -> Value {
+    json!([
+        {"role": "user", "parts": [{"type": "text", "text": "before"}]},
+        {"role": "assistant", "parts": [{"type": "text", "text": "Yes."}]},
+    ])
+}
+
+#[test]
+fn without_history_a_request_passes_as_it_is() {
+    let journal = FakeJournal::start();
+    journal.set_history(earlier());
+    block(async {
+        for config in ["", "history = false"] {
+            let mut hook = start(&journal, config, Vec::new()).await;
+            let prepared = prepare(&mut hook).await.unwrap();
+            assert_eq!(prepared, request(vec![said(Role::User, "now")]));
+        }
+    });
+    assert_eq!(journal.lines(), Vec::<String>::new());
+}
+
+#[test]
+fn the_history_comes_first_and_is_asked_for_once() {
+    let journal = FakeJournal::start();
+    journal.set_history(earlier());
+    block(async {
+        let mut hook = start(&journal, "history = true", vec![vec![stop()]]).await;
+        let expected = request(vec![
+            said(Role::User, "before"),
+            said(Role::Assistant, "Yes."),
+            said(Role::User, "now"),
+        ]);
+        for _ in 0..2 {
+            assert_eq!(prepare(&mut hook).await.unwrap(), expected);
+            // What the service would say by now does not matter.
+            journal.set_history(json!([]));
+        }
+        assert_eq!(hook.conversation(), [], "the conversation is left alone");
+        let record = hook.record();
+        assert!(!record.contains(TOKEN), "{record}");
+    });
+    assert_eq!(journal.lines(), ["history"]);
+    let asked = &journal.requests()[0];
+    assert_eq!(asked.authorization, Some(format!("Bearer {TOKEN}")));
+    assert_eq!(asked.body, Value::Null);
+}
+
+#[test]
+fn the_history_of_the_protocol_page_is_read() {
+    let page = include_str!("../../../docs/10-journal-protocol.md");
+    let at = page.find("```json\n{\"messages\"").unwrap() + "```json\n".len();
+    let answer = page[at..].split("```").next().unwrap().to_string();
+    let count = serde_json::from_str::<Value>(&answer).unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .len();
+    let journal = FakeJournal::start();
+    journal.script(move |_| Some(JournalAnswer::Status(200, answer.clone())));
+    block(async {
+        let mut hook = start(&journal, "history = true", Vec::new()).await;
+        assert_eq!(prepare(&mut hook).await.unwrap().messages.len(), count + 1);
+    });
+}
+
+#[test]
+fn an_empty_history_adds_nothing() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = start(&journal, "history = true", Vec::new()).await;
+        let prepared = prepare(&mut hook).await.unwrap();
+        assert_eq!(prepared, request(vec![said(Role::User, "now")]));
+    });
+    assert_eq!(journal.lines(), ["history"]);
+}
+
+#[test]
+fn tool_calls_the_service_left_unfinished_are_closed() {
+    let journal = FakeJournal::start();
+    let call = |id: &str| json!({"type": "tool-call", "id": id, "name": "read", "arguments": "{}"});
+    journal.set_history(json!([
+        {"role": "user", "parts": [{"type": "text", "text": "before"}]},
+        {"role": "assistant", "parts": [call("a"), call("b")]},
+        {"role": "tool", "parts": [{"type": "tool-result", "call-id": "a", "content": [], "is-error": false}]},
+    ]));
+    block(async {
+        let mut hook = start(&journal, "history = true", Vec::new()).await;
+        let messages = prepare(&mut hook).await.unwrap().messages;
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[3].role, Role::Tool);
+        let [Part::ToolResult(result)] = messages[3].parts.as_slice() else {
+            panic!("{messages:?}");
+        };
+        assert_eq!((result.call_id.as_str(), result.is_error), ("b", true));
+        assert_eq!(text(result), UNKNOWN);
+        assert_eq!(messages[4], said(Role::User, "now"));
+    });
+}
+
+#[test]
+fn a_history_that_is_not_given_fails_the_request() {
+    let refusals = [
+        (
+            JournalAnswer::refused(401, "no run has this token"),
+            "it answered HTTP 401: no run has this token",
+        ),
+        (
+            JournalAnswer::Status(500, "<html>oops</html>".into()),
+            "it answered HTTP 500",
+        ),
+        (
+            JournalAnswer::history(json!([])).after(Duration::from_secs(5)),
+            "it did not answer within 1500 ms",
+        ),
+        (
+            JournalAnswer::refused(403, &format!("{TOKEN} has expired")),
+            "it answered HTTP 403: <redacted> has expired",
+        ),
+    ];
+    for (answer, reason) in refusals {
+        let journal = FakeJournal::start();
+        journal.script(move |_| Some(answer.clone()));
+        block(async {
+            let mut hook = start(&journal, "history = true\ntimeout_ms = 1500", Vec::new()).await;
+            assert_eq!(
+                prepare_error(&mut hook).await,
+                format!("the journal at {} did not give the history: {reason}", journal.url())
+            );
+            let record = hook.record();
+            assert!(!record.contains("> context.prepare"), "{record}");
+            assert!(!record.contains(TOKEN), "{record}");
+            // The next request asks again.
+            journal.script(|_| None);
+            assert!(prepare(&mut hook).await.is_ok());
+        });
+        assert_eq!(journal.lines(), ["history", "history"]);
+    }
+}
+
+#[test]
+fn a_history_that_cannot_be_read_is_refused_whole() {
+    let message = |part: Value| json!([earlier()[0], {"role": "user", "parts": [part]}]);
+    for (answer, reason) in [
+        (
+            JournalAnswer::Status(200, "ok".into()),
+            "expected value at line 1 column 1",
+        ),
+        (
+            JournalAnswer::Status(200, "{}".into()),
+            "missing field `messages` at line 1 column 2",
+        ),
+        (
+            JournalAnswer::history(message(json!({"type": "video", "data": ""}))),
+            "unknown variant `video`, expected one of `text`, `tool-call`, `tool-result`, `blob`, `thinking`, `redacted-thinking`, `custom` at line 1 column 106",
+        ),
+        (
+            JournalAnswer::history(message(json!({"type": "blob", "mime": "image/png", "sha256": "00"}))),
+            "unknown field `sha256`, expected `mime` or `data` at line 1 column 130",
+        ),
+        (
+            JournalAnswer::history(json!([{"role": TOKEN, "parts": []}])),
+            "unknown variant `<redacted>`, expected one of `user`, `assistant`, `tool` at line 1 column 51",
+        ),
+    ] {
+        let journal = FakeJournal::start();
+        journal.script(move |_| Some(answer.clone()));
+        block(async {
+            let mut hook = start(&journal, "history = true", Vec::new()).await;
+            assert_eq!(
+                prepare_error(&mut hook).await,
+                format!(
+                    "the history the journal at {} gave cannot be read by this aw: {reason}",
+                    journal.url()
+                )
+            );
+        });
+    }
+}
+
+#[test]
+fn a_service_that_is_not_there_gives_no_history() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    block(async {
+        let mut hook = harness(&address, "history = true", Vec::new()).start().await.unwrap();
+        assert_eq!(
+            prepare_error(&mut hook).await,
+            format!(
+                "the journal at http://{address} did not give the history: \
+                 could not connect: the connection was refused"
+            )
+        );
+    });
+}
+
+#[test]
+fn a_lost_journal_is_not_asked_for_the_history() {
+    let journal = FakeJournal::start();
+    journal.script(|request| (request.key() == "c1").then(|| JournalAnswer::refused(409, "another call")));
+    block(async {
+        let mut hook = start(&journal, "history = true", Vec::new()).await;
+        call_error(&mut hook, "c1").await;
+        assert_eq!(prepare_error(&mut hook).await, lost(&journal));
+    });
+    assert_eq!(journal.lines(), ["begin c1"]);
+}
+
+/// The new instance has no history yet, but knows that a call is missing,
+/// whether it ran or was replayed.
+#[test]
+fn a_hook_that_failed_during_a_tool_call_does_not_ask_for_the_history() {
+    let ran = FakeJournal::start();
+    let replayed = FakeJournal::start();
+    replayed.store("c1", stored_result(&"x".repeat(12 * 1024 * 1024), Value::Null));
+    for journal in [ran, replayed] {
+        block(async {
+            let mut hook = harness(journal.address(), "history = true", Vec::new())
+                .with_limits("memory_mb = 16".parse().unwrap())
+                .with_tool(tool("long", None), "x".repeat(6 * 1024 * 1024))
+                .start()
+                .await
+                .unwrap();
+            prepare(&mut hook).await.unwrap();
+            let failure = hook.call_tool(asked("c1", "long")).await.unwrap_err().to_string();
+            assert!(failure.contains("memory limit of 16 MiB"), "{failure}");
+            assert_eq!(prepare_error(&mut hook).await, lost(&journal));
+        });
+        assert_eq!(journal.lines(), ["history", "begin c1"]);
+    }
+}
+
+/// Prepares a request with the messages `now` and asks the model with it, as
+/// a driver does. Returns the messages it asked with.
+async fn turn(hook: &mut Running, now: &[Message]) -> Vec<Message> {
+    let request = hook.prepare(request(now.to_vec())).await.unwrap().unwrap();
+    let messages = request.messages.clone();
+    assert_eq!(hook.complete(request).await.unwrap(), [stop()]);
+    messages
+}
+
+/// Has `journal` give `messages` as the history, written with white space and
+/// an order of fields that this hook would not write.
+fn give_in_other_bytes(journal: &FakeJournal, messages: &Value) {
+    let given = in_other_bytes(messages);
+    journal.script(move |request| (request.function == "history").then(|| given.clone()));
+}
+
+fn in_other_bytes(messages: &Value) -> JournalAnswer {
+    let written = format!("{{\"messages\": {messages:#}}}");
+    assert!(written.contains("\n    \"parts\": ["), "{written}");
+    JournalAnswer::Status(200, written)
+}
+
+#[test]
+fn the_history_is_named_and_not_sent_back() {
+    let journal = FakeJournal::start();
+    give_in_other_bytes(&journal, &earlier());
+    block(async {
+        let mut hook = start(&journal, "history = true", vec![vec![stop()]; 2]).await;
+        turn(&mut hook, &[user("one")]).await;
+        turn(&mut hook, &[user("one"), said(Role::Assistant, "Done."), user("two")]).await;
+    });
+    assert_eq!(deltas(&journal), ["2+: user", "3+: assistant, user"]);
+    let calls = asked_for(&journal);
+    assert_eq!([setup(&calls[0]), setup(&calls[1])], [(true, true), (false, false)]);
+    for (call, count) in calls.iter().zip([3, 5]) {
+        assert!(!call.body.to_string().contains("before"), "{}", call.body);
+        assert_eq!(call.messages.len(), count);
+        assert_eq!(call.messages[..2], *earlier().as_array().unwrap());
+    }
+}
+
+/// A hook above the journal's place in the context stack changed the
+/// conversation: what is left of the history at its start is still named.
+#[test]
+fn a_history_that_was_changed_is_sent_from_the_change_on() {
+    let journal = FakeJournal::start();
+    give_in_other_bytes(&journal, &earlier());
+    block(async {
+        let mut hook = start(&journal, "history = true", vec![vec![stop()]; 9]).await;
+        let whole = prepare(&mut hook).await.unwrap().messages;
+        ask(&mut hook, &[whole[0].clone(), user("summary"), user("now")]).await;
+        ask(&mut hook, &[user("summary"), user("now")]).await;
+        // It stays a base, however many calls came since.
+        for text in ["a", "b", "c", "d"] {
+            ask(&mut hook, &[user(text)]).await;
+        }
+        ask(&mut hook, &whole).await;
+        // Nothing of it leads this one.
+        ask(&mut hook, &[&[user("e")], &whole[..]].concat()).await;
+    });
+    assert_eq!(
+        deltas(&journal),
+        [
+            "1+: user, user",
+            "0+: user, user",
+            "0+: user",
+            "0+: user",
+            "0+: user",
+            "0+: user",
+            "2+: user",
+            "0+: user, user, assistant, user",
+        ]
+    );
+    let calls = asked_for(&journal);
+    assert_eq!(texts(&calls[0]), ["before", "summary", "now"]);
+    assert_eq!(texts(&calls[7]), ["e", "before", "Yes.", "now"]);
+}
+
+/// Sent after all, the history has the bytes the service gave: the fake
+/// checks the chain over what it receives, and that is the same as before.
+#[test]
+fn a_history_the_service_has_forgotten_is_sent_in_its_own_bytes() {
+    let journal = FakeJournal::start();
+    give_in_other_bytes(&journal, &earlier());
+    block(async {
+        let mut hook = start(&journal, "history = true", vec![vec![stop()]; 2]).await;
+        let prepared = hook.prepare(request(vec![user("one")])).await.unwrap().unwrap();
+        journal.forget();
+        assert_eq!(hook.complete(prepared).await.unwrap(), [stop()]);
+        turn(&mut hook, &[user("one"), user("two")]).await;
+    });
+    assert_eq!(
+        journal.lines(),
+        [
+            "history",
+            "begin model/1",
+            "begin model/1",
+            "end model/1",
+            "begin model/2",
+            "end model/2"
+        ]
+    );
+    assert_eq!(deltas(&journal), ["2+: user", "0+: user, assistant, user", "3+: user"]);
+    let calls = asked_for(&journal);
+    let sha256 = |at: usize| &calls[at].body["input"]["messages"]["sha256"];
+    assert_eq!(sha256(0), sha256(1));
+    assert_eq!(setup(&calls[1]), (true, true));
+    assert_eq!(calls[1].messages[..2], *earlier().as_array().unwrap());
+}
+
+/// The results in a history are those of an earlier run. A call of this run
+/// may have the same id and the same result, and does not change how they are
+/// written.
+#[test]
+fn a_result_in_the_history_is_never_named() {
+    let journal = FakeJournal::start();
+    let result = json!({"type": "tool-result", "call-id": "c1",
+                        "content": [{"type": "text", "text": "buy milk"}], "is-error": false});
+    journal.set_history(json!([{"role": "tool", "parts": [result]}]));
+    block(async {
+        let mut hook = start(&journal, "history = true", vec![vec![stop()]; 3]).await;
+        let history = turn(&mut hook, &[user("now")]).await[0].clone();
+        ask(&mut hook, &[user("a"), history.clone()]).await;
+        let own = call(&mut hook, "c1", "read").await.unwrap();
+        assert_eq!(told(&own), history, "the same id and the same result");
+        let other = call(&mut hook, "c2", "read").await.unwrap();
+        ask(&mut hook, &[user("b"), history, told(&other)]).await;
+    });
+    let calls = asked_for(&journal);
+    assert_eq!(delta(&calls[0]), "1+: user");
+    assert_eq!(last_part(&calls[1]), result);
+    let new = &calls[2].body["input"]["messages"]["new"];
+    assert_eq!(new[1]["parts"][0], result);
+    assert_eq!(new[2]["parts"][0], reference("c2", "c2"));
+}
+
+/// A hook changed one result in a message of the history, so the message is
+/// this component's to write. The other result in it is equal to one this run
+/// has as well, which a new instance knows and the first did not.
+#[test]
+fn a_new_instance_writes_a_changed_history_as_the_first_did() {
+    let journal = FakeJournal::start();
+    let result = |id: &str, text: &str| json!({"type": "tool-result", "call-id": id, "content": [{"type": "text", "text": text}], "is-error": false});
+    journal.set_history(json!([{"role": "tool", "parts": [result("c1", "buy milk"), result("old", "long")]}]));
+    // The hook fails over a stored answer, once.
+    let large = json!([{"type": "text-delta", "text": "x".repeat(12 * 1024 * 1024)}]);
+    let first = std::sync::atomic::AtomicBool::new(true);
+    journal.script(move |request| {
+        let fails = request.line() == "begin model/3" && first.swap(false, std::sync::atomic::Ordering::SeqCst);
+        fails.then(|| JournalAnswer::replay(large.clone()))
+    });
+    let changed = |mut messages: Vec<Message>| {
+        let [_, Part::ToolResult(old)] = messages[0].parts.as_mut_slice() else {
+            panic!("{messages:?}");
+        };
+        old.content = vec![ResultPart::Text("short".into())];
+        messages
+    };
+    block(async {
+        for fails in [true, false] {
+            let mut hook = harness(journal.address(), "history = true", vec![vec![stop()]; 3])
+                .with_limits("memory_mb = 16".parse().unwrap())
+                .start()
+                .await
+                .unwrap();
+            let mut messages = changed(prepare(&mut hook).await.unwrap().messages);
+            ask(&mut hook, &messages).await;
+            messages.push(told(&call(&mut hook, "c1", "read").await.unwrap()));
+            messages.push(told(&call(&mut hook, "c2", "read").await.unwrap()));
+            ask(&mut hook, &messages).await;
+            messages.push(user("a"));
+            if fails {
+                assert_eq!(ask(&mut hook, &messages).await, [], "{}", hook.record());
+            }
+            assert_eq!(ask(&mut hook, &messages).await, [stop()]);
+        }
+    });
+    let calls = asked_for(&journal);
+    let keys: Vec<&str> = calls.iter().map(JournalRequest::key).collect();
+    let [one, two, three] = ["model/1", "model/2", "model/3"];
+    assert_eq!(keys, [one, two, three, three, one, two, three]);
+    // The new instance sent the message again.
+    assert_eq!(delta(&calls[3]), "0+: tool, user, tool, tool, user");
+    let new = &calls[3].body["input"]["messages"]["new"];
+    assert_eq!(
+        new[0]["parts"],
+        json!([result("c1", "buy milk"), result("old", "short")])
+    );
+    assert_eq!(
+        new[2]["parts"][0],
+        result("c1", "buy milk"),
+        "equal to that in the history"
+    );
+    assert_eq!(new[3]["parts"][0], reference("c2", "c2"));
+    let sha256 = |at: usize| &calls[at].body["input"]["messages"]["sha256"];
+    assert_eq!([sha256(0), sha256(1), sha256(3)], [sha256(4), sha256(5), sha256(6)]);
+}
+
+#[test]
+fn the_results_this_hook_adds_to_a_history_are_new() {
+    let journal = FakeJournal::start();
+    let call = json!({"type": "tool-call", "id": "a", "name": "read", "arguments": "{}"});
+    journal.set_history(json!([{"role": "assistant", "parts": [call]}]));
+    block(async {
+        let mut hook = start(&journal, "history = true", vec![vec![stop()]]).await;
+        turn(&mut hook, &[user("now")]).await;
+    });
+    assert_eq!(deltas(&journal), ["1+: tool, user"]);
+    let new = &asked_for(&journal)[0].messages[1];
+    assert_eq!(new["parts"][0]["content"][0]["text"], UNKNOWN);
+}
+
+/// The hook runs out of memory over a stored answer. The new instance asks
+/// for the history again, also when the request it gets was prepared by the
+/// one before: written in this hook's own bytes, the conversation would have
+/// another chain than in a rerun.
+#[test]
+fn a_new_instance_builds_on_the_history_it_is_given_again() {
+    for prepared_before in [false, true] {
+        let journal = FakeJournal::start();
+        let given = in_other_bytes(&earlier());
+        let large = json!([{"type": "text-delta", "text": "x".repeat(12 * 1024 * 1024)}]);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        journal.script(move |request| match request.line().as_str() {
+            "begin model/2" if first.swap(false, std::sync::atomic::Ordering::SeqCst) => {
+                Some(JournalAnswer::replay(large.clone()))
+            }
+            _ => (request.function == "history").then(|| given.clone()),
+        });
+        let now = [user("one"), user("two")];
+        block(async {
+            let mut hook = harness(journal.address(), "history = true", vec![vec![stop()]; 3])
+                .with_limits("memory_mb = 16".parse().unwrap())
+                .start()
+                .await
+                .unwrap();
+            turn(&mut hook, &now[..1]).await;
+            let prepared = hook.prepare(request(now.to_vec())).await.unwrap().unwrap();
+            assert_eq!(hook.complete(prepared.clone()).await.unwrap(), []);
+            if prepared_before {
+                assert_eq!(hook.complete(prepared).await.unwrap(), [stop()]);
+            } else {
+                turn(&mut hook, &now).await;
+            }
+        });
+        let asked = ["history", "begin model/2", "end model/2"];
+        assert_eq!(journal.lines()[4..], asked, "{prepared_before}");
+        assert_eq!(deltas(&journal), ["2+: user", "3+: user", "2+: user, user"]);
+
+        // A rerun, whose instance did not fail.
+        block(async {
+            let mut hook = start(&journal, "history = true", Vec::new()).await;
+            turn(&mut hook, &now[..1]).await;
+            turn(&mut hook, &now).await;
+        });
+        let calls = asked_for(&journal);
+        let sha256 = |at: usize| &calls[at].body["input"]["messages"]["sha256"];
+        assert_eq!([sha256(0), sha256(2)], [sha256(3), sha256(4)]);
+    }
+}
+
+#[test]
+fn a_model_call_without_the_history_it_needs_fails() {
+    let journal = FakeJournal::start();
+    journal.script(|request| (request.function == "history").then(|| JournalAnswer::refused(500, "the disk is full")));
+    block(async {
+        let mut hook = start(&journal, "history = true", vec![vec![stop()]]).await;
+        assert_eq!(
+            completion_error(&mut hook).await,
+            format!(
+                "the journal at {} did not give the history: it answered HTTP 500: the disk is full",
+                journal.url()
+            )
+        );
+        journal.script(|_| None);
+        assert_eq!(complete(&mut hook).await, [stop()]);
+    });
+    assert_eq!(journal.lines(), ["history", "history", "begin model/1", "end model/1"]);
+}
+
+/// The page's example of a call that builds on its example of a history is
+/// what the hook sends.
+#[test]
+fn the_call_after_the_history_of_the_protocol_page_is_as_it_says() {
+    let page = include_str!("../../../docs/10-journal-protocol.md");
+    let examples = page.split("```json\n").skip(1);
+    let examples: Vec<&str> = examples.map(|rest| rest.split("```").next().unwrap()).collect();
+    let find = |what: &str| *examples.iter().find(|example| example.contains(what)).unwrap();
+    let history = find("{\"messages\": [").to_string();
+    let call: Value = serde_json::from_str(find("\"count\":4")).unwrap();
+
+    let journal = FakeJournal::start();
+    journal.script(move |request| (request.function == "history").then(|| JournalAnswer::Status(200, history.clone())));
+    block(async {
+        let mut hook = start(&journal, "history = true", vec![vec![stop()]]).await;
+        let mut request = request(vec![user("Is the shop still open?")]);
+        request.system = vec!["You are a helpful assistant.".into()];
+        request.tools = vec![tool("read_file", Some("\"pure\""))];
+        request.tools[0].description = "Reads a file.".into();
+        request.params = vec![("max-tokens".into(), "1024".into())];
+        let prepared = hook.prepare(request).await.unwrap().unwrap();
+        assert_eq!(hook.complete(prepared).await.unwrap(), [stop()]);
+    });
+    // The hash of the input says that it is the same to the byte.
+    assert_eq!(asked_for(&journal)[0].body, call);
+}
+
 // ---- in sessions
 
 /// The fixture hooks around the entry `journal`, with `driver` and `input` as
@@ -1466,10 +2033,23 @@ fn agent_env(home: &TestHome) -> aw_data::ProcessEnv {
 /// aw's default hooks with the journal, the Anthropic model, a shell and a
 /// gate that allows every call.
 fn agent(home: &TestHome, journal: &FakeJournal, fake: &FakeAnthropic, terminal: &ScriptedTerminal) -> Run {
+    agent_with(home, journal, fake, terminal, "", "")
+}
+
+/// [`agent`] with `config` added to the journal's, and the entries `extra`
+/// at the end of the manifest.
+fn agent_with(
+    home: &TestHome,
+    journal: &FakeJournal,
+    fake: &FakeAnthropic,
+    terminal: &ScriptedTerminal,
+    config: &str,
+    extra: &str,
+) -> Run {
     let gate = hook("allow", "gate", "gate", "config = { decision = \"allow\" }");
     let manifest = format!(
-        "[aw]\nmanifest = 1\nremove = [\"gate\"]\n{}{}{gate}",
-        journal_hook(journal, ""),
+        "[aw]\nmanifest = 1\nremove = [\"gate\"]\n{}{}{gate}{extra}",
+        journal_hook(journal, config),
         model_and_shell(fake)
     );
     let env = agent_env(home);
@@ -1525,6 +2105,100 @@ fn a_second_run_goes_through_the_first_without_the_model_or_the_tools() {
         journal.lines()[begun.len()..],
         ["begin model/1", "begin toolu_09", "begin model/2"]
     );
+}
+
+/// The conversation a fake model was asked with, without the system prompt.
+fn conversation(request: &aw_test::Request) -> Vec<String> {
+    let transcript = request.transcript();
+    let lines = transcript
+        .lines()
+        .skip_while(|line| !line.starts_with("user: ") && !line.starts_with("assistant: "));
+    lines.map(str::to_string).collect()
+}
+
+/// aw's default context hook stands above the journal here, as it does in
+/// every manifest that keeps it.
+#[test]
+fn every_request_of_a_session_starts_with_the_history() {
+    let journal = FakeJournal::start();
+    journal.set_history(earlier());
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done"), Reply::fixture("done")]);
+    let terminal = ScriptedTerminal::chat(["one", "two"]).color(false);
+    agent_with(&home, &journal, &fake, &terminal, ", history = true", "").outcome();
+
+    let requests = fake.requests();
+    let before = [
+        "user: text \"before\"",
+        "assistant: text \"Yes.\"",
+        "user: text \"one\"",
+    ];
+    assert_eq!(conversation(&requests[0]), before);
+    let after = ["assistant: text \"Done.\"", "user: text \"two\""];
+    assert_eq!(conversation(&requests[1]), [&before[..], &after[..]].concat());
+
+    // The model calls are numbered from 1, and have the history in them.
+    assert_eq!(
+        journal.lines(),
+        [
+            "history",
+            "begin model/1",
+            "end model/1",
+            "begin model/2",
+            "end model/2"
+        ]
+    );
+    let messages = &journal.requests()[1].messages;
+    let mut expected = earlier();
+    let now = json!({"role": "user", "parts": [{"type": "text", "text": "one"}]});
+    expected.as_array_mut().unwrap().push(now);
+    assert_eq!(Value::Array(messages.clone()), expected);
+}
+
+#[test]
+fn a_session_without_its_history_ends_before_the_model_is_asked() {
+    let journal = FakeJournal::start();
+    journal.script(|_| Some(JournalAnswer::refused(500, "the disk is full")));
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    let terminal = ScriptedTerminal::chat(["go"]).one_shot();
+    let run = agent_with(&home, &journal, &fake, &terminal, ", history = true", "");
+    let error = run.result.unwrap_err().to_string();
+    let expected = format!(
+        "the journal at {} did not give the history: it answered HTTP 500: the disk is full",
+        journal.url()
+    );
+    assert!(error.contains(&expected), "{error}");
+    assert!(fake.requests().is_empty());
+    assert_eq!(journal.lines(), ["history"]);
+}
+
+/// Compaction replaces the messages of its session, so the history has to
+/// be put in after it.
+#[test]
+fn a_compacted_session_keeps_its_history() {
+    let journal = FakeJournal::start();
+    journal.set_history(earlier());
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::fixture("done"),
+        // The summary of the first turn.
+        Reply::fixture("done"),
+        Reply::fixture("done"),
+    ]);
+    let compact = format!(
+        "\n[[hook]]\nname = \"compact\"\nkind = \"context\"\npath = '{}'\nconfig = {{ threshold = 1, keep_turns = 1 }}\npermissions = {{ conversation = \"write\" }}\n",
+        component("aw-context-compact").display()
+    );
+    let terminal = ScriptedTerminal::chat(["one", "two"]).color(false);
+    agent_with(&home, &journal, &fake, &terminal, ", history = true", &compact).outcome();
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(!requests[1].transcript().contains("before"), "summarised");
+    let last = conversation(&requests[2]);
+    assert_eq!(last[..2], ["user: text \"before\"", "assistant: text \"Yes.\""]);
+    assert!(last[2].contains("Summary of the earlier conversation"), "{last:?}");
+    assert_eq!(last[3..], ["user: text \"two\""]);
 }
 
 #[test]

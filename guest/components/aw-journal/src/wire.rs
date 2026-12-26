@@ -2,8 +2,8 @@
 //! shapes of `conversation.jsonl`, with blobs inline. Writing gives the same
 //! bytes for the same value; reading refuses anything it does not know.
 
+use std::borrow::Cow;
 use std::io;
-
 use std::rc::Rc;
 
 use aw::{Effect, ModelEvent, Request, ToolResult};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 
-use crate::sent::{Accepted, Chain, Conversation, ModelCall, Named, hex};
+use crate::sent::{Accepted, Chain, Conversation, ModelCall, Named, Written, hex};
 
 /// Values of the SDK's open types that this version has no JSON for.
 const NOT_KNOWN: &str = "it holds data of a kind this version of the journal does not know";
@@ -67,6 +67,20 @@ struct ModelInput<'a> {
     meta: &'a [(String, String)],
 }
 
+/// The answer to a request for the history. Fields beside `messages` are
+/// ignored, as in the answer to `begin`; the messages are read strictly.
+#[derive(Deserialize)]
+struct History<'a> {
+    messages: Vec<Message<'a>>,
+}
+
+/// The same, each message as the bytes it came in.
+#[derive(Deserialize)]
+struct Given<'a> {
+    #[serde(borrow)]
+    messages: Vec<&'a RawValue>,
+}
+
 /// The conversation of a model call, without what the service has.
 #[derive(Serialize)]
 struct Messages {
@@ -84,13 +98,14 @@ struct Base {
     sha256: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Message<'a> {
     role: Role,
     parts: Vec<Part<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Role {
     User,
@@ -108,23 +123,24 @@ struct Spec<'a> {
     ext: &'a [(String, String)],
 }
 
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 enum Part<'a> {
     Text {
-        text: &'a str,
+        text: Cow<'a, str>,
     },
     ToolCall(Call),
     ToolResult(Told),
-    #[serde(rename = "tool-result")]
+    /// Only written: in a history each result has its content.
+    #[serde(rename = "tool-result", skip_deserializing)]
     Stored(Reference<'a>),
     Blob(Blob),
     Thinking {
-        text: &'a str,
-        signature: Option<&'a str>,
+        text: Cow<'a, str>,
+        signature: Option<Cow<'a, str>>,
     },
     RedactedThinking {
-        data: &'a str,
+        data: Cow<'a, str>,
     },
     Custom(Custom),
 }
@@ -137,15 +153,17 @@ struct Call {
     arguments: String,
 }
 
-/// A `tool-result` in a model call: what the model is told, so without the
-/// `status`, which is for the user and says `replayed` in a rerun.
-#[derive(Serialize)]
-#[serde(rename_all = "kebab-case")]
+/// A `tool-result` in a message: what the model is told, so written without
+/// the `status`, which is for the user and says `replayed` in a rerun.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Told {
     call_id: String,
     content: Vec<ResultPart>,
     is_error: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing)]
+    status: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ext: Vec<(String, String)>,
 }
 
@@ -168,11 +186,11 @@ impl Told {
     }
 }
 
-/// Finds the key of the stored result that a tool result equals, by its call
-/// id and what the model is told.
-trait Stored: FnMut(&str, &Told) -> Result<Option<String>, String> {}
+/// Finds the key of the stored result that a tool result equals, by the result
+/// and what the model is told of it.
+trait Stored: FnMut(&ToolResult, &Told) -> Result<Option<String>, String> {}
 
-impl<F: FnMut(&str, &Told) -> Result<Option<String>, String>> Stored for F {}
+impl<F: FnMut(&ToolResult, &Told) -> Result<Option<String>, String>> Stored for F {}
 
 /// Hashes what is written to it.
 struct Hashing(Sha256);
@@ -188,16 +206,15 @@ impl io::Write for Hashing {
     }
 }
 
-impl Outcome {
-    /// What the model is told of it, and its `status`.
-    fn split(self) -> (Told, Option<String>) {
-        let told = Told {
-            call_id: self.call_id,
-            content: self.content,
-            is_error: self.is_error,
-            ext: self.ext,
-        };
-        (told, self.status)
+impl From<Outcome> for Told {
+    fn from(outcome: Outcome) -> Self {
+        Self {
+            call_id: outcome.call_id,
+            content: outcome.content,
+            is_error: outcome.is_error,
+            status: outcome.status,
+            ext: outcome.ext,
+        }
     }
 }
 
@@ -319,29 +336,46 @@ pub(crate) struct Asking {
 }
 
 /// The `begin` for the completion of `req`, without what the service has of
-/// the `accepted` calls. `stored` finds the tool call whose stored result is
-/// the one of the call with this id and digest.
+/// the `accepted` calls and of the `history` it gave. `stored` finds the tool
+/// call whose stored result is the one of the call with this id and digest.
 pub(crate) fn begin_model(
     key: &str,
     req: &Request,
     accepted: &Accepted,
+    history: Option<&Conversation>,
     mut stored: impl FnMut(&str, &str) -> Option<String>,
 ) -> Result<Asking, String> {
-    let mut messages = accepted.base(&req.messages);
+    let mut messages = accepted.base(&req.messages, history);
     let base = (messages.len() > 0).then(|| Base {
         count: messages.len(),
         sha256: messages.chain().hex(),
     });
     let mut new = Vec::new();
     for added in req.messages.iter().skip(messages.len()) {
-        let mut named = Vec::new();
-        let written = message(added, &mut |id: &str, told: &Told| {
-            let key = stored(id, &told.digest()?);
-            named.push(key.clone());
-            Ok(key)
-        })?;
-        messages.push(added, named, written.get().as_bytes());
-        new.push(written);
+        // A message of the history stays that also where it is not part of a
+        // base, and its results are never named: they are not of this run. So
+        // it has the same bytes at any time. Nor is a result named that is
+        // equal to one of them: when a hook changed the message around it,
+        // nothing tells the two apart, and whether this run has such a result
+        // depends on when the message is written.
+        let (json, written) = match history.and_then(|history| history.given(added)) {
+            Some(given) => ((*given).to_owned(), Written::Given(given)),
+            None => {
+                let mut named = Vec::new();
+                let json = message(added, &mut |result: &ToolResult, told: &Told| {
+                    let key = if history.is_some_and(|history| history.has_result(result)) {
+                        None
+                    } else {
+                        stored(&result.call_id, &told.digest()?)
+                    };
+                    named.push(key.clone());
+                    Ok(key)
+                })?;
+                (json, Written::Here(named))
+            }
+        };
+        messages.push(added.clone(), written, &json);
+        new.push(json);
     }
     let (system, new_system) = match accepted.system(&req.system) {
         Some(known) => (known, None),
@@ -372,9 +406,14 @@ pub(crate) fn begin_whole(key: &str, req: &Request, call: &ModelCall) -> Result<
 
 /// All messages, as they were written before.
 fn written(messages: &Conversation) -> Result<Vec<Box<RawValue>>, String> {
-    let again = |(sent, stored): (&aw::Message, &[Option<String>])| {
-        let mut stored = stored.iter();
-        message(sent, &mut |_: &str, _: &Told| Ok(stored.next().cloned().flatten()))
+    let again = |(sent, written): (&aw::Message, &Written)| match written {
+        Written::Here(stored) => {
+            let mut stored = stored.iter();
+            message(sent, &mut |_: &ToolResult, _: &Told| {
+                Ok(stored.next().cloned().flatten())
+            })
+        }
+        Written::Given(json) => Ok((**json).to_owned()),
     };
     messages.iter().map(again).collect()
 }
@@ -454,8 +493,8 @@ pub(crate) fn end_tool(key: &str, result: &ToolResult) -> Result<(Vec<u8>, Strin
         output: outcome(result)?,
     };
     let body = write(&end)?;
-    let (told, _) = end.output.split();
-    Ok((body, told.digest()?))
+    let digest = Told::from(end.output).digest()?;
+    Ok((body, digest))
 }
 
 /// The body of `end` for a model call that was asked with the conversation
@@ -472,9 +511,52 @@ pub(crate) fn end_model(key: &str, asked: Chain, events: &[ModelEvent]) -> Resul
 /// The tool result a stored `output` is, and its digest.
 pub(crate) fn read_result(output: &str) -> Result<(ToolResult, String), String> {
     let stored: Outcome = serde_json::from_str(output).map_err(|error| error.to_string())?;
-    let (stored, status) = stored.split();
-    let digest = stored.digest()?;
-    let parts = stored
+    let told = Told::from(stored);
+    let digest = told.digest()?;
+    Ok((result(told), digest))
+}
+
+/// The history that the `body` of an answer has, in the bytes it came in.
+pub(crate) fn read_history(body: &[u8]) -> Result<Conversation, String> {
+    // Read as a whole first, so that an error says where in `body` it is.
+    let History { messages } = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    let given: Given = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    let mut history = Conversation::default();
+    for (message, json) in messages.into_iter().zip(given.messages) {
+        history.push(read_message(message)?, Written::Given(json.to_owned().into()), json);
+    }
+    Ok(history)
+}
+
+fn read_message(message: Message<'_>) -> Result<aw::Message, String> {
+    let role = match message.role {
+        Role::User => aw::Role::User,
+        Role::Assistant => aw::Role::Assistant,
+        Role::Tool => aw::Role::Tool,
+    };
+    let parts = message.parts.into_iter().map(read_part);
+    Ok(aw::Message::new(role, parts.collect::<Result<_, _>>()?))
+}
+
+fn read_part(part: Part<'_>) -> Result<aw::Part, String> {
+    Ok(match part {
+        Part::Text { text } => aw::Part::Text(text.into_owned()),
+        Part::ToolCall(call) => aw::Part::ToolCall(aw::ToolCall::new(call.id, call.name, call.arguments)),
+        Part::ToolResult(told) => aw::Part::ToolResult(result(told)),
+        Part::Blob(blob) => aw::Part::Blob(aw::Blob::new(blob.mime, blob.data)),
+        Part::Thinking { text, signature } => {
+            let mut thinking = aw::Thinking::new(text);
+            thinking.signature = signature.map(Cow::into_owned);
+            aw::Part::Thinking(thinking)
+        }
+        Part::RedactedThinking { data } => aw::Part::RedactedThinking(data.into_owned()),
+        Part::Custom(custom) => aw::Part::Custom(aw::Custom::new(custom.kind, custom.data)),
+        Part::Stored(_) => return Err(NOT_KNOWN.to_string()),
+    })
+}
+
+fn result(told: Told) -> ToolResult {
+    let parts = told
         .content
         .into_iter()
         .map(|part| match part {
@@ -483,11 +565,11 @@ pub(crate) fn read_result(output: &str) -> Result<(ToolResult, String), String> 
             ResultPart::Custom(custom) => aw::ResultPart::Custom(aw::Custom::new(custom.kind, custom.data)),
         })
         .collect();
-    let mut result = ToolResult::new(stored.call_id, parts);
-    result.is_error = stored.is_error;
-    result.status = status;
-    result.ext = stored.ext;
-    Ok((result, digest))
+    let mut result = ToolResult::new(told.call_id, parts);
+    result.is_error = told.is_error;
+    result.status = told.status;
+    result.ext = told.ext;
+    result
 }
 
 /// The model's events a stored `output` is.
@@ -526,7 +608,8 @@ pub(crate) fn read_events(output: &str) -> Result<Vec<ModelEvent>, String> {
 }
 
 /// `message` as the service is sent it. Its bytes are what the chain is made
-/// of, so a message of a conversation is written here and nowhere else.
+/// of, so a message of a conversation is written here and nowhere else, but
+/// for those of the history, which the service wrote.
 fn message(message: &aw::Message, stored: &mut impl Stored) -> Result<Box<RawValue>, String> {
     let role = match message.role {
         aw::Role::User => Role::User,
@@ -544,11 +627,11 @@ fn message(message: &aw::Message, stored: &mut impl Stored) -> Result<Box<RawVal
 
 fn part<'a>(part: &'a aw::Part, stored: &mut impl Stored) -> Result<Part<'a>, String> {
     Ok(match part {
-        aw::Part::Text(text) => Part::Text { text },
+        aw::Part::Text(text) => Part::Text { text: text.into() },
         aw::Part::ToolCall(asked) => Part::ToolCall(call(asked)),
         aw::Part::ToolResult(result) => {
-            let (told, _) = outcome(result)?.split();
-            match stored(&result.call_id, &told)? {
+            let told = Told::from(outcome(result)?);
+            match stored(result, &told)? {
                 Some(stored) => Part::Stored(Reference {
                     call_id: &result.call_id,
                     stored,
@@ -558,10 +641,10 @@ fn part<'a>(part: &'a aw::Part, stored: &mut impl Stored) -> Result<Part<'a>, St
         }
         aw::Part::Blob(data) => Part::Blob(blob(data)),
         aw::Part::Thinking(thinking) => Part::Thinking {
-            text: &thinking.text,
-            signature: thinking.signature.as_deref(),
+            text: Cow::from(&thinking.text),
+            signature: thinking.signature.as_deref().map(Cow::from),
         },
-        aw::Part::RedactedThinking(data) => Part::RedactedThinking { data },
+        aw::Part::RedactedThinking(data) => Part::RedactedThinking { data: data.into() },
         aw::Part::Custom(data) => Part::Custom(custom(data)),
         _ => return Err(NOT_KNOWN.to_string()),
     })
@@ -662,6 +745,7 @@ mod tests {
     use aw::{Message as SdkMessage, Part as SdkPart, ResultPart as SdkResultPart, ToolCall, ToolSpec};
 
     use super::*;
+    use crate::sent::Chain;
 
     fn text(body: Result<Vec<u8>, String>) -> String {
         String::from_utf8(body.unwrap()).unwrap()
@@ -669,7 +753,7 @@ mod tests {
 
     /// The `begin` of a call, for a service that has no result.
     fn begin(key: &str, req: &Request, accepted: &Accepted) -> (String, ModelCall) {
-        let Asking { body, call, whole } = begin_model(key, req, accepted, |_, _| None).unwrap();
+        let Asking { body, call, whole } = begin_model(key, req, accepted, None, |_, _| None).unwrap();
         let all = text(begin_whole(key, req, &call));
         assert_eq!(messages(&all)["sha256"], messages(&text(Ok(body.clone())))["sha256"]);
         assert_eq!(whole, all.as_bytes() == body);
@@ -882,10 +966,10 @@ mod tests {
         let accepted = Accepted::default();
         let mut req = Request::new(vec![result("c1"), result("c2")]);
         let stored = |id: &str, _: &str| (id == "c1").then(|| "c1".to_string());
-        accepted.add(begin_model("model/1", &req, &accepted, stored).unwrap().call);
+        accepted.add(begin_model("model/1", &req, &accepted, None, stored).unwrap().call);
         req.messages.push(result("c3"));
         let all = |id: &str, _: &str| Some(id.to_string());
-        let asking = begin_model("model/2", &req, &accepted, all).unwrap();
+        let asking = begin_model("model/2", &req, &accepted, None, all).unwrap();
         assert!(!asking.whole);
         let delta = messages(&text(Ok(asking.body)));
         let whole = messages(&text(begin_whole("model/2", &req, &asking.call)));
@@ -901,7 +985,7 @@ mod tests {
         let (_, digest) = end_tool("c1#2", &result.clone().with_status("exit 0")).unwrap();
         let written = |result: ToolResult| {
             let req = Request::new(vec![SdkMessage::tool_results([result])]);
-            let asking = begin_model("model/2", &req, &Accepted::default(), |id, asked| {
+            let asking = begin_model("model/2", &req, &Accepted::default(), None, |id, asked| {
                 (id == "c1" && asked == digest).then(|| "c1#2".to_string())
             });
             messages(&text(asking.map(|asking| asking.body)))["new"][0]["parts"][0].to_string()
@@ -1002,6 +1086,107 @@ mod tests {
         .with_ext("k", "2");
         let (body, digest) = end_tool("c", &rich).unwrap();
         assert_eq!(read_result(&output(Ok(body))), Ok((rich, digest)));
+    }
+
+    /// A history of every kind of part.
+    const HISTORY: &str = concat!(
+        r#"{"messages":[{"role":"user","parts":[{"type":"text","text":"hi"},{"type":"blob","mime":"image/png","data":"AQID"}]},"#,
+        r#"{"role":"assistant","parts":[{"type":"thinking","text":"hm","signature":"sig"},{"type":"thinking","text":"so","signature":null},{"type":"redacted-thinking","data":"enc"},{"type":"tool-call","id":"c1","name":"t","arguments":"{\"a\":1}"}]},"#,
+        r#"{"role":"tool","parts":[{"type":"tool-result","call-id":"c1","content":[{"type":"text","text":"ok"},{"type":"blob","mime":"a/b","data":"/w=="}],"is-error":true,"ext":[["x.y","true"]]}]},"#,
+        r#"{"role":"user","parts":[{"type":"custom","custom-type":"c.d","data":"{}"}]}]}"#,
+    );
+
+    /// The messages and the chain of the history `body`.
+    fn read(body: &str) -> Result<(Vec<SdkMessage>, String), String> {
+        let history = read_history(body.as_bytes())?;
+        let messages = history.iter().map(|(message, _)| message.clone()).collect();
+        Ok((messages, history.chain().hex()))
+    }
+
+    #[test]
+    fn a_history_is_read_as_the_messages_of_a_model_call_are_written() {
+        let (messages, chain) = read(HISTORY).unwrap();
+        assert_eq!(messages.len(), 4);
+        let (body, all) = first("model/1", &Request::new(messages.clone()));
+        let written = HISTORY.strip_prefix(r#"{"messages":["#).unwrap();
+        let written = written.strip_suffix("]}").unwrap();
+        assert!(body.contains(written), "{body}");
+        assert_eq!(chain, all.messages.chain().hex(), "the same bytes");
+        assert_eq!(read(r#"{"messages":[]}"#), Ok((Vec::new(), "0".repeat(64))));
+        // What a service adds beside the messages is ignored.
+        let more = HISTORY.replacen(r#"{"messages""#, r#"{"run":{"n":[2]},"messages""#, 1);
+        assert_eq!(read(&more), Ok((messages, chain)));
+        // `conversation.jsonl` and the output of a tool call have a status.
+        let with_status = HISTORY.replace(r#""is-error":true"#, r#""is-error":true,"status":"exit 1""#);
+        let (with_status, _) = read(&with_status).unwrap();
+        assert_eq!(first("model/1", &Request::new(with_status)).0, body);
+    }
+
+    /// The service may write the history as it likes, and hashes what it
+    /// wrote. Where a message of it is sent, it has those bytes.
+    #[test]
+    fn the_history_keeps_the_bytes_the_service_wrote() {
+        let one = r#"{ "parts": [{"text": "\u0061",
+            "type": "text"}], "role": "user" }"#;
+        let two = r#"{"role":"tool","parts":[{"type":"tool-result","call-id":"c","is-error":false,"content":[],"status":"ok"}]}"#;
+        let history = read_history(format!(" {{\"messages\" : [ {one} ,\n{two}\n] }}\n").as_bytes()).unwrap();
+        let mut req = Request::new(history.iter().map(|(message, _)| message.clone()).collect());
+        req.messages.push(SdkMessage::user("b"));
+        assert_eq!(req.messages[0], SdkMessage::user("a"));
+        // Also a stored result that is equal is not named in its place.
+        let begin = |req: &Request| {
+            begin_model("model/1", req, &Accepted::default(), Some(&history), |id, _| {
+                Some(id.to_string())
+            })
+            .unwrap()
+        };
+        let asking = begin(&req);
+        assert!(!asking.whole);
+        let three = r#"{"role":"user","parts":[{"type":"text","text":"b"}]}"#;
+        let given = Chain::default().then(one.as_bytes()).then(two.as_bytes());
+        let all = given.then(three.as_bytes()).hex();
+        let base = given.hex();
+        let body = text(Ok(asking.body));
+        let sent = format!(r#""messages":{{"base":{{"count":2,"sha256":"{base}"}},"new":[{three}],"sha256":"{all}"}}"#);
+        assert!(body.contains(&sent), "{body}");
+        let body = text(begin_whole("model/1", &req, &asking.call));
+        let sent = format!(r#""messages":{{"base":null,"new":[{one},{two},{three}],"sha256":"{all}"}}"#);
+        assert!(body.contains(&sent), "{body}");
+        // Another message stands before it.
+        req.messages.remove(0);
+        let chain = Chain::default().then(two.as_bytes()).then(three.as_bytes()).hex();
+        let sent = format!(r#""messages":{{"base":null,"new":[{two},{three}],"sha256":"{chain}"}}"#);
+        let body = text(Ok(begin(&req).body));
+        assert!(body.contains(&sent), "{body}");
+    }
+
+    #[test]
+    fn a_history_with_anything_unknown_is_refused_whole() {
+        for (from, to, reason) in [
+            (
+                r#""type":"text","text":"hi""#,
+                r#""type":"video","text":"hi""#,
+                "unknown variant `video`",
+            ),
+            (r#""text":"hi""#, r#""text":"hi","lang":"en""#, "unknown field `lang`"),
+            (r#""data":"enc""#, r#""data":"enc","n":1"#, "unknown field `n`"),
+            (r#""name":"t""#, r#""name":"t","n":1"#, "unknown field `n`"),
+            (r#""call-id":"c1""#, r#""call-id":"c1","n":1"#, "unknown field `n`"),
+            (r#""data":"AQID""#, r#""sha256":"00""#, "unknown field `sha256`"),
+            // Each result has its content: this run has no call it stands for.
+            (
+                r#""call-id":"c1","#,
+                r#""call-id":"c1","stored":"c1","#,
+                "unknown field `stored`",
+            ),
+            (r#"{"role":"user""#, r#"{"at":1,"role":"user""#, "unknown field `at`"),
+            (r#""role":"user""#, r#""role":"system""#, "unknown variant `system`"),
+            (r#"{"messages""#, r#"{"message""#, "missing field `messages`"),
+        ] {
+            assert!(HISTORY.contains(from), "{from}");
+            let error = read(&HISTORY.replacen(from, to, 1)).unwrap_err();
+            assert!(error.contains(reason), "{to}: {error}");
+        }
     }
 
     #[test]

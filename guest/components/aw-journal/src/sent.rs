@@ -1,5 +1,6 @@
-//! What the service has of the model calls it accepted, so that the next one
-//! sends only what is new, and the chain that names their messages.
+//! What the service has of the model calls it accepted and of the history it
+//! gave, so that the next call sends only what is new, and the chain that names
+//! their messages.
 //!
 //! The messages themselves are kept, not only their hashes: to find what a
 //! call has in common with an earlier one by hash, all of its messages would
@@ -9,7 +10,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aw::{Message, Part, ToolSpec};
+use aw::{Message, Part, ToolResult, ToolSpec};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 /// The chain over some messages: 32 zero bytes over none, and with each
@@ -35,14 +37,22 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A message of a model call.
+/// A message of a model call or of the history.
 struct Sent {
     message: Message,
-    /// For each tool result in it, the key of the stored result it was named
-    /// by. It is written that way again, so that it stays the same message.
-    stored: Vec<Option<String>>,
+    written: Written,
     /// The chain up to this message, as it was written.
     chain: Chain,
+}
+
+/// How a message was written. It is written that way again, so that it stays
+/// the same message.
+pub(crate) enum Written {
+    /// By this component. For each tool result in the message, the key of the
+    /// stored result it was named by.
+    Here(Vec<Option<String>>),
+    /// By the service, as a message of the history: these are its bytes.
+    Given(Rc<RawValue>),
 }
 
 /// How many conversations, and how many values of `system` and `tools`,
@@ -69,12 +79,14 @@ pub(crate) struct Named<T> {
 }
 
 impl Accepted {
-    /// The first of `messages`, as many as one accepted call began with.
-    pub(crate) fn base(&self, messages: &[Message]) -> Conversation {
+    /// The first of `messages`, as many as one accepted call, or the
+    /// `history` this run has, began with.
+    pub(crate) fn base(&self, messages: &[Message], history: Option<&Conversation>) -> Conversation {
         let calls = self.calls.borrow();
-        let shared = calls.iter().map(|call| (call.messages.shared_with(messages), call));
+        let known = history.into_iter().chain(calls.iter().map(|call| &call.messages));
+        let shared = known.map(|known| (known.shared_with(messages), known));
         let longest = shared.max_by_key(|(count, _)| *count);
-        let sent = longest.map(|(count, call)| call.messages.0.iter().take(count).cloned());
+        let sent = longest.map(|(count, known)| known.0.iter().take(count).cloned());
         Conversation(sent.into_iter().flatten().collect())
     }
 
@@ -113,7 +125,8 @@ pub(crate) struct ModelCall {
     pub(crate) messages: Conversation,
 }
 
-/// The messages of a model call.
+/// The messages of a model call, or the history.
+#[derive(Default)]
 pub(crate) struct Conversation(Vec<Rc<Sent>>);
 
 impl Conversation {
@@ -121,9 +134,24 @@ impl Conversation {
         self.0.len()
     }
 
-    /// Each message, with the keys of the stored results in it.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Message, &[Option<String>])> {
-        self.0.iter().map(|sent| (&sent.message, sent.stored.as_slice()))
+    /// Each message, with how it was written.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Message, &Written)> {
+        self.0.iter().map(|sent| (&sent.message, &sent.written))
+    }
+
+    /// The bytes the service gave a message equal to `message` in, when this
+    /// is the history. The first of several, so that it is always the same.
+    pub(crate) fn given(&self, message: &Message) -> Option<Rc<RawValue>> {
+        self.0.iter().find_map(|sent| match &sent.written {
+            Written::Given(bytes) if same(&sent.message, message) => Some(Rc::clone(bytes)),
+            _ => None,
+        })
+    }
+
+    /// Whether one of the messages has a result equal to `result`.
+    pub(crate) fn has_result(&self, result: &ToolResult) -> bool {
+        let mut parts = self.0.iter().flat_map(|sent| &sent.message.parts);
+        parts.any(|part| matches!(part, Part::ToolResult(other) if same_result(other, result)))
     }
 
     /// The chain over all messages.
@@ -131,12 +159,14 @@ impl Conversation {
         self.0.last().map(|sent| sent.chain).unwrap_or_default()
     }
 
-    /// Adds `message`, which is written as `bytes`, with a reference to each
-    /// of `stored`.
-    pub(crate) fn push(&mut self, message: &Message, stored: Vec<Option<String>>, bytes: &[u8]) {
-        let chain = self.chain().then(bytes);
-        let message = message.clone();
-        self.0.push(Rc::new(Sent { message, stored, chain }));
+    /// Adds `message`, whose bytes are `json`.
+    pub(crate) fn push(&mut self, message: Message, written: Written, json: &RawValue) {
+        let chain = self.chain().then(json.get().as_bytes());
+        self.0.push(Rc::new(Sent {
+            message,
+            written,
+            chain,
+        }));
     }
 
     /// Whether it begins with all of `other`.
@@ -158,19 +188,21 @@ fn same(one: &Message, other: &Message) -> bool {
     one.role == other.role
         && one.parts.len() == other.parts.len()
         && one.parts.iter().zip(&other.parts).all(|pair| match pair {
-            (Part::ToolResult(one), Part::ToolResult(other)) => {
-                one.call_id == other.call_id
-                    && one.is_error == other.is_error
-                    && one.ext == other.ext
-                    && one.content == other.content
-            }
+            (Part::ToolResult(one), Part::ToolResult(other)) => same_result(one, other),
             (one, other) => one == other,
         })
 }
 
+fn same_result(one: &ToolResult, other: &ToolResult) -> bool {
+    one.call_id == other.call_id
+        && one.is_error == other.is_error
+        && one.ext == other.ext
+        && one.content == other.content
+}
+
 #[cfg(test)]
 mod tests {
-    use aw::ToolResult;
+    use serde_json::value::to_raw_value;
 
     use super::*;
 
@@ -191,9 +223,10 @@ mod tests {
     }
 
     fn conversation(messages: &[Message]) -> Conversation {
-        let mut all = Conversation(Vec::new());
+        let mut all = Conversation::default();
         for message in messages {
-            all.push(message, Vec::new(), format!("{message:?}").as_bytes());
+            let json = to_raw_value(&format!("{message:?}")).unwrap();
+            all.push(message.clone(), Written::Here(Vec::new()), &json);
         }
         all
     }
@@ -254,7 +287,7 @@ mod tests {
     fn the_base_is_the_longest_beginning_of_a_kept_call() {
         let calls = Accepted::default();
         let base = |texts: &[&str]| {
-            let base = calls.base(&users(texts));
+            let base = calls.base(&users(texts), None);
             assert_eq!(base.chain(), conversation(&users(&texts[..base.len()])).chain());
             base.len()
         };
@@ -284,13 +317,53 @@ mod tests {
         accept(&calls, &main[..5], "s");
         accept(&calls, &[], "s");
         assert_eq!(calls.calls.borrow().len(), 4);
-        assert_eq!(calls.base(&users(&main)).len(), 10);
-        assert_eq!(calls.base(&users(&["side"])).len(), 1);
+        assert_eq!(calls.base(&users(&main), None).len(), 10);
+        assert_eq!(calls.base(&users(&["side"]), None).len(), 1);
         for other in ["1", "2", "3", "4"] {
             accept(&calls, &[other], "s");
         }
         assert_eq!(calls.calls.borrow().len(), KEPT);
-        assert_eq!(calls.base(&users(&["side"])).len(), 0, "a fifth pushes the first out");
+        assert_eq!(
+            calls.base(&users(&["side"]), None).len(),
+            0,
+            "a fifth pushes the first out"
+        );
+    }
+
+    /// The history of these texts, each written as `<text> <n>`.
+    fn history(texts: &[&str]) -> Conversation {
+        let mut all = Conversation::default();
+        for (n, text) in texts.iter().enumerate() {
+            let json: Rc<RawValue> = to_raw_value(&format!("{text} {n}")).unwrap().into();
+            all.push(Message::user(*text), Written::Given(Rc::clone(&json)), &json);
+        }
+        all
+    }
+
+    #[test]
+    fn the_history_is_a_base_as_long_as_the_instance_lives() {
+        let (given, calls) = (history(&["a", "b"]), Accepted::default());
+        let base = |texts: &[&str]| {
+            let base = calls.base(&users(texts), Some(&given));
+            (base.len(), base.chain())
+        };
+        assert_eq!(base(&["a", "b", "c"]), (2, given.chain()));
+        for other in ["1", "2", "3", "4", "5"] {
+            accept(&calls, &[other], "s");
+        }
+        assert_eq!(base(&["a", "b", "c"]), (2, given.chain()));
+        assert_eq!(base(&["a", "c"]), (1, history(&["a"]).chain()));
+        assert_eq!(base(&["b"]).0, 0);
+    }
+
+    #[test]
+    fn a_message_of_the_history_is_found_with_its_bytes() {
+        let given = history(&["a", "b", "a"]);
+        let bytes = |text: &str| given.given(&Message::user(text)).map(|json| json.get().to_string());
+        assert_eq!(bytes("a").as_deref(), Some("\"a 0\""), "the first of two");
+        assert_eq!(bytes("b").as_deref(), Some("\"b 1\""));
+        assert_eq!(bytes("c"), None);
+        assert!(conversation(&users(&["a"])).given(&Message::user("a")).is_none());
     }
 
     #[test]
