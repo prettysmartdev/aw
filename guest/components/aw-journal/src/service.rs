@@ -34,6 +34,9 @@ const FINAL: [u16; 2] = [401, 409];
 const MAX_REFUSAL: usize = 64 * 1024;
 const MAX_REASON: usize = 1000;
 
+/// What an error shows in place of the token.
+const REDACTED: &str = "<redacted>";
+
 /// The service, as the hook's config names it.
 pub(crate) struct Service {
     url: String,
@@ -115,6 +118,9 @@ impl Service {
     /// The error for a call that did not run because the output stored for
     /// it cannot be read.
     pub(crate) fn unreadable(&self, key: &str, reason: &str) -> String {
+        // The reason quotes the output, and the key can come from a replayed
+        // answer.
+        let (key, reason) = (self.shown(key), self.shown(reason));
         format!(
             "the call did not run, because the output the journal at {} has for {key} cannot be read by this aw: {reason}",
             self.url
@@ -130,8 +136,9 @@ impl Service {
     /// The error for a history that was given but cannot be read.
     pub(crate) fn unreadable_history(&self, reason: &str) -> String {
         format!(
-            "the history the journal at {} gave cannot be read by this aw: {reason}",
-            self.url
+            "the history the journal at {} gave cannot be read by this aw: {}",
+            self.url,
+            self.shown(reason)
         )
     }
 
@@ -139,20 +146,42 @@ impl Service {
     /// The error is a whole message.
     pub(crate) async fn history(&self) -> Result<Vec<u8>, String> {
         let request = http::Request::get(format!("{}/v1/history", self.url));
-        let answer = async { self.send(request).await?.bytes().await.map_err(unsent) };
+        let answer = async {
+            self.send(request)
+                .await?
+                .bytes()
+                .await
+                .map_err(|error| self.unsent(error))
+        };
         self.within(self.timeout, answer)
             .await
             .map_err(|failure| self.no_history(&failure))
     }
 
+    /// The failure of a request that got no whole answer.
+    fn unsent(&self, error: http::HttpError) -> Failure {
+        Failure::Unsent(self.shown(&error.to_string()))
+    }
+
+    /// `said`, which has something the service sent, as an error shows it.
+    fn shown(&self, said: &str) -> String {
+        without_token(said, self.token.as_ref())
+    }
+
     /// Asks whether a call may run. The error is a whole message.
     pub(crate) async fn begin(&self, body: Vec<u8>) -> Result<Begun, String> {
-        let answer = async { self.post("begin", body).await?.bytes().await.map_err(unsent) };
+        let answer = async {
+            self.post("begin", body)
+                .await?
+                .bytes()
+                .await
+                .map_err(|error| self.unsent(error))
+        };
         let answer = self
             .within(self.timeout, answer)
             .await
             .map_err(|failure| self.not_begun(&failure.to_string()))?;
-        read_answer(&answer).map_err(|reason| self.not_begun(&reason))
+        read_answer(&answer).map_err(|reason| self.not_begun(&self.shown(&reason)))
     }
 
     /// Stores an output, trying again while the timeout lasts, unless the
@@ -202,7 +231,7 @@ impl Service {
         if let Some(token) = &self.token {
             request = request.header("authorization", format!("Bearer {}", token.expose()));
         }
-        let response = request.send().await.map_err(unsent)?;
+        let response = request.send().await.map_err(|error| self.unsent(error))?;
         let status = response.status();
         let mut body = response.into_body();
         if (200..300).contains(&status) {
@@ -219,12 +248,23 @@ impl Service {
     }
 }
 
-fn unsent(error: http::HttpError) -> Failure {
-    Failure::Unsent(error.to_string())
+/// `said` without the token, should the service repeat it: as it is, and as
+/// it stands in a quoted text, where some characters are escaped.
+fn without_token(said: &str, token: Option<&Secret<String>>) -> String {
+    let Some(token) = token.map(Secret::expose).filter(|token| !token.is_empty()) else {
+        return said.to_string();
+    };
+    let quoted = format!("{token:?}");
+    let quoted = quoted.strip_prefix('"').and_then(|text| text.strip_suffix('"'));
+    let escaped = token.escape_debug().to_string();
+    [quoted.unwrap_or_default(), &escaped, token]
+        .into_iter()
+        .filter(|form| !form.is_empty())
+        .fold(said.to_string(), |said, form| said.replace(form, REDACTED))
 }
 
-/// What a refusal says: its status, and the `error` of its body. The token
-/// is taken out, should the service repeat it.
+/// What a refusal says: its status, and the `error` of its body, without the
+/// token.
 fn refusal(status: u16, body: &[u8], token: Option<&Secret<String>>) -> String {
     #[derive(Deserialize)]
     struct Refusal {
@@ -233,11 +273,7 @@ fn refusal(status: u16, body: &[u8], token: Option<&Secret<String>>) -> String {
     let Ok(Refusal { error }) = serde_json::from_slice(body) else {
         return format!("it answered HTTP {status}");
     };
-    let mut error = error;
-    if let Some(token) = token.map(Secret::expose).filter(|token| !token.is_empty()) {
-        error = error.replace(token.as_str(), "<redacted>");
-    }
-    let error = error.replace(char::is_control, " ");
+    let error = without_token(&error, token).replace(char::is_control, " ");
     let error = error.trim();
     if error.is_empty() {
         return format!("it answered HTTP {status}");
@@ -556,6 +592,47 @@ mod tests {
         let long = said(&format!(r#"{{"error":"{}"}}"#, "é".repeat(2000)));
         assert_eq!(long.chars().count(), "it answered HTTP 409: ".len() + MAX_REASON + 1);
         assert!(long.ends_with("é…"));
+    }
+
+    #[test]
+    fn no_text_of_the_service_shows_the_token() {
+        for token in ["t0k3n", r#"t0"k3'n\"#, r#"t0k3n""#] {
+            let service = Service::new("https://h", Some(Secret::new(token.to_string())), 1)
+                .ok()
+                .unwrap();
+            let json = |value: &str| serde_json::to_string(value).unwrap();
+            let action = format!(r#"{{"action":{}}}"#, json(token));
+            assert_eq!(
+                service.shown(&read_answer(action.as_bytes()).unwrap_err()),
+                "it answered with the action `<redacted>`, which this aw does not know"
+            );
+            // The parser quotes what it does not expect.
+            let answer = json(&format!("no {token} here"));
+            let error = service.shown(&read_answer(answer.as_bytes()).unwrap_err());
+            assert!(
+                error.starts_with("its answer cannot be read: invalid type: string \"no <redacted> here\", expected"),
+                "{error}"
+            );
+            let output = format!(r#"[{{"type":{}}}]"#, json(token));
+            let reason = crate::wire::read_events(&output).err().unwrap();
+            let error = service.unreadable(token, &reason);
+            assert!(!error.contains("t0"), "{error}");
+            let history = format!(r#"{{"messages":[{{"role":{},"parts":[]}}]}}"#, json(token));
+            let reason = crate::wire::read_history(history.as_bytes()).err().unwrap();
+            let shown = service.unreadable_history(&reason);
+            assert!(
+                shown.starts_with(
+                    "the history the journal at https://h gave cannot be read by this aw: unknown variant `<redacted>`"
+                ),
+                "{shown}"
+            );
+            assert!(
+                error.contains("has for <redacted> cannot") && error.contains("unknown variant `<redacted>`"),
+                "{error}"
+            );
+        }
+        assert_eq!(without_token("as it is", None), "as it is");
+        assert_eq!(without_token("as it is", Some(&Secret::new(String::new()))), "as it is");
     }
 
     #[test]

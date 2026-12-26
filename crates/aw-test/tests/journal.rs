@@ -444,6 +444,14 @@ fn refusals() -> Vec<(JournalAnswer, &'static str)> {
             JournalAnswer::refused(403, &format!("{TOKEN} has expired")),
             "it answered HTTP 403: <redacted> has expired",
         ),
+        (
+            answer(&json!({"action": TOKEN}).to_string()),
+            "it answered with the action `<redacted>`, which this aw does not know",
+        ),
+        (
+            answer(&json!({"action": ["run"], "output": null}).to_string()),
+            "its answer cannot be read: invalid type: sequence, expected a string at line 1 column 10",
+        ),
     ]
 }
 
@@ -586,6 +594,20 @@ fn a_stored_output_this_aw_does_not_know_is_refused_whole() {
 }
 
 #[test]
+fn a_stored_output_that_repeats_the_token_does_not_show_it() {
+    let journal = FakeJournal::start();
+    journal.store("model/1", json!([{"type": TOKEN}]));
+    journal.store("c1", json!({"call-id": "c1", "content": [{"type": TOKEN}]}));
+    block(async {
+        let mut hook = start(&journal, "", Vec::new()).await;
+        for error in [completion_error(&mut hook).await, call_error(&mut hook, "c1").await] {
+            assert!(error.contains("unknown variant `<redacted>`"), "{error}");
+        }
+        assert!(!hook.record().contains(TOKEN));
+    });
+}
+
+#[test]
 fn an_end_is_sent_again_until_it_is_stored() {
     let journal = FakeJournal::start();
     let tries = std::sync::atomic::AtomicUsize::new(0);
@@ -686,6 +708,27 @@ fn a_hook_that_fails_during_a_tool_call_ends_the_run() {
         assert!(!record.contains("> model.complete"), "{record}");
     });
     assert_eq!(journal.lines(), ["begin c1", "end c1", "begin c2"]);
+}
+
+/// The same over a stored result, before the call was noted as replayed: a
+/// new instance that asked again could take an old result for a new one.
+#[test]
+fn a_hook_that_fails_over_a_stored_result_ends_the_run() {
+    let journal = FakeJournal::start();
+    journal.store("c1", stored_result(&"x".repeat(12 * 1024 * 1024), Value::Null));
+    block(async {
+        let mut hook = harness(journal.address(), "", vec![vec![stop()]])
+            .with_limits("memory_mb = 16".parse().unwrap())
+            .start()
+            .await
+            .unwrap();
+        let failure = hook.call_tool(asked("c1", "read")).await.unwrap_err().to_string();
+        assert!(failure.contains("memory limit of 16 MiB"), "{failure}");
+        assert_eq!(call_error(&mut hook, "c1").await, lost(&journal));
+        assert_eq!(completion_error(&mut hook).await, lost(&journal));
+        assert!(!hook.record().contains("> tools.call"));
+    });
+    assert_eq!(journal.lines(), ["begin c1"]);
 }
 
 #[test]
@@ -1237,7 +1280,13 @@ fn without_recorded_tools_a_result_is_sent_with_its_content() {
 #[test]
 fn a_new_instance_sends_the_conversation_once() {
     let journal = FakeJournal::start();
-    journal.store("large", stored_result(&"x".repeat(12 * 1024 * 1024), Value::Null));
+    // The hook fails over a stored answer, once.
+    let large = json!([{"type": "text-delta", "text": "x".repeat(12 * 1024 * 1024)}]);
+    let first = std::sync::atomic::AtomicBool::new(true);
+    journal.script(move |request| {
+        let fails = request.line() == "begin model/3" && first.swap(false, std::sync::atomic::Ordering::SeqCst);
+        fails.then(|| JournalAnswer::replay(large.clone()))
+    });
     block(async {
         let mut hook = harness(journal.address(), "", vec![vec![stop()]; 4])
             .with_limits("memory_mb = 16".parse().unwrap())
@@ -1249,8 +1298,7 @@ fn a_new_instance_sends_the_conversation_once() {
         ask(&mut hook, &messages).await;
         messages.push(user("b"));
         ask(&mut hook, &messages).await;
-        let failure = hook.call_tool(asked("large", "read")).await.unwrap_err().to_string();
-        assert!(failure.contains("memory limit of 16 MiB"), "{failure}");
+        assert_eq!(ask(&mut hook, &messages).await, [], "{}", hook.record());
         for text in ["c", "d"] {
             messages.push(user(text));
             ask(&mut hook, &messages).await;
@@ -1258,9 +1306,15 @@ fn a_new_instance_sends_the_conversation_once() {
     });
     assert_eq!(
         deltas(&journal),
-        ["0+: user, tool", "2+: user", "0+: user, tool, user, user", "4+: user"]
+        [
+            "0+: user, tool",
+            "2+: user",
+            "3+: ",
+            "0+: user, tool, user, user",
+            "4+: user"
+        ]
     );
-    let again = &asked_for(&journal)[2];
+    let again = &asked_for(&journal)[3];
     assert_eq!(
         again.body["input"]["messages"]["new"][1]["parts"][0],
         reference("c1", "c1")
@@ -1578,6 +1632,10 @@ fn a_history_that_cannot_be_read_is_refused_whole() {
             JournalAnswer::history(message(json!({"type": "blob", "mime": "image/png", "sha256": "00"}))),
             "unknown field `sha256`, expected `mime` or `data` at line 1 column 130",
         ),
+        (
+            JournalAnswer::history(json!([{"role": TOKEN, "parts": []}])),
+            "unknown variant `<redacted>`, expected one of `user`, `assistant`, `tool` at line 1 column 51",
+        ),
     ] {
         let journal = FakeJournal::start();
         journal.script(move |_| Some(answer.clone()));
@@ -1623,23 +1681,28 @@ fn a_lost_journal_is_not_asked_for_the_history() {
     assert_eq!(journal.lines(), ["begin c1"]);
 }
 
-/// The new instance has no history yet, but knows that a call is missing.
+/// The new instance has no history yet, but knows that a call is missing,
+/// whether it ran or was replayed.
 #[test]
 fn a_hook_that_failed_during_a_tool_call_does_not_ask_for_the_history() {
-    let journal = FakeJournal::start();
-    block(async {
-        let mut hook = harness(journal.address(), "history = true", Vec::new())
-            .with_limits("memory_mb = 16".parse().unwrap())
-            .with_tool(tool("long", None), "x".repeat(6 * 1024 * 1024))
-            .start()
-            .await
-            .unwrap();
-        prepare(&mut hook).await.unwrap();
-        let failure = hook.call_tool(asked("c1", "long")).await.unwrap_err().to_string();
-        assert!(failure.contains("memory limit of 16 MiB"), "{failure}");
-        assert_eq!(prepare_error(&mut hook).await, lost(&journal));
-    });
-    assert_eq!(journal.lines(), ["history", "begin c1"]);
+    let ran = FakeJournal::start();
+    let replayed = FakeJournal::start();
+    replayed.store("c1", stored_result(&"x".repeat(12 * 1024 * 1024), Value::Null));
+    for journal in [ran, replayed] {
+        block(async {
+            let mut hook = harness(journal.address(), "history = true", Vec::new())
+                .with_limits("memory_mb = 16".parse().unwrap())
+                .with_tool(tool("long", None), "x".repeat(6 * 1024 * 1024))
+                .start()
+                .await
+                .unwrap();
+            prepare(&mut hook).await.unwrap();
+            let failure = hook.call_tool(asked("c1", "long")).await.unwrap_err().to_string();
+            assert!(failure.contains("memory limit of 16 MiB"), "{failure}");
+            assert_eq!(prepare_error(&mut hook).await, lost(&journal));
+        });
+        assert_eq!(journal.lines(), ["history", "begin c1"]);
+    }
 }
 
 /// Prepares a request with the messages `now` and asks the model with it, as
@@ -1654,9 +1717,14 @@ async fn turn(hook: &mut Running, now: &[Message]) -> Vec<Message> {
 /// Has `journal` give `messages` as the history, written with white space and
 /// an order of fields that this hook would not write.
 fn give_in_other_bytes(journal: &FakeJournal, messages: &Value) {
+    let given = in_other_bytes(messages);
+    journal.script(move |request| (request.function == "history").then(|| given.clone()));
+}
+
+fn in_other_bytes(messages: &Value) -> JournalAnswer {
     let written = format!("{{\"messages\": {messages:#}}}");
     assert!(written.contains("\n    \"parts\": ["), "{written}");
-    journal.script(move |request| (request.function == "history").then(|| JournalAnswer::Status(200, written.clone())));
+    JournalAnswer::Status(200, written)
 }
 
 #[test]
@@ -1787,7 +1855,7 @@ fn the_results_this_hook_adds_to_a_history_are_new() {
     assert_eq!(new["parts"][0]["content"][0]["text"], UNKNOWN);
 }
 
-/// The hook runs out of memory over a stored result. The new instance asks
+/// The hook runs out of memory over a stored answer. The new instance asks
 /// for the history again, also when the request it gets was prepared by the
 /// one before: written in this hook's own bytes, the conversation would have
 /// another chain than in a rerun.
@@ -1795,8 +1863,15 @@ fn the_results_this_hook_adds_to_a_history_are_new() {
 fn a_new_instance_builds_on_the_history_it_is_given_again() {
     for prepared_before in [false, true] {
         let journal = FakeJournal::start();
-        give_in_other_bytes(&journal, &earlier());
-        journal.store("large", stored_result(&"x".repeat(12 * 1024 * 1024), Value::Null));
+        let given = in_other_bytes(&earlier());
+        let large = json!([{"type": "text-delta", "text": "x".repeat(12 * 1024 * 1024)}]);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        journal.script(move |request| match request.line().as_str() {
+            "begin model/2" if first.swap(false, std::sync::atomic::Ordering::SeqCst) => {
+                Some(JournalAnswer::replay(large.clone()))
+            }
+            _ => (request.function == "history").then(|| given.clone()),
+        });
         let now = [user("one"), user("two")];
         block(async {
             let mut hook = harness(journal.address(), "history = true", vec![vec![stop()]; 3])
@@ -1806,8 +1881,7 @@ fn a_new_instance_builds_on_the_history_it_is_given_again() {
                 .unwrap();
             turn(&mut hook, &now[..1]).await;
             let prepared = hook.prepare(request(now.to_vec())).await.unwrap().unwrap();
-            let failure = hook.call_tool(asked("large", "read")).await.unwrap_err().to_string();
-            assert!(failure.contains("memory limit of 16 MiB"), "{failure}");
+            assert_eq!(hook.complete(prepared.clone()).await.unwrap(), []);
             if prepared_before {
                 assert_eq!(hook.complete(prepared).await.unwrap(), [stop()]);
             } else {
@@ -1816,7 +1890,7 @@ fn a_new_instance_builds_on_the_history_it_is_given_again() {
         });
         let asked = ["history", "begin model/2", "end model/2"];
         assert_eq!(journal.lines()[4..], asked, "{prepared_before}");
-        assert_eq!(deltas(&journal), ["2+: user", "2+: user, user"]);
+        assert_eq!(deltas(&journal), ["2+: user", "3+: user", "2+: user, user"]);
 
         // A rerun, whose instance did not fail.
         block(async {
@@ -1826,7 +1900,7 @@ fn a_new_instance_builds_on_the_history_it_is_given_again() {
         });
         let calls = asked_for(&journal);
         let sha256 = |at: usize| &calls[at].body["input"]["messages"]["sha256"];
-        assert_eq!([sha256(0), sha256(1)], [sha256(2), sha256(3)]);
+        assert_eq!([sha256(0), sha256(2)], [sha256(3), sha256(4)]);
     }
 }
 
@@ -2174,6 +2248,93 @@ fn a_run_whose_journal_is_lost_ends() {
     assert!(!error.contains(TOKEN) && !events.contains(TOKEN), "{error}\n{events}");
 }
 
+/// What the journal hook of the one session in `home` has noted of its tool
+/// calls: whether one is in flight, and for each of those with `toolu_09`
+/// whether the service has its result.
+fn noted(home: &Path) -> (bool, Vec<bool>) {
+    let sessions = std::fs::read_dir(home.join("state/sessions")).unwrap();
+    let dirs: Vec<_> = sessions.map(|session| session.unwrap().path()).collect();
+    let [session] = dirs.as_slice() else { panic!("{dirs:?}") };
+    let dir = aw_data::session::hook_state_dir(session, "journal");
+    let read = |key: &str| std::fs::read(aw_data::session::state_file(&dir, key)).ok();
+    // The first byte of the SHA-256 of the id.
+    let ids = read(&format!("tool-ids.{}", &sha256("toolu_09")[..2]));
+    let ids: Value = ids.map(|ids| serde_json::from_slice(&ids).unwrap()).unwrap_or_default();
+    let calls = ids["ids"]["toolu_09"].as_array().cloned().unwrap_or_default();
+    (
+        read("lost").is_some(),
+        calls.iter().map(|digest| !digest.is_null()).collect(),
+    )
+}
+
+/// So aw can be killed at any time: a session that is carried on finds that
+/// a call was in flight, or the call with its number used.
+#[test]
+fn a_tool_call_is_noted_before_the_service_hears_of_it() {
+    let journal = FakeJournal::start();
+    let result = json!({"call-id": "toolu_09", "content": [], "is-error": false, "status": null});
+    journal.store("toolu_09#2", result);
+    let home = TestHome::new();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (seen, home) = (seen.clone(), home.aw_home());
+        journal.script(move |request| {
+            seen.lock().unwrap().push((request.line(), noted(&home)));
+            (request.line() == "begin toolu_09#3").then(JournalAnswer::unknown)
+        });
+    }
+    // The scripted model gives every call the id `toolu_09`.
+    let fake = FakeAnthropic::start([shell("true"), shell("true"), shell("true"), Reply::fixture("done")]);
+    let terminal = ScriptedTerminal::chat(["go"]).one_shot();
+    let run = agent(&home, &journal, &fake, &terminal);
+    run.outcome();
+    let seen = seen.lock().unwrap();
+    let seen: Vec<_> = seen
+        .iter()
+        .map(|(line, (in_flight, stored))| (line.as_str(), *in_flight, stored.as_slice()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("begin model/1", false, &[][..]),
+            ("end model/1", false, &[]),
+            ("begin toolu_09", true, &[false]),
+            ("end toolu_09", true, &[false]),
+            ("begin model/2", false, &[true]),
+            ("end model/2", false, &[true]),
+            ("begin toolu_09#2", true, &[true, false]),
+            ("begin model/3", false, &[true, true]),
+            ("end model/3", false, &[true, true]),
+            ("begin toolu_09#3", true, &[true, true, false]),
+            ("begin model/4", false, &[true, true, false]),
+            ("end model/4", false, &[true, true, false]),
+        ]
+    );
+}
+
+#[test]
+fn a_tool_call_interrupted_while_the_service_is_asked_is_over() {
+    let journal = FakeJournal::start();
+    journal.script(|request| {
+        (request.line() == "begin toolu_09").then(|| JournalAnswer::run().after(Duration::from_secs(3)))
+    });
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([shell("touch ran.txt")]);
+    let terminal = ScriptedTerminal::chat(["go"]).color(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_until("the service was never asked", || {
+                journal.lines().contains(&"begin toolu_09".to_string())
+            });
+            terminal.interrupt();
+        });
+        agent(&home, &journal, &fake, &terminal).outcome();
+    });
+    // The service may have noted the call, so its key is not used again.
+    assert_eq!(noted(&home.aw_home()), (false, vec![false]));
+    assert!(!home.work_dir().join("ran.txt").exists());
+}
+
 #[test]
 fn an_interrupted_tool_call_is_cancelled_and_sends_no_end() {
     let journal = FakeJournal::start();
@@ -2190,8 +2351,10 @@ fn an_interrupted_tool_call_is_cancelled_and_sends_no_end() {
     };
     let run = agent(&home, &journal, &fake, &terminal);
     pressed.join().unwrap();
-    // The call is over, so the session can be carried on.
-    assert_eq!(run.outcome().state("journal", "lost"), None);
+    // The call is over, so the session can be carried on, and a later call
+    // with this id has another key.
+    run.outcome();
+    assert_eq!(noted(&home.aw_home()), (false, vec![false]));
     std::thread::sleep(Duration::from_millis(2500));
     assert!(!home.work_dir().join("ended").exists(), "the command went on");
     assert_eq!(journal.lines(), ["begin model/1", "end model/1", "begin toolu_09"]);

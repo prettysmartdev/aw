@@ -2,11 +2,12 @@
 //! not, the driver tells the model of a failed call and goes on, so it is
 //! the calls after it that must stop the run.
 //!
-//! One key of the hook's state, `lost`, holds `true` while tool calls run,
-//! however many there are, and for good once the journal was lost around
-//! one. So a new instance that finds it knows that a call began and never
-//! reached the journal: the instance before it failed, or aw was killed
-//! and the session is carried on.
+//! One key of the hook's state, `lost`, holds `true` while tool calls are in
+//! flight, however many there are, and for good once the journal was lost
+//! around one. A call is in flight from before the service is asked about it
+//! until the session has what became of it. So a new instance that finds the
+//! note knows that a call may have begun and that nobody saw its end: the
+//! instance before it failed, or aw was killed and the session is carried on.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -21,12 +22,12 @@ pub(crate) struct Kept(Rc<Tally>);
 struct Tally {
     /// Nothing until the state was read, before the first call.
     lost: Cell<Option<bool>>,
-    /// How many tool calls run.
+    /// How many tool calls are in flight.
     running: Cell<usize>,
 }
 
-/// A tool call that runs. Dropping it says that the call is over: its result
-/// is stored, or the caller dropped the call.
+/// A tool call in flight. Dropping it says that the call is over: it has its
+/// result, or the caller dropped it.
 pub(crate) struct Running(Kept);
 
 impl Kept {
@@ -43,14 +44,16 @@ impl Kept {
 
     /// Notes that the journal was lost around a tool call.
     pub(crate) fn lose(&self) {
+        // The state says so already while a call is in flight.
         if self.0.lost.replace(Some(true)) != Some(true)
+            && self.0.running.get() == 0
             && let Err(error) = LOST.set(&true)
         {
             aw::log!(warn, "could not note that the journal was lost: {error}");
         }
     }
 
-    /// Notes that a tool call is about to run.
+    /// Notes that the service is about to be asked about a tool call.
     pub(crate) fn run(&self) -> aw::Result<Running> {
         let running = self.0.running.get();
         if running == 0 {
