@@ -31,7 +31,8 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
-/// The body of `begin`. A `RawValue` keeps the bytes as they came.
+/// The body of `begin`. Fields it does not name are ignored: a later aw may
+/// send more. A `RawValue` keeps the bytes as they came.
 #[derive(Serialize, Deserialize)]
 struct Begin {
     kind: Kind,
@@ -65,6 +66,8 @@ enum Record {
     End(End),
     /// The conversation before this run, as it was first given.
     History(Vec<Value>),
+    /// The tool call with this key was answered `unknown`.
+    Unknown(String),
 }
 
 /// What `begin` is answered with.
@@ -88,7 +91,13 @@ impl From<io::Error> for Refusal {
 struct Call {
     /// The latest attempt.
     begin: Begin,
+    /// Which record of the run its first attempt was.
+    began: usize,
     output: Option<Box<RawValue>>,
+    /// Which record of the run the output was.
+    ended: Option<usize>,
+    /// Whether it was answered `unknown`, which stays the answer.
+    unknown: bool,
 }
 
 /// The calls of one run, in the order they first began.
@@ -96,6 +105,8 @@ struct Run {
     path: PathBuf,
     calls: Vec<Call>,
     history: Option<Vec<Value>>,
+    /// How many records it has.
+    records: usize,
 }
 
 impl Run {
@@ -104,13 +115,13 @@ impl Run {
         let Some(at) = self.position(asked.kind, &asked.key) else {
             return Ok(Answer::Run);
         };
-        let (call, later) = (&self.calls[at], &self.calls[at + 1..]);
+        let call = &self.calls[at];
         match (asked.kind, &call.output) {
             // A model call without an output changed nothing. Its next
             // attempt may ask something else, and replaces it.
             (Kind::Model, None) => Ok(Answer::Run),
             (Kind::Model, Some(output)) => {
-                let (stored, new) = (json(&call.begin.input), json(&asked.input));
+                let (stored, new) = (json(&call.begin.input)?, json(&asked.input)?);
                 if stored["messages"] != new["messages"] {
                     return Err(differs(asked, "conversation"));
                 }
@@ -124,7 +135,7 @@ impl Run {
                 Ok(Answer::Replay(output.get().to_string()))
             }
             (Kind::Tool, output) => {
-                let (stored, new) = (json(&call.begin.input), json(&asked.input));
+                let (stored, new) = (json(&call.begin.input)?, json(&asked.input)?);
                 if stored["name"] != new["name"] || stored["arguments"] != new["arguments"] {
                     return Err(differs(asked, "tool or its arguments"));
                 }
@@ -135,12 +146,19 @@ impl Run {
                 // the effect the tool had declared then.
                 Ok(match call.begin.effect.as_deref() {
                     Some("pure") => Answer::Run,
-                    // Writing a file again would undo an edit made after it.
-                    Some("idempotent") if later.iter().all(|call| call.output.is_none()) => Answer::Run,
+                    // Writing a file again would undo an edit made after it,
+                    // so no other tool call may have ended since.
+                    Some("idempotent") if !self.a_tool_ended_after(call.began) => Answer::Run,
                     _ => Answer::Unknown,
                 })
             }
         }
+    }
+
+    /// Whether a tool call had its output stored after the record `began`.
+    fn a_tool_ended_after(&self, began: usize) -> bool {
+        let mut tools = self.calls.iter().filter(|call| call.begin.kind == Kind::Tool);
+        tools.any(|call| call.ended.is_some_and(|ended| ended > began))
     }
 
     fn position(&self, kind: Kind, key: &str) -> Option<usize> {
@@ -151,47 +169,65 @@ impl Run {
     /// The conversation so far, with the history it started from: what the
     /// last model call was asked, its answer, and the results of the tools
     /// that answer called. aw closes the calls that have no result.
-    fn conversation(&self) -> Option<Vec<Value>> {
-        let at = self.calls.iter().rposition(|call| call.begin.kind == Kind::Model)?;
-        let Value::Array(mut messages) = json(&self.calls[at].begin.input)["messages"].take() else {
-            return None;
+    fn conversation(&self) -> serde_json::Result<Option<Vec<Value>>> {
+        let read = |raw: &RawValue| serde_json::from_str::<Value>(raw.get());
+        let Some(at) = self.calls.iter().rposition(|call| call.begin.kind == Kind::Model) else {
+            return Ok(None);
+        };
+        let Value::Array(mut messages) = read(&self.calls[at].begin.input)?["messages"].take() else {
+            return Ok(None);
         };
         let Some(output) = &self.calls[at].output else {
-            return Some(messages);
+            return Ok(Some(messages));
         };
-        let parts = answer_parts(&json(output));
+        let parts = answer_parts(&read(output)?);
         let asked = |id: &Value| {
             parts
                 .iter()
                 .any(|part| part["type"] == "tool-call" && part["id"] == *id)
         };
-        let results: Vec<Value> = self.calls[at + 1..]
-            .iter()
-            .filter(|call| call.begin.kind == Kind::Tool && asked(&json(&call.begin.input)["id"]))
-            .filter_map(|call| {
-                let mut result = json(call.output.as_ref()?);
+        let mut results = Vec::new();
+        for call in self.calls[at + 1..].iter().filter(|call| call.begin.kind == Kind::Tool) {
+            if let Some(output) = &call.output
+                && asked(&read(&call.begin.input)?["id"])
+            {
+                let mut result = read(output)?;
                 result["type"] = "tool-result".into();
-                Some(result)
-            })
-            .collect();
+                results.push(result);
+            }
+        }
         for (role, parts) in [("assistant", parts), ("tool", results)] {
             if !parts.is_empty() {
                 messages.push(serde_json::json!({"role": role, "parts": parts}));
             }
         }
-        Some(messages)
+        Ok(Some(messages))
     }
 
     /// Notes what `record` says, in memory.
     fn note(&mut self, record: Record) {
+        let number = self.records;
+        self.records += 1;
         match record {
             Record::Begin(begin) => match self.position(begin.kind, &begin.key) {
                 Some(at) => self.calls[at].begin = begin,
-                None => self.calls.push(Call { begin, output: None }),
+                None => self.calls.push(Call {
+                    begin,
+                    began: number,
+                    output: None,
+                    ended: None,
+                    unknown: false,
+                }),
             },
             Record::End(end) => {
                 if let Some(at) = self.position(end.kind, &end.key) {
                     self.calls[at].output = Some(end.output);
+                    self.calls[at].ended = Some(number);
+                }
+            }
+            Record::Unknown(key) => {
+                if let Some(at) = self.position(Kind::Tool, &key) {
+                    self.calls[at].unknown = true;
                 }
             }
             Record::History(messages) => self.history = Some(messages),
@@ -225,6 +261,7 @@ impl Run {
             path,
             calls: Vec::new(),
             history: None,
+            records: 0,
         };
         let mut records = serde_json::Deserializer::from_slice(&bytes).into_iter();
         let mut whole = 0;
@@ -244,8 +281,10 @@ impl Run {
     }
 }
 
-fn json(raw: &RawValue) -> Value {
-    serde_json::from_str(raw.get()).unwrap_or_default()
+/// The value of an `input`. JSON can be well formed and still hold what has
+/// no value here, such as the number `1e999`.
+fn json(raw: &RawValue) -> Result<Value, Refusal> {
+    serde_json::from_str(raw.get()).map_err(|error| Refusal(400, format!("the `input` cannot be read: {error}")))
 }
 
 /// The parts of the assistant message a model call's `events` make: the
@@ -356,6 +395,12 @@ impl Service {
             let (name, before) = self.take(runs, &before)?;
             let conversation = before.conversation();
             runs.insert(name, before);
+            let conversation = conversation.map_err(|error| {
+                Refusal(
+                    409,
+                    format!("the conversation of the run before this one cannot be read: {error}"),
+                )
+            })?;
             let Some(conversation) = conversation else {
                 let missing = "the run before this one has no model call, so there is no conversation to carry on";
                 return Err(Refusal(409, missing.to_string()));
@@ -372,13 +417,25 @@ fn begin(run: &mut Run, body: &[u8]) -> Result<String, Refusal> {
     if sha256(asked.input.get().as_bytes()) != asked.input_sha256 {
         return Err(Refusal(400, "`input_sha256` is not the SHA-256 of `input`".to_string()));
     }
+    // Now, also for a call that is new: a rerun has to be compared with it.
+    json(&asked.input)?;
     Ok(match run.decide(&asked)? {
         Answer::Run => {
             run.save(Record::Begin(asked))?;
             r#"{"action":"run"}"#.to_string()
         }
         Answer::Replay(output) => format!(r#"{{"action":"replay","output":{output}}}"#),
-        Answer::Unknown => r#"{"action":"unknown"}"#.to_string(),
+        Answer::Unknown => {
+            // An `end` that comes after this answer is refused, also when
+            // the service was started again in between.
+            if run
+                .position(asked.kind, &asked.key)
+                .is_some_and(|at| !run.calls[at].unknown)
+            {
+                run.save(Record::Unknown(asked.key))?;
+            }
+            r#"{"action":"unknown"}"#.to_string()
+        }
     })
 }
 
@@ -387,10 +444,21 @@ fn end(run: &mut Run, body: &[u8]) -> Result<String, Refusal> {
     let Some(at) = run.position(ended.kind, &ended.key) else {
         return Err(Refusal(409, format!("call {} never began in this run", ended.key)));
     };
-    // `end` is sent again when its answer was lost.
-    let stored = run.calls[at].output.as_ref();
-    if stored.is_none_or(|output| output.get() != ended.output.get()) {
-        run.save(Record::End(ended))?;
+    let call = &run.calls[at];
+    // Another attempt of this run may have acted on what is stored, or on
+    // `unknown`, so neither changes any more.
+    if call.unknown {
+        let error = format!("call {} was already given up as `unknown` in this run", ended.key);
+        return Err(Refusal(409, error));
+    }
+    match &call.output {
+        None => run.save(Record::End(ended))?,
+        // `end` is sent again when its answer was lost.
+        Some(output) if output.get() == ended.output.get() => {}
+        Some(_) => {
+            let error = format!("call {} already has another output in this run", ended.key);
+            return Err(Refusal(409, error));
+        }
     }
     Ok(String::new())
 }
@@ -477,7 +545,8 @@ mod tests {
 
     impl Service {
         fn begin_as(&self, token: &str, kind: &str, key: &str, effect: &Value, input: &str) -> Result<String, Refusal> {
-            let name = &json(&RawValue::from_string(input.to_string()).unwrap())["name"];
+            let parsed: Value = serde_json::from_str(input).unwrap_or_default();
+            let name = &parsed["name"];
             let hash = sha256(input.as_bytes());
             let body = format!(
                 r#"{{"kind":"{kind}","key":"{key}","name":{name},"effect":{effect},"input":{input},"input_sha256":"{hash}"}}"#
@@ -615,20 +684,104 @@ mod tests {
 
     #[test]
     fn an_idempotent_call_runs_again_only_while_no_later_one_is_stored() {
+        // Whether the other call began before or after it does not matter.
+        for other_first in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let first = service(&directory);
+            first.tool("before", "once").unwrap();
+            first.end("tool", "before", "1").unwrap();
+            let mut calls = [("write", "idempotent"), ("edit", "once")];
+            if other_first {
+                calls.reverse();
+            }
+            for (key, effect) in [calls[0], calls[1], ("read", "pure")] {
+                assert_eq!(first.tool(key, effect), run());
+            }
+            // A model call changes nothing.
+            first.model("model/2", &request("", "a.txt")).unwrap();
+            first.end("model", "model/2", "[]").unwrap();
+            assert_eq!(first.tool("write", "idempotent"), run());
+            first.end("tool", "edit", "1").unwrap();
+            let second = service(&directory);
+            assert_eq!(second.tool("write", "idempotent"), unknown(), "after a restart");
+            assert_eq!(
+                first.tool("write", "idempotent"),
+                unknown(),
+                "it began when it first did"
+            );
+            assert_eq!(first.tool("read", "pure"), run());
+        }
+    }
+
+    #[test]
+    fn an_end_after_unknown_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let first = service(&directory);
-        for (key, effect) in [("earlier", "once"), ("write", "idempotent"), ("edit", "once")] {
-            assert_eq!(first.tool(key, effect), run());
+        assert_eq!(first.tool("c", "once"), run());
+        assert_eq!(first.tool("c", "once"), unknown());
+        let late = Err(Refusal(
+            409,
+            "call c was already given up as `unknown` in this run".to_string(),
+        ));
+        assert_eq!(first.end("tool", "c", "1"), late);
+        let second = service(&directory);
+        assert_eq!(second.end("tool", "c", "1"), late, "after a restart");
+        assert_eq!(second.tool("c", "once"), unknown());
+    }
+
+    /// Two attempts of one run, both alive, in turns.
+    #[test]
+    fn of_two_attempts_the_first_output_wins() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let asked = request("", "a.txt");
+        let other = |key: &str| {
+            Err(Refusal(
+                409,
+                format!("call {key} already has another output in this run"),
+            ))
+        };
+        for _ in 0..2 {
+            assert_eq!(service.model("model/1", &asked), run());
+            assert_eq!(service.tool("read", "pure"), run());
         }
-        first.end("tool", "earlier", "1").unwrap();
-        assert_eq!(first.tool("write", "idempotent"), run(), "it keeps its place");
-        first.end("tool", "edit", "1").unwrap();
-        assert_eq!(first.tool("write", "idempotent"), unknown());
-        assert_eq!(
-            service(&directory).tool("write", "idempotent"),
-            unknown(),
-            "after a restart"
+        for (kind, key) in [("model", "model/1"), ("tool", "read")] {
+            assert_eq!(service.end(kind, key, r#"["new"]"#), Ok(String::new()));
+            assert_eq!(service.end(kind, key, r#"["old"]"#), other(key));
+            assert_eq!(service.end(kind, key, r#"["new"]"#), Ok(String::new()), "sent again");
+        }
+        assert_eq!(service.model("model/1", &asked), replay(r#"["new"]"#));
+        assert_eq!(service.tool("read", "pure"), replay(r#"["new"]"#));
+    }
+
+    #[test]
+    fn an_input_without_a_value_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        for number in ["1e999", "2e999"] {
+            let input = format!(r#"{{"name":"add","arguments":{{"a":{number}}}}}"#);
+            let refusal = service.begin_as("t", "tool", "c", &json!("pure"), &input).unwrap_err();
+            assert_eq!(refusal.0, 400, "{refusal:?}");
+            assert!(refusal.1.starts_with("the `input` cannot be read: "), "{refusal:?}");
+        }
+    }
+
+    #[test]
+    fn fields_it_does_not_know_are_ignored() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = service(&directory);
+        let send = |function: &str, body: String| {
+            service.answer(&format!("POST /v1/calls/{function}"), Some("t"), body.as_bytes())
+        };
+        let input = r#"{"name":"t","arguments":{},"new":1}"#;
+        let hash = sha256(input.as_bytes());
+        let begin = format!(
+            r#"{{"kind":"tool","key":"c","name":"t","effect":"once","input":{input},"input_sha256":"{hash}","new":1}}"#
         );
+        assert_eq!(send("begin", begin.clone()), run());
+        let end = r#"{"kind":"tool","key":"c","output":1,"new":1}"#;
+        assert_eq!(send("end", end.to_string()), Ok(String::new()));
+        assert_eq!(send("begin", begin), replay("1"));
     }
 
     #[test]

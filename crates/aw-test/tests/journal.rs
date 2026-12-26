@@ -500,12 +500,99 @@ fn an_end_is_sent_again_until_it_is_stored() {
 }
 
 #[test]
+fn an_end_that_hangs_is_sent_again_within_the_timeout() {
+    let journal = FakeJournal::start();
+    let first = std::sync::atomic::AtomicBool::new(true);
+    journal.script(move |request| {
+        let hangs = request.function == "end" && first.swap(false, std::sync::atomic::Ordering::SeqCst);
+        hangs.then(|| JournalAnswer::stored().after(Duration::from_secs(20)))
+    });
+    block(async {
+        let mut hook = start(&journal, "timeout_ms = 6000", Vec::new()).await;
+        assert_eq!(text(&call(&mut hook, "c1", "read").await.unwrap()), "buy milk");
+    });
+    assert_eq!(journal.lines(), ["begin c1", "end c1", "end c1"]);
+    let requests = journal.requests();
+    let waited = requests[2].at - requests[1].at;
+    assert!(
+        waited >= Duration::from_millis(1900) && waited < Duration::from_secs(6),
+        "a try has a third of the timeout: {waited:?}"
+    );
+}
+
+/// The service stored the answer, but the hook never heard of it: the next
+/// completion must not ask for something else under the same key.
+#[test]
+fn a_completion_after_a_lost_acknowledgement_has_the_next_key() {
+    let journal = FakeJournal::start();
+    journal.script(|request| match request.line().as_str() {
+        "end model/1" => Some(JournalAnswer::Hangup),
+        _ => None,
+    });
+    let slow = JournalAnswer::stored().after(Duration::from_secs(20));
+    block(async {
+        let completion = vec![say("Hello."), stop()];
+        let mut hook = start(&journal, "timeout_ms = 1500", vec![completion.clone(); 3]).await;
+        assert!(matches!(
+            complete(&mut hook).await.as_slice(),
+            [_, ModelEvent::Error(_)]
+        ));
+        // The same when the reader goes while an `end` is under way.
+        journal.script(move |request| (request.line() == "end model/2").then(|| slow.clone()));
+        let read = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::select! {
+                read = complete(&mut hook) => panic!("{read:?}"),
+                () = async {
+                    while !journal.lines().contains(&"end model/2".to_string()) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                } => {}
+            }
+        });
+        read.await.unwrap();
+        assert_eq!(complete(&mut hook).await, completion);
+    });
+    let lines = journal.lines();
+    assert_eq!(lines[lines.len() - 2..], ["begin model/3", "end model/3"]);
+}
+
+/// The hook runs out of memory over a result, after the tool ran. The next
+/// call meets a new instance, which knows that a call is missing.
+#[test]
+fn a_hook_that_fails_during_a_tool_call_ends_the_run() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = harness(journal.address(), "", vec![vec![stop()]])
+            .with_limits("memory_mb = 16".parse().unwrap())
+            .with_tool(tool("long", None), "x".repeat(6 * 1024 * 1024))
+            .start()
+            .await
+            .unwrap();
+        assert_eq!(text(&call(&mut hook, "c1", "read").await.unwrap()), "buy milk");
+        let failure = hook.call_tool(asked("c2", "long")).await.unwrap_err().to_string();
+        assert!(failure.contains("memory limit of 16 MiB"), "{failure}");
+        assert_eq!(call_error(&mut hook, "c3").await, lost(&journal));
+        assert_eq!(completion_error(&mut hook).await, lost(&journal));
+        let record = hook.record();
+        assert_eq!(record.matches("> tools.call").count(), 2, "{record}");
+        assert!(!record.contains("> model.complete"), "{record}");
+    });
+    assert_eq!(journal.lines(), ["begin c1", "end c1", "begin c2"]);
+}
+
+#[test]
 fn a_result_that_cannot_be_stored_is_not_passed_on() {
     let slow = JournalAnswer::stored().after(Duration::from_secs(5));
     for (answer, reason) in [
         (
             JournalAnswer::refused(500, "disk full"),
             "it answered HTTP 500: disk full",
+        ),
+        // The replacement of this run stored another output, or was told that
+        // nobody knows how the call ended.
+        (
+            JournalAnswer::refused(409, "the call has another output"),
+            "it answered HTTP 409: the call has another output",
         ),
         (slow, "it did not answer within 1500 ms"),
     ] {
@@ -515,7 +602,8 @@ fn a_result_that_cannot_be_stored_is_not_passed_on() {
             let completion = vec![say("Hello."), stop()];
             let mut hook = start(&journal, "timeout_ms = 1500", vec![completion.clone(), completion]).await;
             // A completion ends with an error in place of its stop. It is
-            // not a reason to refuse what follows, and has the key again.
+            // not a reason to refuse what follows, which has the next key:
+            // the service may have stored the output all the same.
             for _ in 0..2 {
                 let failed = HookError::Backend(format!(
                     "the model answered, but its answer could not be stored in the journal at {}, so the run cannot act on it: {reason}",
@@ -524,7 +612,8 @@ fn a_result_that_cannot_be_stored_is_not_passed_on() {
                 assert_eq!(complete(&mut hook).await, [say("Hello."), ModelEvent::Error(failed)]);
             }
             let keys: BTreeSet<_> = journal.lines().into_iter().collect();
-            assert_eq!(keys, BTreeSet::from(["begin model/1".into(), "end model/1".into()]));
+            let expected = ["begin model/1", "end model/1", "begin model/2", "end model/2"];
+            assert_eq!(keys, expected.map(str::to_string).into());
 
             let started = Instant::now();
             assert_eq!(
@@ -546,26 +635,23 @@ fn a_completion_that_failed_or_was_cut_short_is_passed_on_and_not_stored() {
     let journal = FakeJournal::start();
     let overloaded = ModelEvent::Error(HookError::Unavailable("overloaded".into()));
     let failed = vec![say("Hel"), overloaded.clone()];
-    let failed_late = vec![say("Hello."), stop(), overloaded];
+    let failed_late = vec![say("Hello."), stop(), overloaded.clone()];
     let cut = vec![say("Hel")];
+    // A tool call and what follows it are held back, but not lost.
+    let used = ModelEvent::ToolCall(asked("c1", "read"));
+    let failed_after_a_call = vec![say("Look."), used.clone(), say("ing"), overloaded.clone()];
+    let cut_after_a_call = vec![say("Look."), used, say("ing")];
     let whole = vec![say("Hello."), stop()];
-    let all = [failed, failed_late, cut, whole];
+    let all = [failed, failed_late, cut, failed_after_a_call, cut_after_a_call, whole];
     block(async {
         let mut hook = start(&journal, "", all.to_vec()).await;
         for expected in all {
             assert_eq!(complete(&mut hook).await, expected);
         }
     });
-    assert_eq!(
-        journal.lines(),
-        [
-            "begin model/1",
-            "begin model/1",
-            "begin model/1",
-            "begin model/1",
-            "end model/1"
-        ]
-    );
+    let mut lines = vec!["begin model/1"; 6];
+    lines.push("end model/1");
+    assert_eq!(journal.lines(), lines);
 }
 
 #[test]
@@ -903,7 +989,44 @@ fn a_lost_journal_is_not_asked_for_the_history() {
     assert_eq!(journal.lines(), ["begin c1"]);
 }
 
+/// The new instance has no history yet, but knows that a call is missing.
+#[test]
+fn a_hook_that_failed_during_a_tool_call_does_not_ask_for_the_history() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = harness(journal.address(), "history = true", Vec::new())
+            .with_limits("memory_mb = 16".parse().unwrap())
+            .with_tool(tool("long", None), "x".repeat(6 * 1024 * 1024))
+            .start()
+            .await
+            .unwrap();
+        prepare(&mut hook).await.unwrap();
+        let failure = hook.call_tool(asked("c1", "long")).await.unwrap_err().to_string();
+        assert!(failure.contains("memory limit of 16 MiB"), "{failure}");
+        assert_eq!(prepare_error(&mut hook).await, lost(&journal));
+    });
+    assert_eq!(journal.lines(), ["history", "begin c1"]);
+}
+
 // ---- in sessions
+
+/// The fixture hooks around the entry `journal`, with `driver` and `input` as
+/// their config, `model` as the model's entries, one tool, `greet`, and a
+/// gate that allows every call.
+fn fixtures(journal: &str, driver: &str, input: &str, model: &str) -> String {
+    let one = |kind: &str, config: &str| hook(kind, kind, kind, config);
+    [
+        MANIFEST_HEADER.to_string(),
+        one("driver", driver),
+        one("input", input),
+        journal.to_string(),
+        model.to_string(),
+        one("tools", "config = { tool = \"greet\", result = \"new\" }"),
+        one("gate", "config = { decision = \"allow\" }"),
+        one("output", ""),
+    ]
+    .concat()
+}
 
 /// The journal in both stacks, listed first.
 fn journal_hook(journal: &FakeJournal, config: &str) -> String {
@@ -915,23 +1038,9 @@ fn journal_hook(journal: &FakeJournal, config: &str) -> String {
     )
 }
 
-/// aw's default hooks with the journal, the Anthropic model, a shell and a
-/// gate that allows every call.
-fn agent(home: &TestHome, journal: &FakeJournal, fake: &FakeAnthropic, terminal: &ScriptedTerminal) -> Run {
-    agent_with(home, journal, fake, terminal, "", "")
-}
-
-/// [`agent`] with `config` added to the journal's, and the entries `extra`
-/// at the end of the manifest.
-fn agent_with(
-    home: &TestHome,
-    journal: &FakeJournal,
-    fake: &FakeAnthropic,
-    terminal: &ScriptedTerminal,
-    config: &str,
-    extra: &str,
-) -> Run {
-    let model = format!(
+/// The entries of the Anthropic model, which is `fake`, and a shell.
+fn model_and_shell(fake: &FakeAnthropic) -> String {
+    format!(
         r#"
 [[hook]]
 name = "anthropic"
@@ -950,19 +1059,44 @@ permissions = {{ process = ["sh"], fs = [{{ host = "{{cwd}}", mode = "rw" }}] }}
         fake.url(),
         fake.address(),
         component("aw-tools-shell").display(),
-    );
-    let gate = hook("allow", "gate", "gate", "config = { decision = \"allow\" }");
-    let manifest = format!(
-        "[aw]\nmanifest = 1\nremove = [\"gate\"]\n{}{model}{gate}{extra}",
-        journal_hook(journal, config)
-    );
-    let mut env = home
+    )
+}
+
+/// The environment of `home` with what the hooks of [`agent`] need.
+fn agent_env(home: &TestHome) -> aw_data::ProcessEnv {
+    let env = home
         .env()
         .with_var("ANTHROPIC_API_KEY", "sk-test")
         .with_var("JOURNAL_TOKEN", TOKEN);
-    if let Some(path) = std::env::var_os("PATH") {
-        env = env.with_var("PATH", path.to_string_lossy());
+    match std::env::var_os("PATH") {
+        Some(path) => env.with_var("PATH", path.to_string_lossy()),
+        None => env,
     }
+}
+
+/// aw's default hooks with the journal, the Anthropic model, a shell and a
+/// gate that allows every call.
+fn agent(home: &TestHome, journal: &FakeJournal, fake: &FakeAnthropic, terminal: &ScriptedTerminal) -> Run {
+    agent_with(home, journal, fake, terminal, "", "")
+}
+
+/// [`agent`] with `config` added to the journal's, and the entries `extra`
+/// at the end of the manifest.
+fn agent_with(
+    home: &TestHome,
+    journal: &FakeJournal,
+    fake: &FakeAnthropic,
+    terminal: &ScriptedTerminal,
+    config: &str,
+    extra: &str,
+) -> Run {
+    let gate = hook("allow", "gate", "gate", "config = { decision = \"allow\" }");
+    let manifest = format!(
+        "[aw]\nmanifest = 1\nremove = [\"gate\"]\n{}{}{gate}{extra}",
+        journal_hook(journal, config),
+        model_and_shell(fake)
+    );
+    let env = agent_env(home);
     let manifest = home.resolve_with_builtin(&manifest, &env);
     home.run_on(&manifest, &env, terminal)
 }
@@ -1186,8 +1320,10 @@ fn an_interrupted_tool_call_is_cancelled_and_sends_no_end() {
             terminal.interrupt();
         })
     };
-    agent(&home, &journal, &fake, &terminal).outcome();
+    let run = agent(&home, &journal, &fake, &terminal);
     pressed.join().unwrap();
+    // The call is over, so the session can be carried on.
+    assert_eq!(run.outcome().state("journal", "lost"), None);
     std::thread::sleep(Duration::from_millis(2500));
     assert!(!home.work_dir().join("ended").exists(), "the command went on");
     assert_eq!(journal.lines(), ["begin model/1", "end model/1", "begin toolu_09"]);
@@ -1253,6 +1389,106 @@ fn a_denying_gate_still_denies_a_call_with_a_stored_result() {
     assert_eq!(journal.lines(), Vec::<String>::new());
     let allowed = trace("allow");
     assert!(allowed.contains("old") && !allowed.contains("new"), "{allowed}");
+}
+
+/// A driver may make a tool call as soon as it reads it, before the answer
+/// has ended.
+#[test]
+fn a_tool_call_is_passed_on_only_once_its_answer_is_stored() {
+    let journal = FakeJournal::start();
+    let stored = std::sync::Arc::new(std::sync::Mutex::new(None));
+    {
+        let stored = stored.clone();
+        journal.script(move |request| {
+            if request.line() == "end model/1" {
+                std::thread::sleep(Duration::from_millis(500));
+                *stored.lock().unwrap() = Some(Instant::now());
+            }
+            None
+        });
+    }
+    let home = TestHome::new();
+    let manifest = fixtures(
+        &journal_hook(&journal, ""),
+        "config = { eager = \"true\" }",
+        "config = { messages = '[\"hi\"]' }",
+        &hook(
+            "model",
+            "model",
+            "model",
+            "config = { tool_call = \"greet\", reply = \"hello\" }",
+        ),
+    );
+    let env = home.env().with_var("JOURNAL_TOKEN", TOKEN);
+    let resolved = home.resolve_with(&manifest, aw_data::Defaults::default(), &env);
+    let trace = home.run_in(&resolved, &env).trace().join("\n");
+    assert!(trace.contains("call greet: ok: new"), "{trace}");
+    let stored = stored.lock().unwrap().unwrap();
+    let requests = journal.requests();
+    let tool = requests
+        .iter()
+        .find(|request| request.line() == "begin call-1")
+        .unwrap();
+    assert!(
+        tool.at >= stored,
+        "the tool call began before the completion was stored"
+    );
+}
+
+/// Three calls at once: one is stored, one still runs, and the hook fails
+/// over the stored result of the third. That a call is over does not hide
+/// that another is not, from the next instance or a resumed session.
+#[test]
+fn a_hook_that_fails_with_several_tool_calls_in_flight_ends_the_run() {
+    let journal = FakeJournal::start();
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([
+        Reply::tool_uses(
+            ["sleep 60", "echo quick", "echo replayed"].map(|command| ("shell", json!({"command": command}))),
+        ),
+        Reply::fixture("done"),
+    ]);
+    let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    journal.script(move |request| {
+        match request.line().as_str() {
+            "end toolu_10" => ended.store(true, std::sync::atomic::Ordering::SeqCst),
+            "begin toolu_11" => {
+                wait_until("the second call never ended", || {
+                    ended.load(std::sync::atomic::Ordering::SeqCst)
+                });
+                let large = stored_result(&"x".repeat(12 * 1024 * 1024), Value::Null);
+                return Some(JournalAnswer::replay(large).after(Duration::from_millis(500)));
+            }
+            _ => {}
+        }
+        None
+    });
+    let manifest = fixtures(
+        &format!("{}limits = {{ memory_mb = 16 }}\n", journal_hook(&journal, "")),
+        "config = { parallel = \"true\" }",
+        "config = { messages = '[\"hi\"]' }",
+        &model_and_shell(&fake),
+    );
+    let env = agent_env(&home);
+    let resolved = home.resolve_with(&manifest, aw_data::Defaults::default(), &env);
+    let run = home.run_in(&resolved, &env);
+    let trace = run.trace().join("\n");
+    assert!(trace.contains("exceeded its memory limit of 16 MiB"), "{trace}");
+    let mut lines = journal.lines();
+    lines.sort();
+    let expected = [
+        "begin model/1",
+        "begin toolu_09",
+        "begin toolu_10",
+        "begin toolu_11",
+        "end model/1",
+        "end toolu_10",
+    ];
+    assert_eq!(lines, expected, "{trace}");
+
+    home.resume(&resolved, &env, &run.outcome().id).outcome();
+    assert_eq!(journal.lines().len(), expected.len(), "nothing was asked again");
+    assert_eq!(fake.requests().len(), 1);
 }
 
 #[test]

@@ -17,6 +17,10 @@ use serde_json::value::RawValue;
 const FIRST_WAIT: Duration = Duration::from_millis(50);
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
+/// How many tries of an `end` that hang fit in the timeout: each has this
+/// share of it.
+const HANGING_TRIES: u32 = 3;
+
 /// The most of a refusal's body that is read, in bytes, and of its `error`
 /// that is shown, in characters.
 const MAX_REFUSAL: usize = 64 * 1024;
@@ -124,6 +128,7 @@ impl Service {
     /// why the last try that got an answer failed.
     pub(crate) async fn end(&self, body: Vec<u8>) -> Result<(), String> {
         let started = Instant::now();
+        let share = self.timeout / HANGING_TRIES;
         let mut wait = FIRST_WAIT;
         let mut last = Failure::Late(self.timeout);
         loop {
@@ -131,9 +136,10 @@ impl Service {
             if left.is_zero() {
                 return Err(last.to_string());
             }
-            match self.within(left, self.post("end", body.clone())).await {
+            match self.within(left.min(share), self.post("end", body.clone())).await {
                 Ok(_) => return Ok(()),
-                Err(Failure::Late(_)) => return Err(last.to_string()),
+                // An answer to an earlier try says more.
+                Err(Failure::Late(_)) => {}
                 Err(failure) => last = failure,
             }
             aw::sleep(wait.min(self.timeout.saturating_sub(started.elapsed()))).await;
