@@ -240,12 +240,16 @@ impl Assembler {
 }
 
 /// What a tool call is answered with when its session ended before it did.
-const UNFINISHED: &str = "not run: the session ended before this call finished";
+/// The driver cannot tell a call that never started from one that was cut
+/// off, so the text does not say that the call did not run.
+const UNFINISHED: &str =
+    "the session ended before this call finished. It may have taken effect. Check before you try it again.";
 
 /// Answers the tool calls at the end of the conversation that have no
 /// result, as an aw that was killed during a turn leaves them, each with the
-/// error `not run: the session ended before this call finished`. Model
-/// providers refuse a conversation in which a tool call has no result.
+/// error `the session ended before this call finished. It may have taken
+/// effect. Check before you try it again.` Model providers refuse a
+/// conversation in which a tool call has no result.
 ///
 /// A driver calls it once, before it waits for its first input, so that a
 /// session resumed with `aw --resume` can go on. It runs no tool and sends
@@ -458,7 +462,10 @@ mod tests {
         }
         let result = dangling(&[asked(&["a"])]).remove(0);
         assert!(result.is_error);
-        assert_eq!(result.text(), "not run: the session ended before this call finished");
+        assert_eq!(
+            result.text(),
+            "the session ended before this call finished. It may have taken effect. Check before you try it again."
+        );
     }
 
     #[test]

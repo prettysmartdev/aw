@@ -15,9 +15,10 @@ model's answer ended early`: the text that arrived is kept, and none of its
 tool calls run.
 
 When a session is resumed (`aw --resume`) after aw was killed during a
-turn, the driver first records `not run: the session ended before this call
-finished` for each tool call without a result, then waits for a message. It
-runs no call again and does not send the last message again.
+turn, the driver first records `the session ended before this call finished.
+It may have taken effect. Check before you try it again.` for each tool call
+without a result, then waits for a message. It runs no call again and does
+not send the last message again.
 
 The `queued` setting decides when messages submitted during a turn enter
 the conversation:
