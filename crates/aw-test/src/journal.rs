@@ -55,6 +55,11 @@ impl JournalAnswer {
         Self::Status(204, String::new())
     }
 
+    /// `history`: these messages.
+    pub fn history(messages: Value) -> Self {
+        Self::Status(200, json!({ "messages": messages }).to_string())
+    }
+
     /// This status, with `error` as the reason.
     pub fn refused(status: u16, error: &str) -> Self {
         Self::Status(status, json!({"error": error}).to_string())
@@ -69,11 +74,11 @@ impl JournalAnswer {
 /// One request a [`FakeJournal`] received.
 #[derive(Clone, Debug)]
 pub struct JournalRequest {
-    /// `begin` or `end`.
+    /// `begin`, `end` or `history`.
     pub function: String,
     /// The `authorization` header.
     pub authorization: Option<String>,
-    /// The body.
+    /// The body, null for `history`.
     pub body: Value,
     /// How many bytes the body has.
     pub length: usize,
@@ -92,9 +97,9 @@ pub struct JournalRequest {
 }
 
 impl JournalRequest {
-    /// `begin model/1`: the function and the key.
+    /// `begin model/1`: the function and the key, or `history`.
     pub fn line(&self) -> String {
-        format!("{} {}", self.function, self.key())
+        format!("{} {}", self.function, self.key()).trim_end().to_string()
     }
 
     /// The key of the call.
@@ -112,11 +117,13 @@ struct Service {
     /// The conversations each model call that may run was asked with, by its
     /// key.
     asked: Mutex<HashMap<String, Vec<Value>>>,
-    /// What the model calls that may run or are replayed ask.
+    history: Mutex<Value>,
+    /// What the model calls that may run or are replayed ask, and the history
+    /// it gave.
     known: Mutex<Known>,
 }
 
-/// What the service has of the model calls it let through.
+/// What the service has of the model calls it let through and of the history.
 #[derive(Default)]
 struct Known {
     /// Conversations and all their beginnings, by their chain.
@@ -137,13 +144,15 @@ struct Asked {
 
 /// A journal service on loopback. By itself it stores each output `end`
 /// gives it, answers a `begin` it has an output for with that output, and
-/// every other with `run`. A `begin` whose `input_sha256` is not the hash of
-/// its `input` is refused with `400`. Whatever a test scripts, a model call
-/// that leaves out what the service does not have is answered with `whole`,
-/// one with the key of a result that is not stored with `409`, and one with a
-/// wrong chain or hash with `400`. An `end` a test does not script is refused
-/// with `409` when it names a conversation its model call was not asked with,
-/// and with `400` when it names one for a tool call.
+/// every other with `run`. The history is empty until
+/// [`FakeJournal::set_history`]. A `begin` whose `input_sha256` is not the
+/// hash of its `input` is refused with `400`. Whatever a test scripts, a model
+/// call that leaves out what the service does not have is answered with
+/// `whole`, one with the key of a result that is not stored with `409`, and
+/// one with a wrong chain or hash with `400`. An `end` a test does not script is
+/// refused with `409` when it names a conversation its model call was not
+/// asked with, and with `400` when it names one for a tool call. A model call
+/// can build on a history it was given, by the bytes of that answer.
 ///
 /// ```no_run
 /// use aw_test::{FakeJournal, JournalAnswer};
@@ -168,6 +177,7 @@ impl FakeJournal {
             requests: Mutex::default(),
             outputs: Mutex::default(),
             asked: Mutex::default(),
+            history: Mutex::new(json!([])),
             known: Mutex::default(),
         });
         let shared = Arc::clone(&service);
@@ -193,9 +203,14 @@ impl FakeJournal {
     }
 
     /// Forgets the conversations, system prompts and tools of the model calls
-    /// so far, but no output.
+    /// so far, and that it gave a history, but no output.
     pub fn forget(&self) {
         *self.service.known.lock().unwrap() = Known::default();
+    }
+
+    /// Has the service give `messages` as the history.
+    pub fn set_history(&self, messages: Value) {
+        *self.service.history.lock().unwrap() = messages;
     }
 
     /// `127.0.0.1:<port>`.
@@ -229,11 +244,14 @@ impl Service {
         let whole = asked.clone().unwrap_or_default();
         let [(_, system), (_, tools)] = whole.setups;
         let request = JournalRequest {
+            function: match (received.method.as_str(), received.path.as_str()) {
+                ("GET", "/v1/history") => "history".to_string(),
+                (_, path) => path.trim_start_matches("/v1/calls/").to_string(),
+            },
             system,
             tools,
             messages: whole.messages.iter().map(|message| self.told(message)).collect(),
             length: bytes.len(),
-            function: received.path.trim_start_matches("/v1/calls/").to_string(),
             authorization: received.header("authorization").map(str::to_string),
             body: received.body,
             at: Instant::now(),
@@ -264,6 +282,11 @@ impl Service {
             }
             known.setups.extend(asked.setups);
         }
+        if let JournalAnswer::Status(200, body) = &answer
+            && request.function == "history"
+        {
+            self.note_history(body);
+        }
         let mut stream = stream;
         // The hook may have stopped waiting: that is no failure here.
         let _ = match answer {
@@ -271,6 +294,26 @@ impl Service {
             JournalAnswer::Status(status, body) => respond(&mut stream, status, "application/json", &[], &body),
             JournalAnswer::After(..) | JournalAnswer::Hangup => Ok(()),
         };
+    }
+
+    /// Notes the messages of the history that the answer `body` gives. One
+    /// that cannot be read is no base.
+    fn note_history(&self, body: &str) {
+        #[derive(Deserialize)]
+        struct History {
+            messages: Vec<Box<RawValue>>,
+        }
+        let Ok(History { messages: given }) = serde_json::from_str(body) else {
+            return;
+        };
+        let mut known = self.known.lock().unwrap();
+        let mut chain = vec![0; 32];
+        let mut messages = Vec::new();
+        for json in given {
+            chain = then(&chain, &json);
+            messages.push(serde_json::from_str(json.get()).unwrap());
+            known.conversations.insert(hex(&chain), messages.clone());
+        }
     }
 
     /// What a model call's `begin` asks, or the answer when that cannot be
@@ -331,8 +374,7 @@ impl Service {
         for json in input.messages.new {
             let message: Value = parse(&json)?;
             messages.push(message);
-            chain.extend(Sha256::digest(json.get()));
-            chain = Sha256::digest(&chain).to_vec();
+            chain = then(&chain, &json);
             chains.push((hex(&chain), messages.len()));
         }
         if hex(&chain) != input.messages.sha256 {
@@ -402,6 +444,7 @@ impl Service {
                 outputs.insert(request.key().to_string(), request.body["output"].clone());
                 JournalAnswer::stored()
             }
+            "history" => JournalAnswer::history(self.history.lock().unwrap().clone()),
             _ => JournalAnswer::refused(404, "no such function"),
         }
     }
@@ -422,6 +465,12 @@ fn hash_matches(body: &Value, bytes: &[u8]) -> bool {
         return false;
     };
     body["input_sha256"] == hex(&Sha256::digest(&bytes[start..end]))
+}
+
+/// The chain after `chain` with the message `json`.
+fn then(chain: &[u8], json: &RawValue) -> Vec<u8> {
+    let message = Sha256::digest(json.get());
+    Sha256::digest([chain, &message[..]].concat()).to_vec()
 }
 
 fn hex(bytes: &[u8]) -> String {

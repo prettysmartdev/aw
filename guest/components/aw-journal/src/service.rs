@@ -1,5 +1,5 @@
-//! The service, over HTTP: a `begin` is never sent again after a failure, an
-//! `end` until it is acknowledged.
+//! The service, over HTTP: a `begin` and a request for the history are never
+//! sent again after a failure, an `end` until it is acknowledged.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -122,6 +122,42 @@ impl Service {
         )
     }
 
+    /// The error for a request to the model that was not made, because the
+    /// history it should start with was not given.
+    fn no_history(&self, reason: &Failure) -> String {
+        format!("the journal at {} did not give the history: {reason}", self.url)
+    }
+
+    /// The error for a history that was given but cannot be read.
+    pub(crate) fn unreadable_history(&self, reason: &str) -> String {
+        format!(
+            "the history the journal at {} gave cannot be read by this aw: {}",
+            self.url,
+            self.shown(reason)
+        )
+    }
+
+    /// Asks for the conversation before this run, as the service sends it.
+    /// The error is a whole message.
+    pub(crate) async fn history(&self) -> Result<Vec<u8>, String> {
+        let request = http::Request::get(format!("{}/v1/history", self.url));
+        let answer = async {
+            self.send(request)
+                .await?
+                .bytes()
+                .await
+                .map_err(|error| self.unsent(error))
+        };
+        self.within(self.timeout, answer)
+            .await
+            .map_err(|failure| self.no_history(&failure))
+    }
+
+    /// The failure of a request that got no whole answer.
+    fn unsent(&self, error: http::HttpError) -> Failure {
+        Failure::Unsent(self.shown(&error.to_string()))
+    }
+
     /// `said`, which has something the service sent, as an error shows it.
     fn shown(&self, said: &str) -> String {
         without_token(said, self.token.as_ref())
@@ -129,8 +165,15 @@ impl Service {
 
     /// Asks whether a call may run. The error is a whole message.
     pub(crate) async fn begin(&self, body: Vec<u8>) -> Result<Begun, String> {
+        let answer = async {
+            self.post("begin", body)
+                .await?
+                .bytes()
+                .await
+                .map_err(|error| self.unsent(error))
+        };
         let answer = self
-            .within(self.timeout, self.post("begin", body))
+            .within(self.timeout, answer)
             .await
             .map_err(|failure| self.not_begun(&failure.to_string()))?;
         read_answer(&answer).map_err(|reason| self.not_begun(&self.shown(&reason)))
@@ -169,25 +212,25 @@ impl Service {
         }
     }
 
-    /// Sends `body` to a function of the service and returns what a success
-    /// says.
-    async fn post(&self, function: &str, body: Vec<u8>) -> Result<Vec<u8>, Failure> {
-        let mut request = http::Request::post(format!("{}/v1/calls/{function}", self.url))
+    /// Sends `body` to a function for calls and returns what a success says.
+    async fn post(&self, function: &str, body: Vec<u8>) -> Result<http::Body, Failure> {
+        let request = http::Request::post(format!("{}/v1/calls/{function}", self.url))
             .header("content-type", "application/json")
-            .header("accept", "application/json");
+            .body(body);
+        self.send(request).await
+    }
+
+    /// Sends `request` with the token and returns what a success says.
+    async fn send(&self, request: http::Request) -> Result<http::Body, Failure> {
+        let mut request = request.header("accept", "application/json");
         if let Some(token) = &self.token {
             request = request.header("authorization", format!("Bearer {}", token.expose()));
         }
-        let unsent = |error: http::HttpError| Failure::Unsent(self.shown(&error.to_string()));
-        let response = request.body(body).send().await.map_err(unsent)?;
+        let response = request.send().await.map_err(|error| self.unsent(error))?;
         let status = response.status();
         let mut body = response.into_body();
         if (200..300).contains(&status) {
-            return if function == "end" {
-                Ok(Vec::new())
-            } else {
-                body.bytes().await.map_err(unsent)
-            };
+            return Ok(body);
         }
         // Why it refused is worth a wait, but its status alone will do.
         let mut said = Vec::new();
@@ -400,6 +443,15 @@ mod tests {
             let reason = crate::wire::read_events(&output).err().unwrap();
             let error = service.unreadable(token, &reason);
             assert!(!error.contains("t0"), "{error}");
+            let history = format!(r#"{{"messages":[{{"role":{},"parts":[]}}]}}"#, json(token));
+            let reason = crate::wire::read_history(history.as_bytes()).err().unwrap();
+            let shown = service.unreadable_history(&reason);
+            assert!(
+                shown.starts_with(
+                    "the history the journal at https://h gave cannot be read by this aw: unknown variant `<redacted>`"
+                ),
+                "{shown}"
+            );
             assert!(
                 error.contains("has for <redacted> cannot") && error.contains("unknown variant `<redacted>`"),
                 "{error}"
