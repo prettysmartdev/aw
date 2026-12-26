@@ -101,13 +101,15 @@ A message is written as in `conversation.jsonl`, with two differences. Images ar
 
 A tool's result reached the service in the `end` of its call, so a `tool-result` in `new` names it instead of repeating it: `{"type":"tool-result","call-id":"toolu_01","stored":"toolu_01"}` stands for the `output` stored for the tool call with the key `stored`, without its `status`. When a call's id [came again](#keys), `stored` can be a key such as `toolu_01#2`, while `call-id` is still `toolu_01`. When several calls with one id had an equal result, `stored` is the first of them, so a rerun writes the same message.
 
+One case with repeated ids is a known limit. A hook changed the result of a call, so its message was written out, and a later call with the same id returned exactly the changed text. A hook that was [started again](#what-is-new-in-a-model-call) after that finds the text among the stored results and writes the older message as a reference to the later call, where the hook that saw both wrote the content. The two conversations then have different hashes, so a rerun can be refused.
+
 A `tool-result` is written out, with `content`, `is-error` and `ext` when that is not empty, when the service has no such output: a hook changed the result after the journal stored it, the outcome was `unknown`, `record` leaves tool calls out, or the session had another `url` or `token` when the result was stored.
 
 Keep every output for as long as the run may go on: [refuse](#refusing-a-call) a call that names one you do not have, for sending it whole would name it again.
 
 #### Asking for the whole call
 
-When you do not have the `base`, or a `system` or `tools` that is not in the body, answer `{"action": "whole"}`. The component then sends the `begin` once more: with the same key and the same `messages.sha256`, the `base` `null`, every message in `new`, and `system` and `tools`. Results you have are still only named. Decide that one as if it had been the first.
+When you do not have the `base`, or a `system` or `tools` that is not in the body, answer `{"action": "whole"}`. A `base` whose `count` is not the number of messages its `sha256` names is one you do not have. The component then sends the `begin` once more: with the same key and the same `messages.sha256`, the `base` `null`, every message in `new`, and `system` and `tools`. Results you have are still only named. Decide that one as if it had been the first.
 
 So you may drop messages, `system` and `tools` at any time, for example when they were only in memory and the service was started again, or to stay below a size. There is no time you have to keep them for: each costs one whole call when it is needed again.
 
@@ -242,6 +244,8 @@ A call that began and has no output was under way when the run ended. Whether it
 | a tool call, `idempotent` | `run`, unless another tool call of the run had its output stored after this one first began; then `unknown` | Repeating it alone is harmless. But if calls ran at the same time, another may have done its work after this one: writing a whole file again would undo an edit that was made after it. |
 | a tool call, `once` or anything else | `unknown` | It may have sent the message or run the command. The model is told so, and can look. |
 
+Go by the `effect` you recorded, not by the one in the new `begin`: it is what the tool declared when the call may have done its work. The example takes it from the last `begin` of the call that it answered with `run`, which is the first one unless a `pure` or `idempotent` call was cut off and let through again.
+
 For an `idempotent` call, what counts is when the other output was stored, not when that call began: a call that began first may still have ended last. So keep the order of both, the first `begin` of each call and the outputs. Outputs of model calls do not count, since a model call changes nothing.
 
 ### Two attempts at once
@@ -258,7 +262,7 @@ A rerun reaches the same calls only if it asks for the same things. A service th
 
 - **For a tool call**, the `name` and the `arguments`, also when the first one has no output.
 - **For a model call**, `input.messages.sha256`: it is equal exactly when the conversation is, with the tool calls and results in it, however each of the two was split into a base and new messages. Do not compare `input_sha256` or `messages` itself.
-- **Allow the rest of a model call to differ**: `system`, `tools`, `params` and `meta`. Compare the first two by `system_sha256` and `tools_sha256`. A system prompt can hold the date, or come from a file that the run itself has edited since. The stored answer still belongs to the conversation; log the difference and replay it.
+- **Allow the rest of a model call to differ**: `system`, `tools`, `params` and `meta`. Compare the first two by `system_sha256` and `tools_sha256`. A system prompt can hold the date, or come from a file that the run itself has edited since. The stored answer still belongs to the conversation; log the difference and replay it. The conversation itself can differ for that reason in one case: `aw-context-compact` above a hook whose system prompt changed since, such as `aw-context-system` with an `AGENTS.md` the run edited, measures the prompt too, so a rerun can compact at another point. Its calls then ask for something else, and are refused. The user [avoids it](03-manifests.md#restarting-a-killed-run) by the order of the two hooks.
 
 ### Refusing a call
 
@@ -287,7 +291,7 @@ The example also answers `401` without a token, `400` for a body or an `input` i
 - **The same tools and model hooks.** The stored calls stand for what those hooks did.
 - **The workspace as the run left it.** The journal replays results, not their effects: a replayed `write_file` writes nothing. On the machine where the run was killed the files are still there. Whoever restarts a run elsewhere brings back the files that match the stored calls.
 
-The system prompt and the date may differ. An answer that was not stored is asked for again, and the model may answer differently; from there the run goes its own way.
+The system prompt and the date may differ, unless [compaction depends on them](#comparing-a-rerun). An answer that was not stored is asked for again, and the model may answer differently; from there the run goes its own way.
 
 ## The example service
 
