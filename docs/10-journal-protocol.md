@@ -97,7 +97,15 @@ The component leaves out only what was in a model call that this instance of the
 - **The first call after the hook was started again** has everything in it: at the start of a run, on `aw --resume`, after a failure, or when its settings changed. With `history = true` the hook asks for the history again before that call and builds on it, so the call has everything but the history.
 - **A call that is asked again** under [the same key](#keys), after an answer that failed or was cut short, may ask something else, and the calls after it may still build on what it asked the first time.
 
-A message is written as in `conversation.jsonl`, with two differences. Images are [inline](#post-v1callsend). And a `tool-result` has no `status`: that is text for the user which the model never sees, and that of a replayed result says `replayed`, so with it a rerun would never have the conversation of the first run. The `output` of a tool call keeps its `status`.
+A message is written as in [`conversation.jsonl`](06-wit-interfaces.md#session-files), with two differences. Images are [inline](#post-v1callsend). And a `tool-result` has no `status`: that is text for the user which the model never sees, and that of a replayed result says `replayed`, so with it a rerun would never have the conversation of the first run. The `output` of a tool call keeps its `status`.
+
+The parts that only some models and hooks use are written like this:
+
+| Part | Written as |
+|---|---|
+| thinking | `{"type":"thinking","text":"…","signature":"…"}`, with `"signature":null` when the provider gave none |
+| redacted thinking | `{"type":"redacted-thinking","data":"…"}` |
+| custom data | `{"type":"custom","custom-type":"…","data":"…"}`; `data` is a string that holds JSON |
 
 #### Results the service has
 
@@ -131,11 +139,11 @@ message='{"role":"user","parts":[{"type":"text","text":"what do my notes say?"}]
 { head -c 32 /dev/zero; printf '%s' "$message" | openssl dgst -sha256 -binary; } | openssl dgst -sha256
 ```
 
-On `begin`, look for the messages that `base.sha256` names, go on from that value over the bytes of each message in `new`, and check that you come to `messages.sha256`. A call that does not is wrong in itself, so [refuse](#refusing-a-call) it, like one whose `system` or `tools` does not have the hash beside it.
+On `begin`, look for the messages that `base.sha256` names, go on from that value over the bytes of each message in `new`, and check that you come to `messages.sha256`. A call that does not is wrong in itself, so [refuse](#refusing-a-call) it, like one whose `system` or `tools` does not have the hash beside it. A service makes its checks of a model call [in a fixed order](#refusing-a-call).
 
 #### What to store
 
-Keep each message once, under the chain after it, with the chain before it, and those of the [history](#get-v1history) in the same way. That is a tree of all conversations of the run: from the chain after its last message, a conversation is read back to its beginning, with the stored outputs in place of the references. Keep each `system` and `tools` once, under its hash. For a model call, keep the three names it was asked with, `messages.sha256`, `system_sha256` and `tools_sha256`, and its `params` and `meta`.
+Keep each message once, under the chain after it, with the chain before it, and those of the [history](#get-v1history) in the same way. That is a tree of all conversations of the run: from the chain after its last message, a conversation is read back to its beginning, with the stored outputs in place of the references. Keep each `system` and `tools` once, under its hash. For a model call, keep the three names it was asked with, `messages.sha256`, `system_sha256` and `tools_sha256`, and its `params` and `meta`. Until it has an output, keep them for each conversation the call was asked with: [its `end` says](#post-v1callsend) which one it answers, and from then on that is the one the call is recorded with.
 
 What is kept under such a name never changes, so nothing in the tree is ever replaced, also when a key is given out again for another conversation. Add what came with every call you answer with `run` or `replay`: the next ones leave it out.
 
@@ -145,6 +153,7 @@ Gives the service the output of a call that finished. For the model call above:
 
 ```json
 {"kind": "model", "key": "model/1",
+ "messages_sha256": "6aef83c3d51ebf8dbb14ceb6376602c5c6127a3b8fb67a58dfb368212d42526d",
  "output": [{"type": "text-delta", "text": "Let me look."},
             {"type": "tool-call", "id": "toolu_01", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"},
             {"type": "usage", "input-tokens": 412, "output-tokens": 38, "cache-read-tokens": null,
@@ -160,9 +169,11 @@ For the tool call:
             "is-error": false, "status": null}}
 ```
 
-Answer `204`, or any `2xx`, once the output is stored, and not before: aw acts on the result as soon as it has the answer. The body of the answer is not read.
+Answer `204`, or any `2xx`, once the output is stored, and not before (but for [one exception](#answering-before-the-output-is-stored)): aw acts on the result as soon as it has the answer. The body of the answer is not read.
 
-**The first output stays.** When a call already has an output, answer the same one with success, since `end` can [come again](#order), and refuse a different one with `409`. Refuse any `end` for a call you answered `unknown` with `409` too: the model was already told that nobody knows how it ended. Such an `end` comes from [another attempt](#two-attempts-at-once) of the run.
+**The `end` of a model call names the conversation it answers**, in `messages_sha256`: the `messages.sha256` of its `begin`. The `end` of a tool call has no such field. Store the output with that conversation, also when another `begin` with the same key came later. A `begin` can arrive late, after aw gave up on it and asked something else, and two runs can share a token by mistake, so the last one to arrive is not always the one that went on. Refuse an `end` with `409` when the call was never asked with that conversation, but not because another was asked since: that would stop a healthy run.
+
+**The first output stays.** When a call already has an output, answer the same one with success, since `end` can [come again](#order), and refuse a different one with `409`. You may tell the two apart by their bytes: an `end` that is sent again has the same body. Refuse any `end` for a call you answered `unknown` with `409` too: the model was already told that nobody knows how it ended. Such an `end` comes from [another attempt](#two-attempts-at-once) of the run.
 
 The output of a tool call is its `tool-result`, with `ext` when that is not empty. A call that failed is stored too, as the failed result the model is told. The output of a model call is the list of its events, in order:
 
@@ -179,6 +190,17 @@ The output of a tool call is its `tool-result`, with `ext` when that is not empt
 Images and other binary content, in an input or an output, are `{"type": "blob", "mime": "image/png", "data": "<base64>"}`.
 
 Give `output` back exactly as it came. aw reads it strictly: an output with an event, part or field it does not know, or a model output without a `stop`, fails the call rather than being used in part.
+
+#### Answering before the output is stored
+
+You store an output before you answer its `end`, with one exception. You may answer the `end` of a tool call before its output is stored, for example while a snapshot is being pushed, if you give each attempt [a token of its own](#two-attempts-at-once) and keep to all of this:
+
+- Until the output is stored, hold the answer to any `end` of a model call and to any `begin` of a tool call that is not `pure`.
+- Store outputs in the order you answered them, and nothing that came later before them.
+- If storing fails, or the service stops first, that attempt is over: refuse every later request with its token with `401`, also after the service was started again.
+- The run is finished only when everything is stored, not when aw ends.
+
+Set the hook's `timeout_ms` above the longest time storing can take: the answers you hold count against it.
 
 ### `GET /v1/history`
 
@@ -269,7 +291,7 @@ An equal hash means an equal input. For a tool call, the input is the same in ev
 - **`begin` is sent once**, or twice when the first is answered with [`whole`](#asking-for-the-whole-call). It is not sent again after a failure: when it fails, or is not answered within the hook's `timeout_ms`, the call does not run.
 - **`end` is sent again** with the same body when it is not acknowledged: after 50 ms, then after twice as long each time, up to a second, until `timeout_ms` has passed in all. After a `409` or a `401` it is not sent again: this output, or this token, will never be taken. One try waits for at most a third of `timeout_ms` (10 seconds by default), so one that hangs is followed by another; a service that needs longer than that to store a large output needs a higher `timeout_ms`. The same `end` may therefore come twice, even while the first is still being handled, and the second has to succeed as well.
 - **An `end` that is refused or never acknowledged** stops the run. After a model call, its answer is replaced by an error, which ends the turn. After a tool call, the result is not used and the component refuses every later call of the session.
-- **A tool call must not go missing.** The component notes in the session that a tool call is in flight before it sends the `begin`, and clears the note when the call is over: its result is stored and noted, its replayed result is noted, the answer was `unknown`, or the user interrupted it. When the component itself fails in between, for example over its memory limit, or aw is killed and the session is carried on with `aw --resume`, every later call of the session is refused in the same way, without asking the service. That holds for a replayed call too, which writes the same notes. Start the run again instead.
+- **A tool call must not go missing.** The component notes in the session that a tool call is in flight before it sends the `begin`, and clears the note when the call is over: its result is stored and noted, its replayed result is noted, the answer was `unknown`, or the user interrupted it. When the session ends with that interruption, the component is not always told in time, so the note may stay. When the component itself fails in between, for example over its memory limit, or aw is killed and the session is carried on with `aw --resume`, every later call of the session is refused in the same way, without asking the service. That holds for a replayed call too, which writes the same notes. Start the run again instead.
 - **An answer that failed or was cut short is never stored.** `end` comes for a model call only when the model finished its answer. What such an answer said before its first tool call is shown, and the rest is dropped, so no tool call of an answer the journal does not have is ever made.
 - **A call the user interrupts** with Ctrl-C sends no `end`. For the service it began and has no output, as when aw was killed.
 - **Tool calls may overlap.** aw's default driver makes one call at a time, but another driver may start several at once, so an `end` need not follow its own `begin`.
@@ -309,7 +331,7 @@ Neither stops a tool that is already running. The journal can refuse the call's 
 A rerun reaches the same calls only if it asks for the same things. A service that replays without looking would answer a new question with an old answer, so compare before you replay:
 
 - **For a tool call**, the `name` and the `arguments`, also when the first one has no output.
-- **For a model call**, `input.messages.sha256`: it is equal exactly when the conversation is, with the tool calls and results in it, however each of the two was split into a base and new messages. Do not compare `input_sha256` or `messages` itself.
+- **For a model call**, `input.messages.sha256`, with that of the conversation [its output answers](#post-v1callsend): it is equal exactly when the conversation is, with the tool calls and results in it, however each of the two was split into a base and new messages. Do not compare `input_sha256` or `messages` itself.
 - **Allow the rest of a model call to differ**: `system`, `tools`, `params` and `meta`. Compare the first two by `system_sha256` and `tools_sha256`. A system prompt can hold the date, or come from a file that the run itself has edited since. The stored answer still belongs to the conversation; log the difference and replay it. The conversation itself can differ for that reason in one case: `aw-context-compact` above a hook whose system prompt changed since, such as `aw-context-system` with an `AGENTS.md` the run edited, measures the prompt too, so a rerun can compact at another point. Its calls then ask for something else, and are refused. The user [avoids it](03-manifests.md#restarting-a-killed-run) by the order of the two hooks.
 
 ### Refusing a call
@@ -322,15 +344,19 @@ Answer with any status that is not `2xx`, and say why in the body:
 
 The user sees the status and the text, and for a tool call the model does too, so name the call. The call does not run. A refused model call ends the turn, and with it an `aw -p` run. After a refused tool call the component refuses every later call of the session without asking the service, so the run stops there as well.
 
-What to answer to a model call that does not fit what you have:
+What to answer to a model call that does not fit what you have. Check in this order, and answer with the first that holds:
 
 | The call | Answer |
 |---|---|
+| has a `system` or `tools` that is not what its hash says | `400` |
 | builds on a `base`, or leaves out a `system` or `tools`, that you do not have | [`whole`](#asking-for-the-whole-call) |
-| names a result in `stored` that you do not have, or is a rerun that asks for something else | `409`, with the key |
-| does not come to its `messages.sha256`, or has a `system` or `tools` that is not what its hash says | `400` |
+| does not come to its `messages.sha256` | `400` |
+| names a result in `stored` that you do not have | `409`, with the key |
+| is a rerun that asks for something else | `409`, with the key |
 
-The example also answers `401` without a token, `400` for a body or an `input` it cannot read and for a wrong `input_sha256`, `409` for an `end` whose call never began, has another output or was answered `unknown`, and `500` when it cannot write. An `input` you cannot parse cannot be compared either, so refuse it: JSON may be well formed and still hold a number such as `1e999` that your library does not take.
+So what is wrong in itself is never taken for a difference between two runs, and a call is compared only once all of it is there.
+
+The example also answers `401` without a token, `400` for a body or an `input` it cannot read, for a wrong `input_sha256` and for the `end` of a model call without `messages_sha256`, `409` for an `end` whose call never began, was never asked with the conversation it names, has another output or was answered `unknown`, and `500` when it cannot write. An `input` you cannot parse cannot be compared either, so refuse it: JSON may be well formed and still hold a number such as `1e999` that your library does not take.
 
 ## What makes a run repeatable
 

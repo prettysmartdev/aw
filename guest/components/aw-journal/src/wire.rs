@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 
-use crate::sent::{Accepted, Conversation, ModelCall, Named, Written, hex};
+use crate::sent::{Accepted, Chain, Conversation, ModelCall, Named, Written, hex};
 
 /// Values of the SDK's open types that this version has no JSON for.
 const NOT_KNOWN: &str = "it holds data of a kind this version of the journal does not know";
@@ -39,6 +39,10 @@ struct Begin<'a> {
 struct End<'a, T> {
     kind: Kind,
     key: &'a str,
+    /// The chain over the messages a model call was asked with. A tool call
+    /// has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    messages_sha256: Option<&'a str>,
     output: T,
 }
 
@@ -476,6 +480,7 @@ pub(crate) fn end_tool(key: &str, result: &ToolResult) -> Result<(Vec<u8>, Strin
     let end = End {
         kind: Kind::Tool,
         key,
+        messages_sha256: None,
         output: outcome(result)?,
     };
     let body = write(&end)?;
@@ -483,11 +488,13 @@ pub(crate) fn end_tool(key: &str, result: &ToolResult) -> Result<(Vec<u8>, Strin
     Ok((body, digest))
 }
 
-/// The body of `end` for a model call.
-pub(crate) fn end_model(key: &str, events: &[ModelEvent]) -> Result<Vec<u8>, String> {
+/// The body of `end` for a model call that was asked with the conversation
+/// `asked` names.
+pub(crate) fn end_model(key: &str, asked: Chain, events: &[ModelEvent]) -> Result<Vec<u8>, String> {
     write(&End {
         kind: Kind::Model,
         key,
+        messages_sha256: Some(&asked.hex()),
         output: events.iter().map(event).collect::<Result<Vec<_>, _>>()?,
     })
 }
@@ -1016,7 +1023,7 @@ mod tests {
         ] {
             events.push(ModelEvent::Stop(reason));
         }
-        let stored = output(end_model("model/1", &events));
+        let stored = output(end_model("model/1", Chain::default(), &events));
         assert_eq!(
             stored,
             concat!(
@@ -1029,8 +1036,23 @@ mod tests {
         );
         assert_eq!(read_events(&stored), Ok(events));
         assert_eq!(
-            end_model("model/1", &[ModelEvent::Error(aw::Error::Unsupported)]),
+            end_model(
+                "model/1",
+                Chain::default(),
+                &[ModelEvent::Error(aw::Error::Unsupported)]
+            ),
             Err(NOT_KNOWN.to_string())
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_model_call_names_the_conversation_it_was_asked_with() {
+        let (begun, call) = first("model/1", &says(&["a"]));
+        let end = text(end_model("model/1", call.messages.chain(), &[]));
+        let asked = messages(&begun)["sha256"].clone();
+        assert_eq!(
+            end,
+            format!(r#"{{"kind":"model","key":"model/1","messages_sha256":{asked},"output":[]}}"#)
         );
     }
 

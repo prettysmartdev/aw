@@ -18,7 +18,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use aw_test::{FakeAnthropic, Reply, TestHome, component};
@@ -98,6 +99,9 @@ type Victim = Arc<Mutex<Option<Child>>>;
 struct Switchboard {
     /// The request to kill at, and which process.
     cut: Mutex<Option<(String, When, Victim)>>,
+    /// The request to keep back, until this is taken away again.
+    held: Mutex<Option<String>>,
+    released: Condvar,
     /// Every request that came, as `begin model/1` or `history`, and its
     /// body.
     requests: Mutex<Vec<(String, Value)>>,
@@ -127,6 +131,16 @@ impl Wire {
     /// Kills `victim` when the request `line` arrives, once.
     fn cut(&self, line: &str, when: When, victim: &Victim) {
         *self.board.cut.lock().unwrap() = Some((line.to_string(), when, Arc::clone(victim)));
+    }
+
+    /// Keeps the request `line` from the service until [`Wire::release`].
+    fn hold(&self, line: &str) {
+        *self.board.held.lock().unwrap() = Some(line.to_string());
+    }
+
+    fn release(&self) {
+        *self.board.held.lock().unwrap() = None;
+        self.board.released.notify_all();
     }
 
     fn lines(&self) -> Vec<String> {
@@ -170,6 +184,12 @@ impl Switchboard {
             return;
         };
         self.requests.lock().unwrap().push((line.clone(), body));
+        let held = self.held.lock().unwrap();
+        drop(
+            self.released
+                .wait_while(held, |held| held.as_ref() == Some(&line))
+                .unwrap(),
+        );
         let cut = self.cut.lock().unwrap().take_if(|(at, ..)| *at == line);
         if let Some((_, When::Before, victim)) = &cut {
             return kill(victim);
@@ -246,6 +266,8 @@ struct Agent {
     service: Service,
     wire: Wire,
     token: &'static str,
+    /// How many runs it had.
+    runs: AtomicUsize,
 }
 
 impl Agent {
@@ -261,6 +283,7 @@ impl Agent {
             service,
             wire,
             token: TOKEN,
+            runs: AtomicUsize::default(),
         }
     }
 
@@ -277,7 +300,10 @@ impl Agent {
     /// The same, with this token.
     fn run_as(&self, token: &str, args: &[&str], cut: Option<(&str, When)>) -> Ended {
         self.home.trust();
-        let (stdout, stderr) = (self.home.root().join("stdout"), self.home.root().join("stderr"));
+        // Of its own, since two runs can be under way.
+        let run = self.runs.fetch_add(1, Ordering::Relaxed);
+        let output = |name: &str| self.home.root().join(format!("{name}-{run}"));
+        let (stdout, stderr) = (output("stdout"), output("stderr"));
         let mut command = aw_process(&self.home);
         command
             .args(args)
@@ -828,6 +854,33 @@ fn another_prompt_with_the_same_token_is_refused() {
     assert_eq!(agent.fake.requests().len(), 1);
 }
 
+/// Two runs share a token by mistake, and the second asks its question while
+/// the model still thinks about that of the first. The answer is stored for
+/// the question it answers, not for the last one asked.
+#[test]
+fn an_answer_is_never_replayed_to_another_question() {
+    let agent = Agent::new([Reply::fixture("done")]);
+    agent.wire.hold("end model/1");
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| agent.finished());
+        let deadline = Instant::now() + RUN_TIMEOUT;
+        while !agent.wire.lines().contains(&"end model/1".to_string()) {
+            assert!(Instant::now() < deadline, "no answer: {:?}", agent.wire.lines());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // It is let through, and ends before it has an answer of its own.
+        let other = agent.prompt("something else", Some(("begin model/1", When::After)));
+        assert_eq!(other.status.code(), None, "not killed: {}", other.stderr);
+        agent.wire.release();
+        first.join().unwrap();
+    });
+    let error = agent.failed("something else");
+    let reason = "it answered HTTP 409: this run asks for something else than the recorded one: the conversation of call model/1 differs";
+    assert!(error.contains(reason), "{error}");
+    agent.finished();
+    assert_eq!(agent.fake.requests().len(), 1, "the first run's own answer came again");
+}
+
 // ---- a run whose journal is gone
 
 #[test]
@@ -854,6 +907,7 @@ fn a_run_whose_service_dies_during_a_tool_call_stops() {
         mut service,
         wire,
         token,
+        runs,
     } = Agent::new(two_steps());
     // The proxy kills the service instead of `aw`.
     let process = std::mem::replace(&mut service.process, Command::new("true").spawn().unwrap());
@@ -866,6 +920,7 @@ fn a_run_whose_service_dies_during_a_tool_call_stops() {
         service,
         wire,
         token,
+        runs,
     };
     let error = agent.failed("go");
     let expected = format!(
@@ -1187,7 +1242,13 @@ fn the_examples_of_the_protocol_page_are_what_a_service_takes() {
     let whole = (200, r#"{"action":"whole"}"#.to_string());
     assert!(page.contains(&whole.1.replace(':', ": ")));
     assert_eq!(post(&service, "begin", second), whole);
-    let ends = ["model/2", "model/3"].map(|key| format!(r#"{{"kind":"model","key":"{key}","output":[]}}"#));
+    let value = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let asked = |begin: &str| value(begin)["input"]["messages"]["sha256"].clone();
+    assert_eq!(value(first_end)["messages_sha256"], asked(first));
+    assert_eq!(value(tool_end).get("messages_sha256"), None);
+    let ends = [("model/2", second), ("model/3", third)].map(|(key, begin)| {
+        json!({"kind": "model", "key": key, "messages_sha256": asked(begin), "output": []}).to_string()
+    });
     for (begin, end) in [
         (first, first_end),
         (tool, tool_end),
@@ -1199,7 +1260,6 @@ fn the_examples_of_the_protocol_page_are_what_a_service_takes() {
         assert_eq!(post(&service, "end", end), (204, String::new()));
         let (status, replay) = post(&service, "begin", begin);
         assert_eq!(status, 200);
-        let value = |text: &str| serde_json::from_str::<Value>(text).unwrap();
         assert_eq!(value(&replay)["output"], value(end)["output"]);
     }
     let (_, request) = send(&service, "GET /requests/model/2", "");

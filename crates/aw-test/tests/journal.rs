@@ -1121,6 +1121,45 @@ fn a_begin_that_is_overtaken_builds_on_the_same_messages() {
     assert_eq!(deltas(&journal), ["0+: user", "1+: user", "1+: user, user", "3+: user"]);
 }
 
+/// The service stores an answer with the question it names, since the last
+/// `begin` to reach it need not be the one that went on.
+#[test]
+fn the_end_of_a_model_call_names_the_conversation_it_answers() {
+    let journal = FakeJournal::start();
+    // The first one is given up after the timeout, before the service has it.
+    journal.script(|request| {
+        let given_up = request.messages.len() == 1;
+        given_up.then(|| JournalAnswer::run().after(Duration::from_millis(2500)))
+    });
+    let (given_up, went_on) = ([user("a")], [user("a"), user("b")]);
+    block(async {
+        let mut hook = start(&journal, "timeout_ms = 1500", vec![vec![say("To b."), stop()]; 2]).await;
+        let failed = ask(&mut hook, &given_up).await;
+        assert!(matches!(failed.as_slice(), [ModelEvent::Error(_)]), "{failed:?}");
+        ask(&mut hook, &went_on).await;
+        call(&mut hook, "c1", "read").await.unwrap();
+        ask(&mut hook, &[user("a"), user("b"), user("c")]).await;
+    });
+    let requests = journal.requests();
+    assert_eq!(
+        journal.lines(),
+        [
+            "begin model/1",
+            "begin model/1",
+            "end model/1",
+            "begin c1",
+            "end c1",
+            "begin model/2",
+            "end model/2"
+        ]
+    );
+    let asked = |at: usize| &requests[at].body["input"]["messages"]["sha256"];
+    assert_ne!(asked(0), asked(1));
+    assert_eq!(&requests[2].body["messages_sha256"], asked(1));
+    assert_eq!(&requests[6].body["messages_sha256"], asked(5));
+    assert_eq!(requests[4].body.get("messages_sha256"), None, "of a tool call");
+}
+
 /// A service may forget what it had. It is sent the call whole, once, with
 /// the results it has still named, and what follows builds on that.
 #[test]
