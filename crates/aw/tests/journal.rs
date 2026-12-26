@@ -731,20 +731,46 @@ fn a_late_result_of_a_killed_run_does_not_change_what_the_new_one_was_told() {
     assert_eq!(agent.fake.requests().len(), 2);
 }
 
-/// The session's own call has no result in the journal, so carrying it on
-/// would leave a gap. The run is started again instead.
-#[test]
-fn a_session_killed_during_a_tool_call_cannot_be_resumed() {
-    let agent = Agent::new(two_steps());
-    agent.killed("end toolu_09", When::Before);
-    let asked = agent.wire.lines().len();
+/// Carries on the session of a run that was killed, with a model that makes
+/// another call with the same id, which must not reach the journal.
+fn refuses_to_be_resumed(agent: &Agent, at: &str) {
+    let (asked, answered) = (agent.wire.lines().len(), agent.fake.requests().len());
     let error = agent.stopped(&["--resume", "last", "-p", "go on"]);
     assert!(
         error.contains("was lost during an earlier tool call, so this run cannot go on; start it again"),
-        "{error}"
+        "{at}: {error}"
     );
-    assert_eq!(agent.wire.lines().len(), asked);
-    assert_eq!(agent.fake.requests().len(), 1);
+    assert_eq!(agent.wire.lines().len(), asked, "{at}");
+    assert_eq!(agent.fake.requests().len(), answered, "{at}");
+}
+
+/// The session's own call has no result in the journal, so carrying it on
+/// would leave a gap. The run is started again instead. That holds from
+/// before the service is asked about the call.
+#[test]
+fn a_session_killed_during_a_tool_call_cannot_be_resumed() {
+    for (line, when) in [
+        ("begin toolu_09", When::Before),
+        ("begin toolu_09", When::After),
+        ("end toolu_09", When::Before),
+        ("end toolu_09", When::After),
+    ] {
+        let agent = Agent::new(two_steps());
+        agent.killed(line, when);
+        refuses_to_be_resumed(&agent, line);
+    }
+}
+
+/// The session does not have the stored result yet, and would take it for
+/// that of its next call.
+#[test]
+fn a_rerun_killed_while_a_tool_call_is_replayed_cannot_be_resumed() {
+    let agent = Agent::new(two_steps());
+    agent.finished();
+    agent.killed("begin toolu_09", When::After);
+    refuses_to_be_resumed(&agent, "replay");
+    agent.finished();
+    assert_eq!(agent.file("ledger"), "one\ntwo\n");
 }
 
 // ---- a rerun that differs
