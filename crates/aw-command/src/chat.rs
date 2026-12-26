@@ -147,7 +147,8 @@ pub trait Console: Send + Sync {
     /// Reads a line with the line editor, showing `prompt`, the line
     /// started as `start` says. `None` at the end of input (Ctrl-D);
     /// [`TerminalError::Interrupted`] on Ctrl-C at an empty prompt (Ctrl-C
-    /// with text in the line clears it).
+    /// with text in the line clears it); [`TerminalError::Closed`] once the
+    /// terminal is gone, which also ends a read that waits.
     fn read_line(&self, prompt: String, start: LineStart) -> BoxFuture<'static, Result<Option<String>, TerminalError>>;
 
     /// Keeps an input line open while a turn runs, showing `prompt` and
@@ -181,13 +182,16 @@ pub trait Console: Send + Sync {
         let _ = (prompt, lines);
     }
 
-    /// Reads one keypress. [`TerminalError::Interrupted`] on Ctrl-C.
+    /// Reads one keypress. [`TerminalError::Interrupted`] on Ctrl-C;
+    /// [`TerminalError::Closed`] once the terminal is gone, which also ends
+    /// a read that waits.
     fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>>;
 
     /// Reads all of stdin, when it is not a terminal.
     fn read_input(&self) -> BoxFuture<'static, io::Result<String>>;
 
-    /// Writes `text` to `stream` as it is.
+    /// Writes `text` to `stream` as it is. [`TerminalError::Closed`] when
+    /// `stream` is a terminal that is gone.
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError>;
 
     /// Shows a line from aw itself, such as a hint, on stderr.
@@ -294,6 +298,13 @@ impl TurnSink {
             shared.interrupts.press();
         }
     }
+
+    /// The terminal is gone: the turn stops, and the chat's input is over.
+    pub fn closed(&self) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.terminal_closed();
+        }
+    }
 }
 
 /// What a [`Console`] supports.
@@ -352,6 +363,14 @@ impl Interrupts {
                 }
                 _ => presses.forced = true,
             }
+        });
+    }
+
+    /// The running turn stops, as at the first press; never forces aw to
+    /// end, also soon after one.
+    fn stop_turn(&self) {
+        self.0.send_modify(|presses| {
+            presses.turn.get_or_insert_with(Instant::now);
         });
     }
 
@@ -484,8 +503,10 @@ struct Queue {
     turn_input: Option<Box<dyn TurnInput>>,
     /// Whether the console reads a line at the prompt.
     reading: bool,
-    /// Whether the terminal is gone: no turn input starts again.
+    /// Whether the session is over: no turn input starts again.
     closed: bool,
+    /// Whether the user's terminal is gone: the input is over.
+    gone: bool,
     /// The input hook's reads [`ChatTurns::on`] has yet to see, oldest
     /// first: whether each returned a queued line without reading. A line
     /// queued since changes nothing about them.
@@ -555,6 +576,30 @@ impl Shared {
         if self.chat {
             self.queue().interrupted();
             self.give_back();
+        }
+    }
+
+    /// The user's terminal is gone. In a chat nobody can answer or read any
+    /// more, so its input is over: the running turn stops, keeping what it
+    /// produced, and the next read ends the session, as Ctrl-D does.
+    fn terminal_closed(&self) {
+        if !self.chat || std::mem::replace(&mut self.queue().gone, true) {
+            return;
+        }
+        self.stop_turn();
+        self.interrupts.stop_turn();
+    }
+
+    /// What a question is told when the terminal went before it was
+    /// answered. In a chat it takes its default, as at Ctrl-C: a permission
+    /// is declined. In a one-shot run nobody can answer it any more, as
+    /// without a terminal from the start.
+    fn unanswered(&self) -> TerminalError {
+        self.terminal_closed();
+        if self.chat {
+            TerminalError::Interrupted
+        } else {
+            TerminalError::Unavailable
         }
     }
 
@@ -704,6 +749,12 @@ impl ChatTurns {
         self.0.interrupts.press();
     }
 
+    /// The terminal was gone at the host's approval prompt: as at a hook's
+    /// question, the turn stops and the input is over.
+    pub(crate) fn terminal_closed(&self) {
+        self.0.terminal_closed();
+    }
+
     /// Follows `activity`. False for the end of a turn followed by a
     /// queued line, and for a read answered at once from the queue: aw does
     /// not wait for the user, so the terminal is not told it is idle.
@@ -840,12 +891,15 @@ impl ChatTerminal {
         Box::pin(async move {
             let answer = console.read_line(prompt, LineStart::Empty).await;
             drop(reading);
-            if answer == Err(TerminalError::Interrupted) {
-                // As at a key question: Ctrl-C stops the turn.
-                shared.stop_turn();
-                interrupts.press();
-            } else if had_turn_input {
-                shared.open_turn_input(false);
+            match answer {
+                Err(TerminalError::Interrupted) => {
+                    // As at a key question: Ctrl-C stops the turn.
+                    shared.stop_turn();
+                    interrupts.press();
+                }
+                Err(TerminalError::Closed) => return Err(shared.unanswered()),
+                _ if had_turn_input => shared.open_turn_input(false),
+                _ => {}
             }
             answer
         })
@@ -955,6 +1009,10 @@ impl Terminal for ChatTerminal {
 
         // The turn is over: its input line closes, keeping what was typed.
         self.shared.stop_turn_input();
+        if self.shared.queue().gone {
+            // What is queued is lost with the terminal, as at Ctrl-D.
+            return Box::pin(async { Ok(None) });
+        }
         let mut start = {
             let mut queue = self.shared.queue();
             queue.prompt.clone_from(&prompt);
@@ -995,12 +1053,17 @@ impl Terminal for ChatTerminal {
         let reading = Reading(Arc::clone(&self.shared));
         let console = Arc::clone(&self.console);
         let input = Arc::clone(&self.input);
+        let shared = Arc::clone(&self.shared);
         Box::pin(async move {
             let _reading = reading;
             loop {
                 let text = match console.read_line(prompt.clone(), std::mem::take(&mut start)).await {
                     Ok(Some(text)) => text,
                     Ok(None) => return Ok(None),
+                    Err(TerminalError::Closed) => {
+                        shared.queue().gone = true;
+                        return Ok(None);
+                    }
                     Err(TerminalError::Interrupted) => {
                         let mut input = input.lock().unwrap_or_else(PoisonError::into_inner);
                         if let Input::Chat { last_interrupt } = &mut *input {
@@ -1029,9 +1092,13 @@ impl Terminal for ChatTerminal {
         let shared = Arc::clone(&self.shared);
         Box::pin(async move {
             let key = console.read_key().await;
-            if key == Err(TerminalError::Interrupted) {
-                shared.stop_turn();
-                interrupts.press();
+            match key {
+                Err(TerminalError::Interrupted) => {
+                    shared.stop_turn();
+                    interrupts.press();
+                }
+                Err(TerminalError::Closed) => return Err(shared.unanswered()),
+                _ => {}
             }
             key
         })
@@ -1041,7 +1108,14 @@ impl Terminal for ChatTerminal {
         if self.is_stdio() {
             return self.console.write(TerminalStream::Status, text);
         }
-        self.console.write(stream, text)
+        match self.console.write(stream, text) {
+            // Nobody sees it, and the hook has nothing to do about it.
+            Err(TerminalError::Closed) if self.chat => {
+                self.shared.terminal_closed();
+                Ok(())
+            }
+            written => written,
+        }
     }
 
     fn read_data_line(&self) -> BoxFuture<'static, Result<Option<String>, StdioError>> {
@@ -1185,6 +1259,8 @@ mod tests {
     struct Script {
         lines: Mutex<VecDeque<Result<Option<String>, TerminalError>>>,
         stdin: Option<String>,
+        /// Whether the terminal was closed.
+        gone: std::sync::atomic::AtomicBool,
         shown: Mutex<Vec<String>>,
         status: Mutex<Vec<String>>,
         live: Mutex<BTreeMap<String, Vec<String>>>,
@@ -1247,12 +1323,23 @@ mod tests {
             };
             self.suggested.lock().unwrap().push(suggestion);
             self.starts.lock().unwrap().push(start);
-            let next = self.lines.lock().unwrap().pop_front().unwrap_or(Ok(None));
+            let next = if self.is_gone() {
+                Err(TerminalError::Closed)
+            } else {
+                self.lines.lock().unwrap().pop_front().unwrap_or(Ok(None))
+            };
             Box::pin(async move { next })
         }
 
         fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
-            Box::pin(async { Err(TerminalError::Interrupted) })
+            let gone = self.is_gone();
+            Box::pin(async move {
+                Err(if gone {
+                    TerminalError::Closed
+                } else {
+                    TerminalError::Interrupted
+                })
+            })
         }
 
         fn read_input(&self) -> BoxFuture<'static, io::Result<String>> {
@@ -1261,6 +1348,9 @@ mod tests {
         }
 
         fn write(&self, _stream: TerminalStream, _text: &str) -> Result<(), TerminalError> {
+            if self.is_gone() {
+                return Err(TerminalError::Closed);
+            }
             Ok(())
         }
 
@@ -1306,6 +1396,16 @@ mod tests {
         fn taken(&self, prompt: &str, lines: Vec<String>) {
             self.taken_at.lock().unwrap().push(prompt.to_string());
             self.taken.lock().unwrap().extend(lines);
+        }
+    }
+
+    impl Script {
+        fn close(&self) {
+            self.gone.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn is_gone(&self) -> bool {
+            self.gone.load(std::sync::atomic::Ordering::Relaxed)
         }
     }
 
@@ -1809,6 +1909,73 @@ mod tests {
             assert!(turns.on(Activity::TurnStarted));
             assert!(!turns.interrupted(), "{n}: the next turn runs");
         }
+    }
+
+    #[test]
+    fn a_closed_terminal_stops_the_turn_and_ends_the_input_wherever_it_is_noticed() {
+        use futures::FutureExt;
+        let notices: [fn(&Script, &ChatTerminal); 5] = [
+            |_, terminal| assert_eq!(block_on(terminal.read_key()), Err(TerminalError::Interrupted)),
+            |_, terminal| {
+                assert_eq!(
+                    block_on(ChatTerminal::read_answer(terminal, "? ".into())),
+                    Err(TerminalError::Interrupted)
+                );
+            },
+            |script, _| sink(script).closed(),
+            |_, terminal| assert_eq!(terminal.write(TerminalStream::Output, "text"), Ok(())),
+            |_, terminal| terminal.turns().terminal_closed(),
+        ];
+        for (n, notice) in notices.into_iter().enumerate() {
+            let (script, terminal, interrupts) = in_turn(vec![line("first"), line("never read")]);
+            sink(&script).submit("queued".into());
+            assert!(terminal.interrupted().now_or_never().is_none(), "{n}");
+            script.close();
+            notice(&script, &terminal);
+            assert!(terminal.turn_interrupted(), "{n}: the turn stops");
+            assert!(terminal.interrupted().now_or_never().is_some(), "{n}");
+            assert!(terminal.take_queued(1).is_empty(), "{n}: nothing more goes out");
+            // Noticed again, also right after a Ctrl-C, it forces nothing.
+            assert_eq!(terminal.write(TerminalStream::Status, "text"), Ok(()));
+            assert!(interrupts.forced().now_or_never().is_none(), "{n}");
+            assert_eq!(block_on(terminal.read_line("> ".into())), Ok(None), "{n}: as at Ctrl-D");
+        }
+    }
+
+    #[test]
+    fn a_terminal_closed_at_the_prompt_ends_the_input() {
+        let (script, terminal) = chat(vec![line("never read")]);
+        script.close();
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(None));
+        assert!(script.shown.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_terminal_closed_just_after_ctrl_c_does_not_force_an_exit() {
+        use futures::FutureExt;
+        let (script, terminal, interrupts) = in_turn(vec![line("first")]);
+        sink(&script).interrupt();
+        script.close();
+        sink(&script).closed();
+        assert!(interrupts.forced().now_or_never().is_none());
+        assert_eq!(block_on(terminal.read_line("> ".into())), Ok(None));
+    }
+
+    #[test]
+    fn a_question_of_a_one_shot_run_cannot_be_answered_once_the_terminal_is_closed() {
+        let script = Arc::new(Script::default());
+        let terminal = ChatTerminal::new(script.clone(), Interrupts::default(), Some("hi".into()));
+        script.close();
+        assert_eq!(block_on(terminal.read_key()), Err(TerminalError::Unavailable));
+        assert_eq!(
+            block_on(ChatTerminal::read_answer(&terminal, "? ".into())),
+            Err(TerminalError::Unavailable)
+        );
+        assert_eq!(
+            terminal.write(TerminalStream::Output, "the answer"),
+            Err(TerminalError::Closed),
+            "a run whose result is lost says so"
+        );
     }
 
     #[test]

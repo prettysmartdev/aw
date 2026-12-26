@@ -9,6 +9,7 @@
 mod ask;
 mod console;
 mod frontend;
+mod keys;
 mod live;
 mod osc;
 mod parse;

@@ -4,7 +4,7 @@
 use std::io::{self, Write};
 
 use aw_command::{AwError, Question};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use crate::render::Painter;
 use crate::statusline::advance;
@@ -85,7 +85,7 @@ async fn pick(
     }
     let mut drawn = draw(stderr, *selected)?;
     loop {
-        let event = tokio::task::spawn_blocking(event::read)
+        let event = tokio::task::spawn_blocking(crate::keys::read)
             .await
             .map_err(io::Error::other)??;
         let step = match event {

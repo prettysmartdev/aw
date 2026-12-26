@@ -332,6 +332,8 @@ With the default driver, the model is told the call was `[interrupted by the use
 
 If the model's answer breaks off before the model says it is done, the turn ends with `error: the model's answer ended early`. What was written so far is kept and none of the tool calls in that answer run. The turn counts as failed.
 
+If you close the terminal window, or the connection to it ends, the chat ends as with Ctrl-D: an open question is declined, a turn still running stops without asking the model again, and aw exits with code 0. The conversation so far is saved, so you can carry it on with [`aw --resume last`](07-command-reference.md#aw-run). Messages still queued, and text you had not sent, are lost.
+
 When you stop a turn, or it fails, the messages still queued come back into the prompt, so nothing more is sent behind your back. The prompt holds what you had typed and not sent, then each queued message, oldest first, on a line of its own. Edit it as you like; Enter sends it all as one message. Messages the agent had already taken stay in the conversation and don't come back.
 
 When the chat ends, aw prints the session's id in one dim line, and below it `fork <name>` if [`--fork`](#keeping-the-agents-changes-apart) made one. The session's state and log are under that id in the aw home (see [The aw home](07-command-reference.md#the-aw-home)).

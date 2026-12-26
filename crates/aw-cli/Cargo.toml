@@ -21,8 +21,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sy
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
 
 [target.'cfg(unix)'.dependencies]
-# `tcflush`: discards what was typed while nothing read the terminal.
-rustix = { version = "1", features = ["termios"] }
+# `tcflush` discards what was typed while nothing read the terminal; `poll`
+# tells that the terminal is gone.
+rustix = { version = "1", features = ["event", "termios"] }
 
 [features]
 # A dev build (`make dev`): see aspec/devops/localdev.md.

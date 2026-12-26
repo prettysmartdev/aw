@@ -181,6 +181,10 @@ pub enum TerminalError {
     /// The session ends with [`EngineError::NeedsTerminal`].
     #[error("no terminal to ask")]
     Unavailable,
+    /// The terminal is gone, such as when its window was closed: nothing
+    /// can be read from it or written to it any more.
+    #[error("the terminal was closed")]
+    Closed,
     /// The terminal could not be read or written.
     #[error("{0}")]
     Io(String),
@@ -369,6 +373,7 @@ fn wit_error(error: TerminalError) -> Error {
     match error {
         TerminalError::Interrupted => Error::Interrupted,
         TerminalError::Unavailable => Error::Io("no terminal to ask".to_string()),
+        TerminalError::Closed => Error::Io(error.to_string()),
         TerminalError::Io(message) => Error::Io(message),
     }
 }
