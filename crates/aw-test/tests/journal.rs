@@ -1545,6 +1545,10 @@ fn a_history_that_cannot_be_read_is_refused_whole() {
             JournalAnswer::history(message(json!({"type": "blob", "mime": "image/png", "sha256": "00"}))),
             "unknown field `sha256`, expected `mime` or `data` at line 1 column 130",
         ),
+        (
+            JournalAnswer::history(json!([{"role": TOKEN, "parts": []}])),
+            "unknown variant `<redacted>`, expected one of `user`, `assistant`, `tool` at line 1 column 51",
+        ),
     ] {
         let journal = FakeJournal::start();
         journal.script(move |_| Some(answer.clone()));

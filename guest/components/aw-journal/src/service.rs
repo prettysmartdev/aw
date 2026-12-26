@@ -131,8 +131,9 @@ impl Service {
     /// The error for a history that was given but cannot be read.
     pub(crate) fn unreadable_history(&self, reason: &str) -> String {
         format!(
-            "the history the journal at {} gave cannot be read by this aw: {reason}",
-            self.url
+            "the history the journal at {} gave cannot be read by this aw: {}",
+            self.url,
+            self.shown(reason)
         )
     }
 
@@ -442,6 +443,15 @@ mod tests {
             let reason = crate::wire::read_events(&output).err().unwrap();
             let error = service.unreadable(token, &reason);
             assert!(!error.contains("t0"), "{error}");
+            let history = format!(r#"{{"messages":[{{"role":{},"parts":[]}}]}}"#, json(token));
+            let reason = crate::wire::read_history(history.as_bytes()).err().unwrap();
+            let shown = service.unreadable_history(&reason);
+            assert!(
+                shown.starts_with(
+                    "the history the journal at https://h gave cannot be read by this aw: unknown variant `<redacted>`"
+                ),
+                "{shown}"
+            );
             assert!(
                 error.contains("has for <redacted> cannot") && error.contains("unknown variant `<redacted>`"),
                 "{error}"
