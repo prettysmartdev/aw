@@ -20,6 +20,8 @@ Version 1 has two requests, each a `POST` with a JSON body. The hook's `url` com
 
 In both bodies `kind` is `"model"` or `"tool"`, and `key` names the call within its run. Take the two together: a key belongs to its kind.
 
+Ignore fields you do not know, in a body and in what it holds: a later aw may send new ones within version 1.
+
 ### `POST /v1/calls/begin`
 
 Asks whether a call may run. For a model call:
@@ -53,7 +55,7 @@ The answer is any `2xx` status with one of these bodies. Other fields are ignore
 |---|---|
 | `{"action": "run"}` | Makes the call. `end` follows if it finishes. |
 | `{"action": "replay", "output": …}` | Does not make the call, and uses `output`: what `end` was given for this `kind` and `key`. |
-| `{"action": "unknown"}` | For tool calls only. Does not make the call, and tells the model: "This call was cut off before its result was stored. It may have taken effect. Check before you try it again." No `end` follows, so give the same answer each time. |
+| `{"action": "unknown"}` | For tool calls only. Does not make the call, and tells the model: "This call was cut off before its result was stored. It may have taken effect. Check before you try it again." No `end` follows, so note the answer and give the same one each time. |
 
 Any other status [refuses](#refusing-a-call) the call.
 
@@ -80,6 +82,8 @@ For the tool call:
 
 Answer `204`, or any `2xx`, once the output is stored, and not before: aw acts on the result as soon as it has the answer. The body of the answer is not read.
 
+**The first output stays.** When a call already has an output, answer the same one with success, since `end` can [come again](#order), and refuse a different one with `409`. Refuse any `end` for a call you answered `unknown` with `409` too: the model was already told that nobody knows how it ended. Such an `end` comes from [another attempt](#two-attempts-at-once) of the run.
+
 The output of a tool call is its `tool-result`, with `ext` when that is not empty. A call that failed is stored too, as the failed result the model is told. The output of a model call is the list of its events, in order:
 
 | `type` | Fields |
@@ -96,11 +100,17 @@ Images and other binary content, in an input or an output, are `{"type": "blob",
 
 Give `output` back exactly as it came. aw reads it strictly: an output with an event, part or field it does not know, or a model output without a `stop`, fails the call rather than being used in part.
 
+### How large a body can get
+
+The `begin` of a model call carries the whole conversation so far, with every image inline as base64, and there is one for each model call. So the bodies grow with the run: allow for many megabytes, also in a proxy in front of the service. aw sets no limit of its own but the hook's memory, which holds a body several times over.
+
+A `begin` refused as too large stops the run before the call. An `end` refused as too large comes too late for that: the call was made, but its result cannot be used, so the run cannot go on. For a tool call the journal then counts as lost, as after any `end` that [cannot be stored](#order). A restarted run meets the same limit, or an `unknown` call, so take what a `begin` let through.
+
 ## Keys
 
 Keys are the same each time the same run is started.
 
-- A model call is `model/<n>`: its position in the session, from 1. A position is used up once its answer is stored or replayed. When a model call fails or is cut short, the next one has the same key, and may have another input.
+- A model call is `model/<n>`: its position in the session, from 1. A position is used up once its answer is replayed or its first `end` is sent, also if no acknowledgement comes: the service may have stored it. When a model call fails or is cut short before that, the next one has the same key, and may have another input.
 - A tool call has the `id` the model gave it, which a replayed answer repeats. When an id comes again in a session, the second call is `<id>#2`, the third `<id>#3`, and so on.
 
 Since model calls count from 1 in every session, two runs need two tokens.
@@ -119,9 +129,11 @@ An equal hash means an equal input. A different one does not mean that a rerun a
 
 ## Order
 
-- **Nothing acts on a result that is not stored.** A tool's result reaches the model, and the end of a model's answer reaches the agent, only after `end` was acknowledged. The text of an answer is shown as it arrives.
+- **Nothing acts on a result that is not stored.** A tool's result reaches the model only after `end` was acknowledged. So does the rest of a model's answer from its first tool call on, or its end when it has none, so no tool call is made that the journal does not have. The text and thinking before that are shown as they arrive.
 - **`begin` is sent once.** When it fails, or is not answered within the hook's `timeout_ms`, the call does not run.
-- **`end` is sent again** with the same body when it is not acknowledged: after 50 ms, then after twice as long each time, up to a second, until `timeout_ms` has passed in all. So the same `end` may come twice, and the second has to succeed as well.
+- **`end` is sent again** with the same body when it is not acknowledged: after 50 ms, then after twice as long each time, up to a second, until `timeout_ms` has passed in all. One try waits for at most a third of `timeout_ms` (10 seconds by default), so one that hangs is followed by another; a service that needs longer than that to store a large output needs a higher `timeout_ms`. The same `end` may therefore come twice, even while the first is still being handled, and the second has to succeed as well.
+- **An `end` that is never acknowledged** stops the run. After a model call, its answer is replaced by an error, which ends the turn. After a tool call, the result is not used and the component refuses every later call of the session.
+- **A tool call must not go missing.** When the component itself fails while a tool call runs, for example over its memory limit, or aw is killed and the session is carried on with `aw --resume`, every later call of the session is refused in the same way. Start the run again instead.
 - **An answer that failed or was cut short is never stored.** `end` comes for a model call only when the model finished its answer.
 - **A call the user interrupts** with Ctrl-C sends no `end`. For the service it began and has no output, as when aw was killed.
 - **Tool calls may overlap.** aw's default driver makes one call at a time, but another driver may start several at once, so an `end` need not follow its own `begin`.
@@ -141,10 +153,18 @@ A call that began and has no output was under way when the run ended. Whether it
 |---|---|---|
 | a model call | `run`, whatever its input | Asking again changes nothing. |
 | a tool call, `pure` | `run` | It only reads. |
-| a tool call, `idempotent` | `run`, unless a later call of the run already has an output; then `unknown` | Repeating it alone is harmless. But if calls ran at the same time, a later one may have built on it: writing a whole file again would undo an edit that was made and stored after it. |
+| a tool call, `idempotent` | `run`, unless another tool call of the run had its output stored after this one first began; then `unknown` | Repeating it alone is harmless. But if calls ran at the same time, another may have done its work after this one: writing a whole file again would undo an edit that was made after it. |
 | a tool call, `once` or anything else | `unknown` | It may have sent the message or run the command. The model is told so, and can look. |
 
-"Later" is by the order in which the calls first began, so keep that order.
+For an `idempotent` call, what counts is when the other output was stored, not when that call began: a call that began first may still have ended last. So keep the order of both, the first `begin` of each call and the outputs. Outputs of model calls do not count, since a model call changes nothing.
+
+### Two attempts at once
+
+A run may be started again while its first attempt still lives: on another machine, after a connection was lost, or because an `end` was still on its way when aw was killed. Both then use the same keys. The rule that [the first output stays](#post-v1callsend) keeps the journal consistent: what one attempt acted on never changes under it. The attempt whose `end` is refused sends it again until `timeout_ms` has passed, then stops, without having used the result. That is right for an attempt that was replaced: its call is recorded with another output, or as `unknown`, and going on would leave the journal and the run in disagreement.
+
+A service can also shut the old attempt out: give each attempt a token of its own for the same run, and refuse the old token with `401` once the new one is in use. The old attempt's next `begin` or `end` then stops it.
+
+Neither stops a tool that is already running. The journal can refuse the call's result, but not take back what the call does. So whoever restarts a run elsewhere has to end the old process first.
 
 ### Comparing a rerun
 
@@ -164,11 +184,12 @@ Answer with any status that is not `2xx`, and say why in the body:
 
 The user sees the status and the text, and for a tool call the model does too, so name the call. The call does not run. A refused model call ends the turn, and with it an `aw -p` run. After a refused tool call the component refuses every later call of the session without asking the service, so the run stops there as well.
 
-The example answers `401` without a token, `400` for a body it cannot read or a wrong hash, `409` for a rerun that differs and for an `end` whose call never began, and `500` when it cannot write.
+The example answers `401` without a token, `400` for a body or an `input` it cannot read and for a wrong hash, `409` for a rerun that differs and for an `end` whose call never began, has another output or was answered `unknown`, and `500` when it cannot write. An `input` you cannot parse cannot be compared either, so refuse it: JSON may be well formed and still hold a number such as `1e999` that your library does not take.
 
 ## What makes a run repeatable
 
-- **The same prompt and the same token.**
+- **The same prompt and the same token**, or a new token that the service takes for the same run.
+- **The same version of aw and of `aw-journal`.** Another version may write an input in another way, or not know a part of a stored output.
 - **The same tools and model hooks.** The stored calls stand for what those hooks did.
 - **The workspace as the run left it.** The journal replays results, not their effects: a replayed `write_file` writes nothing. On the machine where the run was killed the files are still there. Whoever restarts a run elsewhere brings back the files that match the stored calls.
 
