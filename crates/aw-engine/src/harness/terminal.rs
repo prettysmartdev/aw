@@ -48,6 +48,8 @@ struct State {
     interrupts: u64,
     /// How many of them came before the last line read.
     interrupts_before: u64,
+    /// Whether the user presses Ctrl-C at the next reload.
+    interrupt_at_reload: bool,
 }
 
 impl ScriptedTerminal {
@@ -217,6 +219,34 @@ impl ScriptedTerminal {
     pub fn interrupt(&self) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).interrupts += 1;
         self.interrupt.notify_waiters();
+    }
+
+    /// Presses Ctrl-C when the session next offers a reload, as at the
+    /// question whether to apply it. Only a session whose frontend answers
+    /// reloads with [`interrupted_at_reload`](Self::interrupted_at_reload)
+    /// has such a question.
+    pub fn interrupt_at_reload(self) -> Self {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .interrupt_at_reload = true;
+        self
+    }
+
+    /// The session offers a reload: whether the user answers it with
+    /// Ctrl-C, which is then pressed.
+    pub fn interrupted_at_reload(&self) -> bool {
+        let pressed = std::mem::take(
+            &mut self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .interrupt_at_reload,
+        );
+        if pressed {
+            self.interrupt();
+        }
+        pressed
     }
 
     /// Every set of live lines a hook showed, oldest first, as the hook and

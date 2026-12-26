@@ -13,6 +13,8 @@
 //! - While aw or a hook asks a question ([`StatusBlock::begin_question`],
 //!   [`StatusBlock::hold`]) the row is hidden and this thread reads no keys,
 //!   so they reach the question.
+//! - When the terminal is gone the thread tells [`TurnSink::closed`] and
+//!   ends.
 //! - Stopping joins the thread, erases the row, leaves raw mode and shows
 //!   the cursor before it returns, so the line editor starts on a terminal
 //!   as it left it. [`restore`] does the same on every way out of aw.
@@ -23,7 +25,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use aw_command::{TurnInput, TurnSink};
+use aw_command::{TerminalError, TurnInput, TurnSink};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::statusline::StatusBlock;
@@ -368,7 +370,7 @@ fn read_keys(block: &StatusBlock, sink: &TurnSink, stop: &AtomicBool) {
                 continue;
             }
             let wait = if stopping { Duration::ZERO } else { POLL };
-            match event::poll(wait) {
+            match crate::keys::ready(wait) {
                 // A question that began during the poll waits for the gate;
                 // the key is its own, so leave it unread.
                 Ok(true) if !block.takes_keys() => continue,
@@ -378,7 +380,13 @@ fn read_keys(block: &StatusBlock, sink: &TurnSink, stop: &AtomicBool) {
                 },
                 Ok(false) if stopping => return,
                 Ok(false) => continue,
-                Err(_) => return,
+                Err(error) => {
+                    drop(gate);
+                    if crate::keys::failed(&error) == TerminalError::Closed {
+                        sink.closed();
+                    }
+                    return;
+                }
             }
         };
         match action {

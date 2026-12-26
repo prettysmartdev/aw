@@ -939,6 +939,12 @@ fn reload(aw: &mut Session) {
 #[track_caller]
 fn reload_at_a_step(aw: &mut Session, fake: &FakeAnthropic, reloaded: &str) -> usize {
     aw.get_process_mut().kill(expectrl::Signal::SIGHUP).unwrap();
+    steps_until(aw, fake, reloaded)
+}
+
+/// The steps of [`reload_at_a_step`], with the reload already asked for.
+#[track_caller]
+fn steps_until(aw: &mut Session, fake: &FakeAnthropic, reloaded: &str) -> usize {
     let deadline = Instant::now() + EXPECT_TIMEOUT;
     let mut steps = 0;
     loop {
@@ -1769,7 +1775,7 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
     expect(&mut aw, "Allow read_file?");
     expect(&mut aw, "path = \"notes.txt\"");
     home.write("aw.toml", &writable);
-    reload_at_a_step(&mut aw, &fake, "These changes widen what the agent can do");
+    let steps = reload_at_a_step(&mut aw, &fake, "These changes widen what the agent can do");
     answer(&mut aw, "Apply?", "\x03");
     expect(&mut aw, "manifest reload declined; the agent runs as before");
     let mut seen = Vec::new();
@@ -1780,6 +1786,7 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
         !output.contains("manifest reloaded") && !output.contains("Allow read_file?"),
         "{output}"
     );
+    assert_eq!(fake.requests().len(), steps, "the model is not asked again");
     // The watcher may have seen the change after the question was asked, and
     // the end of the chat is a turn boundary: leave it nothing to ask about.
     home.write("aw.toml", &running);
@@ -3573,4 +3580,226 @@ fn a_session_resumes_with_another_build_of_its_driver_and_says_so() {
     aw.send("\x04").unwrap();
     expect(&mut aw, "(resumed)");
     assert_eq!(exit_code(&mut aw), 0);
+}
+
+/// How long aw may take to exit once its terminal is closed.
+const CLOSED_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// `aw` in a terminal whose window a test can close.
+struct Window {
+    session: Session,
+    home: std::path::PathBuf,
+    /// Where aw keeps its sessions, with their logs.
+    sessions: std::path::PathBuf,
+}
+
+impl Window {
+    /// `aw args` in a new window, without approving the working
+    /// directory's `aw.toml`. Closing the window takes the shell that leads
+    /// the terminal's session with it; the one that waits for aw survives,
+    /// to tell how aw ended.
+    fn open(home: &TestHome, args: &[&str]) -> Self {
+        const SHELL: &str = r#"
+(
+    trap '' HUP
+    /bin/sh -c 'echo $$ > "$HOME/aw-pid"; exec "$0" "$@"' "$0" "$@"
+    echo "exit $?" > "$HOME/aw-exit"
+)
+:
+"#;
+        let aw = command_untrusted(home, args, &[]);
+        let mut shell = std::process::Command::new("/bin/sh");
+        shell
+            .args(["-c", SHELL])
+            .arg(aw.get_program())
+            .args(aw.get_args())
+            .env_clear()
+            .envs(aw.get_envs().filter_map(|(name, value)| Some((name, value?))))
+            .current_dir(home.work_dir());
+        let mut session = Session::spawn(shell).unwrap();
+        session.set_expect_timeout(Some(EXPECT_TIMEOUT));
+        Self {
+            session,
+            home: home.user_home(),
+            sessions: home.aw_home().join("state/sessions"),
+        }
+    }
+
+    /// Sends `signal` to aw, and not to the shells.
+    #[track_caller]
+    fn signal(&self, signal: &str) {
+        let pid = std::fs::read_to_string(self.home.join("aw-pid")).unwrap();
+        let sent = std::process::Command::new("kill").args([signal, pid.trim()]).status();
+        assert!(sent.unwrap().success());
+    }
+
+    /// Closes the window, and returns aw's exit code. aw gets `SIGHUP`, and
+    /// then its terminal is gone. If it has not exited within
+    /// [`CLOSED_TIMEOUT`] it is killed, and the test fails.
+    #[track_caller]
+    fn close(self) -> i32 {
+        let Self {
+            session,
+            home,
+            sessions,
+        } = self;
+        let pid = std::fs::read_to_string(home.join("aw-pid")).unwrap();
+        // The session keeps the terminal's other side open until it is
+        // dropped.
+        drop(session);
+        let deadline = Instant::now() + CLOSED_TIMEOUT;
+        loop {
+            let status = std::fs::read_to_string(home.join("aw-exit")).unwrap_or_default();
+            if let Some(code) = status.strip_prefix("exit ").and_then(|rest| rest.strip_suffix('\n')) {
+                return code.parse().unwrap();
+            }
+            if Instant::now() > deadline {
+                let doing = doing(pid.trim(), &sessions);
+                let _ = std::process::Command::new("kill").args(["-9", pid.trim()]).status();
+                panic!("aw did not exit within {CLOSED_TIMEOUT:?} of its terminal closing; killed it\n{doing}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// What the aw `pid` that does not end is doing, and the logs of its
+/// `sessions`: whether it is busy or waits and, where the system can sample
+/// a process (macOS), in which calls.
+fn doing(pid: &str, sessions: &std::path::Path) -> String {
+    let output = |program: &str, args: &[&str]| match std::process::Command::new(program).args(args).output() {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Err(_) => String::new(),
+    };
+    let mut doing = output("ps", &["-o", "pid,ppid,pgid,stat,%cpu,time", "-p", pid]);
+    let sample = output("sample", &[pid, "1", "-mayDie", "-file", "/dev/stdout"]);
+    doing.push_str(sample.split("Binary Images:").next().unwrap_or_default());
+    for session in std::fs::read_dir(sessions).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(session.path()).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.ends_with("log.jsonl") {
+                let log = std::fs::read(&path).unwrap_or_default();
+                doing.push_str(&format!("{}:\n{}\n", path.display(), tail(&log)));
+            }
+        }
+    }
+    doing
+}
+
+/// The only session as `aw --resume last` finds it, with one more message:
+/// what the model is sent.
+fn resumed_with(home: &TestHome, fake: &FakeAnthropic, messages: &str) -> String {
+    fake.push([Reply::fixture("done")]);
+    let id = only_session(home);
+    let mut aw = spawn(home, &["--resume", "last"]);
+    expect(&mut aw, &format!("resumed session {id}, {messages}"));
+    expect(&mut aw, PROMPT);
+    aw.send("go on\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+    fake.requests().last().unwrap().transcript()
+}
+
+#[test]
+fn closing_the_terminal_at_a_gate_question_declines_it_and_ends_the_saved_session() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
+    example(&home, &fake, "");
+    home.trust();
+    home.write("notes.txt", "secret notes\n");
+    let mut aw = Window::open(&home, &[]);
+    expect(&mut aw.session, PROMPT);
+    aw.session.send("read my notes\r").unwrap();
+    expect(&mut aw.session, "Allow read_file?");
+    expect(&mut aw.session, ASKING);
+    assert_eq!(aw.close(), 0, "as at the end of input");
+    assert_eq!(fake.requests().len(), 1, "the model is not asked again");
+
+    let sent = resumed_with(&home, &fake, "3 messages");
+    assert!(sent.contains(r#"user: text "read my notes""#), "{sent}");
+    assert!(sent.contains("tool_result error"), "the call has a result: {sent}");
+    assert!(!sent.contains("secret notes"), "the tool did not run: {sent}");
+}
+
+#[test]
+fn closing_the_terminal_at_a_step_approval_declines_it_and_ends_the_chat() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
+    example(&home, &fake, "");
+    let writable = manifest(&home);
+    home.write(
+        "aw.toml",
+        &edit(&writable, FS_GRANT, &FS_GRANT.replace("\"rw\"", "\"ro\"")),
+    );
+    home.trust();
+    home.write("notes.txt", "notes\n");
+    let mut aw = Window::open(&home, &[]);
+    expect(&mut aw.session, PROMPT);
+    aw.session.send("read my notes\r").unwrap();
+    expect(&mut aw.session, "Allow read_file?");
+    expect(&mut aw.session, "path = \"notes.txt\"");
+    home.write("aw.toml", &writable);
+    // A `SIGHUP` with the terminal still there is a reload.
+    aw.signal("-HUP");
+    let steps = steps_until(&mut aw.session, &fake, "These changes widen what the agent can do");
+    expect(&mut aw.session, "Apply?");
+    assert_eq!(aw.close(), 0);
+    assert_eq!(fake.requests().len(), steps, "the model is not asked again");
+}
+
+#[test]
+fn closing_the_terminal_during_a_turn_stops_the_turn_and_ends_the_saved_session() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done").after(Duration::from_secs(60))]);
+    example(&home, &fake, "");
+    home.trust();
+    let mut aw = Window::open(&home, &[]);
+    expect(&mut aw.session, PROMPT);
+    aw.session.send("take your time\r").unwrap();
+    expect(&mut aw.session, "\x1b[2K› ");
+    let deadline = Instant::now() + EXPECT_TIMEOUT;
+    while fake.requests().is_empty() {
+        assert!(Instant::now() < deadline, "the model was never asked");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(aw.close(), 0);
+
+    let sent = resumed_with(&home, &fake, "1 message");
+    assert!(sent.contains(r#"user: text "take your time""#), "{sent}");
+}
+
+#[test]
+fn closing_the_terminal_at_the_prompt_ends_the_chat() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, "");
+    home.trust();
+    let mut aw = Window::open(&home, &[]);
+    expect(&mut aw.session, PROMPT);
+    assert_eq!(aw.close(), 0);
+    only_session(&home);
+}
+
+#[test]
+fn closing_the_terminal_at_a_question_of_a_one_shot_run_ends_it_with_an_error() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
+    example(&home, &fake, "");
+    home.trust();
+    let mut aw = Window::open(&home, &["-p", "read my notes"]);
+    expect(&mut aw.session, "Allow read_file?");
+    assert_eq!(aw.close(), 2, "nobody can answer: AW0501");
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn closing_the_terminal_at_a_setup_picker_ends_aw_with_nothing_saved() {
+    let home = TestHome::new();
+    let mut aw = Window::open(&home, &["init"]);
+    expect(&mut aw.session, "Model provider");
+    expect(&mut aw.session, "OpenAI");
+    assert_eq!(aw.close(), 1, "AW0226");
+    assert!(!home.aw_home().join("manifests").exists());
 }
