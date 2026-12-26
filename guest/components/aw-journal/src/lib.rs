@@ -105,6 +105,8 @@
 //!   had another `url` or `token` then, has its content. So does one in a
 //!   message of the history, which is not of this run, whatever results this
 //!   run has: such a message is written in the bytes the service gave it in.
+//!   And so does any result equal to one in the history under the same id,
+//!   since a hook may have changed the message around it.
 //! - `sha256` names the whole conversation, and that in `base` the first
 //!   `count` messages. It is a chain: 32 zero bytes over no messages, and
 //!   with each message the SHA-256 of the chain before it and of the SHA-256

@@ -186,11 +186,11 @@ impl Told {
     }
 }
 
-/// Finds the key of the stored result that a tool result equals, by its call
-/// id and what the model is told.
-trait Stored: FnMut(&str, &Told) -> Result<Option<String>, String> {}
+/// Finds the key of the stored result that a tool result equals, by the result
+/// and what the model is told of it.
+trait Stored: FnMut(&ToolResult, &Told) -> Result<Option<String>, String> {}
 
-impl<F: FnMut(&str, &Told) -> Result<Option<String>, String>> Stored for F {}
+impl<F: FnMut(&ToolResult, &Told) -> Result<Option<String>, String>> Stored for F {}
 
 /// Hashes what is written to it.
 struct Hashing(Sha256);
@@ -354,13 +354,20 @@ pub(crate) fn begin_model(
     for added in req.messages.iter().skip(messages.len()) {
         // A message of the history stays that also where it is not part of a
         // base, and its results are never named: they are not of this run. So
-        // it has the same bytes at any time.
+        // it has the same bytes at any time. Nor is a result named that is
+        // equal to one of them: when a hook changed the message around it,
+        // nothing tells the two apart, and whether this run has such a result
+        // depends on when the message is written.
         let (json, written) = match history.and_then(|history| history.given(added)) {
             Some(given) => ((*given).to_owned(), Written::Given(given)),
             None => {
                 let mut named = Vec::new();
-                let json = message(added, &mut |id: &str, told: &Told| {
-                    let key = stored(id, &told.digest()?);
+                let json = message(added, &mut |result: &ToolResult, told: &Told| {
+                    let key = if history.is_some_and(|history| history.has_result(result)) {
+                        None
+                    } else {
+                        stored(&result.call_id, &told.digest()?)
+                    };
                     named.push(key.clone());
                     Ok(key)
                 })?;
@@ -402,7 +409,9 @@ fn written(messages: &Conversation) -> Result<Vec<Box<RawValue>>, String> {
     let again = |(sent, written): (&aw::Message, &Written)| match written {
         Written::Here(stored) => {
             let mut stored = stored.iter();
-            message(sent, &mut |_: &str, _: &Told| Ok(stored.next().cloned().flatten()))
+            message(sent, &mut |_: &ToolResult, _: &Told| {
+                Ok(stored.next().cloned().flatten())
+            })
         }
         Written::Given(json) => Ok((**json).to_owned()),
     };
@@ -622,7 +631,7 @@ fn part<'a>(part: &'a aw::Part, stored: &mut impl Stored) -> Result<Part<'a>, St
         aw::Part::ToolCall(asked) => Part::ToolCall(call(asked)),
         aw::Part::ToolResult(result) => {
             let told = Told::from(outcome(result)?);
-            match stored(&result.call_id, &told)? {
+            match stored(result, &told)? {
                 Some(stored) => Part::Stored(Reference {
                     call_id: &result.call_id,
                     stored,
