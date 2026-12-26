@@ -3368,7 +3368,7 @@ fn a_session_killed_during_a_call_resumes_with_its_conversation() {
     assert!(sent.contains("user: text \"run it\""), "{sent}");
     assert!(
         sent.ends_with(
-            "tool_result error \"not run: the session ended before this call finished\"\nuser: text \"go on\""
+            "tool_result error \"the session ended before this call finished. It may have taken effect. Check before you try it again.\"\nuser: text \"go on\""
         ),
         "{sent}"
     );
