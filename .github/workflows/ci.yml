@@ -37,7 +37,7 @@ jobs:
       - &tools
         # Tool versions are pinned, the same ones as `make setup` (Makefile):
         # raise both together (aspec/devops/localdev.md).
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest@0.9.154,wasm-tools@1.264.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -136,7 +136,7 @@ jobs:
       # Keep the build's absolute checkout path for compile-time paths in tests.
       - *checkout
       - *toolchains
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest@0.9.154
       - name: Fetch dependencies for offline scaffold builds

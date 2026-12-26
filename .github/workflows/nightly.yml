@@ -40,7 +40,7 @@ jobs:
     steps:
       - *checkout
       - run: rustup toolchain install
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-bloat@0.12.1
       - name: Report
@@ -68,7 +68,7 @@ jobs:
         run: |
           rustup toolchain install
           cd guest && rustup toolchain install
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny@0.22.3
       # The same audit as the release's `verify` job and `make release`'s
