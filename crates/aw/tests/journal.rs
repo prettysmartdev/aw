@@ -541,6 +541,23 @@ fn an_answer_that_was_not_stored_is_asked_for_again() {
     assert_eq!(agent.file("ledger"), "one\ntwo\n");
 }
 
+/// What a killed run had sent can arrive after the run was started again.
+#[test]
+fn a_late_result_of_a_killed_run_does_not_change_what_the_new_one_was_told() {
+    let agent = Agent::new([shell("echo one >> ledger"), Reply::fixture("done")]);
+    agent.killed("end toolu_09", When::Before);
+    let late = agent.wire.board.requests.lock().unwrap().last().unwrap().1.to_string();
+    agent.finished();
+    let first = agent.wire.hashes();
+    let (status, answer) = post(&agent.service, "end", &late);
+    assert_eq!(status, 409, "{answer}");
+    agent.finished();
+    // The rerun asked the same as the run before it, to the end.
+    let hashes = agent.wire.hashes();
+    assert_eq!(hashes[hashes.len() - 3..], first[first.len() - 3..]);
+    assert_eq!(agent.fake.requests().len(), 2);
+}
+
 // ---- a rerun that differs
 
 #[test]
