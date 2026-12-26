@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 
-use crate::sent::{Conversation, hex};
+use crate::sent::{self, ModelCall, hex};
 
 /// Values of the SDK's open types that this version has no JSON for.
 const NOT_KNOWN: &str = "it holds data of a kind this version of the journal does not know";
@@ -49,9 +49,12 @@ struct ToolInput<'a> {
 
 #[derive(Serialize)]
 struct ModelInput<'a> {
-    system: &'a [String],
+    /// Left out, like `tools`, when it is that of the base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<&'a [String]>,
     messages: Messages<'a>,
-    tools: Vec<Spec<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<Spec<'a>>>,
     params: &'a [(String, String)],
     meta: &'a [(String, String)],
 }
@@ -293,46 +296,43 @@ pub(crate) fn begin_tool(key: &str, call: &aw::ToolCall, effect: Effect) -> Resu
     begin(Kind::Tool, key, Some(&call.name), Some(effect), &input)
 }
 
-/// The body of `begin` for the completion of `req`, and the conversation it
-/// has the service know. The messages it starts with in common with `base`
-/// are left out. `stored` finds the tool call whose stored result is the one
+/// The body of `begin` for the completion of `req`, and what the service has
+/// once it accepts it. What `req` has in common with `base` is left out. `stored` finds the tool call whose stored result is the one
 /// of the call with this id and digest.
 pub(crate) fn begin_model(
     key: &str,
     req: &Request,
-    base: Option<&Conversation>,
+    base: Option<&sent::Base>,
     mut stored: impl FnMut(&str, &str) -> Option<String>,
-) -> Result<(Vec<u8>, Conversation), String> {
-    let count = base.map_or(0, |base| base.shared_with(&req.messages));
-    let mut all = Conversation::after(key, base, count);
-    let base = base.filter(|_| count > 0).map(|base| Base {
-        key: base.key(),
-        count,
+) -> Result<(Vec<u8>, ModelCall), String> {
+    let mut all = ModelCall::after(key, req, base);
+    let changed_system = base.is_none_or(|base| base.call.system != req.system);
+    let changed_tools = base.is_none_or(|base| base.call.tools != req.tools);
+    let tools = req.tools.iter().map(|tool| Spec {
+        name: &tool.name,
+        description: &tool.description,
+        input_schema: &tool.input_schema,
+        ext: &tool.ext,
+    });
+    let named = base.map(|base| Base {
+        key: base.call.key(),
+        count: base.count,
         sha256: all.chain().hex(),
     });
     let mut new = Vec::new();
-    for added in req.messages.iter().skip(count) {
+    for added in req.messages.iter().skip(base.map_or(0, |base| base.count)) {
         let written = to_raw_value(&message(added, &mut stored)?).map_err(unwritten)?;
         all.push(added, written.get().as_bytes());
         new.push(written);
     }
     let input = ModelInput {
-        system: &req.system,
+        system: changed_system.then_some(req.system.as_slice()),
         messages: Messages {
-            base,
+            base: named,
             new,
             sha256: all.chain().hex(),
         },
-        tools: req
-            .tools
-            .iter()
-            .map(|tool| Spec {
-                name: &tool.name,
-                description: &tool.description,
-                input_schema: &tool.input_schema,
-                ext: &tool.ext,
-            })
-            .collect(),
+        tools: changed_tools.then(|| tools.collect()),
         params: &req.params,
         meta: &req.meta,
     };
@@ -580,9 +580,15 @@ mod tests {
     }
 
     /// The `begin` of a call whose service has no result.
-    fn begin(key: &str, req: &Request, base: Option<&Conversation>) -> (String, Conversation) {
+    fn begin(key: &str, req: &Request, base: Option<&sent::Base>) -> (String, ModelCall) {
         let (body, all) = begin_model(key, req, base, |_, _| None).unwrap();
         (text(Ok(body)), all)
+    }
+
+    /// The first `count` messages of `call`.
+    fn on(call: ModelCall, count: usize) -> sent::Base {
+        let call = std::rc::Rc::new(call);
+        sent::Base { call, count }
     }
 
     /// The parsed `input.messages` of `body`.
@@ -695,18 +701,19 @@ mod tests {
     }
 
     #[test]
-    fn a_call_is_written_against_the_one_before_it() {
+    fn a_call_is_written_against_its_base() {
         let user = |text: &str| serde_json::json!({"role": "user", "parts": [{"type": "text", "text": text}]});
-        let first = begin("model/1", &says(&["a", "b"]), None).1;
-        for (key, texts, count, new) in [
-            // Appended to, the same, cut, changed in the middle.
-            ("model/2", &["a", "b", "c"][..], 2, vec![user("c")]),
-            ("model/1", &["a", "b"], 2, vec![]),
-            ("model/2", &["a"], 1, vec![]),
-            ("model/2", &["a", "x", "b"], 1, vec![user("x"), user("b")]),
+        for (texts, count, new) in [
+            // Appended to, the same, cut, changed in the middle, another one.
+            (&["a", "b", "c"][..], 2, vec![user("c")]),
+            (&["a", "b"], 2, vec![]),
+            (&["a"], 1, vec![]),
+            (&["a", "x", "b"], 1, vec![user("x"), user("b")]),
+            (&["x"], 0, vec![user("x")]),
         ] {
-            let (body, _) = begin(key, &says(texts), Some(&first));
-            let (whole, all) = begin(key, &says(texts), None);
+            let base = on(begin("model/1", &says(&["a", "b"]), None).1, count);
+            let (body, _) = begin("model/2", &says(texts), Some(&base));
+            let (whole, all) = begin("model/2", &says(texts), None);
             let common = begin("model/1", &says(&texts[..count]), None).1;
             assert_eq!(
                 messages(&body),
@@ -723,14 +730,30 @@ mod tests {
                 "however it is split"
             );
         }
-        for texts in [&["x", "b"][..], &[]] {
-            let (body, _) = begin("model/2", &says(texts), Some(&first));
-            assert_eq!(body, begin("model/2", &says(texts), None).0, "nothing in common");
-        }
         assert_eq!(
             messages(&begin("model/1", &says(&[]), None).0),
             serde_json::json!({"base": null, "new": [], "sha256": "0".repeat(64)})
         );
+    }
+
+    #[test]
+    fn the_system_prompt_and_the_tools_are_left_out_when_the_base_has_them() {
+        let req = |system: &str, tool: &str| {
+            says(&["a"])
+                .with_system(system)
+                .with_tool(ToolSpec::without_args(tool, "A tool."))
+        };
+        let sent = |req: &Request, base: Option<&sent::Base>| {
+            let body: serde_json::Value = serde_json::from_str(&begin("model/2", req, base).0).unwrap();
+            let input = body["input"].as_object().unwrap().clone();
+            (input.contains_key("system"), input.contains_key("tools"))
+        };
+        assert_eq!(sent(&says(&[]), None), (true, true), "also when there are none");
+        let base = on(begin("model/1", &req("s", "t"), None).1, 1);
+        assert_eq!(sent(&req("s", "t"), Some(&base)), (false, false));
+        assert_eq!(sent(&req("x", "t"), Some(&base)), (true, false));
+        assert_eq!(sent(&req("s", "x"), Some(&base)), (false, true));
+        assert_eq!(sent(&says(&["a"]), Some(&base)), (true, true));
     }
 
     #[test]

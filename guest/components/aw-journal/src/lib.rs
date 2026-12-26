@@ -37,20 +37,18 @@
 //!
 //! ```json
 //! {"kind": "model", "key": "model/2", "name": null, "effect": null,
-//!  "input": {"system": ["You are …"],
-//!            "messages": {"base": {"key": "model/1", "count": 1, "sha256": "…"},
+//!  "input": {"messages": {"base": {"key": "model/1", "count": 1, "sha256": "…"},
 //!                         "new": [{"role": "assistant", "parts": [{"type": "tool-call", "id": "toolu_01", …}]},
 //!                                 {"role": "tool", "parts": [{"type": "tool-result", "call-id": "toolu_01",
 //!                                                             "stored": "toolu_01"}]}],
 //!                         "sha256": "…"},
-//!            "tools": [{"name": "read_file", "description": "…", "input-schema": "{\"type\":\"object\"}",
-//!                       "ext": [["aw.effect", "\"pure\""]]}],
 //!            "params": [["max-tokens", "1024"]],
 //!            "meta": []},
 //!  "input_sha256": "…"}
 //! ```
 //!
-//! Every field is always there.
+//! Every field is always there, but for `system` and `tools` in the `input`
+//! of a model call.
 //!
 //! - `name` is the tool's name. For a model call it is the request's
 //!   parameter `model`, or `null` without one, as with aw's own hooks: there
@@ -63,9 +61,15 @@
 //!   JSON the model wrote, or a string with its text when that is not valid
 //!   JSON.
 //! - `input` of a model call is the `request` of `aw:hooks/types` with its
-//!   WIT names, but for `messages`, which has only what is new in the
-//!   conversation (below). `input-schema` and the values of `params`, `meta`
-//!   and `ext` are strings, as in WIT, also where they hold JSON.
+//!   WIT names, but only what is new against an earlier call, its base:
+//!   `messages` has the new messages (below), and `system` and `tools` are
+//!   left out when they equal those of the base, which may have left them
+//!   out itself. Without a base both are there, before and after `messages`:
+//!   `"system": ["You are …"]` and `"tools": [{"name": "read_file",
+//!   "description": "…", "input-schema": "{\"type\":\"object\"}", "ext":
+//!   [["aw.effect", "\"pure\""]]}]`. `params` and `meta` are always whole.
+//!   `input-schema` and the values of `params`, `meta` and `ext` are strings,
+//!   as in WIT, also where they hold JSON.
 //! - `input_sha256` is the SHA-256, in lowercase hex, of the bytes of the
 //!   value of `input` exactly as they stand in this body. The same input
 //!   always gives the same bytes: no white space outside strings (but for
@@ -78,12 +82,15 @@
 //! `messages` of a model call:
 //!
 //! - `base` names an earlier model call of the run and how many of its first
-//!   messages this call starts with, or is `null` when there are none. It is
-//!   the last call this instance of the component had accepted, with `run`
-//!   or `replay`, and `count` is all the two have in common. A new instance
-//!   has no base, so it sends the conversation once. The base may be the
-//!   call's own key, when the call is asked again after it failed: then it
-//!   means what the service has for that key until now.
+//!   messages this call starts with. It is one of the last four calls this
+//!   instance of the component had accepted, with `run` or `replay`: the one
+//!   with the most first messages in common, and the most recent of several.
+//!   So two conversations that take turns each build on their own. It is
+//!   `null` when that call has no message, `system` or `tools` in common with
+//!   this one; `count` can be 0 with a base. A new instance has no base, so it
+//!   sends everything once. The base may be the call's own key, when the call
+//!   is asked again after it failed: then it means what the service has for
+//!   that key until now.
 //! - `new` has the messages after those. A message is written as in
 //!   `conversation.jsonl`, blobs aside (below), and without the `status` of
 //!   a `tool-result`: that is text for the user, which the model never sees,
@@ -98,6 +105,9 @@
 //!   of the message's bytes as they stand in `new`, all raw bytes, written
 //!   in lowercase hex. It is the same however the conversation is split, so
 //!   it is what a service compares a rerun by.
+//!
+//! What a base has is what the service was last sent for its key, also in a
+//! `begin` it answered with `replay`: a rerun may have another `system`.
 //!
 //! A service that does not have the base, or comes to another chain, refuses
 //! the call. This component never sends the conversation whole instead.
@@ -169,8 +179,9 @@
 //! "image/png", "data": "<base64>"}`: `conversation.jsonl` has a `sha256`
 //! there, which names a file the service does not have. The whole body is
 //! held in this component's memory, several times over while it is built, and
-//! so is one copy of the conversation of the last model call, so results of
-//! tens of megabytes need a higher `limits.memory_mb`.
+//! so is what the last four accepted model calls asked, where a message one
+//! took from another is held once. So results of tens of megabytes need a
+//! higher `limits.memory_mb`.
 //!
 //! The service gives `output` back as it got it. It is read strictly: an
 //! output with an event, part or field this version does not know, or
@@ -230,7 +241,7 @@ use serde::{Deserialize, Serialize};
 
 use kept::Kept;
 use keys::{Ids, Position, Positions, Results};
-use sent::Conversation;
+use sent::Accepted;
 use service::{Begun, Service};
 
 /// What the model is told of a call that began in an earlier run and whose
@@ -285,9 +296,9 @@ struct Journal {
     record: BTreeSet<Record>,
     positions: Positions,
     ids: Ids,
-    /// The conversation of the last model call the service accepted, which
-    /// the next one is written against. A new instance has none.
-    base: Rc<RefCell<Option<Rc<Conversation>>>>,
+    /// The last model calls the service accepted, which the next one is
+    /// written against. A new instance has none.
+    accepted: Rc<Accepted>,
     /// The effect of each tool the hooks below listed last.
     effects: Rc<RefCell<BTreeMap<String, Effect>>>,
     kept: Kept,
@@ -305,7 +316,7 @@ impl TryFrom<Config> for Journal {
             record: config.record,
             positions: Positions::default(),
             ids: Ids::default(),
-            base: Rc::default(),
+            accepted: Rc::default(),
             effects: Rc::default(),
             kept: Kept::default(),
         })
@@ -444,10 +455,10 @@ impl Journal {
     async fn begin(&self, req: &Request) -> aw::Result<Asked> {
         let position = self.positions.take()?;
         let key = position.key();
-        let (begin, conversation) = self.model_begin(&key, req)?;
+        let (begin, asked) = self.model_begin(&key, req)?;
         let begun = self.service.begin(begin).await.map_err(Error::Backend)?;
         if !matches!(begun, Begun::Unknown) {
-            self.base.replace(Some(Rc::new(conversation)));
+            self.accepted.add(asked);
         }
         match begun {
             Begun::Run => Ok(Asked::Run(position)),
@@ -464,23 +475,13 @@ impl Journal {
         }
     }
 
-    /// The body that asks about the completion of `req`, and the conversation
-    /// the service has once it accepts it.
-    fn model_begin(&self, key: &str, req: &Request) -> aw::Result<(Vec<u8>, Conversation)> {
-        let base = {
-            let mut kept = self.base.borrow_mut();
-            // From when this call is sent, the service may have its
-            // conversation under `key` in place of the one before, so no
-            // other call is written against that any more.
-            if kept.as_ref().is_some_and(|base| base.key() == key) {
-                kept.take()
-            } else {
-                kept.clone()
-            }
-        };
+    /// The body that asks about the completion of `req`, and what the service
+    /// has once it accepts it.
+    fn model_begin(&self, key: &str, req: &Request) -> aw::Result<(Vec<u8>, sent::ModelCall)> {
+        let base = self.accepted.base(key, req);
         let mut results = Results::default();
         let mut unread = Ok(());
-        let begin = wire::begin_model(key, req, base.as_deref(), |id, digest| {
+        let begin = wire::begin_model(key, req, base.as_ref(), |id, digest| {
             results.key(id, digest).unwrap_or_else(|error| {
                 unread = Err(error);
                 None
@@ -646,33 +647,6 @@ mod tests {
             record,
             timeout_ms: 1,
         }
-    }
-
-    /// The service replaces what it has for a key when the call is asked
-    /// again, so nothing else may build on what it had.
-    #[test]
-    fn calls_in_flight_at_once_build_on_what_the_service_still_has() {
-        let journal = Journal::try_from(config(both())).ok().unwrap();
-        // The base `key` is asked with, and what the service then knows.
-        let ask = |key: &str, texts: &[&str]| {
-            let req = Request::new(texts.iter().copied().map(Message::user).collect());
-            let (body, conversation) = journal.model_begin(key, &req).unwrap();
-            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            let base = body["input"]["messages"]["base"]["key"].as_str().map(str::to_string);
-            (base.unwrap_or_default(), conversation)
-        };
-        let accept = |conversation| journal.base.replace(Some(Rc::new(conversation)));
-        let (base, first) = ask("model/1", &["a", "b"]);
-        assert_eq!(base, "");
-        accept(first);
-        assert_eq!(ask("model/2", &["a", "b", "c"]).0, "model/1");
-        assert_eq!(ask("model/3", &["a", "x"]).0, "model/1");
-        // The first one failed and is asked again, with something else.
-        let (base, again) = ask("model/1", &["a", "z"]);
-        assert_eq!(base, "model/1");
-        assert_eq!(ask("model/4", &["a", "b"]).0, "", "its base may be gone by now");
-        accept(again);
-        assert_eq!(ask("model/4", &["a", "b"]).0, "model/1");
     }
 
     #[test]

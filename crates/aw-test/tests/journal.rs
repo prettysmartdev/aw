@@ -98,10 +98,15 @@ async fn complete(hook: &mut Running) -> Vec<ModelEvent> {
 
 /// A completion of the conversation `messages`.
 async fn ask(hook: &mut Running, messages: &[Message]) -> Vec<ModelEvent> {
+    ask_as(hook, "Be brief.", &[], messages).await
+}
+
+/// The same, with this system prompt and these tools.
+async fn ask_as(hook: &mut Running, system: &str, tools: &[ToolSpec], messages: &[Message]) -> Vec<ModelEvent> {
     let request = Request {
-        system: vec!["Be brief.".into()],
+        system: vec![system.into()],
         messages: messages.to_vec(),
-        tools: Vec::new(),
+        tools: tools.to_vec(),
         params: Vec::new(),
         meta: Vec::new(),
     };
@@ -879,7 +884,8 @@ fn a_conversation_that_was_changed_is_sent_from_the_change_on() {
             "nothing: user, user, user",
             "model/1+2: user, user",
             "model/2+2: ",
-            "nothing: user, user",
+            // Only its system prompt and tools are the same.
+            "model/3+0: user, user",
             "model/4+2: user",
         ]
     );
@@ -887,7 +893,75 @@ fn a_conversation_that_was_changed_is_sent_from_the_change_on() {
     assert_eq!(calls.iter().map(texts).collect::<Vec<_>>(), conversations);
 }
 
-/// The base is the last call the service let through, whatever came of it.
+/// A main loop and a side call that take turns, such as one that writes a
+/// summary: each builds on its own last call.
+#[test]
+fn conversations_that_take_turns_each_send_only_what_is_new() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]; 8]).await;
+        let (mut main, mut side) = (Vec::new(), Vec::new());
+        for turn in 0..4 {
+            main.push(user(&format!("main {turn}")));
+            side.push(user(&format!("side {turn}")));
+            ask_as(&mut hook, "Work.", &[tool("read", None)], &main).await;
+            ask_as(&mut hook, "Sum up.", &[], &side).await;
+        }
+    });
+    assert_eq!(
+        deltas(&journal),
+        [
+            "nothing: user",
+            "nothing: user",
+            "model/1+1: user",
+            "model/2+1: user",
+            "model/3+2: user",
+            "model/4+2: user",
+            "model/5+3: user",
+            "model/6+3: user",
+        ]
+    );
+    let calls = asked_for(&journal);
+    assert_eq!(texts(&calls[6]), ["main 0", "main 1", "main 2", "main 3"]);
+    assert_eq!(texts(&calls[7]), ["side 0", "side 1", "side 2", "side 3"]);
+    assert_eq!(
+        (&calls[6].system, &calls[7].system),
+        (&json!(["Work."]), &json!(["Sum up."]))
+    );
+}
+
+#[test]
+fn the_system_prompt_and_the_tools_are_sent_when_they_change() {
+    let journal = FakeJournal::start();
+    let (read, both) = (vec![tool("read", None)], vec![tool("read", None), tool("write", None)]);
+    let asks = [
+        ("Be brief.", &read, true, true),
+        ("Be brief.", &read, false, false),
+        ("Be kind.", &read, true, false),
+        ("Be kind.", &read, false, false),
+        ("Be kind.", &both, false, true),
+        ("Be kind.", &both, false, false),
+    ];
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]; asks.len()]).await;
+        let mut messages = Vec::new();
+        for (system, tools, ..) in asks {
+            messages.push(user("go on"));
+            ask_as(&mut hook, system, tools, &messages).await;
+        }
+    });
+    for (call, (system, tools, new_system, new_tools)) in asked_for(&journal).iter().zip(asks) {
+        let input = call.body["input"].as_object().unwrap();
+        assert_eq!(input.contains_key("system"), new_system, "{}", call.key());
+        assert_eq!(input.contains_key("tools"), new_tools, "{}", call.key());
+        assert_eq!(call.system, json!([system]));
+        assert_eq!(call.tools.as_array().unwrap().len(), tools.len());
+        // These are always there.
+        assert!(input.contains_key("params") && input.contains_key("meta"));
+    }
+}
+
+/// A base is a call the service let through, whatever came of it.
 #[test]
 fn a_call_asked_again_builds_on_its_own_last_attempt() {
     let journal = FakeJournal::start();

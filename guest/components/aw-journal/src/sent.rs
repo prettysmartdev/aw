@@ -1,10 +1,10 @@
-//! What the service has of the conversation, so that a model call sends only
-//! what is new: the messages of the last model call it accepted, and the
-//! chain that names them.
+//! What the service has of the last model calls it accepted, so that the next
+//! one sends only what is new, and the chain that names their messages.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use aw::{Message, Part};
+use aw::{Message, Part, Request, ToolSpec};
 use sha2::{Digest, Sha256};
 
 /// The chain over some messages: 32 zero bytes over none, and with each
@@ -37,20 +37,66 @@ struct Sent {
     chain: Chain,
 }
 
-/// The conversation of the model call `key`. Calls share the messages they
-/// have in common.
-pub(crate) struct Conversation {
+/// How many calls [`Accepted`] keeps: conversations that take turns in one
+/// session each find their own last call among them.
+const KEPT: usize = 4;
+
+/// The last model calls the service accepted from this instance, the most
+/// recent first.
+#[derive(Default)]
+pub(crate) struct Accepted(RefCell<Vec<Rc<ModelCall>>>);
+
+/// What a model call is written against: the first `count` messages of
+/// `call`, its `system` and its `tools`.
+pub(crate) struct Base {
+    pub(crate) call: Rc<ModelCall>,
+    pub(crate) count: usize,
+}
+
+impl Accepted {
+    /// The base for the call `key` of `req`: the call it has the most first
+    /// messages in common with, the most recent of several. None when it has
+    /// nothing in common with that one, `system` and `tools` included.
+    pub(crate) fn base(&self, key: &str, req: &Request) -> Option<Base> {
+        let mut calls = self.0.borrow_mut();
+        let shared = calls.iter().rev().map(|call| (call.shared_with(&req.messages), call));
+        let best = shared.max_by_key(|(count, _)| *count);
+        let base = best.map(|(count, call)| Base {
+            call: Rc::clone(call),
+            count,
+        });
+        // From when this call is sent, the service may have it under `key` in
+        // place of the one before, so no other call builds on that any more.
+        calls.retain(|call| call.key != key);
+        base.filter(|base| base.count > 0 || base.call.system == req.system || base.call.tools == req.tools)
+    }
+
+    /// Notes that the service accepted `call`.
+    pub(crate) fn add(&self, call: ModelCall) {
+        let mut calls = self.0.borrow_mut();
+        calls.retain(|kept| kept.key != call.key);
+        calls.insert(0, Rc::new(call));
+        calls.truncate(KEPT);
+    }
+}
+
+/// What the model call `key` asks. Calls share the messages one took from
+/// the other.
+pub(crate) struct ModelCall {
     key: String,
+    pub(crate) system: Vec<String>,
+    pub(crate) tools: Vec<ToolSpec>,
     messages: Vec<Rc<Sent>>,
 }
 
-impl Conversation {
-    /// The conversation of the call `key` that starts with the first `count`
-    /// messages of `base`.
-    pub(crate) fn after(key: &str, base: Option<&Self>, count: usize) -> Self {
-        let shared = base.map(|base| base.messages.iter().take(count));
+impl ModelCall {
+    /// The call `key` of `req`, with only the messages of `base` yet.
+    pub(crate) fn after(key: &str, req: &Request, base: Option<&Base>) -> Self {
+        let shared = base.map(|base| base.call.messages.iter().take(base.count));
         Self {
             key: key.to_string(),
+            system: req.system.clone(),
+            tools: req.tools.clone(),
             messages: shared.into_iter().flatten().cloned().collect(),
         }
     }
@@ -72,7 +118,7 @@ impl Conversation {
     }
 
     /// How many of the first messages are also the first of `messages`.
-    pub(crate) fn shared_with(&self, messages: &[Message]) -> usize {
+    fn shared_with(&self, messages: &[Message]) -> usize {
         let pairs = self.messages.iter().zip(messages);
         pairs.take_while(|(sent, message)| same(&sent.message, message)).count()
     }
@@ -116,8 +162,8 @@ mod tests {
         );
     }
 
-    fn conversation(messages: &[Message]) -> Conversation {
-        let mut all = Conversation::after("model/1", None, 0);
+    fn conversation(messages: &[Message]) -> ModelCall {
+        let mut all = ModelCall::after("model/1", &Request::new(Vec::new()), None);
         for message in messages {
             all.push(message, b"x");
         }
@@ -155,5 +201,56 @@ mod tests {
         for other in [failed, result.with_ext("l", "2"), says("no")] {
             assert_eq!(shared(other), 0);
         }
+    }
+
+    /// The base of the call `key` with these messages and `system`, as
+    /// `model/1+2`. The call counts as accepted, unless it is `refused`.
+    fn ask(calls: &Accepted, key: &str, texts: &[&str], system: &str, refused: bool) -> String {
+        let req = Request::new(texts.iter().copied().map(Message::user).collect())
+            .with_system(system)
+            .with_tool(ToolSpec::without_args(system, "A tool."));
+        let base = calls.base(key, &req);
+        let mut asked = ModelCall::after(key, &req, base.as_ref());
+        for message in req.messages.iter().skip(asked.messages.len()) {
+            asked.push(message, b"x");
+        }
+        if !refused {
+            calls.add(asked);
+        }
+        base.map_or("nothing".to_string(), |base| {
+            format!("{}+{}", base.call.key, base.count)
+        })
+    }
+
+    #[test]
+    fn the_base_is_the_kept_call_with_the_most_in_common() {
+        let calls = Accepted::default();
+        let mut number = 0;
+        let mut next = |texts: &[&str], system: &str| {
+            number += 1;
+            ask(&calls, &format!("model/{number}"), texts, system, false)
+        };
+        assert_eq!(next(&["a"], "s"), "nothing");
+        assert_eq!(next(&["x"], "t"), "nothing", "nor `system` or `tools`");
+        assert_eq!(next(&["a", "b"], "s"), "model/1+1");
+        assert_eq!(next(&["x", "y"], "t"), "model/2+1");
+        assert_eq!(next(&["a", "c"], "s"), "model/3+1", "the most recent of two");
+        assert_eq!(next(&["z"], "s"), "model/5+0", "for its `system` and `tools`");
+        // Kept are 3 to 6.
+        assert_eq!(next(&["x"], "t"), "model/4+1");
+        assert_eq!(next(&["a", "b"], "s"), "model/5+1", "the third is gone");
+    }
+
+    /// The service replaces what it has for a key when the call is asked
+    /// again, so nothing else may build on what it had.
+    #[test]
+    fn a_call_asked_again_is_a_base_for_itself_only() {
+        let calls = Accepted::default();
+        ask(&calls, "model/1", &["a"], "s", false);
+        ask(&calls, "model/2", &["a", "b", "c"], "s", false);
+        assert_eq!(ask(&calls, "model/2", &["a", "b", "d"], "s", true), "model/2+2");
+        assert_eq!(ask(&calls, "model/3", &["a", "b", "c"], "s", true), "model/1+1");
+        assert_eq!(ask(&calls, "model/2", &["a", "b", "d"], "s", false), "model/1+1");
+        assert_eq!(ask(&calls, "model/3", &["a", "b", "c"], "s", true), "model/2+2");
     }
 }

@@ -287,7 +287,7 @@ The service sees everything the model sees, so it is as sensitive as the convers
 - **Keep `url` and `token` for the whole session.** Later calls build on what the service was sent before, so another service, or another run of the same one, refuses them. For a new task, start a new session.
 - **`record`** with only one kind keeps a record, but a restart needs both: a model that is asked again gives its tool calls new ids, so none of the stored ones match.
 - **The token** goes only over `https`, or to this machine: aw refuses a plain `http` `url` on another machine when `token` is set. It appears in no message or log.
-- **Large results.** The hook holds a call's whole input and output in memory, several times over while it sends them. With results of tens of megabytes, raise its [`limits.memory_mb`](04-capabilities-and-limits.md). It also keeps a copy of the conversation, so that each model call sends the service only what is new: a tool's result goes there once.
+- **Large results.** The hook holds a call's whole input and output in memory, several times over while it sends them. With results of tens of megabytes, raise its [`limits.memory_mb`](04-capabilities-and-limits.md). It also keeps what the last four model calls asked, so that each model call sends the service only what is new: a tool's result goes there once.
 
 ### `config`
 

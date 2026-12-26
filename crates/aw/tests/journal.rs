@@ -133,6 +133,16 @@ impl Wire {
         begins.map(|(_, body)| body.clone()).collect()
     }
 
+    /// The keys of the model calls so far that have `part` in their input.
+    fn sending(&self, part: &str) -> Vec<String> {
+        let mut begins = self.begins();
+        begins.retain(|begin| begin["kind"] == "model" && !begin["input"][part].is_null());
+        begins
+            .iter()
+            .map(|begin| begin["key"].as_str().unwrap().to_string())
+            .collect()
+    }
+
     /// The key of each `begin` so far, with the hash a rerun has again: that
     /// of the conversation of a model call, or of the input of a tool call.
     fn hashes(&self) -> Vec<String> {
@@ -532,6 +542,9 @@ fn a_long_run_sends_what_is_new() {
     }
     let hashes = agent.wire.hashes();
     assert_eq!(hashes[..hashes.len() / 2], hashes[hashes.len() / 2..]);
+    for part in ["system", "tools"] {
+        assert_eq!(agent.wire.sending(part), ["model/1", "model/1"], "once in each run");
+    }
     assert_eq!(agent.fake.requests().len(), STEPS + 1);
 
     let (status, last) = send(&agent.service, &format!("GET /requests/model/{}", STEPS + 1), "");
@@ -539,6 +552,10 @@ fn a_long_run_sends_what_is_new() {
     let last: Value = serde_json::from_str(&last).unwrap();
     // The prompt, and an answer and a result for each step.
     assert_eq!(last["messages"].as_array().unwrap().len(), 1 + 2 * STEPS);
+    assert_eq!(
+        last["tools"].as_array().unwrap()[0]["name"].as_str().map(str::is_empty),
+        Some(false)
+    );
     let entry = std::fs::read_dir(agent.home.root().join("journal")).unwrap().next();
     let kept = std::fs::read_to_string(entry.unwrap().unwrap().path()).unwrap();
     for step in 1..=STEPS {
@@ -700,6 +717,10 @@ fn a_run_that_edits_its_own_system_prompt_is_replayed() {
         log, "model/1: `system` differs from the recorded call; replaying it\n",
         "only the first answer was asked for with the old prompt"
     );
+    // The first run sent the prompt again once it had changed, the second
+    // started with the new one.
+    assert_eq!(agent.wire.sending("system"), ["model/1", "model/2", "model/1"]);
+    assert_eq!(agent.wire.sending("tools"), ["model/1", "model/1"]);
 }
 
 #[test]
