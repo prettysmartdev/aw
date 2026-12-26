@@ -25,7 +25,10 @@
 //!
 //! JSON over HTTP. Every request has, when `token` is set, the header
 //! `Authorization: Bearer <token>`, which also tells the service which run
-//! this is. A redirect is not followed. The requests about calls are a
+//! this is. The token goes over `https`, over plain `http` to this machine,
+//! or over plain `http` to the one host and port `plain_http_host` names,
+//! where anyone on the way can read it. A redirect is not followed. The
+//! requests about calls are a
 //! `POST` with `content-type: application/json`; in their bodies, `kind` is
 //! `"model"` or `"tool"` and `key` names the call, and the two together
 //! identify it in its run.
@@ -259,9 +262,14 @@ struct Config {
     /// and port must be granted in `permissions.http`.
     url: String,
     /// A secret sent as `Authorization: Bearer` with every request, which
-    /// also tells the service which run this is. It needs an `https` URL, or
-    /// one on this machine.
+    /// also tells the service which run this is. It needs an `https` URL, one
+    /// on this machine, or the one `plain_http_host` names.
     token: Option<Secret<String>>,
+    /// The one host and port, such as `journal.internal:7071`, to which the
+    /// token may be sent over plain `http`, unencrypted: anyone on the
+    /// network path can read it, and with it the run's journal. For a private
+    /// network only; prefer an `https` URL. It grants nothing.
+    plain_http_host: Option<String>,
     /// Which calls are recorded and replayed; the others pass through.
     #[serde(default = "both")]
     #[config(default = ["model", "tools"])]
@@ -318,7 +326,12 @@ impl TryFrom<Config> for Journal {
             return Err("`record` names nothing to record: use \"model\", \"tools\" or both".to_string());
         }
         Ok(Self {
-            service: Rc::new(Service::new(&config.url, config.token, config.timeout_ms)?),
+            service: Rc::new(Service::new(
+                &config.url,
+                config.token,
+                config.plain_http_host.as_deref(),
+                config.timeout_ms,
+            )?),
             record: config.record,
             history: config.history,
             earlier: Rc::default(),
@@ -650,6 +663,7 @@ mod tests {
         let config = Config {
             url: "http://127.0.0.1:1".into(),
             token: None,
+            plain_http_host: None,
             record: BTreeSet::new(),
             history: false,
             timeout_ms: 1,
