@@ -95,7 +95,7 @@ pub(crate) fn failure_reason(error: &wasmtime::Error, limits: &Limits) -> Failur
     }
 }
 
-/// The most bytes one table element can take: wasmtime 51 stores a
+/// The most bytes one table element can take: wasmtime 52 stores a
 /// `funcref` as one pointer, a GC reference in four bytes and a
 /// continuation as two words, and the limiter is not told which a table
 /// holds, so every element counts as the largest.

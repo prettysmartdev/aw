@@ -525,14 +525,14 @@ fn spread(table: &mut Table) {
         match item {
             Item::Table(table) => {
                 if let Some(position) = table.position() {
-                    table.set_position(position.saturating_mul(GAP));
+                    table.set_position(Some(position.saturating_mul(GAP)));
                 }
                 spread(table);
             }
             Item::ArrayOfTables(tables) => {
                 for table in tables.iter_mut() {
                     if let Some(position) = table.position() {
-                        table.set_position(position.saturating_mul(GAP));
+                        table.set_position(Some(position.saturating_mul(GAP)));
                     }
                     spread(table);
                 }
@@ -561,7 +561,7 @@ fn last_position(table: &Table) -> isize {
 /// Gives `table` the position `next`, then the tables under it the ones
 /// after, in the order they were in.
 fn place(table: &mut Table, next: &mut isize) {
-    table.set_position(*next);
+    table.set_position(Some(*next));
     *next += 1;
     let mut nested: Vec<(isize, String)> = table
         .iter()

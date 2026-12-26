@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use aw_test::{FakeAnthropic, FakeRegistry, MANIFEST_HEADER, Reply, TestHome, fixture, hook};
 use common::{cut_short, cut_short_once_queued, example};
-use expectrl::{Session, WaitStatus};
+use expectrl::Expect;
+use expectrl::process::unix::{Signal, WaitStatus};
+use expectrl::session::OsSession as Session;
 
 /// `aw` chatting in a pseudo-terminal, without colour so the text can be
 /// matched as it is.
@@ -192,7 +194,7 @@ fn exit_code(session: &mut Session) -> i32 {
                 };
             }
         } else if Instant::now() > deadline {
-            let _ = session.get_process_mut().kill(expectrl::Signal::SIGKILL);
+            let _ = session.get_process_mut().kill(Signal::SIGKILL);
             panic!(
                 "aw did not exit within {EXIT_TIMEOUT:?}; killed it\n--- aw's last output:\n{}",
                 tail(&output)
@@ -775,7 +777,7 @@ fn termination_during_a_gate_question_restores_raw_mode() {
     aw.send("read the notes\r").unwrap();
     expect(&mut aw, "Allow read_file?");
     expect(&mut aw, ASKING);
-    aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+    aw.get_process_mut().kill(Signal::SIGTERM).unwrap();
     assert_eq!(exit_code(&mut aw), 130);
     assert_cooked(&aw);
 }
@@ -930,7 +932,7 @@ fn reload(aw: &mut Session) {
 /// turn to end. aw does not show that it took the signal, but it does so
 /// while it waits for the answer.
 fn hang_up(aw: &mut Session) {
-    aw.get_process_mut().kill(expectrl::Signal::SIGHUP).unwrap();
+    aw.get_process_mut().kill(Signal::SIGHUP).unwrap();
 }
 
 /// The text of the working directory's `aw.toml`.
@@ -2716,7 +2718,7 @@ fn the_program_status_says_how_a_turn_and_aw_ended() {
     // session cannot say so itself.
     aw.send("again\r").unwrap();
     expect_seen(&mut aw, "The notes say", &mut seen);
-    aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+    aw.get_process_mut().kill(Signal::SIGTERM).unwrap();
     assert_eq!(rest(&mut aw, &mut seen), 130);
     assert_eq!(
         program_statuses(&seen),
@@ -3078,7 +3080,7 @@ fn an_interrupted_shell_call_ends_the_processes_its_command_started() {
         assert!(running(&pid));
 
         if terminate {
-            aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+            aw.get_process_mut().kill(Signal::SIGTERM).unwrap();
             assert_eq!(exit_code(&mut aw), 130);
             gone_within(&pid, Duration::from_secs(1));
         } else {
@@ -3138,7 +3140,7 @@ fn an_interrupt_at_the_trust_question_ends_aw() {
             expect(&mut aw, "Trust this manifest?");
             expect(&mut aw, "[y/N]");
             if terminate {
-                aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+                aw.get_process_mut().kill(Signal::SIGTERM).unwrap();
             } else {
                 aw.send("\x03").unwrap();
             }
@@ -3164,7 +3166,7 @@ fn an_interrupt_at_a_setup_picker_ends_aw_and_restores_the_terminal() {
         expect(&mut aw, "Model provider");
         expect(&mut aw, "OpenAI");
         if terminate {
-            aw.get_process_mut().kill(expectrl::Signal::SIGTERM).unwrap();
+            aw.get_process_mut().kill(Signal::SIGTERM).unwrap();
         } else {
             aw.send("\x03").unwrap();
         }
@@ -3340,7 +3342,7 @@ fn a_session_killed_during_a_call_resumes_with_its_conversation() {
     expect(&mut second, "error[AW0221]");
     assert_eq!(exit_code(&mut second), 1);
 
-    aw.get_process_mut().kill(expectrl::Signal::SIGKILL).unwrap();
+    aw.get_process_mut().kill(Signal::SIGKILL).unwrap();
     // The lock goes with the process.
     let mut output = Vec::new();
     let deadline = Instant::now() + EXIT_TIMEOUT;

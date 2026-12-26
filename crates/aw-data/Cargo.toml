@@ -15,7 +15,7 @@ sha2 = "0.11"
 thiserror = "2"
 semver = "1"
 toml = "1.2"
-toml_edit = "0.23.10"
+toml_edit = "0.25"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
