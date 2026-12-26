@@ -13,8 +13,9 @@
 //!   when a session is resumed with another `url` or `token`, has none of
 //!   the results, so only the counts hold for it. Ids are spread over 256
 //!   keys by the first byte of their SHA-256, so a call rewrites only a
-//!   small part of them in a long run. It is written once for each call,
-//!   when the call is over.
+//!   small part of them in a long run. It is written before the service is
+//!   asked about a call, so that no later call has its key, and again with
+//!   the digest once the service has the result.
 
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
@@ -117,8 +118,8 @@ impl Calls {
         self.ids.get(id).map_or(0, Vec::len)
     }
 
-    /// Notes that the `number`th call with `id` is over, and what `service`
-    /// has for it. One before it may still run.
+    /// Notes the `number`th call with `id`, and what `service` has for it.
+    /// One before it may not be noted yet.
     fn note(&mut self, service: &str, id: &str, number: usize, digest: Option<String>) {
         if self.service != service {
             self.service = service.to_string();
@@ -153,13 +154,12 @@ pub(crate) struct Ids {
     in_flight: Rc<RefCell<BTreeSet<(String, usize)>>>,
 }
 
-/// The number of a tool call that is not over. Dropping it says that the
-/// call is over and the service has no result for it.
+/// The number of a tool call in flight. Dropping it before it was
+/// [taken](Numbered::take) gives it back.
 pub(crate) struct Numbered {
     service: Rc<str>,
     id: String,
     number: usize,
-    noted: bool,
     in_flight: Rc<RefCell<BTreeSet<(String, usize)>>>,
 }
 
@@ -185,7 +185,7 @@ impl Ids {
         Ok(self.after(id, calls(shard(id)).get()?.unwrap_or_default().made(id)))
     }
 
-    /// The number after the `made` calls that are over and those in flight.
+    /// The number after the `made` calls that are noted and those in flight.
     fn after(&self, id: &str, made: usize) -> Numbered {
         let mut in_flight = self.in_flight.borrow_mut();
         let same = in_flight.iter().filter(|(other, _)| other == id);
@@ -196,7 +196,6 @@ impl Ids {
             service: Rc::clone(&self.service),
             id: id.to_string(),
             number,
-            noted: false,
             in_flight: Rc::clone(&self.in_flight),
         }
     }
@@ -207,25 +206,24 @@ impl Numbered {
         nth(&self.id, self.number)
     }
 
-    /// Notes that the call is over, and the digest of the result the service
-    /// has for it.
-    pub(crate) fn over(mut self, digest: Option<String>) -> aw::Result<()> {
-        self.note(digest)
+    /// Notes that the number is the call's for good, whatever becomes of it.
+    /// The service has no result for it yet.
+    pub(crate) fn take(&self) -> aw::Result<()> {
+        self.note(None)
     }
 
-    fn note(&mut self, digest: Option<String>) -> aw::Result<()> {
-        self.noted = true;
+    /// Notes the digest of the result the service has for the call.
+    pub(crate) fn stored(self, digest: String) -> aw::Result<()> {
+        self.note(Some(digest))
+    }
+
+    fn note(&self, digest: Option<String>) -> aw::Result<()> {
         calls(shard(&self.id)).update(|calls| calls.note(&self.service, &self.id, self.number, digest))
     }
 }
 
 impl Drop for Numbered {
     fn drop(&mut self) {
-        if !self.noted
-            && let Err(error) = self.note(None)
-        {
-            aw::log!(warn, "could not note that a tool call is over: {error}");
-        }
         self.in_flight.borrow_mut().remove(&(self.id.clone(), self.number));
     }
 }
@@ -352,10 +350,8 @@ mod tests {
     fn calls_with_one_id_at_once_have_their_own_numbers() {
         let ids = Ids::new("s");
         // At last `a#4` has ended before the two that began earlier.
-        let mut numbered = [("a", 1), ("a", 1), ("b", 0), ("a", 4)].map(|(id, made)| ids.after(id, made));
+        let numbered = [("a", 1), ("a", 1), ("b", 0), ("a", 4)].map(|(id, made)| ids.after(id, made));
         assert_eq!(numbered.each_ref().map(Numbered::key), ["a#2", "a#3", "b", "a#5"]);
-        // There is no state to write to here.
-        numbered.iter_mut().for_each(|numbered| numbered.noted = true);
     }
 
     #[test]

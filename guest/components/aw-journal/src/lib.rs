@@ -271,9 +271,8 @@
 //!   has the same keys only if they arrive in the same order.
 //! - A tool call is its `id`, which a replayed completion repeats. The n-th
 //!   call with one id in a session is `<id>#<n>`, from `n` = 2. A call has
-//!   its number for good once it is over. When aw ends or this component
-//!   fails before that, the next call with that id in the session has the
-//!   number again.
+//!   its number for good before its `begin` is sent, so no two calls of a
+//!   session have one key, however the first ended.
 //!
 //! # Order
 //!
@@ -292,10 +291,17 @@
 //!   refused, model and tool, without asking the service: the driver shows
 //!   the model a failed tool call and goes on, and a run without its journal
 //!   must stop. The same holds when this component itself fails, say over
-//!   its memory limit, or aw is killed, while a tool call runs: the next
-//!   instance, also that of a resumed session, finds a note of it. The
+//!   its memory limit, or aw is killed, during a tool call, from before its
+//!   `begin` until its result is stored or its replayed result is noted: the
+//!   next instance, also that of a resumed session, finds a note of it. The
 //!   history is not asked for any more either. A failure around a model call
 //!   ends that completion with an error, which ends the turn.
+//!
+//! So the state of the hook is written four times for a tool call that runs
+//! or is replayed: that a call is in flight, its number, the digest of its
+//! result, and that it is over. One answered `unknown`, or that the caller
+//! drops, has no digest. Of calls in flight at once, only the first writes
+//! that one is, and only the last that they are over.
 
 mod history;
 mod kept;
@@ -306,6 +312,7 @@ mod wire;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::pin::pin;
 use std::rc::Rc;
 
 use aw::prelude::*;
@@ -459,7 +466,18 @@ impl Tools for Journal {
         if !self.record.contains(&Record::Tools) {
             return next.call(call).await;
         }
-        self.tool(call, next).await.unwrap_or_else(|failure| {
+        let mut work = pin!(self.tool(call, next));
+        // From here on this instance failing loses the journal: the service
+        // may know of a call the session does not have. It stands after the
+        // work, so when the caller drops the call, that it is over is noted
+        // first: a session that ends with it leaves little time.
+        let in_flight = self.kept.run();
+        let done = match &in_flight {
+            Ok(_) => work.as_mut().await,
+            Err(error) => Err(format!("the call did not run: {error}")),
+        };
+        // While it is still in flight, so that nothing clears the note.
+        done.unwrap_or_else(|failure| {
             // The driver shows the model this error and goes on, so the
             // calls after it are what stops the run.
             self.kept.lose();
@@ -518,25 +536,22 @@ impl Journal {
         let key = numbered.key();
         let effect = self.effect(&call.name, next).await;
         let begin = wire::begin_tool(&key, &call, effect).map_err(|reason| self.service.not_begun(&reason))?;
+        // Before the service hears of the key, and not when the call is over:
+        // a session that ends with a call it cuts off may leave no time for
+        // two writes, and has to find the call over and its key used.
+        numbered.take().map_err(not_run)?;
         match self.service.begin(begin).await? {
             Begun::Run => {}
             Begun::Whole => return Err(self.service.not_begun(&service::not_known("whole"))),
-            Begun::Unknown => {
-                numbered.over(None).map_err(not_run)?;
-                return Ok(Ok(ToolResult::error(&call.id, UNKNOWN)));
-            }
+            Begun::Unknown => return Ok(Ok(ToolResult::error(&call.id, UNKNOWN))),
             Begun::Replay(output) => {
                 let (mut result, digest) =
                     wire::read_result(output.get()).map_err(|reason| self.service.unreadable(&key, &reason))?;
-                numbered.over(Some(digest)).map_err(not_run)?;
+                numbered.stored(digest).map_err(not_run)?;
                 result.status = Some(replayed(result.status));
                 return Ok(Ok(result));
             }
         }
-        // Until the result is stored, this instance failing loses the journal.
-        // Dropped in this order: a session that ends with the call it cuts
-        // off may leave no time for both, and must find that call over.
-        let in_flight = (self.kept.run().map_err(not_run)?, numbered);
         let id = call.id.clone();
         let outcome = next.call(call).await;
         let end = match &outcome {
@@ -548,22 +563,17 @@ impl Journal {
             Err(reason) => Err(reason),
         };
         let digest = stored.map_err(|reason| {
-            // Before `running` is dropped, which would clear the note.
-            self.kept.lose();
             format!(
                 "the tool ran, but its result could not be stored in the journal at {}, so it is not passed on: {reason}",
                 self.service.url()
             )
         })?;
-        let (running, numbered) = in_flight;
-        numbered.over(Some(digest)).map_err(|error| {
-            self.kept.lose();
+        numbered.stored(digest).map_err(|error| {
             format!(
                 "the tool ran and the journal at {} has its result, but the call could not be noted in the session, so the result is not passed on: {error}",
                 self.service.url()
             )
         })?;
-        drop(running);
         Ok(outcome)
     }
 
