@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -73,6 +75,17 @@ pub struct JournalRequest {
     pub authorization: Option<String>,
     /// The body, null for `history`.
     pub body: Value,
+    /// How many bytes the body has.
+    pub length: usize,
+    /// The whole conversation of a model call's `begin`, put together from
+    /// the calls it builds on, with every stored tool result in place of the
+    /// reference to it. Empty for any other request.
+    pub messages: Vec<Value>,
+    /// The `system` and `tools` of a model call's `begin`: those of its base
+    /// where it leaves them out. `null` for any other request.
+    pub system: Value,
+    /// See [`system`](Self::system).
+    pub tools: Value,
     /// When it came.
     pub at: Instant,
 }
@@ -96,13 +109,31 @@ struct Service {
     requests: Mutex<Vec<JournalRequest>>,
     outputs: Mutex<HashMap<String, Value>>,
     history: Mutex<Value>,
+    /// What each model call that may run or is replayed asks.
+    asked: Mutex<HashMap<String, Asked>>,
+}
+
+/// What a model call asks.
+#[derive(Clone, Default)]
+struct Asked {
+    system: Value,
+    tools: Value,
+    messages: Vec<Sent>,
+}
+
+/// A message as it was sent, and the chain up to it.
+#[derive(Clone)]
+struct Sent {
+    message: Value,
+    chain: Vec<u8>,
 }
 
 /// A journal service on loopback. By itself it stores each output `end`
 /// gives it, answers a `begin` it has an output for with that output, and
 /// every other with `run`. The history is empty until
-/// [`FakeJournal::set_history`]. A `begin` whose `input_sha256` is not the hash of
-/// its `input` is refused with `400`.
+/// [`FakeJournal::set_history`]. A `begin` whose `input_sha256` is not the
+/// hash of its `input` is refused with `400`, and whatever a test scripts, one
+/// whose request cannot be put together or has another chain with `409`.
 ///
 /// ```no_run
 /// use aw_test::{FakeJournal, JournalAnswer};
@@ -127,6 +158,7 @@ impl FakeJournal {
             requests: Mutex::default(),
             outputs: Mutex::default(),
             history: Mutex::new(json!([])),
+            asked: Mutex::default(),
         });
         let shared = Arc::clone(&service);
         serve(listener, move |stream| shared.serve(stream));
@@ -182,24 +214,37 @@ impl Service {
         let Some((received, bytes)) = read_request_and_bytes(&mut reader) else {
             return;
         };
+        let asked = self.asked(&received.body, &bytes);
+        let whole = asked.clone().unwrap_or_default();
         let request = JournalRequest {
             function: match (received.method.as_str(), received.path.as_str()) {
                 ("GET", "/v1/history") => "history".to_string(),
                 (_, path) => path.trim_start_matches("/v1/calls/").to_string(),
             },
+            system: whole.system,
+            tools: whole.tools,
+            messages: whole.messages.iter().map(|sent| self.told(&sent.message)).collect(),
+            length: bytes.len(),
             authorization: received.header("authorization").map(str::to_string),
             body: received.body,
             at: Instant::now(),
         };
         self.requests.lock().unwrap().push(request.clone());
         let script = Arc::clone(&self.script.lock().unwrap());
-        let mut answer = match script(&request) {
-            Some(answer) => answer,
-            None => self.usual(&request, &bytes),
+        let mut answer = match (&asked, script(&request)) {
+            (Err(error), _) => JournalAnswer::refused(409, error),
+            (_, Some(answer)) => answer,
+            (_, None) => self.usual(&request, &bytes),
         };
         while let JournalAnswer::After(delay, then) = answer {
             thread::sleep(delay);
             answer = *then;
+        }
+        if let (JournalAnswer::Status(200, body), Ok(asked)) = (&answer, asked)
+            && ["run", "replay"].contains(&action(body).as_str())
+            && request.body["kind"] == "model"
+        {
+            self.asked.lock().unwrap().insert(request.key().to_string(), asked);
         }
         let mut stream = stream;
         // The hook may have stopped waiting: that is no failure here.
@@ -208,6 +253,82 @@ impl Service {
             JournalAnswer::Status(status, body) => respond(&mut stream, status, "application/json", &[], &body),
             JournalAnswer::After(..) | JournalAnswer::Hangup => Ok(()),
         };
+    }
+
+    /// What a model call's `begin` asks, or why that cannot be told.
+    fn asked(&self, body: &Value, bytes: &[u8]) -> Result<Asked, String> {
+        #[derive(Deserialize)]
+        struct Begin {
+            input: Input,
+        }
+        #[derive(Deserialize)]
+        struct Input {
+            system: Option<Value>,
+            tools: Option<Value>,
+            messages: Messages,
+        }
+        #[derive(Deserialize)]
+        struct Messages {
+            base: Option<Base>,
+            new: Vec<Box<RawValue>>,
+            sha256: String,
+        }
+        #[derive(Deserialize)]
+        struct Base {
+            key: String,
+            count: usize,
+            sha256: String,
+        }
+        if body["kind"] != "model" || body["input"].is_null() {
+            return Ok(Asked::default());
+        }
+        let Begin { input } = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        let mut asked = Asked::default();
+        if let Some(Base { key, count, sha256 }) = input.messages.base {
+            let known = self.asked.lock().unwrap();
+            asked = known.get(&key).ok_or("the base is not known")?.clone();
+            if count > asked.messages.len() {
+                return Err("the base is shorter".to_string());
+            }
+            asked.messages.truncate(count);
+            if chain(&asked.messages) != sha256 {
+                return Err("the base is another one".to_string());
+            }
+        } else if input.system.is_none() || input.tools.is_none() {
+            return Err("it has no base, and no `system` or `tools`".to_string());
+        }
+        asked.system = input.system.unwrap_or(asked.system);
+        asked.tools = input.tools.unwrap_or(asked.tools);
+        let all = &mut asked.messages;
+        for message in input.messages.new {
+            let mut hash = Sha256::new();
+            hash.update(all.last().map_or(vec![0; 32], |sent: &Sent| sent.chain.clone()));
+            hash.update(Sha256::digest(message.get()));
+            all.push(Sent {
+                message: serde_json::from_str(message.get()).map_err(|error| error.to_string())?,
+                chain: hash.finalize().to_vec(),
+            });
+        }
+        if chain(all) == input.messages.sha256 {
+            Ok(asked)
+        } else {
+            Err("the chain is another one".to_string())
+        }
+    }
+
+    /// `message` with the stored results its references name.
+    fn told(&self, message: &Value) -> Value {
+        let outputs = self.outputs.lock().unwrap();
+        let mut message = message.clone();
+        for part in message["parts"].as_array_mut().into_iter().flatten() {
+            let stored = part["stored"].as_str().and_then(|key| outputs.get(key));
+            if let Some(mut result) = stored.cloned() {
+                result.as_object_mut().unwrap().remove("status");
+                result["type"] = json!("tool-result");
+                *part = result;
+            }
+        }
+        message
     }
 
     fn usual(&self, request: &JournalRequest, bytes: &[u8]) -> JournalAnswer {
@@ -230,6 +351,12 @@ impl Service {
     }
 }
 
+/// The `action` of the answer `body` to a `begin`.
+fn action(body: &str) -> String {
+    let answer: Value = serde_json::from_str(body).unwrap_or_default();
+    answer["action"].as_str().unwrap_or_default().to_string()
+}
+
 /// Whether `input_sha256` is the hash of the bytes of `input` in the body.
 fn hash_matches(body: &Value, bytes: &[u8]) -> bool {
     let text = std::str::from_utf8(bytes).unwrap_or_default();
@@ -238,9 +365,14 @@ fn hash_matches(body: &Value, bytes: &[u8]) -> bool {
     let (Some(start), Some(end)) = (start, end) else {
         return false;
     };
-    let hash: String = Sha256::digest(&bytes[start..end])
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    body["input_sha256"] == hash.as_str()
+    body["input_sha256"] == hex(&Sha256::digest(&bytes[start..end]))
+}
+
+/// The chain over all of `messages`, in hex.
+fn chain(messages: &[Sent]) -> String {
+    messages.last().map_or("0".repeat(64), |sent| hex(&sent.chain))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

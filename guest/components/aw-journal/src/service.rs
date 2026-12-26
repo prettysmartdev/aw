@@ -21,6 +21,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(1);
 /// share of it.
 const HANGING_TRIES: u32 = 3;
 
+/// The status that refuses an `end` for good: the service has another output
+/// for the call, or gave it up, and asking again would change nothing.
+const CONFLICT: u16 = 409;
+
 /// The most of a refusal's body that is read, in bytes, and of its `error`
 /// that is shown, in characters.
 const MAX_REFUSAL: usize = 64 * 1024;
@@ -47,13 +51,14 @@ pub(crate) enum Begun {
 enum Failure {
     Unsent(String),
     Late(Duration),
-    Refused(String),
+    /// It answered with this status, and said this.
+    Refused(u16, String),
 }
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsent(reason) | Self::Refused(reason) => f.write_str(reason),
+            Self::Unsent(reason) | Self::Refused(_, reason) => f.write_str(reason),
             Self::Late(timeout) => write!(f, "it did not answer within {} ms", timeout.as_millis()),
         }
     }
@@ -124,7 +129,8 @@ impl Service {
         read_answer(&answer).map_err(|reason| self.not_begun(&reason))
     }
 
-    /// Stores an output, trying again while the timeout lasts. The error is
+    /// Stores an output, trying again while the timeout lasts, unless the
+    /// service refuses the output itself with a [`CONFLICT`]. The error is
     /// why the last try that got an answer failed.
     pub(crate) async fn end(&self, body: Vec<u8>) -> Result<(), String> {
         let started = Instant::now();
@@ -138,6 +144,7 @@ impl Service {
             }
             match self.within(left.min(share), self.post("end", body.clone())).await {
                 Ok(_) => return Ok(()),
+                Err(refused @ Failure::Refused(CONFLICT, _)) => return Err(refused.to_string()),
                 // An answer to an earlier try says more.
                 Err(Failure::Late(_)) => {}
                 Err(failure) => last = failure,
@@ -182,7 +189,7 @@ impl Service {
         {
             said.extend(chunk);
         }
-        Err(Failure::Refused(refusal(status, &said, self.token.as_ref())))
+        Err(Failure::Refused(status, refusal(status, &said, self.token.as_ref())))
     }
 }
 

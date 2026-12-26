@@ -5,11 +5,15 @@
 //! - `model`: the model positions used up, `{"through": 7, "beyond": [9]}`
 //!   for 1 to 7 and 9. `beyond` holds only positions used while an earlier
 //!   one was still in flight, so the value stays small.
-//! - `tool-ids.<xx>`: how often each tool call id was seen, as a JSON
-//!   object. Ids are spread over 256 keys by the first byte of their
-//!   SHA-256, so a call rewrites only a small part of them in a long run.
+//! - `tool-ids.<xx>`: the calls made with each tool call id, as
+//!   `{"call_0": ["q83v…", null]}`: the first is `call_0`, the second
+//!   `call_0#2`. Each has the digest of the result the service has for it,
+//!   or `null` when it has none. Ids are spread over 256 keys by the first
+//!   byte of their SHA-256, so a call rewrites only a small part of them in
+//!   a long run. It is written once for each call, when the call is over.
 
 use std::cell::RefCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -95,18 +99,126 @@ impl Drop for Position {
     }
 }
 
-/// The key of a call with the id `id`, which counts as seen from now on.
-pub(crate) fn tool(id: &str) -> aw::Result<String> {
-    let mut seen = 0;
-    aw::State::<BTreeMap<String, u64>>::with_key(shard(id)).update(|ids| {
-        let count = ids.entry(id.to_string()).or_default();
-        *count = count.saturating_add(1);
-        seen = *count;
-    })?;
-    Ok(nth(id, seen))
+/// The calls made with the ids of one shard, each with the digest of its
+/// stored result.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Calls(BTreeMap<String, Vec<Option<String>>>);
+
+impl Calls {
+    fn made(&self, id: &str) -> usize {
+        self.0.get(id).map_or(0, Vec::len)
+    }
+
+    /// Notes that the `number`th call with `id` is over. One before it may
+    /// still run.
+    fn note(&mut self, id: &str, number: usize, digest: Option<String>) {
+        let calls = self.0.entry(id.to_string()).or_default();
+        if calls.len() < number {
+            calls.resize(number, None);
+        }
+        if let Some(call) = number.checked_sub(1).and_then(|at| calls.get_mut(at)) {
+            *call = digest;
+        }
+    }
+
+    /// The key of the first call with `id` whose stored result has `digest`:
+    /// always the same one, however many follow.
+    fn stored(&self, id: &str, digest: &str) -> Option<String> {
+        let mut digests = self.0.get(id)?.iter();
+        let at = digests.position(|stored| stored.as_deref() == Some(digest))?;
+        Some(nth(id, at.saturating_add(1)))
+    }
 }
 
-fn nth(id: &str, seen: u64) -> String {
+/// Gives each tool call its number among those with the same id.
+#[derive(Clone, Default)]
+pub(crate) struct Ids {
+    in_flight: Rc<RefCell<BTreeSet<(String, usize)>>>,
+}
+
+/// The number of a tool call that is not over. Dropping it says that the
+/// call is over and the service has no result for it.
+pub(crate) struct Numbered {
+    id: String,
+    number: usize,
+    noted: bool,
+    in_flight: Rc<RefCell<BTreeSet<(String, usize)>>>,
+}
+
+impl Ids {
+    /// The number of the next call with `id`.
+    pub(crate) fn next(&self, id: &str) -> aw::Result<Numbered> {
+        Ok(self.after(id, calls(shard(id)).get()?.unwrap_or_default().made(id)))
+    }
+
+    /// The number after the `made` calls that are over and those in flight.
+    fn after(&self, id: &str, made: usize) -> Numbered {
+        let mut in_flight = self.in_flight.borrow_mut();
+        let same = in_flight.iter().filter(|(other, _)| other == id);
+        let last = same.map(|(_, number)| *number).max().unwrap_or_default();
+        let number = made.max(last).saturating_add(1);
+        in_flight.insert((id.to_string(), number));
+        Numbered {
+            id: id.to_string(),
+            number,
+            noted: false,
+            in_flight: Rc::clone(&self.in_flight),
+        }
+    }
+}
+
+impl Numbered {
+    pub(crate) fn key(&self) -> String {
+        nth(&self.id, self.number)
+    }
+
+    /// Notes that the call is over, and the digest of the result the service
+    /// has for it.
+    pub(crate) fn over(mut self, digest: Option<String>) -> aw::Result<()> {
+        self.note(digest)
+    }
+
+    fn note(&mut self, digest: Option<String>) -> aw::Result<()> {
+        self.noted = true;
+        calls(shard(&self.id)).update(|calls| calls.note(&self.id, self.number, digest))
+    }
+}
+
+impl Drop for Numbered {
+    fn drop(&mut self) {
+        if !self.noted
+            && let Err(error) = self.note(None)
+        {
+            aw::log!(warn, "could not note that a tool call is over: {error}");
+        }
+        self.in_flight.borrow_mut().remove(&(self.id.clone(), self.number));
+    }
+}
+
+/// Which results the service has, read once for each part of the state.
+#[derive(Default)]
+pub(crate) struct Results(BTreeMap<String, Calls>);
+
+impl Results {
+    /// The key of the call with `id` whose stored result has `digest`.
+    pub(crate) fn key(&mut self, id: &str, digest: &str) -> aw::Result<Option<String>> {
+        let calls = match self.0.entry(shard(id)) {
+            Entry::Occupied(read) => read.into_mut(),
+            Entry::Vacant(unread) => {
+                let read = calls(unread.key().clone()).get()?.unwrap_or_default();
+                unread.insert(read)
+            }
+        };
+        Ok(calls.stored(id, digest))
+    }
+}
+
+fn calls(shard: String) -> aw::State<Calls> {
+    aw::State::with_key(shard)
+}
+
+fn nth(id: &str, seen: usize) -> String {
     if seen < 2 {
         id.to_string()
     } else {
@@ -114,7 +226,7 @@ fn nth(id: &str, seen: u64) -> String {
     }
 }
 
-/// The state key that counts `id`.
+/// The state key that has the calls with `id`.
 fn shard(id: &str) -> String {
     let first = Sha256::digest(id.as_bytes()).first().copied().unwrap_or_default();
     format!("tool-ids.{first:02x}")
@@ -198,6 +310,35 @@ mod tests {
             [1, 2, 3].map(|seen| nth("call_0", seen)),
             ["call_0", "call_0#2", "call_0#3"]
         );
+    }
+
+    #[test]
+    fn calls_with_one_id_at_once_have_their_own_numbers() {
+        let ids = Ids::default();
+        // At last `a#4` has ended before the two that began earlier.
+        let mut numbered = [("a", 1), ("a", 1), ("b", 0), ("a", 4)].map(|(id, made)| ids.after(id, made));
+        assert_eq!(numbered.each_ref().map(Numbered::key), ["a#2", "a#3", "b", "a#5"]);
+        // There is no state to write to here.
+        numbered.iter_mut().for_each(|numbered| numbered.noted = true);
+    }
+
+    #[test]
+    fn a_stored_result_is_found_by_its_digest() {
+        let mut calls = Calls::default();
+        calls.note("a", 3, Some("x".into()));
+        calls.note("a", 1, Some("y".into()));
+        calls.note("a", 4, Some("y".into()));
+        calls.note("b", 1, None);
+        assert_eq!((calls.made("a"), calls.made("b"), calls.made("c")), (4, 1, 0));
+        assert_eq!(
+            serde_json::to_string(&calls).unwrap(),
+            r#"{"a":["y",null,"x","y"],"b":[null]}"#
+        );
+        assert_eq!(calls.stored("a", "x").as_deref(), Some("a#3"));
+        assert_eq!(calls.stored("a", "y").as_deref(), Some("a"), "the first of two");
+        for (id, digest) in [("a", "z"), ("b", "x"), ("c", "x")] {
+            assert_eq!(calls.stored(id, digest), None);
+        }
     }
 
     #[test]

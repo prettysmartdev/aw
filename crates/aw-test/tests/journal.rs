@@ -10,11 +10,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use aw_test::hooks::{
-    HookError, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, ToolResult, ToolSpec, Usage,
+    Blob, HookError, Message, ModelEvent, Part, Request, ResultPart, Role, StopReason, ToolCall, ToolResult, ToolSpec,
+    Usage,
 };
 use aw_test::{
-    FakeAnthropic, FakeJournal, Harness, JournalAnswer, MANIFEST_HEADER, Reply, Run, Running, ScriptedTerminal,
-    TestHome, Transcript, component, hook,
+    FakeAnthropic, FakeJournal, Harness, JournalAnswer, JournalRequest, MANIFEST_HEADER, Reply, Run, Running,
+    ScriptedTerminal, TestHome, Transcript, component, hook,
 };
 use serde_json::{Value, json};
 
@@ -91,6 +92,23 @@ async fn call_error(hook: &mut Running, id: &str) -> String {
     }
 }
 
+async fn complete(hook: &mut Running) -> Vec<ModelEvent> {
+    ask(hook, &[]).await
+}
+
+/// A completion of the conversation `messages`.
+async fn ask(hook: &mut Running, messages: &[Message]) -> Vec<ModelEvent> {
+    ask_as(hook, "Be brief.", &[], messages).await
+}
+
+/// The same, with this system prompt and these tools.
+async fn ask_as(hook: &mut Running, system: &str, tools: &[ToolSpec], messages: &[Message]) -> Vec<ModelEvent> {
+    let mut request = request(messages.to_vec());
+    request.system = vec![system.into()];
+    request.tools = tools.to_vec();
+    hook.complete(request).await.unwrap()
+}
+
 fn request(messages: Vec<Message>) -> Request {
     Request {
         system: vec!["Be brief.".into()],
@@ -101,16 +119,73 @@ fn request(messages: Vec<Message>) -> Request {
     }
 }
 
-async fn complete(hook: &mut Running) -> Vec<ModelEvent> {
-    hook.complete(request(Vec::new())).await.unwrap()
-}
-
 /// The message of the `backend` error a completion consists of.
 async fn completion_error(hook: &mut Running) -> String {
     match complete(hook).await.as_slice() {
         [ModelEvent::Error(HookError::Backend(message))] => message.clone(),
         other => panic!("{other:?}"),
     }
+}
+
+fn user(text: &str) -> Message {
+    Message {
+        role: Role::User,
+        parts: vec![Part::Text(text.into())],
+    }
+}
+
+/// The message that tells the model `result`.
+fn told(result: &ToolResult) -> Message {
+    Message {
+        role: Role::Tool,
+        parts: vec![Part::ToolResult(result.clone())],
+    }
+}
+
+/// Every `begin` of a model call so far.
+fn asked_for(journal: &FakeJournal) -> Vec<JournalRequest> {
+    let mut requests = journal.requests();
+    requests.retain(|request| request.function == "begin" && request.body["kind"] == "model");
+    requests
+}
+
+/// What a model call builds on and what is new in it, in short: `model/1+2:
+/// user, tool` for two messages after the first two of `model/1`.
+fn delta(request: &JournalRequest) -> String {
+    let messages = &request.body["input"]["messages"];
+    let base = match &messages["base"] {
+        Value::Null => "nothing".to_string(),
+        base => format!("{}+{}", base["key"].as_str().unwrap(), base["count"]),
+    };
+    let new = messages["new"].as_array().unwrap();
+    let roles: Vec<&str> = new.iter().map(|message| message["role"].as_str().unwrap()).collect();
+    format!("{base}: {}", roles.join(", "))
+}
+
+fn deltas(journal: &FakeJournal) -> Vec<String> {
+    asked_for(journal).iter().map(delta).collect()
+}
+
+/// The texts of the user messages the service has for `request`.
+fn texts(request: &JournalRequest) -> Vec<&str> {
+    let messages = request.messages.iter();
+    messages
+        .map(|message| message["parts"][0]["text"].as_str().unwrap())
+        .collect()
+}
+
+/// The first part of the last message of `request`, as it was sent.
+fn last_part(request: &JournalRequest) -> Value {
+    request.body["input"]["messages"]["new"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["parts"][0]
+        .clone()
+}
+
+fn reference(id: &str, key: &str) -> Value {
+    json!({"type": "tool-result", "call-id": id, "stored": key})
 }
 
 fn say(text: &str) -> ModelEvent {
@@ -231,7 +306,8 @@ fn a_completion_is_stored_with_its_stop_and_the_next_has_the_next_key() {
     assert_eq!(begin["effect"], Value::Null);
     assert_eq!(
         begin["input"],
-        json!({"system": ["Be brief."], "messages": [], "tools": [], "params": [], "meta": []})
+        json!({"system": ["Be brief."], "messages": {"base": null, "new": [], "sha256": "0".repeat(64)},
+               "tools": [], "params": [], "meta": []})
     );
     assert_eq!(
         journal.output("model/1").unwrap(),
@@ -583,18 +659,20 @@ fn a_hook_that_fails_during_a_tool_call_ends_the_run() {
 #[test]
 fn a_result_that_cannot_be_stored_is_not_passed_on() {
     let slow = JournalAnswer::stored().after(Duration::from_secs(5));
-    for (answer, reason) in [
+    for (answer, reason, again) in [
         (
             JournalAnswer::refused(500, "disk full"),
             "it answered HTTP 500: disk full",
+            true,
         ),
         // The replacement of this run stored another output, or was told that
-        // nobody knows how the call ended.
+        // nobody knows how the call ended. Asking again would change nothing.
         (
             JournalAnswer::refused(409, "the call has another output"),
             "it answered HTTP 409: the call has another output",
+            false,
         ),
-        (slow, "it did not answer within 1500 ms"),
+        (slow, "it did not answer within 1500 ms", true),
     ] {
         let journal = FakeJournal::start();
         journal.script(move |request| (request.function == "end").then(|| answer.clone()));
@@ -623,33 +701,46 @@ fn a_result_that_cannot_be_stored_is_not_passed_on() {
                     journal.url()
                 )
             );
-            assert!(started.elapsed() >= Duration::from_millis(1500));
+            assert_eq!(started.elapsed() >= Duration::from_millis(1500), again, "{reason}");
             assert_eq!(call_error(&mut hook, "c2").await, lost(&journal));
             assert_eq!(completion_error(&mut hook).await, lost(&journal));
         });
+        let ends = journal.lines().iter().filter(|line| line.starts_with("end ")).count();
+        assert_eq!(ends > 3, again, "{reason}: {ends} tries for 3 calls");
     }
 }
 
 #[test]
-fn a_completion_that_failed_or_was_cut_short_is_passed_on_and_not_stored() {
+fn a_completion_that_failed_or_was_cut_short_is_passed_on_without_its_tool_calls_and_not_stored() {
     let journal = FakeJournal::start();
     let overloaded = ModelEvent::Error(HookError::Unavailable("overloaded".into()));
-    let failed = vec![say("Hel"), overloaded.clone()];
-    let failed_late = vec![say("Hello."), stop(), overloaded.clone()];
-    let cut = vec![say("Hel")];
-    // A tool call and what follows it are held back, but not lost.
     let used = ModelEvent::ToolCall(asked("c1", "read"));
-    let failed_after_a_call = vec![say("Look."), used.clone(), say("ing"), overloaded.clone()];
-    let cut_after_a_call = vec![say("Look."), used, say("ing")];
-    let whole = vec![say("Hello."), stop()];
-    let all = [failed, failed_late, cut, failed_after_a_call, cut_after_a_call, whole];
+    let hello = || say("Hello.");
+    // What the model says, and what comes through: nothing from the first
+    // tool call or the stop on, for a driver may act on it at once.
+    let all = [
+        (vec![hello(), overloaded.clone()], vec![hello(), overloaded.clone()]),
+        (
+            vec![hello(), stop(), overloaded.clone()],
+            vec![hello(), overloaded.clone()],
+        ),
+        (
+            vec![hello(), used.clone(), say("ing"), overloaded.clone()],
+            vec![hello(), overloaded.clone()],
+        ),
+        (vec![used.clone(), overloaded.clone()], vec![overloaded]),
+        (vec![hello()], vec![hello()]),
+        (vec![hello(), used, say("ing")], vec![hello()]),
+        (vec![hello(), stop()], vec![hello(), stop()]),
+    ];
     block(async {
-        let mut hook = start(&journal, "", all.to_vec()).await;
-        for expected in all {
-            assert_eq!(complete(&mut hook).await, expected);
+        let said = all.iter().map(|(said, _)| said.clone()).collect();
+        let mut hook = start(&journal, "", said).await;
+        for (said, expected) in &all {
+            assert_eq!(complete(&mut hook).await, *expected, "{said:?}");
         }
     });
-    let mut lines = vec!["begin model/1"; 6];
+    let mut lines = vec!["begin model/1"; all.len()];
     lines.push("end model/1");
     assert_eq!(journal.lines(), lines);
 }
@@ -718,6 +809,296 @@ fn only_the_kinds_in_record_are_recorded() {
         });
         assert_eq!(journal.lines(), lines, "{record}");
     }
+}
+
+// ---- what a model call sends
+
+#[test]
+fn a_model_call_sends_only_what_is_new() {
+    let journal = FakeJournal::start();
+    let long = "é".repeat(200_000);
+    let image = vec![7; 300_000];
+    block(async {
+        let mut hook = harness(journal.address(), "", vec![vec![stop()]; 4])
+            .with_tool(tool("long", None), long.clone())
+            .start()
+            .await
+            .unwrap();
+        let mut messages = vec![user("look at this"), user("")];
+        messages[1].parts = vec![Part::Blob(Blob {
+            mime: "image/png".into(),
+            data: image,
+        })];
+        ask(&mut hook, &messages).await;
+        let mut result = call(&mut hook, "c1", "long").await.unwrap();
+        messages.push(told(&result));
+        ask(&mut hook, &messages).await;
+        // A status alone does not make it another message.
+        result.status = Some("ok, replayed".into());
+        messages[2] = told(&result);
+        messages.push(user("go on"));
+        ask(&mut hook, &messages).await;
+        ask(&mut hook, &messages).await;
+    });
+    assert_eq!(
+        deltas(&journal),
+        [
+            "nothing: user, user",
+            "model/1+2: tool",
+            "model/2+3: user",
+            "model/3+4: "
+        ]
+    );
+    let calls = asked_for(&journal);
+    assert_eq!(last_part(&calls[1]), reference("c1", "c1"));
+    // The service has all of it all the same.
+    let last = &calls[3].messages;
+    assert_eq!(last.len(), 4);
+    assert_eq!(
+        last[2]["parts"][0],
+        json!({"type": "tool-result", "call-id": "c1", "content": [{"type": "text", "text": long}], "is-error": false})
+    );
+    for (what, text) in [("result", long.as_str()), ("image", &"BwcH".repeat(1000))] {
+        let requests = journal.requests();
+        let with = requests
+            .iter()
+            .filter(|request| request.body.to_string().contains(text));
+        assert_eq!(with.count(), 1, "the {what} crossed once");
+    }
+    assert!(calls[1..].iter().all(|call| call.length < 1000));
+}
+
+#[test]
+fn a_conversation_that_was_changed_is_sent_from_the_change_on() {
+    let journal = FakeJournal::start();
+    let conversations = [
+        &["a", "b", "c"][..],
+        &["a", "b", "x", "d"],
+        &["a", "b"],
+        &["short", "d"],
+        &["short", "d", "e"],
+    ];
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]; 5]).await;
+        for texts in conversations {
+            ask(&mut hook, &texts.iter().copied().map(user).collect::<Vec<_>>()).await;
+        }
+    });
+    assert_eq!(
+        deltas(&journal),
+        [
+            "nothing: user, user, user",
+            "model/1+2: user, user",
+            "model/2+2: ",
+            // Only its system prompt and tools are the same.
+            "model/3+0: user, user",
+            "model/4+2: user",
+        ]
+    );
+    let calls = asked_for(&journal);
+    assert_eq!(calls.iter().map(texts).collect::<Vec<_>>(), conversations);
+}
+
+/// A main loop and a side call that take turns, such as one that writes a
+/// summary: each builds on its own last call.
+#[test]
+fn conversations_that_take_turns_each_send_only_what_is_new() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]; 8]).await;
+        let (mut main, mut side) = (Vec::new(), Vec::new());
+        for turn in 0..4 {
+            main.push(user(&format!("main {turn}")));
+            side.push(user(&format!("side {turn}")));
+            ask_as(&mut hook, "Work.", &[tool("read", None)], &main).await;
+            ask_as(&mut hook, "Sum up.", &[], &side).await;
+        }
+    });
+    assert_eq!(
+        deltas(&journal),
+        [
+            "nothing: user",
+            "nothing: user",
+            "model/1+1: user",
+            "model/2+1: user",
+            "model/3+2: user",
+            "model/4+2: user",
+            "model/5+3: user",
+            "model/6+3: user",
+        ]
+    );
+    let calls = asked_for(&journal);
+    assert_eq!(texts(&calls[6]), ["main 0", "main 1", "main 2", "main 3"]);
+    assert_eq!(texts(&calls[7]), ["side 0", "side 1", "side 2", "side 3"]);
+    assert_eq!(
+        (&calls[6].system, &calls[7].system),
+        (&json!(["Work."]), &json!(["Sum up."]))
+    );
+}
+
+#[test]
+fn the_system_prompt_and_the_tools_are_sent_when_they_change() {
+    let journal = FakeJournal::start();
+    let (read, both) = (vec![tool("read", None)], vec![tool("read", None), tool("write", None)]);
+    let asks = [
+        ("Be brief.", &read, true, true),
+        ("Be brief.", &read, false, false),
+        ("Be kind.", &read, true, false),
+        ("Be kind.", &read, false, false),
+        ("Be kind.", &both, false, true),
+        ("Be kind.", &both, false, false),
+    ];
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]; asks.len()]).await;
+        let mut messages = Vec::new();
+        for (system, tools, ..) in asks {
+            messages.push(user("go on"));
+            ask_as(&mut hook, system, tools, &messages).await;
+        }
+    });
+    for (call, (system, tools, new_system, new_tools)) in asked_for(&journal).iter().zip(asks) {
+        let input = call.body["input"].as_object().unwrap();
+        assert_eq!(input.contains_key("system"), new_system, "{}", call.key());
+        assert_eq!(input.contains_key("tools"), new_tools, "{}", call.key());
+        assert_eq!(call.system, json!([system]));
+        assert_eq!(call.tools.as_array().unwrap().len(), tools.len());
+        // These are always there.
+        assert!(input.contains_key("params") && input.contains_key("meta"));
+    }
+}
+
+/// A base is a call the service let through, whatever came of it.
+#[test]
+fn a_call_asked_again_builds_on_its_own_last_attempt() {
+    let journal = FakeJournal::start();
+    let overloaded = ModelEvent::Error(HookError::Unavailable("overloaded".into()));
+    block(async {
+        let said = vec![vec![overloaded], vec![say("cut")], vec![stop()], vec![stop()]];
+        let mut hook = start(&journal, "", said).await;
+        ask(&mut hook, &[user("a")]).await;
+        ask(&mut hook, &[user("a")]).await;
+        ask(&mut hook, &[user("a"), user("b")]).await;
+        // One the service refuses is no base.
+        journal.script(|_| Some(JournalAnswer::refused(409, "no")));
+        let refused = ask(&mut hook, &[user("a"), user("b"), user("c")]).await;
+        assert!(matches!(refused.as_slice(), [ModelEvent::Error(_)]), "{refused:?}");
+        journal.script(|_| None);
+        ask(&mut hook, &[user("a"), user("b"), user("d")]).await;
+    });
+    let calls: Vec<String> = asked_for(&journal)
+        .iter()
+        .map(|call| format!("{} on {}", call.key(), delta(call)))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "model/1 on nothing: user",
+            "model/1 on model/1+1: ",
+            "model/1 on model/1+1: user",
+            "model/2 on model/1+2: user",
+            "model/2 on model/1+2: user",
+        ]
+    );
+}
+
+#[test]
+fn a_replayed_call_can_be_a_base_and_a_replayed_result_is_named() {
+    let journal = FakeJournal::start();
+    journal.store("model/1", json!([{"type": "stop", "reason": "tool-use"}]));
+    journal.store("c1", stored_result("old", json!("exit 0")));
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]]).await;
+        ask(&mut hook, &[user("a")]).await;
+        let result = call(&mut hook, "c1", "read").await.unwrap();
+        assert_eq!(result.status.as_deref(), Some("exit 0, replayed"));
+        ask(&mut hook, &[user("a"), told(&result)]).await;
+    });
+    assert_eq!(deltas(&journal), ["nothing: user", "model/1+1: tool"]);
+    assert_eq!(last_part(&asked_for(&journal)[1]), reference("c1", "c1"));
+}
+
+/// Results with one id are told apart by what they say; one that a hook
+/// changed after the journal had it is sent as it is, like one the journal
+/// never had.
+#[test]
+fn only_a_result_the_service_has_is_named() {
+    let journal = FakeJournal::start();
+    journal.store(
+        "c",
+        json!({"call-id": "c", "content": [{"type": "text", "text": "first"}], "is-error": false, "status": null}),
+    );
+    journal.script(|request| (request.key() == "gone").then(JournalAnswer::unknown));
+    block(async {
+        let mut hook = start(&journal, "", vec![vec![stop()]; 4]).await;
+        let first = call(&mut hook, "c", "read").await.unwrap();
+        let second = call(&mut hook, "c", "read").await.unwrap();
+        let unknown = call(&mut hook, "gone", "read").await.unwrap();
+        let mut changed = second.clone();
+        changed.content = vec![ResultPart::Text("[cut]".into())];
+        for result in [&first, &second, &unknown, &changed] {
+            ask(&mut hook, &[told(result)]).await;
+        }
+    });
+    let parts: Vec<Value> = asked_for(&journal).iter().map(last_part).collect();
+    assert_eq!(parts[..2], [reference("c", "c"), reference("c", "c#2")]);
+    assert_eq!(parts[2]["content"][0]["text"], UNKNOWN);
+    assert_eq!(
+        parts[3],
+        json!({"type": "tool-result", "call-id": "c", "content": [{"type": "text", "text": "[cut]"}], "is-error": false})
+    );
+}
+
+#[test]
+fn without_recorded_tools_a_result_is_sent_with_its_content() {
+    let journal = FakeJournal::start();
+    block(async {
+        let mut hook = start(&journal, "record = [\"model\"]", vec![vec![stop()]]).await;
+        let result = call(&mut hook, "c1", "read").await.unwrap();
+        ask(&mut hook, &[user("a"), told(&result)]).await;
+    });
+    assert_eq!(journal.lines(), ["begin model/1", "end model/1"]);
+    assert_eq!(last_part(&asked_for(&journal)[0])["content"][0]["text"], "buy milk");
+}
+
+/// The hook runs out of memory over a stored result, and a new instance
+/// takes its place, as after a reload: it sends the conversation once more,
+/// but not the results, and then only what is new.
+#[test]
+fn a_new_instance_sends_the_conversation_once() {
+    let journal = FakeJournal::start();
+    journal.store("large", stored_result(&"x".repeat(12 * 1024 * 1024), Value::Null));
+    block(async {
+        let mut hook = harness(journal.address(), "", vec![vec![stop()]; 4])
+            .with_limits("memory_mb = 16".parse().unwrap())
+            .start()
+            .await
+            .unwrap();
+        let result = call(&mut hook, "c1", "read").await.unwrap();
+        let mut messages = vec![user("a"), told(&result)];
+        ask(&mut hook, &messages).await;
+        messages.push(user("b"));
+        ask(&mut hook, &messages).await;
+        let failure = hook.call_tool(asked("large", "read")).await.unwrap_err().to_string();
+        assert!(failure.contains("memory limit of 16 MiB"), "{failure}");
+        for text in ["c", "d"] {
+            messages.push(user(text));
+            ask(&mut hook, &messages).await;
+        }
+    });
+    assert_eq!(
+        deltas(&journal),
+        [
+            "nothing: user, tool",
+            "model/1+2: user",
+            "nothing: user, tool, user, user",
+            "model/3+4: user"
+        ]
+    );
+    let again = &asked_for(&journal)[2];
+    assert_eq!(
+        again.body["input"]["messages"]["new"][1]["parts"][0],
+        reference("c1", "c1")
+    );
 }
 
 #[test]
@@ -1192,11 +1573,11 @@ fn every_request_of_a_session_starts_with_the_history() {
             "end model/2"
         ]
     );
-    let messages = journal.requests()[1].body["input"]["messages"].clone();
+    let messages = &journal.requests()[1].messages;
     let mut expected = earlier();
     let now = json!({"role": "user", "parts": [{"type": "text", "text": "one"}]});
     expected.as_array_mut().unwrap().push(now);
-    assert_eq!(messages, expected);
+    assert_eq!(Value::Array(messages.clone()), expected);
 }
 
 #[test]
