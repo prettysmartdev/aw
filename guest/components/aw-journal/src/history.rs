@@ -1,28 +1,53 @@
 //! The conversation before this run, as the service gives it: the messages
 //! each request starts with.
 
+use std::rc::Rc;
+
 use aw::{Message, Part, Role, ToolResult};
 
 use crate::UNKNOWN;
+use crate::sent::Conversation;
 
-/// Adds a result for each call of the last assistant message that has none,
-/// when nothing but tool results follows that message. Model providers
-/// refuse a conversation in which a tool call has no result.
-///
-/// The service should have done so: it knows which of the calls began. Here
-/// each of them may have, so the model is told to check.
-pub(crate) fn close(messages: &mut Vec<Message>) {
-    let unfinished = unfinished(messages);
-    if !unfinished.is_empty() {
-        messages.push(Message::tool_results(unfinished));
+/// The conversation before this run.
+#[derive(Clone)]
+pub(crate) struct Earlier {
+    /// What the service gave, which a model call can build on.
+    pub(crate) given: Rc<Conversation>,
+    /// What this component adds: the service does not have it.
+    closing: Option<Message>,
+}
+
+impl Earlier {
+    pub(crate) fn new(given: Conversation) -> Self {
+        let messages: Vec<&Message> = given.iter().map(|(message, _)| message).collect();
+        Self {
+            closing: closing(&messages),
+            given: Rc::new(given),
+        }
+    }
+
+    /// The messages each request starts with.
+    pub(crate) fn messages(&self) -> impl Iterator<Item = &Message> {
+        self.given.iter().map(|(message, _)| message).chain(&self.closing)
     }
 }
 
-fn unfinished(messages: &[Message]) -> Vec<ToolResult> {
+/// A result for each call of the last assistant message that has none, when
+/// nothing but tool results follows that message. Model providers refuse a
+/// conversation in which a tool call has no result.
+///
+/// The service should have given it: it knows which of the calls began. Here
+/// each of them may have, so the model is told to check.
+fn closing(messages: &[&Message]) -> Option<Message> {
+    let unfinished = unfinished(messages);
+    (!unfinished.is_empty()).then(|| Message::tool_results(unfinished))
+}
+
+fn unfinished(messages: &[&Message]) -> Vec<ToolResult> {
     let Some(asked) = messages.iter().rposition(|message| message.role != Role::Tool) else {
         return Vec::new();
     };
-    let (asked, answers) = (&messages[asked], &messages[asked + 1..]);
+    let (asked, answers) = (messages[asked], &messages[asked + 1..]);
     if asked.role != Role::Assistant {
         return Vec::new();
     }
@@ -56,18 +81,15 @@ mod tests {
     }
 
     /// What closing `messages` adds.
-    fn added(messages: &[Message]) -> Vec<Message> {
-        let mut closed = messages.to_vec();
-        close(&mut closed);
-        assert_eq!(closed[..messages.len()], *messages);
-        closed.split_off(messages.len())
+    fn added(messages: &[Message]) -> Option<Message> {
+        closing(&messages.iter().collect::<Vec<_>>())
     }
 
     #[test]
     fn unfinished_calls_at_the_end_get_a_failed_result() {
         let failed = |ids: &[&str]| {
             let results = ids.iter().map(|id| ToolResult::error(*id, UNKNOWN));
-            vec![Message::tool_results(results.collect::<Vec<_>>())]
+            Some(Message::tool_results(results.collect::<Vec<_>>()))
         };
         let user = Message::user("go");
         assert_eq!(added(&[user.clone(), asks(&["a"])]), failed(&["a"]));
@@ -88,7 +110,7 @@ mod tests {
             vec![asks(&["a"]), Message::user("go on")],
             vec![answers("a")],
         ] {
-            assert_eq!(added(&messages), []);
+            assert_eq!(added(&messages), None);
         }
     }
 }

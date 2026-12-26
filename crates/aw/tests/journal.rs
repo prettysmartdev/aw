@@ -16,7 +16,7 @@ mod common;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,6 +43,11 @@ struct Service {
 
 impl Service {
     fn start(home: &TestHome) -> Self {
+        Self::start_in(home, &home.root().join("journal"))
+    }
+
+    /// The same, with its runs in `directory`.
+    fn start_in(home: &TestHome, directory: &Path) -> Self {
         // Beside `aw`, wherever cargo or the test archive put it.
         let aw = assert_cmd::cargo::cargo_bin("aw");
         let program = aw.with_file_name(format!("journal-service{}", std::env::consts::EXE_SUFFIX));
@@ -53,7 +58,7 @@ impl Service {
         );
         let log = home.root().join("service.log");
         let mut process = Command::new(program)
-            .arg(home.root().join("journal"))
+            .arg(directory)
             .arg("127.0.0.1:0")
             .stdout(Stdio::piped())
             .stderr(File::create(&log).unwrap())
@@ -266,6 +271,11 @@ impl Agent {
 
     /// Runs `aw` with `args` to its end, killed when `cut` says so.
     fn run(&self, args: &[&str], cut: Option<(&str, When)>) -> Ended {
+        self.run_as(self.token, args, cut)
+    }
+
+    /// The same, with this token.
+    fn run_as(&self, token: &str, args: &[&str], cut: Option<(&str, When)>) -> Ended {
         self.home.trust();
         let (stdout, stderr) = (self.home.root().join("stdout"), self.home.root().join("stderr"));
         let mut command = aw_process(&self.home);
@@ -274,7 +284,7 @@ impl Agent {
             .args(["--approval", "allow-all"])
             .env("AW_CACHE_DIR", aw_test::shared_cache_dir())
             .env("ANTHROPIC_API_KEY", "sk-test")
-            .env("JOURNAL_TOKEN", self.token)
+            .env("JOURNAL_TOKEN", token)
             .env("PATH", std::env::var_os("PATH").unwrap())
             .stdin(Stdio::null())
             .stdout(File::create(&stdout).unwrap())
@@ -306,7 +316,7 @@ impl Agent {
             stdout: std::fs::read_to_string(stdout).unwrap(),
             stderr: std::fs::read_to_string(stderr).unwrap(),
         };
-        assert!(!ended.stderr.contains(self.token), "{}", ended.stderr);
+        assert!(!ended.stderr.contains(token), "{}", ended.stderr);
         ended
     }
 
@@ -591,6 +601,56 @@ fn a_resumed_session_sends_its_conversation_once_and_no_result_again() {
         new[2]["parts"][0],
         json!({"type": "tool-result", "call-id": "toolu_09", "stored": "toolu_09"})
     );
+}
+
+/// Another service, or another run of the same one, has none of the results
+/// of the session it is asked to go on with, so they are sent to it.
+#[test]
+fn a_session_resumed_with_another_journal_sends_its_results_again() {
+    let done = || Reply::fixture("done");
+    let agent = Agent::new([shell("seq 1000 1999"), done(), done(), shell("seq 2000 2999"), done()]);
+    agent.finished();
+    let go_on = |token: &str| {
+        let before = agent.wire.begins().len();
+        let ended = agent.run_as(token, &["--resume", "last", "-p", "go on"], None);
+        assert!(ended.status.success(), "{}", ended.stderr);
+        agent.wire.begins().split_off(before)
+    };
+    let part = |begin: &Value, at: usize| {
+        let messages = &begin["input"]["messages"];
+        assert_eq!(messages["base"], Value::Null);
+        messages["new"][at]["parts"][0].clone()
+    };
+    let begins = go_on("another-token");
+    assert_eq!(begins[0]["key"], "model/3");
+    let first = part(&begins[0], 2);
+    assert!(
+        first["content"][0]["text"].as_str().unwrap().contains("1500\n1501"),
+        "{first}"
+    );
+
+    // Another service, with the first token again.
+    let root = agent.home.root().join("second");
+    let service = Service::start_in(&agent.home, &root);
+    let wire = Wire::to(&service);
+    manifest(&agent.home, &agent.fake, &wire.address, "", "");
+    let agent = Agent { service, wire, ..agent };
+    let ended = agent.run(&["--resume", "last", "-p", "go on"], None);
+    assert!(ended.status.success(), "{}", ended.stderr);
+    let begins = agent.wire.begins();
+    let keys: Vec<&str> = begins.iter().map(|begin| begin["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, ["model/4", "toolu_09#2", "model/5"]);
+    assert_eq!(part(&begins[0], 2), first);
+    // What this service has is named, and only that.
+    let new = &begins[2]["input"]["messages"]["new"];
+    assert_eq!(new[1]["parts"][0]["stored"], "toolu_09#2", "{new}");
+    // Nothing the hook keeps on disk gives the token away.
+    let state = Command::new("grep")
+        .args(["-r", "-l", TOKEN])
+        .arg(agent.home.root())
+        .output()
+        .unwrap();
+    assert_eq!((state.status.code(), state.stdout.as_slice()), (Some(1), &b""[..]));
 }
 
 // ---- killed during a call
@@ -885,6 +945,78 @@ fn a_killed_run_that_carries_on_a_conversation_is_replayed() {
     assert_eq!(hashes[first.len()..], first[first.len() - 5..]);
 }
 
+/// The history crosses once, in the answer of the service: no model call has
+/// a message of the run before in it, also after a kill of `aw` and of the
+/// service, and the service still has the whole conversation.
+#[test]
+fn a_run_that_carries_on_a_conversation_does_not_send_it_back() {
+    let agent = first_run([shell("seq 1000 1999"), Reply::fixture("done")]);
+    agent.finished();
+    let before = agent.wire.lines().len();
+    let (mut agent, first) =
+        on_another_machine(agent, "t0k3n.2", [shell("echo two >> ledger"), Reply::fixture("done")]);
+    agent.killed("end toolu_09", When::After);
+    let calls = agent.wire.lines().split_off(before);
+    assert_eq!(
+        calls,
+        [
+            "history",
+            "begin model/1",
+            "end model/1",
+            "begin toolu_09",
+            "end toolu_09"
+        ]
+    );
+    let mut begins = agent.wire.begins();
+    let hashes = agent.wire.hashes();
+    // The service comes back with nothing but its files.
+    agent.service = Service::start(&first);
+    agent.wire = Wire::to(&agent.service);
+    manifest(&agent.home, &agent.fake, &agent.wire.address, HISTORY, "");
+    let ended = agent.finished();
+    assert!(ended.stderr.contains("ok (replayed, "), "{}", ended.stderr);
+    assert_eq!(agent.file("ledger"), "two\n", "the command ran once");
+    assert_eq!(agent.fake.requests().len(), 2, "no answered request came again");
+    assert_eq!(
+        agent.wire.lines(),
+        [
+            "history",
+            "begin model/1",
+            "begin toolu_09",
+            "begin model/2",
+            "end model/2"
+        ]
+    );
+    assert_eq!(agent.wire.hashes()[..2], hashes[hashes.len() - 2..]);
+
+    // The model call and the tool call of the killed run, and the rerun's.
+    let mut begins = begins.split_off(begins.len() - 2);
+    begins.extend(agent.wire.begins());
+    assert_eq!(begins.len(), 5);
+    for begin in &begins {
+        assert!(!begin.to_string().contains("1500\\n1501"), "{begin}");
+    }
+    for first in [&begins[0], &begins[2]] {
+        let messages = &first["input"]["messages"];
+        assert_eq!(messages["base"]["count"], 4);
+        let prompt = json!([{"role": "user", "parts": [{"type": "text", "text": "go"}]}]);
+        assert_eq!(messages["new"], prompt);
+    }
+
+    let (status, whole) = send_as(agent.token, &agent.service, "GET /requests/model/1", "");
+    assert_eq!(status, 200, "{whole}");
+    let whole: Value = serde_json::from_str(&whole).unwrap();
+    let messages = whole["messages"].as_array().unwrap();
+    let roles: Vec<&str> = messages
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant", "user"]);
+    let result = messages[2]["parts"][0]["content"][0]["text"].as_str().unwrap();
+    assert!(result.contains("1500\n1501"), "{result}");
+    assert_eq!(messages[3]["parts"][0]["text"], "Done.");
+}
+
 #[test]
 fn a_run_that_was_killed_for_good_is_carried_on_with_its_call_closed() {
     // Only the service can tell a call that began from one that did not.
@@ -1019,8 +1151,12 @@ fn post(service: &Service, function: &str, body: &str) -> (u16, String) {
 }
 
 fn send(service: &Service, function: &str, body: &str) -> (u16, String) {
+    send_as(TOKEN, service, function, body)
+}
+
+fn send_as(token: &str, service: &Service, function: &str, body: &str) -> (u16, String) {
     let request = format!(
-        "{function} HTTP/1.1\r\nauthorization: Bearer {TOKEN}\r\ncontent-length: {}\r\n\r\n{body}",
+        "{function} HTTP/1.1\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
     let answer = String::from_utf8(exchange(&service.address, request.as_bytes()).unwrap()).unwrap();
@@ -1035,13 +1171,19 @@ fn the_examples_of_the_protocol_page_are_what_a_service_takes() {
         .split("```json\n")
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
-        .filter(|body| body.contains("\"kind\""))
+        // The call that builds on the history belongs to another run: the
+        // tests of the hook have it.
+        .filter(|body| body.contains("\"kind\"") && !body.contains("\"count\":4"))
         .collect();
     let [first, tool, second, third, first_end, tool_end] = bodies[..] else {
         panic!("{bodies:?}");
     };
     let home = TestHome::new();
     let service = Service::start(&home);
+    // It has nothing yet to build on.
+    let whole = (200, r#"{"action":"whole"}"#.to_string());
+    assert!(page.contains(&whole.1.replace(':', ": ")));
+    assert_eq!(post(&service, "begin", second), whole);
     let ends = ["model/2", "model/3"].map(|key| format!(r#"{{"kind":"model","key":"{key}","output":[]}}"#));
     for (begin, end) in [
         (first, first_end),

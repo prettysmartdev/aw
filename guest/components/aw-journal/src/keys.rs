@@ -6,11 +6,15 @@
 //!   for 1 to 7 and 9. `beyond` holds only positions used while an earlier
 //!   one was still in flight, so the value stays small.
 //! - `tool-ids.<xx>`: the calls made with each tool call id, as
-//!   `{"call_0": ["q83v…", null]}`: the first is `call_0`, the second
-//!   `call_0#2`. Each has the digest of the result the service has for it,
-//!   or `null` when it has none. Ids are spread over 256 keys by the first
-//!   byte of their SHA-256, so a call rewrites only a small part of them in
-//!   a long run. It is written once for each call, when the call is over.
+//!   `{"service": "l0Vd…", "ids": {"call_0": ["q83v…", null]}}`: the first is
+//!   `call_0`, the second `call_0#2`. Each has the digest of the result the
+//!   service has for it, or `null` when it has none. `service` is the
+//!   [tag](crate::service::Service::tag) of that service: another one, as
+//!   when a session is resumed with another `url` or `token`, has none of
+//!   the results, so only the counts hold for it. Ids are spread over 256
+//!   keys by the first byte of their SHA-256, so a call rewrites only a
+//!   small part of them in a long run. It is written once for each call,
+//!   when the call is over.
 
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
@@ -102,18 +106,25 @@ impl Drop for Position {
 /// The calls made with the ids of one shard, each with the digest of its
 /// stored result.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-struct Calls(BTreeMap<String, Vec<Option<String>>>);
+struct Calls {
+    /// The tag of the service that has the results.
+    service: String,
+    ids: BTreeMap<String, Vec<Option<String>>>,
+}
 
 impl Calls {
     fn made(&self, id: &str) -> usize {
-        self.0.get(id).map_or(0, Vec::len)
+        self.ids.get(id).map_or(0, Vec::len)
     }
 
-    /// Notes that the `number`th call with `id` is over. One before it may
-    /// still run.
-    fn note(&mut self, id: &str, number: usize, digest: Option<String>) {
-        let calls = self.0.entry(id.to_string()).or_default();
+    /// Notes that the `number`th call with `id` is over, and what `service`
+    /// has for it. One before it may still run.
+    fn note(&mut self, service: &str, id: &str, number: usize, digest: Option<String>) {
+        if self.service != service {
+            self.service = service.to_string();
+            self.ids.values_mut().flatten().for_each(|digest| *digest = None);
+        }
+        let calls = self.ids.entry(id.to_string()).or_default();
         if calls.len() < number {
             calls.resize(number, None);
         }
@@ -122,24 +133,30 @@ impl Calls {
         }
     }
 
-    /// The key of the first call with `id` whose stored result has `digest`:
-    /// always the same one, however many follow.
-    fn stored(&self, id: &str, digest: &str) -> Option<String> {
-        let mut digests = self.0.get(id)?.iter();
+    /// The key of the first call with `id` for which `service` has a result
+    /// with `digest`: always the same one, however many follow.
+    fn stored(&self, service: &str, id: &str, digest: &str) -> Option<String> {
+        if self.service != service {
+            return None;
+        }
+        let mut digests = self.ids.get(id)?.iter();
         let at = digests.position(|stored| stored.as_deref() == Some(digest))?;
         Some(nth(id, at.saturating_add(1)))
     }
 }
 
 /// Gives each tool call its number among those with the same id.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Ids {
+    /// The tag of the service.
+    service: Rc<str>,
     in_flight: Rc<RefCell<BTreeSet<(String, usize)>>>,
 }
 
 /// The number of a tool call that is not over. Dropping it says that the
 /// call is over and the service has no result for it.
 pub(crate) struct Numbered {
+    service: Rc<str>,
     id: String,
     number: usize,
     noted: bool,
@@ -147,6 +164,22 @@ pub(crate) struct Numbered {
 }
 
 impl Ids {
+    /// The calls whose results the service with this tag gets.
+    pub(crate) fn new(service: &str) -> Self {
+        Self {
+            service: service.into(),
+            in_flight: Rc::default(),
+        }
+    }
+
+    /// The results that service has.
+    pub(crate) fn results(&self) -> Results {
+        Results {
+            service: Rc::clone(&self.service),
+            read: BTreeMap::new(),
+        }
+    }
+
     /// The number of the next call with `id`.
     pub(crate) fn next(&self, id: &str) -> aw::Result<Numbered> {
         Ok(self.after(id, calls(shard(id)).get()?.unwrap_or_default().made(id)))
@@ -160,6 +193,7 @@ impl Ids {
         let number = made.max(last).saturating_add(1);
         in_flight.insert((id.to_string(), number));
         Numbered {
+            service: Rc::clone(&self.service),
             id: id.to_string(),
             number,
             noted: false,
@@ -181,7 +215,7 @@ impl Numbered {
 
     fn note(&mut self, digest: Option<String>) -> aw::Result<()> {
         self.noted = true;
-        calls(shard(&self.id)).update(|calls| calls.note(&self.id, self.number, digest))
+        calls(shard(&self.id)).update(|calls| calls.note(&self.service, &self.id, self.number, digest))
     }
 }
 
@@ -197,20 +231,22 @@ impl Drop for Numbered {
 }
 
 /// Which results the service has, read once for each part of the state.
-#[derive(Default)]
-pub(crate) struct Results(BTreeMap<String, Calls>);
+pub(crate) struct Results {
+    service: Rc<str>,
+    read: BTreeMap<String, Calls>,
+}
 
 impl Results {
     /// The key of the call with `id` whose stored result has `digest`.
     pub(crate) fn key(&mut self, id: &str, digest: &str) -> aw::Result<Option<String>> {
-        let calls = match self.0.entry(shard(id)) {
+        let calls = match self.read.entry(shard(id)) {
             Entry::Occupied(read) => read.into_mut(),
             Entry::Vacant(unread) => {
                 let read = calls(unread.key().clone()).get()?.unwrap_or_default();
                 unread.insert(read)
             }
         };
-        Ok(calls.stored(id, digest))
+        Ok(calls.stored(&self.service, id, digest))
     }
 }
 
@@ -314,7 +350,7 @@ mod tests {
 
     #[test]
     fn calls_with_one_id_at_once_have_their_own_numbers() {
-        let ids = Ids::default();
+        let ids = Ids::new("s");
         // At last `a#4` has ended before the two that began earlier.
         let mut numbered = [("a", 1), ("a", 1), ("b", 0), ("a", 4)].map(|(id, made)| ids.after(id, made));
         assert_eq!(numbered.each_ref().map(Numbered::key), ["a#2", "a#3", "b", "a#5"]);
@@ -325,20 +361,34 @@ mod tests {
     #[test]
     fn a_stored_result_is_found_by_its_digest() {
         let mut calls = Calls::default();
-        calls.note("a", 3, Some("x".into()));
-        calls.note("a", 1, Some("y".into()));
-        calls.note("a", 4, Some("y".into()));
-        calls.note("b", 1, None);
+        calls.note("s", "a", 3, Some("x".into()));
+        calls.note("s", "a", 1, Some("y".into()));
+        calls.note("s", "a", 4, Some("y".into()));
+        calls.note("s", "b", 1, None);
         assert_eq!((calls.made("a"), calls.made("b"), calls.made("c")), (4, 1, 0));
         assert_eq!(
             serde_json::to_string(&calls).unwrap(),
-            r#"{"a":["y",null,"x","y"],"b":[null]}"#
+            r#"{"service":"s","ids":{"a":["y",null,"x","y"],"b":[null]}}"#
         );
-        assert_eq!(calls.stored("a", "x").as_deref(), Some("a#3"));
-        assert_eq!(calls.stored("a", "y").as_deref(), Some("a"), "the first of two");
+        assert_eq!(calls.stored("s", "a", "x").as_deref(), Some("a#3"));
+        assert_eq!(calls.stored("s", "a", "y").as_deref(), Some("a"), "the first of two");
         for (id, digest) in [("a", "z"), ("b", "x"), ("c", "x")] {
-            assert_eq!(calls.stored(id, digest), None);
+            assert_eq!(calls.stored("s", id, digest), None);
         }
+    }
+
+    #[test]
+    fn another_service_has_no_result_but_the_numbers_go_on() {
+        let mut calls = Calls::default();
+        calls.note("one", "a", 1, Some("x".into()));
+        calls.note("one", "b", 1, Some("x".into()));
+        assert_eq!(calls.stored("two", "a", "x"), None);
+        assert_eq!(calls.made("a"), 1);
+        calls.note("two", "a", 2, Some("x".into()));
+        assert_eq!(calls.stored("two", "a", "x").as_deref(), Some("a#2"));
+        assert_eq!(calls.stored("two", "b", "x"), None);
+        assert_eq!(calls.stored("one", "a", "x"), None);
+        assert_eq!((calls.made("a"), calls.made("b")), (2, 1));
     }
 
     #[test]

@@ -284,7 +284,7 @@ The service sees everything the model sees, so it is as sensitive as the convers
 - **A session killed during a tool call cannot be resumed.** Its journal has no result for that call, so with [`aw --resume`](07-command-reference.md#aw-run) the hook refuses every call. Start an `aw -p` run again instead, and a chat as a new session with a new token.
 - **End the old process before you start a run again elsewhere.** The service keeps the first result it gets for each call, so the attempts cannot overwrite each other, but it cannot stop a tool that is already running.
 - **Files are not restored.** A replayed `write_file` writes nothing. Restart where the files are as the killed run left them.
-- **Keep `url` and `token` for the whole session.** Later calls build on what the service was sent before, so another service, or another run of the same one, refuses them. For a new task, start a new session.
+- **Another `url` or `token` in the middle of a session**, as when you resume it, starts a second journal. It gets the whole conversation with the next model call, and the calls from then on. The earlier calls are only in the first one, so neither can restart the run.
 - **`record`** with only one kind keeps a record, but a restart needs both: a model that is asked again gives its tool calls new ids, so none of the stored ones match.
 - **The token** goes only over `https`, or to this machine: aw refuses a plain `http` `url` on another machine when `token` is set, unless `plain_http_host` names it. It appears in no message or log.
 - **Warning: `plain_http_host` sends the token unencrypted.** Anyone on the network path to that host can read it, and with it the run's journal: everything the model saw. Everything else in the requests is readable too, as with any plain `http` `url`. Use it only on a private network, or a sandbox's own link to its host, and prefer `https`. It names one host and port, without a scheme, path or pattern, and the `url` has to have exactly those: another port, a trailing dot or the machine's address instead of its name is refused; only letter case does not matter. It grants nothing, so the hook still needs both permissions:
@@ -294,7 +294,7 @@ The service sees everything the model sees, so it is as sensitive as the convers
   permissions = { http = ["journal.internal:7071"], schemes = ["http"] }
   ```
 
-- **Large results.** The hook holds a call's whole input and output in memory, several times over while it sends them. With results of tens of megabytes, raise its [`limits.memory_mb`](04-capabilities-and-limits.md). It also keeps what the last four model calls asked, so that each model call sends the service only what is new: a tool's result goes there once.
+- **Large results.** The hook holds a call's whole input and output in memory, several times over while it sends them. With results of tens of megabytes, raise its [`limits.memory_mb`](04-capabilities-and-limits.md). It also keeps the last four conversations it sent, so that each model call sends the service only what is new: a tool's result goes there once.
 
 #### Carrying a conversation on
 
@@ -311,9 +311,10 @@ JOURNAL_TOKEN=trip-7c1e.2 aw -p "book the second one"    # also on another machi
 
 - **A new run, with its own token.** A session that carries a conversation on records its calls under its own token, and its model calls are numbered from 1. If it is killed, start it again with that same token.
 - **The service decides what the history is**, from the token. The one above is the scheme of the [example service](10-journal-protocol.md#the-example-service), where run `.2` carries on run `.1`; the protocol sets none.
+- **It crosses once.** The service sends the history when the run starts, and the run does not send it back: its model calls [name it](10-journal-protocol.md#get-v1history).
 - **Only requests have it.** The earlier messages are not written into the session: they are not shown, and are not in its files. A session you carry on with `aw --resume` keeps the token it began with, or it may get its own messages again as history.
 - **A tool call without a result** at the end of the history is not made again. The model is told that it failed: "This call was cut off before its result was stored. It may have taken effect. Check before you try it again." A service that knows that the call never began can say `not run: the session ended before this call finished` instead, as the example service does.
-- **Put it above `aw-context-compact`**, which replaces the messages of a request that has grown too long: from above the journal it would drop the history too. Below it, it counts and summarises the messages of this session only, so the history is always sent whole, and [shortening a long one](10-journal-protocol.md#get-v1history) is up to the service. `aw check` does not warn about this order.
+- **Put it above `aw-context-compact`**, which replaces the messages of a request that has grown too long: from above the journal it would drop the history too. Below it, it counts and summarises the messages of this session only, so the model always gets the history whole, and [shortening a long one](10-journal-protocol.md#get-v1history) is up to the service. `aw check` does not warn about this order.
 - **No history, no answer.** When the service does not give it, or gives something this aw cannot read, the turn fails before the model is asked. It is asked for once, before the first request, and again only when the hook is started anew, as after a reload.
 - **Files are not carried over**: the model is told what the earlier run did, so bring the files along if the task needs them.
 
