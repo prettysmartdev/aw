@@ -597,7 +597,7 @@ mod tests {
     #[test]
     fn no_text_of_the_service_shows_the_token() {
         for token in ["t0k3n", r#"t0"k3'n\"#, r#"t0k3n""#] {
-            let service = Service::new("https://h", Some(Secret::new(token.to_string())), 1)
+            let service = Service::new("https://h", Some(Secret::new(token.to_string())), None, 1)
                 .ok()
                 .unwrap();
             let json = |value: &str| serde_json::to_string(value).unwrap();
