@@ -16,7 +16,7 @@ checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
 name = "aw-context-basic"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "serde",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "aw-context-compact"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "serde",
@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "aw-context-system"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "serde",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "aw-driver-default"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "futures",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "aw-gate-ask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "serde",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "aw-input-stdin"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "serde",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "aw-journal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "base64",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "aw-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "base64",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "aw-model-anthropic"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-provider-anthropic",
  "aw-sdk",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "aw-model-openai"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-provider-openai",
  "aw-sdk",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "aw-model-retry"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "serde",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "aw-openresponses"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "base64",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "aw-output-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "futures",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "aw-provider-anthropic"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "futures",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "aw-provider-openai"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "futures",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "aw-sdk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk-macros",
  "futures",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "aw-sdk-macros"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "aw-skills"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "serde",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "aw-status-usage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "futures",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "aw-tools-fetch"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "base64",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "aw-tools-fs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "schemars",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "aw-tools-manifest"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "schemars",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "aw-tools-shell"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "futures",
@@ -328,14 +328,14 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fixture-context"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wit-bindgen",
 ]
 
 [[package]]
 name = "fixture-driver"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "wit-bindgen",
@@ -343,14 +343,14 @@ dependencies = [
 
 [[package]]
 name = "fixture-gate"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wit-bindgen",
 ]
 
 [[package]]
 name = "fixture-input"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "wit-bindgen",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "fixture-input-v0-1"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "wit-bindgen",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "fixture-limits"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures",
  "serde_json",
@@ -375,14 +375,14 @@ dependencies = [
 
 [[package]]
 name = "fixture-model"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wit-bindgen",
 ]
 
 [[package]]
 name = "fixture-outermost"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "serde",
@@ -390,21 +390,21 @@ dependencies = [
 
 [[package]]
 name = "fixture-output"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wit-bindgen",
 ]
 
 [[package]]
 name = "fixture-output-v0-1"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wit-bindgen",
 ]
 
 [[package]]
 name = "fixture-sandbox"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures",
  "serde_json",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "fixture-settings"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "serde",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "fixture-step-driver"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aw-sdk",
  "futures",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "fixture-tools"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures",
  "serde",
@@ -441,14 +441,14 @@ dependencies = [
 
 [[package]]
 name = "fixture-tools-v0-1"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wit-bindgen",
 ]
 
 [[package]]
 name = "fixture-tools-v0-2"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wit-bindgen",
 ]
