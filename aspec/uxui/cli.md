@@ -74,14 +74,14 @@ Welcome to aw. Let's set up your first agent.
 - Otherwise one live block on stderr: a row per component being fetched, with a bar, size and rate, then a spinner per component being compiled, collapsing to one summary line when done:
 
 ```
-  aw:model-anthropic@0.2  ━━━━━━━━━━━━━━━━━━──  2.1/2.4 MB  6.3 MB/s
-  aw:tools-fs@0.2         compiling ⠼
+  aw:model-anthropic@0.3  ━━━━━━━━━━━━━━━━━━──  2.1/2.4 MB  6.3 MB/s
+  aw:tools-fs@0.3         compiling ⠼
 ✓ Ready  3 fetched, 2 compiled  2.4s
 ```
 
 - Without a terminal: one line when each component starts and finishes, no bars.
 - Interrupted downloads resume; retries are shown as a dim `retrying (2/3)` on the row, not as errors.
-- A row is named by the source as written (`aw:tools-fs@0.2`), or by the hook for a local file.
+- A row is named by the source as written (`aw:tools-fs@0.3`), or by the hook for a local file.
 - A registry that cannot be reached, refuses access or sends bytes that do not match their digest ends the command with an error naming the registry, the source and the hook, and a fix: check the network, set `AW_REGISTRY_AUTH=<registry>=<token>` for a private component, or `aw update` when a pinned component is gone.
 - `aw check`, `aw update` and `aw trust` start no hook, so they work when a variable a hook's config reads is not set. Every other check of the reference still applies (AW0149, AW0150, AW0151). `aw`, `aw run`, `aw test`, a reload and a manifest edit need the variable (AW0114).
 - `aw check` warns once for each hook and unset variable, also for a manifest that is not approved, and exits 0 when nothing else is wrong:

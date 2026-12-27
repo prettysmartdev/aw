@@ -273,7 +273,7 @@ host = "../shared"
 
 [[hook]]
 name = "llm"
-source = "aw:model-anthropic@0.2"
+source = "aw:model-anthropic@0.3"
 
 [[plugin]]
 path = "plugins/devtools"
@@ -333,7 +333,7 @@ name = "other"
         let mut lock = Lockfile::default();
         let digest = |text: &str| Digest::of(text.as_bytes());
         lock.set("fs", "./build/fs.wasm", digest("fs"));
-        lock.set("llm", "aw:model-anthropic@0.2", digest("llm"));
+        lock.set("llm", "aw:model-anthropic@0.3", digest("llm"));
         lock.set("odd", "moved-since.wasm", digest("odd"));
         lock.set_plugin("devtools", "plugins/devtools", digest("devtools"));
         lock.set_plugin("other", "name:other", digest("other"));

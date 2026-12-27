@@ -162,7 +162,7 @@ pub enum ComponentSource {
     },
     /// A registry.
     Registry {
-        /// The source as it was written, such as `aw:tools-fs@0.2`.
+        /// The source as it was written, such as `aw:tools-fs@0.3`.
         source: String,
     },
 }

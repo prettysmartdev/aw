@@ -190,7 +190,7 @@ When a queued message goes to the agent, it leaves the queue and shows in the co
 name = "driver"
 replace = true
 kind = "driver"
-source = "aw:driver-default@0.2"
+source = "aw:driver-default@0.3"
 config = { queued = "next-turn" }
 ```
 
@@ -229,7 +229,7 @@ Nothing is sent with `-p`, `-s`, piped input or output on stderr that is not a t
 [[hook]]
 name = "usage"
 kind = "output"
-source = "aw:status-usage@0.2"
+source = "aw:status-usage@0.3"
 permissions = { status = 1 }
 ```
 
@@ -253,7 +253,7 @@ The line is updated after each answer and at the end of each turn. Totals are ke
 [[hook]]
 name = "usage"
 kind = "output"
-source = "aw:status-usage@0.2"
+source = "aw:status-usage@0.3"
 config = { show_usage = true, turn_summary = true, session_summary = true, prices = { "claude-fable-5-2" = { input = 3, output = 15, cache-read = 0.3, cache-write = 3.75 } } }
 permissions = { status = 1, terminal = true }
 ```
@@ -410,7 +410,7 @@ remove = ["input", "ui"]
 
 [[hook]]
 name = "openresponses"
-source = "aw:openresponses@0.2"
+source = "aw:openresponses@0.3"
 permissions = { stdio = true, conversation = "write" }
 ```
 
@@ -444,7 +444,7 @@ A line that is not JSON, not UTF-8, longer than 16 MiB or not a request aw suppo
 Each request is answered with `response.created` and `response.in_progress`, then the response's items as they stream, then one of:
 
 - `response.completed`;
-- `response.incomplete`, `incomplete_details.reason` `max_output_tokens` (the model hit its limit) or `interrupted` (Ctrl-C or SIGTERM);
+- `response.incomplete`, `incomplete_details.reason` `max_output_tokens` (the model hit its limit) or `interrupted` (Ctrl-C or SIGTERM, or the model's answer broke off before the model said it was done);
 - `response.failed`, with `error.code` the kind of failure: `unavailable` (rate limited, overloaded or unreachable), `server_error`, `invalid_input`, `denied`, `unsupported` or `hook_failed`. aw's own `AW` code and fix are in the stderr log.
 
 The model's text is a `message` item (`response.output_item.added`, `response.content_part.added`, `response.output_text.delta`, … `response.output_item.done`), its reasoning a `reasoning` item with `response.reasoning.delta` events. `usage` adds up every model call of the turn: `input_tokens` includes cached tokens, also given as `input_tokens_details.cached_tokens`, and `output_tokens_details.reasoning_tokens` counts reasoning. `model` is the model that served the turn. `sequence_number` counts every event of the session.
