@@ -35,6 +35,9 @@ pub(crate) struct ChatConsole {
     err_style: OutputStyle,
     painter: Painter,
     block: Arc<StatusBlock>,
+    /// Whether stdin was a terminal when aw started: one that is gone since
+    /// no longer says that it was one.
+    input_terminal: bool,
 }
 
 impl ChatConsole {
@@ -52,6 +55,7 @@ impl ChatConsole {
             err_style,
             painter: Painter::new(err_style),
             block,
+            input_terminal: io::stdin().is_terminal(),
         }
     }
 }
@@ -123,8 +127,26 @@ fn readline(
     pending: Option<Arc<Pending>>,
     initial: &str,
 ) -> Result<Option<String>, TerminalError> {
-    let mut editor =
-        editor(settings, Arc::clone(block), pending).map_err(|error| TerminalError::Io(error.to_string()))?;
+    // Without its terminal the line editor would read stdin as a file, or
+    // report the end of input as Ctrl-D does.
+    let failed = |error: ReadlineError| {
+        let gone = match &error {
+            ReadlineError::Io(error) => crate::keys::gone(error),
+            // Also what the line editor makes of an end of file.
+            #[cfg(unix)]
+            ReadlineError::Errno(errno) => crate::keys::gone(&(*errno).into()),
+            _ => false,
+        };
+        if gone || crate::keys::closed() {
+            TerminalError::Closed
+        } else {
+            TerminalError::Io(error.to_string())
+        }
+    };
+    if crate::keys::closed() {
+        return Err(TerminalError::Closed);
+    }
+    let mut editor = editor(settings, Arc::clone(block), pending).map_err(failed)?;
     if let Some(helper) = editor.helper_mut() {
         helper.prompt = prompt.to_string();
     }
@@ -133,9 +155,9 @@ fn readline(
             let _ = editor.append_history(&settings.history);
             Ok(Some(line))
         }
-        Err(ReadlineError::Eof) => Ok(None),
+        Err(ReadlineError::Eof) if !crate::keys::closed() => Ok(None),
         Err(ReadlineError::Interrupted) => Err(TerminalError::Interrupted),
-        Err(error) => Err(TerminalError::Io(error.to_string())),
+        Err(error) => Err(failed(error)),
     }
 }
 
@@ -151,7 +173,7 @@ pub(crate) fn drain_typed_ahead(block: Option<&StatusBlock>) -> io::Result<bool>
     let mut interrupted = false;
     // Not zero: crossterm's terminal reader never looks at the terminal
     // when it is given no time at all.
-    while event::poll(TYPED_AHEAD_POLL)? {
+    while crate::keys::ready(TYPED_AHEAD_POLL)? {
         let event = event::read()?;
         let in_row =
             block.and_then(|block| block.edit_input(|line| crate::turninput::apply_typed_ahead(&event, Some(line))));
@@ -178,14 +200,17 @@ pub(crate) fn take_typed_ahead(block: &Arc<StatusBlock>) -> io::Result<bool> {
 /// row is open in `block`: the row needs it, and takes the keys back after.
 /// The keys typed before the question was shown are gone by now: the input
 /// row took them, or [`StatusBlock::write_hook`] discarded them before it
-/// showed the question's text.
+/// showed the question's text. [`TerminalError::Closed`] once the terminal
+/// is gone, also when it goes while the question waits.
 fn read_key(block: &StatusBlock) -> Result<Key, TerminalError> {
-    let io_error = |error: io::Error| TerminalError::Io(error.to_string());
-    crate::turninput::enable_raw().map_err(io_error)?;
+    if crate::keys::closed() {
+        return Err(TerminalError::Closed);
+    }
+    crate::turninput::enable_raw().map_err(|error| crate::keys::failed(&error))?;
     let key = loop {
-        let event = match event::read() {
+        let event = match crate::keys::read() {
             Ok(event) => event,
-            Err(error) => break Err(io_error(error)),
+            Err(error) => break Err(crate::keys::failed(&error)),
         };
         let Event::Key(key) = event else { continue };
         if key.kind == KeyEventKind::Release {
@@ -202,8 +227,9 @@ fn read_key(block: &StatusBlock) -> Result<Key, TerminalError> {
             }
         }
     };
-    if !block.input_open() {
-        crate::turninput::disable_raw().map_err(io_error)?;
+    // A terminal that is gone has no mode to restore.
+    if key != Err(TerminalError::Closed) && !block.input_open() {
+        crate::turninput::disable_raw().map_err(|error| crate::keys::failed(&error))?;
     }
     key
 }
@@ -253,7 +279,7 @@ impl Console for ChatConsole {
             output: stream_info(self.out_style),
             status: stream_info(self.err_style),
             unicode: self.err_style.unicode,
-            input_terminal: io::stdin().is_terminal(),
+            input_terminal: self.input_terminal,
         }
     }
 
@@ -286,7 +312,7 @@ impl Console for ChatConsole {
 
     fn turn_input(&self, prompt: String, text: String, sink: TurnSink) -> Box<dyn TurnInput> {
         // An input row needs a terminal to read keys from and draw on.
-        if !self.err_style.terminal || !io::stdin().is_terminal() {
+        if !self.err_style.terminal || !self.input_terminal {
             return Box::new(Typed(text));
         }
         match TurnRow::start(Arc::clone(&self.block), &prompt, &text, sink) {
@@ -342,9 +368,17 @@ impl Console for ChatConsole {
     }
 
     fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
-        self.block
-            .write_hook(stream, text)
-            .map_err(|error| TerminalError::Io(error.to_string()))
+        let style = match stream {
+            TerminalStream::Output => self.out_style,
+            TerminalStream::Status => self.err_style,
+        };
+        self.block.write_hook(stream, text).map_err(|error| {
+            if style.terminal && crate::keys::gone(&error) {
+                TerminalError::Closed
+            } else {
+                TerminalError::Io(error.to_string())
+            }
+        })
     }
 
     fn status(&self, status: Status) {

@@ -320,7 +320,7 @@ aw run -p "summarise notes.txt" --approval allowlist
 
 ## Stopping
 
-Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns.
+Ctrl-C while the agent works stops the turn: what was written so far is kept, tool calls the model had not started are dropped, and the prompt returns. With the default driver, no request to the model starts after it, also when you press it at a question such as `Apply?` between two answers.
 
 Ctrl-C while a tool runs stops that call at once: aw kills the programs it started, and its line ends `✗ interrupted` with the time it ran:
 
@@ -331,6 +331,8 @@ Ctrl-C while a tool runs stops that call at once: aw kills the programs it start
 With the default driver, the model is told the call was `[interrupted by the user]`, and the other calls of the same answer as `not run: the turn was interrupted`; none of them starts. The model is not asked again: the turn ends there. aw kills the program the tool started together with the programs that one started, such as everything a command run through `sh -c` runs; only a program that moved itself to another process group or session, as a daemon does, is left. A second Ctrl-C within two seconds exits aw with code 130. If you have typed something in the input line, Ctrl-C first clears it, and the turn goes on; press it again on the empty line to stop the turn.
 
 If the model's answer breaks off before the model says it is done, the turn ends with `error: the model's answer ended early`. What was written so far is kept and none of the tool calls in that answer run. The turn counts as failed.
+
+If you close the terminal window, or the connection to it ends, the chat ends as with Ctrl-D: an open question is declined, a turn still running stops without asking the model again, and aw exits with code 0. The conversation so far is saved, so you can carry it on with [`aw --resume last`](07-command-reference.md#aw-run). Messages still queued, and text you had not sent, are lost.
 
 When you stop a turn, or it fails, the messages still queued come back into the prompt, so nothing more is sent behind your back. The prompt holds what you had typed and not sent, then each queued message, oldest first, on a line of its own. Edit it as you like; Enter sends it all as one message. Messages the agent had already taken stay in the conversation and don't come back.
 

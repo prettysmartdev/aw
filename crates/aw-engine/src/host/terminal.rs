@@ -181,6 +181,10 @@ pub enum TerminalError {
     /// The session ends with [`EngineError::NeedsTerminal`].
     #[error("no terminal to ask")]
     Unavailable,
+    /// The terminal is gone, such as when its window was closed: nothing
+    /// can be read from it or written to it any more.
+    #[error("the terminal was closed")]
+    Closed,
     /// The terminal could not be read or written.
     #[error("{0}")]
     Io(String),
@@ -194,7 +198,10 @@ pub trait Terminal: Send + Sync {
     /// What the terminal supports.
     fn info(&self) -> TerminalInfo;
 
-    /// Reads one message, showing `prompt`. `None` ends the input.
+    /// Reads one message, showing `prompt`. `None` ends the input. Whether
+    /// the terminal waits for the user or returns a line it holds is
+    /// settled by this call, not when the future is polled: the session
+    /// reports [`Activity::Reading`] after it.
     fn read_line(&self, prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>>;
 
     /// Reads one line for a hook that does not join the `input` stack: the
@@ -366,6 +373,7 @@ fn wit_error(error: TerminalError) -> Error {
     match error {
         TerminalError::Interrupted => Error::Interrupted,
         TerminalError::Unavailable => Error::Io("no terminal to ask".to_string()),
+        TerminalError::Closed => Error::Io(error.to_string()),
         TerminalError::Io(message) => Error::Io(message),
     }
 }
@@ -636,8 +644,11 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
         let prompt = shown_prompt(prompt);
         if accessor.with(|mut access| access.get().reads_input) {
             terminal.commands(services.registry.list(&hook.name).await);
+            let line = terminal.read_line(prompt);
+            // After the call, so what the terminal settled is known to
+            // whoever hears of the read.
             let _ = services.events.send(SessionEvent::Activity(Activity::Reading));
-            return terminal.read_line(prompt).await.map_err(wit_error);
+            return line.await.map_err(wit_error);
         }
         let _ = services.events.send(SessionEvent::Activity(Activity::Asking(reason)));
         let answer = terminal.read_answer(prompt).await;
@@ -684,7 +695,12 @@ impl<T> terminal::HostWithStore<T> for HasSelf<HookCtx> {
 
     async fn interrupted(accessor: &Accessor<T, Self>) {
         let terminal = accessor.with(|mut access| Arc::clone(&access.get().services.terminal));
-        terminal.interrupted().await;
+        let interrupted = terminal.interrupted();
+        // Known at the first poll, so a hook can ask whether the turn was
+        // stopped without waiting.
+        if !terminal.turn_interrupted() {
+            interrupted.await;
+        }
     }
 }
 
@@ -1076,6 +1092,52 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_read_is_reported_once_the_terminal_settled_it() {
+        /// Notes in its first field what was reported before the read.
+        #[derive(Default)]
+        struct Watching(Mutex<Vec<String>>, Mutex<Option<crate::events::EventReceiver>>);
+        impl Terminal for Watching {
+            fn info(&self) -> TerminalInfo {
+                NoTerminal.info()
+            }
+            fn read_line(&self, _prompt: String) -> BoxFuture<'static, Result<Option<String>, TerminalError>> {
+                let reported = self.1.lock().unwrap().as_mut().unwrap().try_recv();
+                self.0.lock().unwrap().push(format!("{reported:?}"));
+                Box::pin(async { Ok(None) })
+            }
+            fn read_key(&self) -> BoxFuture<'static, Result<Key, TerminalError>> {
+                NoTerminal.read_key()
+            }
+            fn write(&self, stream: TerminalStream, text: &str) -> Result<(), TerminalError> {
+                NoTerminal.write(stream, text)
+            }
+            fn interrupted(&self) -> BoxFuture<'static, ()> {
+                NoTerminal.interrupted()
+            }
+            fn turn_interrupted(&self) -> bool {
+                NoTerminal.turn_interrupted()
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let terminal = Arc::new(Watching::default());
+        let (mut store, events) = store_of(home.path(), terminal.clone(), "input", true);
+        *terminal.1.lock().unwrap() = Some(events);
+        store
+            .run_concurrent(async |accessor| {
+                <HasSelf<HookCtx> as terminal::HostWithStore<HookCtx>>::read_line(accessor, "? ".into()).await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(terminal.0.lock().unwrap().as_slice(), ["Err(Empty)"]);
+        let after = terminal.1.lock().unwrap().as_mut().unwrap().try_recv();
+        assert!(
+            matches!(after, Ok(SessionEvent::Activity(Activity::Reading))),
+            "{after:?}"
+        );
     }
 
     #[tokio::test]
