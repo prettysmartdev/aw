@@ -1,0 +1,10 @@
+---
+source: crates/aw/tests/journal.rs
+expression: "&stderr[stderr.find(\"error[\").unwrap()..]"
+---
+error[AW0146]: hook `journal`'s config `plain_http_host` must be a string, not a list
+  --> aw.toml:29:61
+   |
+29 | config = { url = "http://[REGISTRY]", plain_http_host = ["journal.internal:7071"], token = { env = "JOURNAL_TOKEN" } }
+   |
+help: write it as `plain_http_host = "…"`. `plain_http_host`: The one host and port, such as `journal.internal:7071`, to which the token may be sent over plain `http`, unencrypted: anyone on the network path can read it, and with it the run's journal. For a private network only; prefer an `https` URL. It grants nothing.

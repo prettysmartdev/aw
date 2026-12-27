@@ -215,7 +215,7 @@ impl<O: Write, E: Write> ReloadApproval for Terminal<O, E> {
             // answer: it leaves the terminal's buffer first, into the chat's
             // input row when there is one.
             if let Some(block) = &self.block
-                && crate::console::take_typed_ahead(block).map_err(|error| TerminalError::Io(error.to_string()))?
+                && crate::console::take_typed_ahead(block).map_err(|error| crate::keys::failed(&error))?
             {
                 return Err(TerminalError::Interrupted);
             }

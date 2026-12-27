@@ -686,10 +686,12 @@ impl<'r> Reloader<'r> {
         self.terminal.borrow_mut().asking(frontend);
         let approved_now = frontend.approve(&request).await;
         self.terminal.borrow_mut().answered(frontend);
-        if matches!(approved_now, Err(TerminalError::Interrupted))
-            && let Some(turns) = &self.turns
-        {
-            turns.interrupt();
+        if let Some(turns) = &self.turns {
+            match approved_now {
+                Err(TerminalError::Interrupted) => turns.interrupt(),
+                Err(TerminalError::Closed) => turns.terminal_closed(),
+                _ => {}
+            }
         }
         if matches!(approved_now, Ok(true)) {
             approved.extend(classification.widening().map(ToString::to_string));
