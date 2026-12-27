@@ -75,10 +75,11 @@ fn default_choice(question: &Question) -> Option<&aw::Choice> {
 }
 
 /// What follows the choices when the user pressed a key that needs Enter.
+/// It names the key, not the label: the label is already on the line.
 fn confirm_line(style: Style, choice: &aw::Choice) -> String {
     format!(
         " {}{}",
-        style.dim(&choice.label),
+        style.dim(&choice.key),
         style.bold(": press Enter to confirm, any other key to go back")
     )
 }
@@ -273,7 +274,7 @@ mod tests {
         assert!(!question.needs_confirm("y"));
         assert_eq!(
             confirm_line(PLAIN, &question.choices[1]),
-            " always, every shell call this session: press Enter to confirm, any other key to go back"
+            " a: press Enter to confirm, any other key to go back"
         );
         assert_eq!(default_choice(&question), None);
         let question = question.choice("n", "no").default_choice("n");
