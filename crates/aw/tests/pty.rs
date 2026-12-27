@@ -311,14 +311,16 @@ fn an_answer_the_model_cuts_short_fails_the_turn_and_gives_the_queue_back() {
     cut_short_once_queued(&home);
     let mut aw = spawn_with(&home, &[], &[("WT_SESSION", "1")]);
     let mut seen = Vec::new();
-    expect_seen(&mut aw, READING, &mut seen);
+    // aw tells the terminal it is idle once it gets to it. When a message
+    // is queued by then, it takes the wait for the first one as over.
+    expect_all_seen(&mut aw, &[READING, "state=idle"], &mut seen);
     aw.send("first\r").unwrap();
     expect_seen(&mut aw, "Partial", &mut seen);
     aw.send("queued message\r").unwrap();
-    expect_seen(&mut aw, "error: the model's answer ended early", &mut seen);
-    expect_seen(&mut aw, "state=error", &mut seen);
-    expect_seen(&mut aw, PROMPT, &mut seen);
-    expect_seen(&mut aw, "queued message", &mut seen);
+    let error = "error: the model's answer ended early";
+    // The prompt starts with the line given back.
+    let prompt = format!("{PROMPT}queued message");
+    expect_all_seen(&mut aw, &[error, "state=error", &prompt], &mut seen);
     // The prompt holds the line, unsent: clearing it leaves nothing to send.
     aw.send("\x15").unwrap();
     aw.send("/quit\r").unwrap();
@@ -436,11 +438,13 @@ fn a_chat_that_starts_with_a_message_runs_it_then_takes_a_typed_follow_up() {
 
     // Shown as a line the user sent, and its turn starts with no key typed.
     expect_seen(&mut aw, "› - what do my notes say?\r\n", &mut seen);
-    expect_seen(&mut aw, &title("aw · working"), &mut seen);
-    let before = String::from_utf8_lossy(&seen);
+    let working = title("aw · working");
+    expect_all_seen(&mut aw, &["Allow read_file?", &working], &mut seen);
+    let shown = String::from_utf8_lossy(&seen);
+    let (before, _) = shown.split_once(&working).unwrap();
     assert!(!before.contains(&title("aw")), "never idle first: {before:?}");
     assert!(!before.contains(PROMPT), "no prompt first: {before:?}");
-    answer(&mut aw, "Allow read_file?", "y");
+    answer_asked(&mut aw, "y");
     expect(&mut aw, "milk**.");
 
     // The chat goes on.
@@ -927,12 +931,39 @@ fn reload(aw: &mut Session) {
     expect(aw, PROMPT);
 }
 
-/// Queues a reload with `SIGHUP` while a question is open, for the step
-/// boundary after its answer: `/reload` typed during a turn waits for the
-/// turn to end. aw does not show that it took the signal, but it does so
-/// while it waits for the answer.
-fn hang_up(aw: &mut Session) {
+/// Queues a reload with `SIGHUP` while the question of the turn's first
+/// `read_notes` step is open, and takes steps until the boundary after one
+/// shows `reloaded`: `/reload` typed during a turn waits for the turn to
+/// end. aw does not show that it took the signal, and it may take it only
+/// after the step boundary has passed, so the model reads the notes again
+/// until it has. Returns how many steps were taken; the model asks for one
+/// more if the turn goes on.
+#[track_caller]
+fn reload_at_a_step(aw: &mut Session, fake: &FakeAnthropic, reloaded: &str) -> usize {
     aw.get_process_mut().kill(Signal::SIGHUP).unwrap();
+    steps_until(aw, fake, reloaded)
+}
+
+/// The steps of [`reload_at_a_step`], with the reload already asked for.
+#[track_caller]
+fn steps_until(aw: &mut Session, fake: &FakeAnthropic, reloaded: &str) -> usize {
+    let deadline = Instant::now() + EXPECT_TIMEOUT;
+    let mut steps = 0;
+    loop {
+        steps += 1;
+        fake.push([Reply::fixture("read_notes")]);
+        answer_asked(aw, "y");
+        expect(aw, "✓ read_file path = \"notes.txt\"");
+        let mut seen = Vec::new();
+        if expect_first(aw, &[reloaded, "Allow read_file?"], &mut seen) == reloaded {
+            return steps;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "none of {steps} step boundaries took the reload: {}",
+            tail(&seen)
+        );
+    }
 }
 
 /// The text of the working directory's `aw.toml`.
@@ -1595,7 +1626,7 @@ fn the_agent_adds_and_uses_an_approved_tool_in_one_turn() {
 #[test]
 fn an_aw_toml_edit_changes_the_model_before_the_next_step() {
     let home = TestHome::new();
-    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("done")]);
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
     example(&home, &fake, "");
     home.write("notes.txt", "the weather is fine\n");
     let mut aw = chat(&home);
@@ -1609,20 +1640,24 @@ fn an_aw_toml_edit_changes_the_model_before_the_next_step() {
         "aw.toml",
         &edit(&manifest(&home), "claude-opus-5-5", "claude-sonnet-5-5"),
     );
-    hang_up(&mut aw);
-    answer_asked(&mut aw, "y");
-    expect(&mut aw, "✓ read_file path = \"notes.txt\"");
-    expect(&mut aw, "↻ manifest reloaded: anthropic changed");
+    let steps = reload_at_a_step(&mut aw, &fake, "↻ manifest reloaded: anthropic changed");
+    fake.push([Reply::fixture("done")]);
+    answer(&mut aw, "Allow read_file?", "y");
     expect(&mut aw, "Done.");
     expect(&mut aw, PROMPT);
     aw.send("\x04").unwrap();
     assert_eq!(exit_code(&mut aw), 0);
 
     let requests = fake.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].body["model"], "claude-opus-5-5");
-    assert_eq!(requests[1].body["model"], "claude-sonnet-5-5");
-    assert!(tool_results(&requests[1]).contains("the weather is fine"));
+    assert_eq!(requests.len(), steps + 2);
+    let (before, after) = requests.split_at(steps);
+    for request in before {
+        assert_eq!(request.body["model"], "claude-opus-5-5");
+    }
+    for request in after {
+        assert_eq!(request.body["model"], "claude-sonnet-5-5");
+    }
+    assert!(tool_results(&after[0]).contains("the weather is fine"));
 }
 
 #[test]
@@ -1730,7 +1765,7 @@ fn set_lists_the_driver_reload_mode_and_changes_it_from_the_next_turn() {
 #[test]
 fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
     let home = TestHome::new();
-    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("done")]);
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
     example(&home, &fake, "");
     let writable = manifest(&home);
     let running = edit(&writable, FS_GRANT, &FS_GRANT.replace("\"rw\"", "\"ro\""));
@@ -1742,9 +1777,7 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
     expect(&mut aw, "Allow read_file?");
     expect(&mut aw, "path = \"notes.txt\"");
     home.write("aw.toml", &writable);
-    hang_up(&mut aw);
-    answer_asked(&mut aw, "y");
-    expect(&mut aw, "These changes widen what the agent can do");
+    let steps = reload_at_a_step(&mut aw, &fake, "These changes widen what the agent can do");
     answer(&mut aw, "Apply?", "\x03");
     expect(&mut aw, "manifest reload declined; the agent runs as before");
     let mut seen = Vec::new();
@@ -1752,9 +1785,10 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
     expect_seen(&mut aw, PROMPT, &mut seen);
     let output = String::from_utf8_lossy(&seen);
     assert!(
-        !output.contains("manifest reloaded") && !output.contains("Done."),
+        !output.contains("manifest reloaded") && !output.contains("Allow read_file?"),
         "{output}"
     );
+    assert_eq!(fake.requests().len(), steps, "the model is not asked again");
     // The watcher may have seen the change after the question was asked, and
     // the end of the chat is a turn boundary: leave it nothing to ask about.
     home.write("aw.toml", &running);
@@ -1765,12 +1799,7 @@ fn ctrl_c_at_a_step_approval_declines_and_interrupts_the_turn() {
 #[test]
 fn queued_chat_lines_survive_a_step_boundary_reload_prompt() {
     let home = TestHome::new();
-    let fake = FakeAnthropic::start([
-        Reply::fixture("read_notes").after(Duration::from_secs(3)),
-        Reply::fixture("done"),
-        Reply::fixture("done"),
-        Reply::fixture("done"),
-    ]);
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes").after(Duration::from_secs(3))]);
     example(&home, &fake, "");
     let writable = manifest(&home);
     let read_only = FS_GRANT.replace("\"rw\"", "\"ro\"");
@@ -1792,11 +1821,11 @@ fn queued_chat_lines_survive_a_step_boundary_reload_prompt() {
     expect(&mut aw, "Allow read_file?");
     expect(&mut aw, "path = \"notes.txt\"");
     home.write("aw.toml", &writable);
-    hang_up(&mut aw);
-    answer_asked(&mut aw, "y");
-    expect(&mut aw, "These changes widen what the agent can do");
+    let steps = reload_at_a_step(&mut aw, &fake, "These changes widen what the agent can do");
     answer(&mut aw, "Apply?", "y\r");
     expect(&mut aw, "↻ manifest reloaded: fs changed");
+    fake.push([Reply::fixture("done"), Reply::fixture("done"), Reply::fixture("done")]);
+    answer(&mut aw, "Allow read_file?", "y");
     expect(&mut aw, "Done.");
     expect(&mut aw, "› first queued message\r\n");
     expect(&mut aw, "Done.");
@@ -1807,15 +1836,12 @@ fn queued_chat_lines_survive_a_step_boundary_reload_prompt() {
     assert_eq!(exit_code(&mut aw), 0);
 
     let requests = fake.requests();
-    assert_eq!(requests.len(), 4);
-    assert!(!requests[1].transcript().contains("queued message"));
+    let (turn, queued) = requests.split_at(steps + 2);
+    assert_eq!(queued.len(), 2);
+    assert!(!turn.last().unwrap().transcript().contains("queued message"));
+    assert!(queued[0].transcript().ends_with(r#"user: text "first queued message""#));
     assert!(
-        requests[2]
-            .transcript()
-            .ends_with(r#"user: text "first queued message""#)
-    );
-    assert!(
-        requests[3]
+        queued[1]
             .transcript()
             .ends_with(r#"user: text "second queued message""#)
     );
@@ -2383,35 +2409,43 @@ fn edit_and_undo_through_a_link(kept: &str, args: &[&str], follows: bool) {
     assert_eq!(exit_code(&mut aw), 0);
 }
 
+/// Waits for the first of `texts` aw writes, adding everything read up to
+/// its end to `seen`, and returns it. What follows it is left for the next
+/// `expect`, the rest of `texts` included.
+#[track_caller]
+fn expect_first<'a>(session: &mut Session, texts: &[&'a str], seen: &mut Vec<u8>) -> &'a str {
+    let any = texts
+        .iter()
+        .map(|text| regex_escape(text))
+        .collect::<Vec<_>>()
+        .join("|");
+    // Anchored, so it matches once: a regex consumes every match in what
+    // was read.
+    match session.expect(expectrl::Regex(format!(r"\A(?s-u:.)*?({any})"))) {
+        Ok(found) => {
+            seen.extend_from_slice(found.get(0).unwrap());
+            let matched = found.get(1).unwrap();
+            texts.iter().find(|text| text.as_bytes() == matched).unwrap()
+        }
+        Err(error) => fail(session, &format!("waiting for {texts:?}: {error}")),
+    }
+}
+
 /// Waits for every one of `texts`, in any order: aw writes hooks' text and
 /// draws the prompt from one task and tells the terminal its state from
 /// another, so their order is not fixed.
 #[track_caller]
 fn expect_all(session: &mut Session, texts: &[&str]) {
-    let escape = |text: &str| {
-        text.chars()
-            .map(|c| {
-                if "\\.+*?()|[]{}^$".contains(c) {
-                    format!("\\{c}")
-                } else {
-                    c.to_string()
-                }
-            })
-            .collect::<String>()
-    };
-    let mut left: Vec<&str> = texts.to_vec();
+    expect_all_seen(session, texts, &mut Vec::new());
+}
+
+/// [`expect_all`], adding everything read on the way to `seen`.
+#[track_caller]
+fn expect_all_seen(session: &mut Session, texts: &[&str], seen: &mut Vec<u8>) {
+    let mut left = texts.to_vec();
     while !left.is_empty() {
-        let pattern = left.iter().map(|text| escape(text)).collect::<Vec<_>>().join("|");
-        match session.expect(expectrl::Regex(pattern.as_str())) {
-            // A regex consumes every match in what was read, not only the
-            // first, so each one counts.
-            Ok(found) => {
-                for matched in found.matches() {
-                    left.retain(|text| text.as_bytes() != matched);
-                }
-            }
-            Err(error) => panic!("waiting for {left:?}: {error}"),
-        }
+        let found = expect_first(session, &left, seen);
+        left.retain(|text| *text != found);
     }
 }
 
@@ -2705,19 +2739,17 @@ fn the_program_status_says_how_a_turn_and_aw_ended() {
     example(&home, &fake, "");
     let mut aw = chat(&home);
     let mut seen = Vec::new();
-    expect_seen(&mut aw, READING, &mut seen);
+    expect_seen(&mut aw, PROMPT, &mut seen);
     aw.send("hello\r").unwrap();
-    expect_seen(&mut aw, "state=error", &mut seen);
-    expect_seen(&mut aw, READING, &mut seen);
+    expect_all_seen(&mut aw, &["state=error", PROMPT], &mut seen);
     aw.send("what do my notes say?\r").unwrap();
     expect_seen(&mut aw, "The notes say", &mut seen);
     aw.send("\x03").unwrap();
-    expect_seen(&mut aw, "state=idle", &mut seen);
-    expect_seen(&mut aw, READING, &mut seen);
+    expect_all_seen(&mut aw, &["state=idle", PROMPT], &mut seen);
     // Ended from outside while the turn runs, as Ctrl-C twice does: the
     // session cannot say so itself.
     aw.send("again\r").unwrap();
-    expect_seen(&mut aw, "The notes say", &mut seen);
+    expect_all_seen(&mut aw, &["state=working", "The notes say"], &mut seen);
     aw.get_process_mut().kill(Signal::SIGTERM).unwrap();
     assert_eq!(rest(&mut aw, &mut seen), 130);
     assert_eq!(
@@ -2768,10 +2800,10 @@ fn spinning(text: &str) -> String {
 fn regex_escape(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == ' ' || c == '_' {
-                c.to_string()
-            } else {
+            if "\\.+*?()|[]{}^$".contains(c) {
                 format!("\\{c}")
+            } else {
+                c.to_string()
             }
         })
         .collect()
@@ -3550,4 +3582,255 @@ fn a_session_resumes_with_another_build_of_its_driver_and_says_so() {
     aw.send("\x04").unwrap();
     expect(&mut aw, "(resumed)");
     assert_eq!(exit_code(&mut aw), 0);
+}
+
+/// How long aw may take to exit once its terminal is closed.
+const CLOSED_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// `aw` in a terminal whose window a test can close.
+struct Window {
+    session: Session,
+    home: std::path::PathBuf,
+    /// Where aw keeps its sessions, with their logs.
+    sessions: std::path::PathBuf,
+}
+
+impl Window {
+    /// `aw args` in a new window, without approving the working
+    /// directory's `aw.toml`. Closing the window takes the shell that leads
+    /// the terminal's session with it; the one that waits for aw survives,
+    /// to tell how aw ended.
+    fn open(home: &TestHome, args: &[&str]) -> Self {
+        const SHELL: &str = r#"
+(
+    trap '' HUP
+    /bin/sh -c 'echo $$ > "$HOME/aw-pid"; exec "$0" "$@"' "$0" "$@"
+    echo "exit $?" > "$HOME/aw-exit"
+)
+:
+"#;
+        let aw = command_untrusted(home, args, &[]);
+        let mut shell = std::process::Command::new("/bin/sh");
+        shell
+            .args(["-c", SHELL])
+            .arg(aw.get_program())
+            .args(aw.get_args())
+            .env_clear()
+            .envs(aw.get_envs().filter_map(|(name, value)| Some((name, value?))))
+            .current_dir(home.work_dir());
+        let mut session = Session::spawn(shell).unwrap();
+        session.set_expect_timeout(Some(EXPECT_TIMEOUT));
+        Self {
+            session,
+            home: home.user_home(),
+            sessions: home.aw_home().join("state/sessions"),
+        }
+    }
+
+    /// Sends `signal` to aw, and not to the shells.
+    #[track_caller]
+    fn signal(&self, signal: &str) {
+        let pid = std::fs::read_to_string(self.home.join("aw-pid")).unwrap();
+        let sent = std::process::Command::new("kill").args([signal, pid.trim()]).status();
+        assert!(sent.unwrap().success());
+    }
+
+    /// Closes the window, and returns aw's exit code. aw gets `SIGHUP`, and
+    /// then its terminal is gone. If it has not exited within
+    /// [`CLOSED_TIMEOUT`] it is killed, and the test fails.
+    #[track_caller]
+    fn close(self) -> i32 {
+        let Self {
+            session,
+            home,
+            sessions,
+        } = self;
+        let pid = std::fs::read_to_string(home.join("aw-pid")).unwrap();
+        // The session keeps the terminal's other side open until it is
+        // dropped.
+        drop(session);
+        let deadline = Instant::now() + CLOSED_TIMEOUT;
+        loop {
+            let status = std::fs::read_to_string(home.join("aw-exit")).unwrap_or_default();
+            if let Some(code) = status.strip_prefix("exit ").and_then(|rest| rest.strip_suffix('\n')) {
+                return code.parse().unwrap();
+            }
+            if Instant::now() > deadline {
+                let doing = doing(pid.trim(), &sessions);
+                let _ = std::process::Command::new("kill").args(["-9", pid.trim()]).status();
+                panic!("aw did not exit within {CLOSED_TIMEOUT:?} of its terminal closing; killed it\n{doing}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// What the aw `pid` that does not end is doing, and the logs of its
+/// `sessions`: whether it is busy or waits and, where the system can sample
+/// a process (macOS), in which calls.
+fn doing(pid: &str, sessions: &std::path::Path) -> String {
+    let output = |program: &str, args: &[&str]| match std::process::Command::new(program).args(args).output() {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Err(_) => String::new(),
+    };
+    let mut doing = output("ps", &["-o", "pid,ppid,pgid,stat,%cpu,time", "-p", pid]);
+    let sample = output("sample", &[pid, "1", "-mayDie", "-file", "/dev/stdout"]);
+    doing.push_str(sample.split("Binary Images:").next().unwrap_or_default());
+    for session in std::fs::read_dir(sessions).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(session.path()).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.ends_with("log.jsonl") {
+                let log = std::fs::read(&path).unwrap_or_default();
+                doing.push_str(&format!("{}:\n{}\n", path.display(), tail(&log)));
+            }
+        }
+    }
+    doing
+}
+
+/// The only session as `aw --resume last` finds it, with one more message:
+/// what the model is sent.
+fn resumed_with(home: &TestHome, fake: &FakeAnthropic, messages: &str) -> String {
+    fake.push([Reply::fixture("done")]);
+    let id = only_session(home);
+    let mut aw = spawn(home, &["--resume", "last"]);
+    expect(&mut aw, &format!("resumed session {id}, {messages}"));
+    expect(&mut aw, PROMPT);
+    aw.send("go on\r").unwrap();
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+    fake.requests().last().unwrap().transcript()
+}
+
+#[test]
+fn closing_the_terminal_at_a_gate_question_declines_it_and_ends_the_saved_session() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
+    example(&home, &fake, "");
+    home.trust();
+    home.write("notes.txt", "secret notes\n");
+    let mut aw = Window::open(&home, &[]);
+    expect(&mut aw.session, PROMPT);
+    aw.session.send("read my notes\r").unwrap();
+    expect(&mut aw.session, "Allow read_file?");
+    expect(&mut aw.session, ASKING);
+    assert_eq!(aw.close(), 0, "as at the end of input");
+    assert_eq!(fake.requests().len(), 1, "the model is not asked again");
+
+    let sent = resumed_with(&home, &fake, "3 messages");
+    assert!(sent.contains(r#"user: text "read my notes""#), "{sent}");
+    assert!(sent.contains("tool_result error"), "the call has a result: {sent}");
+    assert!(!sent.contains("secret notes"), "the tool did not run: {sent}");
+}
+
+#[test]
+fn closing_the_terminal_at_a_step_approval_declines_it_and_ends_the_chat() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
+    example(&home, &fake, "");
+    let writable = manifest(&home);
+    home.write(
+        "aw.toml",
+        &edit(&writable, FS_GRANT, &FS_GRANT.replace("\"rw\"", "\"ro\"")),
+    );
+    home.trust();
+    home.write("notes.txt", "notes\n");
+    let mut aw = Window::open(&home, &[]);
+    expect(&mut aw.session, PROMPT);
+    aw.session.send("read my notes\r").unwrap();
+    expect(&mut aw.session, "Allow read_file?");
+    expect(&mut aw.session, "path = \"notes.txt\"");
+    home.write("aw.toml", &writable);
+    // A `SIGHUP` with the terminal still there is a reload.
+    aw.signal("-HUP");
+    let steps = steps_until(&mut aw.session, &fake, "These changes widen what the agent can do");
+    expect(&mut aw.session, "Apply?");
+    assert_eq!(aw.close(), 0);
+    assert_eq!(fake.requests().len(), steps, "the model is not asked again");
+}
+
+#[test]
+fn closing_the_terminal_during_a_turn_stops_the_turn_and_ends_the_saved_session() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("done").after(Duration::from_secs(60))]);
+    example(&home, &fake, "");
+    home.trust();
+    let mut aw = Window::open(&home, &[]);
+    expect(&mut aw.session, PROMPT);
+    aw.session.send("take your time\r").unwrap();
+    expect(&mut aw.session, "\x1b[2K› ");
+    let deadline = Instant::now() + EXPECT_TIMEOUT;
+    while fake.requests().is_empty() {
+        assert!(Instant::now() < deadline, "the model was never asked");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(aw.close(), 0);
+
+    let sent = resumed_with(&home, &fake, "1 message");
+    assert!(sent.contains(r#"user: text "take your time""#), "{sent}");
+}
+
+#[test]
+fn closing_the_terminal_at_the_prompt_ends_the_chat() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([]);
+    example(&home, &fake, "");
+    home.trust();
+    let mut aw = Window::open(&home, &[]);
+    expect(&mut aw.session, PROMPT);
+    assert_eq!(aw.close(), 0);
+    only_session(&home);
+}
+
+#[test]
+fn closing_the_terminal_at_a_question_of_a_one_shot_run_ends_it_with_an_error() {
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes")]);
+    example(&home, &fake, "");
+    home.trust();
+    let mut aw = Window::open(&home, &["-p", "read my notes"]);
+    expect(&mut aw.session, "Allow read_file?");
+    assert_eq!(aw.close(), 2, "nobody can answer: AW0501");
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn closing_the_terminal_at_a_setup_picker_ends_aw_with_nothing_saved() {
+    let home = TestHome::new();
+    let mut aw = Window::open(&home, &["init"]);
+    expect(&mut aw.session, "Model provider");
+    expect(&mut aw.session, "OpenAI");
+    assert_eq!(aw.close(), 1, "AW0226");
+    assert!(!home.aw_home().join("manifests").exists());
+}
+
+#[test]
+fn a_chat_with_stdin_from_dev_tty_is_not_taken_for_one_whose_terminal_is_closed() {
+    // As a git hook or an install script starts aw. macOS' `poll` calls this
+    // open terminal invalid.
+    let home = TestHome::new();
+    let fake = FakeAnthropic::start([Reply::fixture("read_notes"), Reply::fixture("done")]);
+    example(&home, &fake, "");
+    home.trust();
+    home.write("notes.txt", "notes\n");
+    let aw = command_untrusted(&home, &[], &[]);
+    let mut shell = std::process::Command::new("/bin/sh");
+    shell
+        .args(["-c", r#"exec "$0" < /dev/tty"#])
+        .arg(aw.get_program())
+        .env_clear()
+        .envs(aw.get_envs().filter_map(|(name, value)| Some((name, value?))))
+        .current_dir(home.work_dir());
+    let mut aw = Session::spawn(shell).unwrap();
+    aw.set_expect_timeout(Some(EXPECT_TIMEOUT));
+    expect(&mut aw, PROMPT);
+    aw.send("read my notes\r").unwrap();
+    answer(&mut aw, "Allow read_file?", "y");
+    expect(&mut aw, "Done.");
+    expect(&mut aw, PROMPT);
+    aw.send("\x04").unwrap();
+    assert_eq!(exit_code(&mut aw), 0);
+    assert_eq!(fake.requests().len(), 2);
 }

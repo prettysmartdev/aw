@@ -11,6 +11,9 @@
 //! Ctrl-C during a tool call stops it: its result is `[interrupted by the
 //! user]`, the later calls of the same message are recorded as not run
 //! without starting, and the turn ends as an interrupted completion does.
+//! Ctrl-C between two completions, as at the question whether to apply a
+//! manifest change after a step, ends the turn the same way: no request is
+//! prepared and the model is not asked again.
 //! When the model's events end without a stop, the turn fails: what arrived
 //! is kept, and none of its tool calls run.
 //! Live progress goes to the output stack only, never into the conversation.
@@ -41,6 +44,7 @@ use std::ops::ControlFlow;
 
 use aw::prelude::*;
 use aw::{Conversation, ToolOutcome, ToolRefusal, context, driver, input, model, output, terminal, tools};
+use futures::FutureExt;
 use serde::Deserialize;
 
 /// The driver's config.
@@ -175,7 +179,10 @@ impl Loop {
     /// Completes and runs tools until the model answers without tool calls.
     async fn turn(&self, queued: Queued, reload: Reload) -> Result<(), Failure> {
         for _ in 0..self.max_steps {
-            let req = request().await?;
+            let Some(req) = unless_interrupted(interrupted, request).await? else {
+                render_interrupted().await?;
+                return Ok(());
+            };
             let completion = driver::render(complete(req.clone())).await.map_err(|error| Failure {
                 // The output stack saw the completion fail in its stream.
                 error,
@@ -248,6 +255,33 @@ where
 async fn request() -> aw::Result<Request> {
     let tools = tools::list().await?;
     context::prepare(Request::new(Conversation::load().into_messages()).with_tools(tools)).await
+}
+
+/// What `request` makes for the next completion; none when the user stopped
+/// the turn, before it starts or while it runs. A request is not even
+/// prepared for a stopped turn: a context hook may ask a model to do it.
+async fn unless_interrupted<F: Future<Output = aw::Result<Request>>>(
+    interrupted: impl Fn() -> bool,
+    request: impl FnOnce() -> F,
+) -> aw::Result<Option<Request>> {
+    if interrupted() {
+        return Ok(None);
+    }
+    let req = request().await?;
+    Ok((!interrupted()).then_some(req))
+}
+
+/// Whether the user stopped the turn with Ctrl-C, without waiting.
+fn interrupted() -> bool {
+    terminal::interrupted().now_or_never().is_some()
+}
+
+/// Shows the output stack that the user stopped the turn, as it sees a
+/// completion they stop: a stream that ends without a stop.
+async fn render_interrupted() -> aw::Result<()> {
+    // Kept open, so the interrupt ends the stream and not the model.
+    let (_model, events) = Events::channel();
+    driver::render(events).await.map(drop)
 }
 
 /// The model's events for `req`, starting at once so the output hook shows
@@ -371,6 +405,24 @@ mod tests {
 
     fn offered() -> Request {
         Request::new(Vec::new()).with_tools([ToolSpec::without_args("read_file", "Reads a file.")])
+    }
+
+    #[test]
+    fn a_stopped_turn_makes_no_request() {
+        // Stopped before the request is prepared, while it is, and never.
+        for (stops_at, prepared, made) in [(0, false, false), (1, true, false), (2, true, true)] {
+            let looks = std::cell::Cell::new(0);
+            let asked = std::cell::Cell::new(false);
+            let request = finish(unless_interrupted(
+                || looks.replace(looks.get() + 1) >= stops_at,
+                || {
+                    asked.set(true);
+                    ready(Ok(offered()))
+                },
+            ))
+            .unwrap();
+            assert_eq!((asked.get(), request.is_some()), (prepared, made), "{stops_at}");
+        }
     }
 
     #[test]

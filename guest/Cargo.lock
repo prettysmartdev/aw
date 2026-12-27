@@ -44,6 +44,7 @@ name = "aw-driver-default"
 version = "0.2.0"
 dependencies = [
  "aw-sdk",
+ "futures",
  "serde",
  "serde_json",
 ]

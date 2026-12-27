@@ -1,8 +1,8 @@
-//! The service, over HTTP: a `begin` is never sent again after a failure, an
-//! `end` until it is acknowledged.
+//! The service, over HTTP: a `begin` and a request for the history are never
+//! sent again after a failure, an `end` until it is acknowledged.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::pin::pin;
 use std::time::{Duration, Instant};
 
@@ -74,8 +74,13 @@ impl fmt::Display for Failure {
 }
 
 impl Service {
-    pub(crate) fn new(url: &str, token: Option<Secret<String>>, timeout_ms: u64) -> Result<Self, String> {
-        check_url(url, token.is_some())?;
+    pub(crate) fn new(
+        url: &str,
+        token: Option<Secret<String>>,
+        plain_http_host: Option<&str>,
+        timeout_ms: u64,
+    ) -> Result<Self, String> {
+        check_url(url, token.is_some(), plain_http_host)?;
         Ok(Self {
             url: url.trim_end_matches('/').to_string(),
             token,
@@ -122,6 +127,42 @@ impl Service {
         )
     }
 
+    /// The error for a request to the model that was not made, because the
+    /// history it should start with was not given.
+    fn no_history(&self, reason: &Failure) -> String {
+        format!("the journal at {} did not give the history: {reason}", self.url)
+    }
+
+    /// The error for a history that was given but cannot be read.
+    pub(crate) fn unreadable_history(&self, reason: &str) -> String {
+        format!(
+            "the history the journal at {} gave cannot be read by this aw: {}",
+            self.url,
+            self.shown(reason)
+        )
+    }
+
+    /// Asks for the conversation before this run, as the service sends it.
+    /// The error is a whole message.
+    pub(crate) async fn history(&self) -> Result<Vec<u8>, String> {
+        let request = http::Request::get(format!("{}/v1/history", self.url));
+        let answer = async {
+            self.send(request)
+                .await?
+                .bytes()
+                .await
+                .map_err(|error| self.unsent(error))
+        };
+        self.within(self.timeout, answer)
+            .await
+            .map_err(|failure| self.no_history(&failure))
+    }
+
+    /// The failure of a request that got no whole answer.
+    fn unsent(&self, error: http::HttpError) -> Failure {
+        Failure::Unsent(self.shown(&error.to_string()))
+    }
+
     /// `said`, which has something the service sent, as an error shows it.
     fn shown(&self, said: &str) -> String {
         without_token(said, self.token.as_ref())
@@ -129,8 +170,15 @@ impl Service {
 
     /// Asks whether a call may run. The error is a whole message.
     pub(crate) async fn begin(&self, body: Vec<u8>) -> Result<Begun, String> {
+        let answer = async {
+            self.post("begin", body)
+                .await?
+                .bytes()
+                .await
+                .map_err(|error| self.unsent(error))
+        };
         let answer = self
-            .within(self.timeout, self.post("begin", body))
+            .within(self.timeout, answer)
             .await
             .map_err(|failure| self.not_begun(&failure.to_string()))?;
         read_answer(&answer).map_err(|reason| self.not_begun(&self.shown(&reason)))
@@ -169,25 +217,25 @@ impl Service {
         }
     }
 
-    /// Sends `body` to a function of the service and returns what a success
-    /// says.
-    async fn post(&self, function: &str, body: Vec<u8>) -> Result<Vec<u8>, Failure> {
-        let mut request = http::Request::post(format!("{}/v1/calls/{function}", self.url))
+    /// Sends `body` to a function for calls and returns what a success says.
+    async fn post(&self, function: &str, body: Vec<u8>) -> Result<http::Body, Failure> {
+        let request = http::Request::post(format!("{}/v1/calls/{function}", self.url))
             .header("content-type", "application/json")
-            .header("accept", "application/json");
+            .body(body);
+        self.send(request).await
+    }
+
+    /// Sends `request` with the token and returns what a success says.
+    async fn send(&self, request: http::Request) -> Result<http::Body, Failure> {
+        let mut request = request.header("accept", "application/json");
         if let Some(token) = &self.token {
             request = request.header("authorization", format!("Bearer {}", token.expose()));
         }
-        let unsent = |error: http::HttpError| Failure::Unsent(self.shown(&error.to_string()));
-        let response = request.body(body).send().await.map_err(unsent)?;
+        let response = request.send().await.map_err(|error| self.unsent(error))?;
         let status = response.status();
         let mut body = response.into_body();
         if (200..300).contains(&status) {
-            return if function == "end" {
-                Ok(Vec::new())
-            } else {
-                body.bytes().await.map_err(unsent)
-            };
+            return Ok(body);
         }
         // Why it refused is worth a wait, but its status alone will do.
         let mut said = Vec::new();
@@ -258,6 +306,43 @@ fn read_answer(body: &[u8]) -> Result<Begun, String> {
     }
 }
 
+/// One host and port. Two are equal when the host's `http` grants take them
+/// for the same: letter case aside, but as written otherwise, so a name with
+/// a trailing dot, or another spelling of an address, is another host.
+#[derive(Debug, PartialEq)]
+struct HostPort {
+    /// A name or an address, lowercase, with the brackets of an IPv6 one.
+    host: String,
+    port: u16,
+}
+
+impl HostPort {
+    /// Reads `host:port`, or `host` alone where there is a `default_port`.
+    /// `None` for anything else, such as a pattern, user information or a
+    /// name that ends in a dot.
+    fn parse(text: &str, default_port: Option<u16>) -> Option<Self> {
+        let (host, port) = match text.rsplit_once(':') {
+            // Inside brackets the colon is the address's own.
+            Some((host, port)) if !port.contains(']') => {
+                // `u16` would also take `+80` and `0080`.
+                let plain = !port.starts_with('0') && port.bytes().all(|byte| byte.is_ascii_digit());
+                (host, port.parse().ok().filter(|_| plain)?)
+            }
+            _ => (text, default_port?),
+        };
+        let valid = match host.strip_prefix('[') {
+            Some(v6) => v6.strip_suffix(']').is_some_and(|v6| v6.parse::<Ipv6Addr>().is_ok()),
+            None => host.split('.').all(|label| {
+                !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            }),
+        };
+        valid.then(|| Self {
+            host: host.to_ascii_lowercase(),
+            port,
+        })
+    }
+}
+
 /// Why an answer with this `action` is refused.
 pub(crate) fn not_known(action: &str) -> String {
     format!(
@@ -267,9 +352,18 @@ pub(crate) fn not_known(action: &str) -> String {
 }
 
 /// Checks that `url` is one the protocol's paths can be added to and that a
-/// token may be sent to it: over `https`, or on this machine
-/// (`security.md` rule 4).
-fn check_url(url: &str, token: bool) -> Result<(), String> {
+/// token may be sent to it: over `https`, on this machine, or over plain
+/// `http` to exactly `plain_http_host` (`security.md` rule 4). That key only
+/// lifts this refusal: whether the hook reaches the host is for its grants.
+fn check_url(url: &str, token: bool, plain_http_host: Option<&str>) -> Result<(), String> {
+    let plain_http_host = plain_http_host
+        .map(|text| {
+            // The text is not repeated: it may hold a password.
+            HostPort::parse(text, None).ok_or(
+                "`plain_http_host` must be exactly one host and port, such as `journal.internal:7071`: no scheme, path, user information, pattern or list",
+            )
+        })
+        .transpose()?;
     let (plain, rest) = match url.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (false, rest),
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => (true, rest),
@@ -289,12 +383,18 @@ fn check_url(url: &str, token: bool) -> Result<(), String> {
         None => authority.split(':').next().unwrap_or_default(),
     };
     let local = host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    if token && plain && !local {
-        return Err(format!(
-            "`token` is not sent over plain `http` to another machine: use an `https` URL instead of `{url}`"
-        ));
+    if !token || !plain || local {
+        return Ok(());
     }
-    Ok(())
+    match plain_http_host {
+        None => Err(format!(
+            "`token` is not sent over plain `http` to another machine: use an `https` URL instead of `{url}`"
+        )),
+        Some(named) if HostPort::parse(authority, Some(80)).as_ref() == Some(&named) => Ok(()),
+        Some(HostPort { host, port }) => Err(format!(
+            "`token` is not sent over plain `http` to another machine than `plain_http_host`, which is `{host}:{port}`: use an `https` URL instead of `{url}`, or name its host and port there"
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -309,16 +409,133 @@ mod tests {
             "http://localhost:7071/runs/",
             "HTTP://[::1]:7071",
         ] {
-            assert_eq!(check_url(url, true), Ok(()), "{url}");
+            assert_eq!(check_url(url, true, None), Ok(()), "{url}");
         }
         for url in ["http://10.0.0.5:7071", "http://127.evil.example", "http://journal"] {
-            assert_eq!(check_url(url, false), Ok(()), "{url}");
+            assert_eq!(check_url(url, false, None), Ok(()), "{url}");
             assert_eq!(
-                check_url(url, true),
+                check_url(url, true, None),
                 Err(format!(
                     "`token` is not sent over plain `http` to another machine: use an `https` URL instead of `{url}`"
                 ))
             );
+        }
+    }
+
+    #[test]
+    fn a_token_goes_over_plain_http_to_exactly_the_host_that_is_named() {
+        for (named, url) in [
+            ("journal.internal:7071", "http://journal.internal:7071"),
+            ("journal.internal:7071", "HTTP://journal.internal:7071/runs/"),
+            // A name has no letter case, as in a grant.
+            ("Journal.internal:7071", "http://journal.INTERNAL:7071"),
+            ("journal:80", "http://journal"),
+            ("journal:80", "http://journal:80/"),
+            ("10.0.0.5:7071", "http://10.0.0.5:7071"),
+            ("[fd00::5]:7071", "http://[FD00::5]:7071"),
+            ("[fd00::5]:80", "http://[fd00::5]"),
+        ] {
+            assert_eq!(check_url(url, true, Some(named)), Ok(()), "{named} {url}");
+            assert!(check_url(url, true, None).is_err(), "{url}");
+        }
+        for (named, url) in [
+            // Another host, or one that only begins or ends the same.
+            ("journal.internal:7071", "http://other.internal:7071"),
+            ("journal.internal:7071", "http://journal.internal.evil.example:7071"),
+            ("journal.internal:7071", "http://evil.journal.internal:7071"),
+            ("journal.internal:7071", "http://journal:7071"),
+            // Another port, also the one a URL has without saying so.
+            ("journal.internal:7071", "http://journal.internal:7072"),
+            ("journal.internal:7071", "http://journal.internal"),
+            ("journal.internal:443", "http://journal.internal"),
+            // The host's grants tell these apart too.
+            ("journal.internal:7071", "http://journal.internal.:7071"),
+            ("journal.internal:7071", "http://10.0.0.5:7071"),
+            ("10.0.0.5:7071", "http://journal.internal:7071"),
+            ("10.0.0.5:7071", "http://10.0.0.05:7071"),
+            ("[fd00::5]:7071", "http://[fd00:0::5]:7071"),
+            // What is not a host and port matches nothing.
+            ("journal.internal:7071", "http://journal.internal:07071"),
+            ("journal.internal:7071", "http://journal.internal:+7071"),
+            ("journal.internal:80", "http://journal.internal:"),
+            ("journal.internal:7071", "http://journal.internal:7071:7071"),
+            ("journal.internal:7071", "http://journal.internal:7071\\evil.example"),
+            ("[fd00::5]:80", "http://[fd00::5]evil.example"),
+        ] {
+            assert_eq!(
+                check_url(url, true, Some(named)),
+                Err(format!(
+                    "`token` is not sent over plain `http` to another machine than `plain_http_host`, which is `{named}`: use an `https` URL instead of `{url}`, or name its host and port there"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn naming_a_plain_http_host_changes_nothing_else() {
+        let named = Some("journal.internal:7071");
+        for url in [
+            "https://other.example",
+            "http://127.0.0.1:7071",
+            "http://localhost",
+            "http://[::1]:1",
+        ] {
+            assert_eq!(check_url(url, true, named), Ok(()), "{url}");
+        }
+        // No token, nothing to protect.
+        assert_eq!(check_url("http://other.example", false, named), Ok(()));
+        assert_eq!(
+            check_url("http://me:pw@journal.internal:7071", true, named),
+            Err("`url` must have no user information, query or fragment; a secret goes in `token`".to_string())
+        );
+    }
+
+    #[test]
+    fn a_plain_http_host_is_one_host_and_port() {
+        for named in [
+            "",
+            " ",
+            ":7071",
+            "journal.internal",
+            "journal.internal:",
+            "journal.internal:0",
+            "journal.internal:07071",
+            "journal.internal:+7071",
+            "journal.internal:65536",
+            "journal.internal:http",
+            "journal.internal:*",
+            "*:7071",
+            "*.internal:7071",
+            "journal.internal.:7071",
+            ".internal:7071",
+            "journal..internal:7071",
+            " journal.internal:7071",
+            "journal.internal:7071 ",
+            "http://journal.internal:7071",
+            "journal.internal:7071/",
+            "journal.internal/runs:7071",
+            "me:pw@journal.internal:7071",
+            "journal.internal:7071,other.internal:7071",
+            "journal.internal:7071 other.internal:7071",
+            "[\"journal.internal:7071\"]",
+            "journal.internal:7071?x",
+            "journal.internal:7071#x",
+            "j\u{f6}urnal.internal:7071",
+            "fd00::5:7071",
+            "[fd00::5]",
+            "[fd00::5:7071",
+            "[fd00::5%eth0]:7071",
+            "[journal.internal]:7071",
+            "[10.0.0.5]:7071",
+        ] {
+            // Whatever the URL is, and with or without a token.
+            for (url, token) in [("http://journal.internal:7071", true), ("https://h", false)] {
+                assert_eq!(
+                    check_url(url, token, Some(named)),
+                    Err("`plain_http_host` must be exactly one host and port, such as `journal.internal:7071`: no scheme, path, user information, pattern or list".to_string()),
+                    "{named}"
+                );
+            }
         }
     }
 
@@ -329,15 +546,15 @@ mod tests {
             ("ftp://h", "`url` must start with `https://` or `http://`"),
             ("https:///v1", "`url` has no host"),
         ] {
-            assert_eq!(check_url(url, false), Err(reason.to_string()), "{url}");
+            assert_eq!(check_url(url, false, None), Err(reason.to_string()), "{url}");
         }
         for url in ["https://me:pw@h", "https://h/?run=1", "https://h#x"] {
             assert_eq!(
-                check_url(url, false),
+                check_url(url, false, None),
                 Err("`url` must have no user information, query or fragment; a secret goes in `token`".to_string())
             );
         }
-        let service = Service::new("https://h/base/", None, 1).ok().unwrap();
+        let service = Service::new("https://h/base/", None, None, 1).ok().unwrap();
         assert_eq!(service.url(), "https://h/base");
     }
 
@@ -345,7 +562,7 @@ mod tests {
     fn a_tag_is_that_of_one_url_and_token() {
         let tag = |url: &str, token: Option<&str>| {
             let token = token.map(|token| Secret::new(token.to_string()));
-            Service::new(url, token, 1).ok().unwrap().tag()
+            Service::new(url, token, None, 1).ok().unwrap().tag()
         };
         // printf 'aw-journal service tag, version 1\0https://h\0t' | openssl dgst -sha256 -binary | head -c 16 | base64
         assert_eq!(tag("https://h", Some("t")), "2P8pZ2cAcajGovZiDucz4A");
@@ -380,7 +597,7 @@ mod tests {
     #[test]
     fn no_text_of_the_service_shows_the_token() {
         for token in ["t0k3n", r#"t0"k3'n\"#, r#"t0k3n""#] {
-            let service = Service::new("https://h", Some(Secret::new(token.to_string())), 1)
+            let service = Service::new("https://h", Some(Secret::new(token.to_string())), None, 1)
                 .ok()
                 .unwrap();
             let json = |value: &str| serde_json::to_string(value).unwrap();
@@ -400,6 +617,15 @@ mod tests {
             let reason = crate::wire::read_events(&output).err().unwrap();
             let error = service.unreadable(token, &reason);
             assert!(!error.contains("t0"), "{error}");
+            let history = format!(r#"{{"messages":[{{"role":{},"parts":[]}}]}}"#, json(token));
+            let reason = crate::wire::read_history(history.as_bytes()).err().unwrap();
+            let shown = service.unreadable_history(&reason);
+            assert!(
+                shown.starts_with(
+                    "the history the journal at https://h gave cannot be read by this aw: unknown variant `<redacted>`"
+                ),
+                "{shown}"
+            );
             assert!(
                 error.contains("has for <redacted> cannot") && error.contains("unknown variant `<redacted>`"),
                 "{error}"
