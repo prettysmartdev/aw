@@ -17,7 +17,7 @@ The service decides and the component obeys: it never compares inputs or judges 
 
 ## Requests
 
-Version 1 has three requests: two about calls, each a `POST` with a JSON body, and a `GET` for the history, which only a hook with `history = true` sends. The hook's `url` comes before the path, so `https://journal.example/aw` gives `https://journal.example/aw/v1/calls/begin`. With a `token` in the hook's config, every request carries `Authorization: Bearer <token>`. The token is also what tells the service which run is asking: aw sends no other name for it. Redirects are not followed.
+Version 1 has three requests: two about calls, each a `POST` with a JSON body, and a `GET` for the history, which only a hook with `history = true` sends. The hook's `url` comes before the path, so `https://journal.example/aw` gives `https://journal.example/aw/v1/calls/begin`. With a `token` in the hook's config, every request carries `Authorization: Bearer <token>`. The token is also what tells the service which run is asking: aw sends no other name for it. aw sends the token over plain `http` only to its own machine, or, unencrypted, to the one host the hook's [`plain_http_host`](03-manifests.md#restarting-a-killed-run) names. Redirects are not followed.
 
 In the bodies of the two `POST`s `kind` is `"model"` or `"tool"`, and `key` names the call within its run. Take the two together: a key belongs to its kind.
 

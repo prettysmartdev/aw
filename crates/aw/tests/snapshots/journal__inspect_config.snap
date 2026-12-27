@@ -4,8 +4,9 @@ expression: "&text[start..end]"
 ---
   config
     url  a string  required  Where the service listens, such as `http://[REGISTRY]`. Its host and port must be granted in `permissions.http`.
-    token  a string or a secret { env = "NAME" }  secret  A secret sent as `Authorization: Bearer` with every request, which also tells the service which run this is. It needs an `https` URL, or one on this machine.
+    token  a string or a secret { env = "NAME" }  secret  A secret sent as `Authorization: Bearer` with every request, which also tells the service which run this is. It needs an `https` URL, one on this machine, or the one `plain_http_host` names.
       e.g. token = { env = "NAME" }
+    plain_http_host  a string  The one host and port, such as `journal.internal:7071`, to which the token may be sent over plain `http`, unencrypted: anyone on the network path can read it, and with it the run's journal. For a private network only; prefer an `https` URL. It grants nothing.
     record  a list, each item one of "model", "tools"  [default: ["model", "tools"]]  Which calls are recorded and replayed; the others pass through.
       e.g. record = ["model", "tools"]
     history  true or false  [default: false]  Whether each request to the model starts with the messages the service has from before this run, ahead of this session's own.
