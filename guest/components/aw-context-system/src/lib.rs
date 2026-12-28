@@ -5,7 +5,7 @@
 //! ```toml
 //! [[hook]]
 //! name = "project"
-//! source = "aw:context-system@0.2"
+//! source = "aw:context-system@0.3"
 //! config = { file = "AGENTS.md", required = false }
 //! permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }
 //! ```

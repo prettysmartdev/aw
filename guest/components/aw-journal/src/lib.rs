@@ -10,7 +10,7 @@
 //! ```toml
 //! [[hook]]
 //! name = "journal"
-//! source = "aw:journal@0.2"
+//! source = "aw:journal@0.3"
 //! config = { url = "http://127.0.0.1:7071", token = { env = "JOURNAL_TOKEN" } }
 //! permissions = { http = ["127.0.0.1:7071"], schemes = ["http"] }
 //! ```

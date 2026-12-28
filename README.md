@@ -16,6 +16,7 @@ If you want an agent that does something weird (talks to one specific internal A
 - A model router that answers easy turns with a local model, and passes hard ones to a strong one.
 - A gate that asks a decision model whether a tool call is safe and only prompts you when it is unsure.
 - A plan mode that allows only reading except for one file.
+- A run that survives a kill: every model and tool call is recorded with a service you run, and replayed when the run starts again.
 - A context filter that shows the model 10 random tools from your MCP list, just for chaos.
 
 ## Install
@@ -60,14 +61,14 @@ manifest = 1
 [[hook]]
 name = "claude"
 kind = "model"
-source = "aw:model-anthropic@0.2"
+source = "aw:model-anthropic@0.3"
 config = { model = "<model-id>", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 
 [[hook]]
 name = "files"
 kind = "tools"
-source = "aw:tools-fs@0.2"
+source = "aw:tools-fs@0.3"
 permissions.fs = [{ host = "{cwd}", mode = "rw" }]
 ```
 
@@ -132,6 +133,9 @@ aw add target/wasm32-wasip3/release/tickets.wasm   # add to your manifest, grant
 aw                  chat with the default agent
 aw run <name>       chat with ~/.aw/manifests/<name>.toml
 aw run -p "..."     one-shot, prints the answer
+aw --resume last    carry on the last session here
+aw --fork           keep the agent's manifest edits in a new manifest
+aw ls               list named manifests, or sessions to resume
 aw init / add       create a manifest / add a component to one
 aw check            validate a manifest, list every grant
 aw inspect <c>      show a component's hook kinds, imports and requested permissions

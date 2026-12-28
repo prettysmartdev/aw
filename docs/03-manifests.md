@@ -9,13 +9,13 @@ manifest = 1
 [[hook]]
 name = "fs"
 kind = "tools"
-source = "aw:tools-fs@0.2"
+source = "aw:tools-fs@0.3"
 permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
 
 [[hook]]
 name = "anthropic"
 kind = "model"
-source = "aw:model-anthropic@0.2"
+source = "aw:model-anthropic@0.3"
 config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 permissions = { http = ["api.anthropic.com:443"] }
 limits = { memory_mb = 128, call_timeout_ms = 60000 }
@@ -81,7 +81,7 @@ An unknown `osc` or `program_status` value or placeholder is [AW0145](08-error-r
 
 A hook names its component with exactly one of `source` and `path`; either must be a WASI 0.3 component built for `wasm32-wasip3`.
 
-- `aw:tools-fs@0.2` is shorthand for `oci://ghcr.io/prettysmartdev/aw-tools-fs:0.2`. Each release publishes its components at their full version (`0.2.0`) and at their series (`0.2`), which moves to the latest patch release.
+- `aw:tools-fs@0.3` is shorthand for `oci://ghcr.io/prettysmartdev/aw-tools-fs:0.3`. Each release publishes its components at their full version (`0.3.0`) and at their series (`0.3`), which moves to the latest patch release.
 - aw fetches a registry component the first time a manifest needs it, pins its digest in the lock file and caches it under the aw home's cache, shared by every manifest. Later runs use the cache and need no network. `aw update` fetches the tag again and pins whatever it names now.
 - Private registries need a token in `AW_REGISTRY_AUTH`; see [Capabilities and limits](04-capabilities-and-limits.md#fetching).
 
@@ -171,7 +171,7 @@ aw also ships components that are not defaults; add them as hooks. [`examples/`]
 [[hook]]
 name = "cargo"
 kind = "tools"
-source = "aw:tools-shell@0.2"
+source = "aw:tools-shell@0.3"
 config = { program = ["cargo"] }
 permissions = { process = ["cargo"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
 limits = { call_timeout_ms = 600000 }
@@ -194,7 +194,7 @@ The model then calls `cargo` with `{"args": ["build", "--release"]}`. A program 
 ```toml
 [[hook]]
 name = "project"
-source = "aw:context-system@0.2"
+source = "aw:context-system@0.3"
 config = { file = "AGENTS.md", required = false }
 permissions = { fs = [{ host = "{cwd}", mode = "ro" }] }
 ```
@@ -204,7 +204,7 @@ Add another entry for another prompt, such as one your team shares:
 ```toml
 [[hook]]
 name = "team-prompt"
-source = "aw:context-system@0.2"
+source = "aw:context-system@0.3"
 config = { file = "/home/me/prompts/team.md" }
 permissions = { fs = [{ host = "/home/me/prompts", mode = "ro" }] }
 ```
@@ -234,7 +234,7 @@ What a repository's `AGENTS.md` says is [untrusted input](04-capabilities-and-li
 ```toml
 [[hook]]
 name = "fetch"
-source = "aw:tools-fetch@0.2"
+source = "aw:tools-fetch@0.3"
 config = { allow = ["https://docs.rs/*", "https://*.github.com/*"], methods = ["GET"] }
 permissions = { http = ["docs.rs:443", "*.github.com:443"], fs = [{ host = "{cwd}", mode = "rw" }] }
 ```
@@ -263,12 +263,12 @@ In a manifest aw asks about before it runs (`./aw.toml`, or a path in `$AW_MANIF
 
 #### Restarting a killed run
 
-`aw-journal` records each model and tool call of a run with a small HTTP service that you run. If aw is killed, start it again with the same prompt: the calls that had finished are replayed from the service instead of being made again, and the run carries on from there. No finished answer is paid for twice, and no message that was sent is sent again.
+`aw-journal` records each model and tool call of a run with a small HTTP service that you run. If aw is killed, start it again with the same prompt: the calls that had finished are replayed from the service instead of being made again, and the run carries on from there. No answer the service has stored is paid for twice, and no message whose result it has stored is sent again.
 
 ```toml
 [[hook]]
 name = "journal"
-source = "aw:journal@0.2"
+source = "aw:journal@0.3"
 config = { url = "http://127.0.0.1:7071", token = { env = "JOURNAL_TOKEN" } }
 permissions = { http = ["127.0.0.1:7071"], schemes = ["http"] }
 ```
@@ -279,7 +279,7 @@ The service sees everything the model sees, so it is as sensitive as the convers
 - **One token for each `aw -p` run.** Model calls are numbered from 1 in each session, so the token is all that tells two runs apart. To restart a killed run, use its token again. For a new task, take a new token, or the service sees the first call ask for something else.
 - **Chats are recorded, but cannot be restarted from the journal.** It replays calls, not the lines you typed, and a call you stopped with Ctrl-C has no result in it. After you stop a model answer that has stalled, the next model call may also take the next number, so the numbers need not match in a second session. To carry on a chat, use [`aw --resume`](07-command-reference.md#aw-run), or start a new session that [carries it on](#carrying-a-conversation-on).
 - **What you see.** A replayed tool call says so on its line, after the status it had: `ok (replayed, 0.0s)` or `failed (exit 101, replayed, 0.0s)`. A replayed answer appears at once. The gates judge a replayed call like any other, so a restarted run needs the same approvals.
-- **A call that was cut off.** When a call was running as aw was killed, nobody knows whether it did its work. The service decides by the tool's [effect](05-writing-hooks.md#saying-whether-a-call-can-be-repeated): one that only reads can run again, and for one such as a shell command the model is told that it may have taken effect, and to check first.
+- **A call that was cut off.** When a call was running as aw was killed, nobody knows whether it did its work. The service decides by the tool's [effect](05-writing-hooks.md#saying-whether-a-call-can-be-repeated): one that only reads can run again, one that says a repeat leaves the same result, such as `write_file`, can run again unless another tool call finished after it began, and for one such as a shell command the model is told that it may have taken effect, and to check first. [What the service decides](10-journal-protocol.md#what-the-service-decides) has the rules.
 - **A run without its journal stops.** If the service cannot be reached or refuses, the call does not run; if a result is refused or cannot be stored within `timeout_ms`, it is not used. When that happens around a tool call, the hook refuses every later call of the session, also if the service comes back, so `aw -p` ends with an error. The same happens when the hook itself fails during a tool call, for example over its memory limit. Start the run again with the same token.
 - **A session killed during a tool call cannot be resumed.** That is from just before the hook asks the service about the call until its result is stored, or, for a replayed call, taken over. The hook cannot tell what became of the call, so with [`aw --resume`](07-command-reference.md#aw-run) it refuses every call. A session ended with Ctrl-C while a tool runs may be refused in the same way, since the hook is not always told in time that the call is over. Start an `aw -p` run again instead, and a chat as a new session with a new token.
 - **End the old process before you start a run again elsewhere.** The service keeps the first result it gets for each call, so the attempts cannot overwrite each other, but it cannot stop a tool that is already running.
@@ -357,7 +357,7 @@ A reference is a table of exactly `env`, the variable's name, and optionally `fo
 [[hook]]
 name = "fetch"
 kind = "tools"
-source = "aw:tools-fetch@0.2"
+source = "aw:tools-fetch@0.3"
 config = { headers = { "api.github.com" = { Authorization = { env = "GH_TOKEN", format = "Bearer {}" } } } }
 permissions = { http = ["api.github.com:443"], fs = [{ host = "{cwd}", mode = "rw" }] }
 ```
@@ -389,7 +389,7 @@ A hook's `settings` table changes how one of its settings is exposed:
 ```toml
 [[hook]]
 name = "llm"
-source = "aw:model-anthropic@0.2"
+source = "aw:model-anthropic@0.3"
 config = { model = "claude-opus-5-5", api_key = { env = "ANTHROPIC_API_KEY" } }
 settings.model = { flag = false }                    # no --model
 settings.effort = { runtime = false, command = "e" } # fixed for the session; /e
@@ -463,7 +463,7 @@ remove = ["gate"]          # no default gate: tool calls are denied
 [[hook]]
 name = "context"
 replace = true             # the default context hook, with another prompt
-source = "aw:context-basic@0.2"
+source = "aw:context-basic@0.3"
 config = { system = "Answer in one sentence." }
 ```
 
@@ -558,7 +558,7 @@ To start aw with the default driver reloading only at the turn boundary, set `re
 name = "driver"
 replace = true
 kind = "driver"
-source = "aw:driver-default@0.2"
+source = "aw:driver-default@0.3"
 config = { reload = "next-turn" }
 ```
 
@@ -584,7 +584,7 @@ A hook granted `manifest = true` can change the manifest itself, through aw. `aw
 [[hook]]
 name = "manifest"
 kind = "tools"
-source = "aw:tools-manifest@0.2"
+source = "aw:tools-manifest@0.3"
 permissions = { manifest = true }
 ```
 

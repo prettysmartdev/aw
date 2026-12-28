@@ -268,11 +268,11 @@ mod tests {
 
     #[test]
     fn the_shorthand_names_aw_components_on_ghcr() {
-        let reference = parse("aw:model-anthropic@0.2");
+        let reference = parse("aw:model-anthropic@0.3");
         assert_eq!(reference.registry, "ghcr.io");
         assert_eq!(reference.repository, "prettysmartdev/aw-model-anthropic");
-        assert_eq!(reference.reference, Reference::Tag("0.2".into()));
-        assert_eq!(reference.to_string(), "ghcr.io/prettysmartdev/aw-model-anthropic:0.2");
+        assert_eq!(reference.reference, Reference::Tag("0.3".into()));
+        assert_eq!(reference.to_string(), "ghcr.io/prettysmartdev/aw-model-anthropic:0.3");
         assert!(!reference.is_loopback());
     }
 
