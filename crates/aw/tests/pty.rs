@@ -172,30 +172,36 @@ fn read_available(session: &mut Session, output: &mut Vec<u8>) -> bool {
 /// If aw has not exited within [`EXIT_TIMEOUT`] it is killed, and the test
 /// fails with the end of its output.
 fn exit_code(session: &mut Session) -> i32 {
+    exit_code_keeping(session, &mut Vec::new())
+}
+
+/// [`exit_code`], adding what aw writes to `output`. It asks for aw's status
+/// until the first answer other than still-alive and never again: that
+/// answer reaps aw, and asking once more fails with `ECHILD`.
+fn exit_code_keeping(session: &mut Session, output: &mut Vec<u8>) -> i32 {
     let deadline = Instant::now() + EXIT_TIMEOUT;
-    let mut output = Vec::new();
     let mut exited: Option<(WaitStatus, Instant)> = None;
     loop {
-        let eof = read_available(session, &mut output);
+        let eof = read_available(session, output);
         if exited.is_none() {
             match session.get_process().status() {
                 Ok(WaitStatus::StillAlive) => {}
                 Ok(status) => exited = Some((status, Instant::now())),
-                Err(error) => panic!("waiting for aw: {error}\n--- aw's last output:\n{}", tail(&output)),
+                Err(error) => panic!("waiting for aw: {error}\n--- aw's last output:\n{}", tail(output)),
             }
         }
         if let Some((status, at)) = exited {
             if eof || at.elapsed() > EOF_TIMEOUT {
                 return match status {
                     WaitStatus::Exited(_, code) => code,
-                    other => panic!("aw did not exit: {other:?}\n--- aw's last output:\n{}", tail(&output)),
+                    other => panic!("aw did not exit: {other:?}\n--- aw's last output:\n{}", tail(output)),
                 };
             }
         } else if Instant::now() > deadline {
             let _ = session.get_process_mut().kill(expectrl::Signal::SIGKILL);
             panic!(
                 "aw did not exit within {EXIT_TIMEOUT:?}; killed it\n--- aw's last output:\n{}",
-                tail(&output)
+                tail(output)
             );
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -2583,17 +2589,7 @@ fn with_terminal(home: &TestHome, settings: &str) {
 
 /// What aw wrote until it exited, after `seen`; its exit code.
 fn rest(session: &mut Session, seen: &mut Vec<u8>) -> i32 {
-    let deadline = Instant::now() + EXIT_TIMEOUT;
-    while !read_available(session, seen) && Instant::now() < deadline {
-        if matches!(session.get_process().status(), Ok(WaitStatus::Exited(..))) {
-            // The last of its output is still to be read.
-            std::thread::sleep(Duration::from_millis(50));
-            read_available(session, seen);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    exit_code(session)
+    exit_code_keeping(session, seen)
 }
 
 #[test]
