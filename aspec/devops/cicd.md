@@ -35,6 +35,34 @@ Lint and build jobs restore a Rust cache (`Swatinem/rust-cache`) for the host an
 ### Dependency audit
 `cargo deny --locked check advisories bans sources`, with `deny.toml`, on both workspaces' lock files: it fails on a known vulnerability, a yanked crate, an unmaintained direct dependency, a git dependency or a registry other than crates.io. An advisory is accepted only by an entry in `deny.toml` with its reason. The same command runs nightly, in the preflight of `make release` and in the release workflow's `verify` job, so a release is never the first to see it fail.
 
+## Self-hosted macOS runner (trial)
+GitHub's own macOS runners are short: jobs wait, and are cancelled when none comes. As a trial, this repository's macOS jobs may also run on one Apple silicon Mac its maintainer owns, managed by `scripts/mac-runner.sh` (`scripts/README.md`). No workflow is changed for the trial, and nothing in the repository depends on the Mac: with it off, jobs run on GitHub's runners as before.
+
+### Rules
+- **A job runs only in a VM, never on the Mac.** Each job gets a fresh macOS VM, cloned from the image and deleted when the job ends, so nothing a job writes reaches the next one.
+- **A runner is registered for one job.** It is a just-in-time runner: GitHub removes it after its job, and the script removes it if no job came. No long-lived runner is ever registered.
+- **The GitHub token stays in the Mac's keychain.** It is not written to a file, a log, a command line, the repository or a VM. The configuration a VM's runner starts with is good for that one runner; it reaches the VM on standard input and is in no image and no log.
+- **A VM cannot reach the local network.** Softnet drops a VM's traffic to private addresses, and to the Mac itself apart from DNS. Running without it (`MAC_RUNNER_NETWORK=nat`) is an explicit setting that `setup` and `status` report.
+- **Every download is checked.** Tart, Softnet and rustup-init against SHA-256 checksums pinned in the script; the runner against the checksum GitHub publishes with the release; the VM image by its digest, which Tart verifies. The runner's and the image's checksums come from where the files do, so they show corruption, not who built them.
+- **The service runs an installed copy of the script,** not the checkout, so a branch checked out on the Mac changes nothing that runs.
+
+### The tool
+The VMs run on Apple's Virtualization.framework through [Tart](https://github.com/openai/tart). Apple's own `container` runs Linux guests only. A helper of our own on the framework was weighed and rejected: it would have to rebuild what Tart already has, namely image distribution with digests, a command channel into the guest, packet filtering (the framework's NAT has no way to keep a guest off the local network) and unattended guest setup, which the framework offers only from macOS 27. Tart is maintained by OpenAI and licensed FSL-1.1-ALv2: source-available, free for internal use, with no limit on cores, and each version becomes Apache-2.0 after two years. It is pinned by version and checksum, and no part of aw links to it.
+
+### What risk is left
+GitHub advises against self-hosted runners on public repositories. The rules above narrow the risk; they do not remove it.
+- **Who can run code on the Mac.** Anyone with write access, by pushing a branch: that needs no approval. An outside contributor, once a maintainer approves their pull request's run. A pull request can change `runs-on` itself, so no workflow line keeps it off the Mac: read the diff of `.github/workflows/` before approving.
+- **The VM is the boundary.** A job that escapes the hypervisor has the Mac's account and the token in its keychain, which can change this repository's settings and rules. Keep nothing else on that account.
+- **A job has the internet.** It can send traffic from the Mac's address, and fill the VM's disk or use its CPU for as long as the job's timeout allows.
+- **The image is someone else's build.** VMs are cloned from Cirrus Labs' public macOS image, used by digest and replaced on `upgrade`. Its user and password are public and it runs without System Integrity Protection, which matters only inside the VM.
+- **Release builds.** With the shared `macos-latest` label, the release's macOS builds can land on the Mac. Their attestation is made on a GitHub runner and shows the workflow and the tag, not the machine that compiled: a compromised Mac, image or Tart could put its own binary into a release that verifies. Whether `release.yml` keeps the shared label is decided when the trial ends.
+
+### One-time setup
+- **Fork approval.** Settings > Actions > General > "Approval for running fork pull request workflows from contributors": choose **"Require approval for all external contributors"**. The default lets anyone with one merged pull request run without approval. `scripts/mac-runner.sh status` reads this setting and warns while it is anything else.
+- **Workflow permissions.** On the same page, keep "Read repository contents and packages permissions" and leave "Allow GitHub Actions to create and approve pull requests" off.
+- **Repository-level runners allowed.** In the organisation's Settings > Actions > General > Runners, this repository must be allowed to register self-hosted runners, or registration fails.
+- **The token.** A fine-grained personal access token for this repository only, with Administration: read and write and nothing else, stored with `scripts/mac-runner.sh token`. Delete it on GitHub when the trial ends.
+
 ## Release
 A release is prepared, then run with one command.
 
