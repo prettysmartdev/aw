@@ -5,11 +5,12 @@
 <p align="center">
   <a href="https://github.com/prettysmartdev/aw/actions/workflows/ci.yml"><img src="https://github.com/prettysmartdev/aw/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/prettysmartdev/aw/releases/latest"><img src="https://img.shields.io/github/v/release/prettysmartdev/aw?label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/status-beta-blue" alt="Status: beta">
 </p>
 
-# aw - agent-wasm
+# aw - hot-swappable agent harness
 
-`aw` is an agent harness where each part (the agent loop, model client, tools, context builder, etc.) is an individually sandboxed, hot-swappable component you can reorder, stack, or replace, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
+`aw` (agent-wasm) is an agent harness where each part (the agent loop, model client, tools, context builder, etc.) is an individually sandboxed, hot-swappable component you can reorder, stack, or replace, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
 
 aw is built on WebAssembly (WASI 0.3): see [how it works](#how-it-works).
 
