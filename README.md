@@ -173,7 +173,7 @@ The [documentation](docs/contents.md) is a set of guides to read in order:
 
 ## Project status
 
-The project is very early, and v0.1 was 85% vibecoded (with a lot of human review). It shouldn't be used for anything you care about. v0.2 had its first security audit, and its findings are fixed. Future versions will bring better and more efficient tests, more security reviews, and a more structured "agentic engineering" approach. The main first milestone will be getting to the point where aw can reliably used to build itself. After that, stabilizing the WIT interfaces, further reducing the size of the aw host binary, measuring a baseline of performance and planning improvements therein, and determining a good approach for managing 3rd party components safely. Please feel welcome to file issues, contribute, and send any feedback you may have!
+aw is in beta, and its interfaces can still change. v0.1 was 85% vibecoded (with a lot of human review). v0.2 had its first security audit, and its findings are fixed. Future versions will bring better and more efficient tests, more security reviews, and a more structured "agentic engineering" approach. The main first milestone will be getting to the point where aw can reliably used to build itself. After that, stabilizing the WIT interfaces, further reducing the size of the aw host binary, measuring a baseline of performance and planning improvements therein, and determining a good approach for managing 3rd party components safely. Please feel welcome to file issues, contribute, and send any feedback you may have!
 
 ## Release security
 
