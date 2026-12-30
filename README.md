@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/brand/aw-banner.svg" width="640" alt="aw: hot-swappable agent harness">
+</p>
+
 # aw - agent-wasm
 
 `aw` is an agent harness where each part (the agent loop, model client, tools, context builder, etc.) is an individually sandboxed, hot-swappable component you can reorder, stack, or replace, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
