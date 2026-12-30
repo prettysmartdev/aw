@@ -1,0 +1,45 @@
+# Re-runs `ci` on main when GitHub had no runner for a job, which otherwise
+# leaves main red with nothing wrong in it (aspec/devops/cicd.md).
+name: ci-retry
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  contents: read
+
+# One at a time for each `ci` run. The script counts the run's attempts, so
+# a second one never adds to the limit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.id }}
+
+jobs:
+  rerun:
+    name: Re-run jobs that never got a runner
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    # It waits for up to three re-runs, most of that for a runner.
+    timeout-minutes: 300
+    permissions:
+      contents: read # the script, and main's head
+      actions: write # re-run the failed jobs
+      checks: read # why a job did not start
+    steps:
+      - name: Checkout
+        # actions/checkout cannot fetch from a SHA-256 repository. For this
+        # event GITHUB_SHA is always a commit of main.
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Re-run the failed jobs if no runner took any of them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: scripts/ci-rerun-unacquired.sh "$GITHUB_REPOSITORY" "$RUN_ID"
