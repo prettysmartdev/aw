@@ -1,6 +1,16 @@
-# aw - agent-wasm
+<p align="center">
+  <img src="docs/assets/brand/aw-banner.svg" width="640" alt="aw: hot-swappable agent harness">
+</p>
 
-`aw` is an agent harness where each part (the agent loop, model client, tools, context builder, etc.) is an individually sandboxed, hot-swappable component you can reorder, stack, or replace, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
+<p align="center">
+  <a href="https://github.com/prettysmartdev/aw/actions/workflows/ci.yml"><img src="https://github.com/prettysmartdev/aw/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/prettysmartdev/aw/releases/latest"><img src="https://img.shields.io/github/v/release/prettysmartdev/aw?label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/status-beta-blue" alt="Status: beta">
+</p>
+
+# aw - hot-swappable agent harness
+
+`aw` (agent-wasm) is an agent harness where each part (the agent loop, model client, tools, context builder, etc.) is an individually sandboxed, hot-swappable component you can reorder, stack, or replace, even mid-session. No component gets file access, network access, env vars or processes unless you grant it.
 
 aw is built on WebAssembly (WASI 0.3): see [how it works](#how-it-works).
 
@@ -163,7 +173,7 @@ The [documentation](docs/contents.md) is a set of guides to read in order:
 
 ## Project status
 
-The project is very early, and v0.1 was 85% vibecoded (with a lot of human review). It shouldn't be used for anything you care about. v0.2 had its first security audit, and its findings are fixed. Future versions will bring better and more efficient tests, more security reviews, and a more structured "agentic engineering" approach. The main first milestone will be getting to the point where aw can reliably used to build itself. After that, stabilizing the WIT interfaces, further reducing the size of the aw host binary, measuring a baseline of performance and planning improvements therein, and determining a good approach for managing 3rd party components safely. Please feel welcome to file issues, contribute, and send any feedback you may have!
+aw is in beta, and its interfaces can still change. v0.1 was 85% vibecoded (with a lot of human review). v0.2 had its first security audit, and its findings are fixed. Future versions will bring better and more efficient tests, more security reviews, and a more structured "agentic engineering" approach. The main first milestone will be getting to the point where aw can reliably used to build itself. After that, stabilizing the WIT interfaces, further reducing the size of the aw host binary, measuring a baseline of performance and planning improvements therein, and determining a good approach for managing 3rd party components safely. Please feel welcome to file issues, contribute, and send any feedback you may have!
 
 ## Release security
 
