@@ -19,6 +19,16 @@ Each OS starts its shards when its own build finishes, so Linux never waits for 
 
 The count is of every test in the workspace, so a test marked `#[ignore]` fails `ci`: no test is skipped on a pull request. The workflow's token is read-only (`contents: read`). The archive, components and counts handed from job to job are kept for one day; after that, re-run all jobs rather than one.
 
+### When GitHub has no runner
+GitHub cancels a job that no hosted runner takes, about 15 minutes after it was queued, which happens to the macOS jobs when its Macs are short. `ci` then fails, as it must: those tests did not run. On `main`, `.github/workflows/ci-retry.yml` follows a failed push run and re-runs its failed jobs, three times at most (`scripts/ci-rerun-unacquired.sh`):
+
+- It re-runs only when every failed job but `ci` never got a runner: no runner took it, it ran no step, and GitHub's annotation says it was not acquired. If any job ran and failed, or did not start for another reason, nothing is re-run and `main` stays red. So a re-run never hides a flaky or failing test, and `ci` itself is unchanged.
+- It re-runs only `main`'s newest commit, since re-running an older one would cancel the newer one's run.
+- One job on a Linux runner re-runs, waits for the result and judges it again, for up to five hours. GitHub does not promise that a re-run asked for with a workflow's own token starts another workflow when it ends.
+- Its one job holds `actions: write`, to re-run, and `checks: read`, to read the annotation, and runs only the script on `main`.
+
+Pull requests are not re-run: re-run theirs by hand.
+
 ### Caching
 Lint and build jobs restore a Rust cache (`Swatinem/rust-cache`) for the host and guest workspaces. Only runs on `main` save it, so pull requests read the cache and never write it. The two workspaces share one target directory, which the action prunes with one workspace's packages at a time, so it is given that directory for the host only: the saved cache keeps the host's dependencies (Wasmtime and the rest) and those the guest shares with it, and the guest's other dependencies are rebuilt. Shards have no Rust cache. A change to `Cargo.lock` misses the cache and rebuilds dependencies, which are optimised in test builds (`testing.md`), so that run is slower.
 
