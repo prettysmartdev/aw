@@ -15,7 +15,7 @@ wasmparser = "0.264"
 wit-parser = "0.264"
 
 [target.'cfg(unix)'.dev-dependencies]
-expectrl = "0.7"
+expectrl = "0.9"
 tempfile = "3"
 
 [lints]

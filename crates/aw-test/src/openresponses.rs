@@ -75,7 +75,7 @@ pub fn check_line(line: &str) -> Result<Value, String> {
     }
     let errors: Vec<String> = validator
         .iter_errors(&checked)
-        .map(|error| format!("{} at {}", error, error.instance_path))
+        .map(|error| format!("{} at {}", error, error.instance_path()))
         .collect();
     if errors.is_empty() {
         Ok(value)
@@ -101,4 +101,33 @@ fn without_extensions(mut value: Value) -> Value {
 /// Checks every line of `stdout`, and returns them parsed.
 pub fn check_lines(stdout: &str) -> Result<Vec<Value>, String> {
     stdout.lines().map(check_line).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_that_breaks_the_schema_is_refused() {
+        let delta = json!({
+            "type": "response.output_text.delta",
+            "sequence_number": 1,
+            "item_id": "msg_1",
+            "output_index": 0,
+            "content_index": 0,
+            "delta": "hi",
+        });
+        assert_eq!(check_line(&delta.to_string()), Ok(delta.clone()));
+
+        let mut missing = delta.clone();
+        missing.as_object_mut().map(|fields| fields.remove("delta"));
+        let error = check_line(&missing.to_string()).unwrap_err();
+        assert!(error.contains("\"delta\" is a required property"), "{error}");
+
+        // Behind a `$ref`, and named by its place in the line.
+        let mut nested = delta;
+        nested["logprobs"] = json!(["not an object"]);
+        let error = check_line(&nested.to_string()).unwrap_err();
+        assert!(error.contains(" at /logprobs/0"), "{error}");
+    }
 }

@@ -13,7 +13,7 @@ use aw_data::{Digest, OciReference, RegistryAuth};
 use tokio::io::AsyncWriteExt;
 
 pub(crate) use cache::BlobCache;
-use registry::Registry;
+use registry::{ClientError, Registry};
 
 use crate::error::FetchFailure;
 
@@ -85,7 +85,7 @@ pub(crate) struct OciClient {
 impl OciClient {
     /// A client sending `auth`'s credentials to their registries and
     /// keeping components in `cache`.
-    pub(crate) fn new(auth: RegistryAuth, cache: BlobCache) -> Result<Self, reqwest::Error> {
+    pub(crate) fn new(auth: RegistryAuth, cache: BlobCache) -> Result<Self, ClientError> {
         Ok(Self {
             registry: Registry::new(auth)?,
             cache,

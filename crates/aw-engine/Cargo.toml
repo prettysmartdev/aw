@@ -17,7 +17,10 @@ http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "logging"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
+# `rustls-no-provider`: the `rustls` feature adds aws-lc-rs, a second crypto
+# provider. aw passes its own TLS settings instead (`oci/registry.rs`).
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -28,10 +31,10 @@ toml = "1.2"
 uuid = { version = "1", features = ["v7"] }
 wasmparser = "0.264"
 webpki-roots = "1"
-wasmtime = { version = "51.0.2", default-features = false, features = ["async", "call-hook", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std", "task-group-hook"] }
-wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p3"] }
-wasmtime-wasi-config = "51.0.2"
-wasmtime-wasi-http = { version = "51.0.2", default-features = false, features = ["default-send-request", "p3"] }
+wasmtime = { version = "52.0.1", default-features = false, features = ["async", "call-hook", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std", "task-group-hook"] }
+wasmtime-wasi = { version = "52.0.1", default-features = false, features = ["p3"] }
+wasmtime-wasi-config = "52.0.1"
+wasmtime-wasi-http = { version = "52.0.1", default-features = false, features = ["default-send-request", "p3"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

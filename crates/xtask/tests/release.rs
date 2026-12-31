@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use expectrl::{Session, WaitStatus};
+use expectrl::process::unix::WaitStatus;
+use expectrl::{Expect, Session};
 use tempfile::TempDir;
 
 fn root() -> PathBuf {
